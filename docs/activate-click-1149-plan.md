@@ -48,6 +48,8 @@
 
 #### 実装レビュー 1 回目を受けた 3.2 の訂正 (2026-12-18)
 
+§1.1292 の追補 (K1、§1.1335 で訂正): ParkedLive の左押下・離しの分類と共通受け口は、`WM_LBUTTONDBLCLK` の押下も通常の左押下と同じに扱う。通常出力・差し替え待ち・Remote 中の block の全経路で同じ分類を使う。ほかの役目に使われた押下と、OS がその組と認めた 2 打目は再生に数えない。前面化・ParkedLive の復帰・メニュー閉鎖で使われた事実を、単一 native 出力の `NativeVideoPrimaryPressUse` に保持する。復帰確定後に能動側へ届く 2 打目も再生・ズーム・360 度のドラッグを始めず、その次の組でない押下は通常どおり扱う。1 打目が再生のクリックなら 2 打目も数える。時間切れ・離し待ちの状態は足さない (K5)。復帰要求の時点 (前面化は押下、通常の左クリックは離し) と Remote の受付・確定の拒否は変えない。右ボタンのダブルクリックの条件も変えない。
+
 - 上の ii の「既存の取消が後の右離しの抑止を持つ」は不十分だった。egui の `mouse_ring_suppress_context_menu_once` は一覧の idle で消えるため、native の終端を所有できない。既存の `native_video_secondary_press_start` の型を `NativeVideoSecondaryPress::{Idle, Pending { at, pos }, Consumed}` に置換する。App のフィールドは増やさない。取消後は `Consumed` を native の右離しで消費して `Idle` に戻す。新しい native の右押下も状態を作り直す。egui の印の寿命には依存しない。
 - `cancel_native_video_right_drag_on_primary_press` が所有窓・`VideoFullscreen` を照合し、既存 reducer の取消、native の終端状態、同じ出力の ring/gesture ガイド消去をまとめて所有する。能動時の通常の左押下もここへ集約する。通常は player の既存 clear 経路、source-swap pending は所有者と target idx が一致する pending output の既存 overlay setter を使う。能動の F12 窓でも一覧 idle で取消を失わなくなる。MouseLeave は取消済みの終端義務を保持し、閲覧の close は従来どおり初期化する。
 - 共通受け口は `fullscreen_idx == Some(fs_idx)` の照合を先に済ませる。egui fallback メニューを閉じる場合は `take().is_some()` のときだけ既存同様に repaint を要求する。新イベントは消費者のある render route だけへ送り、両 ParkedLive フィルタで左入力と同じく通過させる。receipt と owner は既存の mouse-seek 診断でも使用する。

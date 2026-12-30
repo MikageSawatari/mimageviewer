@@ -32,6 +32,71 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::video_bookmarks_parser::{
+    ParsedEntry, TimePrecision, format_chapter_lines, parse_chapter_text,
+};
+
+/// 手動追加・一括登録・マーカー移動で「同じ位置」とみなす秒幅。
+pub(crate) const SAME_POSITION_SECS: f64 = 0.001;
+
+const SAME_POSITION_QUERY: &str = "SELECT EXISTS(
+    SELECT 1 FROM video_bookmarks
+     WHERE path = ?1 AND pts_secs >= ?2 AND pts_secs <= ?3
+     LIMIT 1
+)";
+
+fn same_position_exists(
+    stmt: &mut rusqlite::Statement<'_>,
+    key: &str,
+    pts_secs: f64,
+) -> Result<bool, rusqlite::Error> {
+    stmt.query_row(
+        rusqlite::params![
+            key,
+            pts_secs - SAME_POSITION_SECS,
+            pts_secs + SAME_POSITION_SECS
+        ],
+        |row| row.get(0),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerTarget {
+    Marker(usize),
+    Start,
+}
+
+/// 昇順のシーク可能時刻から移動先を選ぶ。末尾は呼出側で seek と同じ丸めを行う。
+pub(crate) fn marker_target(
+    starts: &[f64],
+    pos: f64,
+    landed: Option<f64>,
+    forward: bool,
+) -> Option<MarkerTarget> {
+    let landed = landed.filter(|t| (*t - pos).abs() <= 0.5);
+    // 再生で少し進んでも同じ印へ戻らず、近い印は飛ばさないよう着地点を基準にする。
+    // 絵の時刻が行き先より少し手前でも、次へで同じ印に止まらない。
+    let index = if forward {
+        let base = landed.map_or(pos, |t| pos.max(t));
+        starts.iter().position(|t| *t > base + SAME_POSITION_SECS)
+    } else if let Some(t) = landed {
+        starts.iter().rposition(|s| *s < t - SAME_POSITION_SECS)
+    } else {
+        starts.iter().rposition(|t| *t <= pos).and_then(|c| {
+            if pos - starts[c] < 0.5 {
+                starts[..c]
+                    .iter()
+                    .rposition(|t| *t < starts[c] - SAME_POSITION_SECS)
+            } else {
+                Some(c)
+            }
+        })
+    };
+    index
+        .map(MarkerTarget::Marker)
+        .or_else(|| (!forward && pos > 0.05).then_some(MarkerTarget::Start))
+}
+
 /// ブックマーク 1 件分。
 #[derive(Clone, Debug)]
 pub struct VideoBookmark {
@@ -187,23 +252,23 @@ impl VideoBookmarkDb {
     /// (4K WebP サムネを 60fps でクローンするのを避ける)。
     pub fn list_marker_meta(&self, video_path: &Path) -> Vec<(f64, Option<String>)> {
         let key = crate::path_key::normalize_keep_drive(video_path);
-        let stmt = self.conn.prepare_cached(
+        Self::query_marker_meta(&self.conn, &key).unwrap_or_default()
+    }
+
+    fn query_marker_meta(
+        conn: &rusqlite::Connection,
+        key: &str,
+    ) -> Result<Vec<(f64, Option<String>)>, rusqlite::Error> {
+        let mut stmt = conn.prepare_cached(
             "SELECT pts_secs, title FROM video_bookmarks
               WHERE path = ?1 ORDER BY pts_secs ASC",
-        );
-        let mut stmt = match stmt {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
-        let rows = stmt.query_map([&key], |row| {
+        )?;
+        let rows = stmt.query_map([key], |row| {
             let pts_secs: f64 = row.get(0)?;
             let title: Option<String> = row.get(1)?;
             Ok((pts_secs, title.filter(|s| !s.is_empty())))
-        });
-        match rows {
-            Ok(it) => it.filter_map(|r| r.ok()).collect(),
-            Err(_) => Vec::new(),
-        }
+        })?;
+        Ok(rows.filter_map(|row| row.ok()).collect())
     }
 
     /// `list` の軽量版: thumbnail BLOB を読まずに `id`, `pts_secs`, `title` だけ返す。
@@ -291,28 +356,26 @@ impl VideoBookmarkDb {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// 一括登録用: 既に同じ動画で `pts_secs` に近いブックマークがあれば skip。
-    /// `dedup_tolerance_secs` 以内のものは「重複」とみなす (典型値 1.0)。
+    /// 手動追加は一括登録と共通の「同じ位置」の判定で重複を拒否する。
+    pub fn add_unless_same_position(
+        &self,
+        path: &Path,
+        pts: f64,
+    ) -> Result<Option<i64>, rusqlite::Error> {
+        self.add_if_no_duplicate(path, pts, None)
+    }
+
+    /// 同じ動画の同じ位置にブックマークがあれば skip。
     /// 戻り値: 追加した場合は `Ok(Some(id))`、skip した場合は `Ok(None)`。
     pub fn add_if_no_duplicate(
         &self,
         video_path: &Path,
         pts_secs: f64,
         title: Option<&str>,
-        dedup_tolerance_secs: f64,
     ) -> Result<Option<i64>, rusqlite::Error> {
         let key = crate::path_key::normalize_keep_drive(video_path);
-        let lo = pts_secs - dedup_tolerance_secs;
-        let hi = pts_secs + dedup_tolerance_secs;
-        let exists: bool = self.conn.query_row(
-            "SELECT EXISTS(
-                 SELECT 1 FROM video_bookmarks
-                  WHERE path = ?1 AND pts_secs >= ?2 AND pts_secs <= ?3
-                  LIMIT 1
-             )",
-            rusqlite::params![key, lo, hi],
-            |row| row.get::<_, bool>(0),
-        )?;
+        let mut check_stmt = self.conn.prepare_cached(SAME_POSITION_QUERY)?;
+        let exists = same_position_exists(&mut check_stmt, &key, pts_secs)?;
         if exists {
             return Ok(None);
         }
@@ -324,16 +387,15 @@ impl VideoBookmarkDb {
     /// `add_if_no_duplicate` を行数分ループする版に比べて autocommit のオーバーヘッドが
     /// 消えるため、数百件オーダーの貼り付けでも UI スレッドを長時間ブロックしにくい。
     ///
-    /// - 各 entry を `dedup_tolerance_secs` (典型値 1.0) で重複判定 → 重複なら skip。
-    /// - 同一バッチ内の重複も skip する (前の INSERT で追加された行が見える)。
+    /// - 同じ位置にある印は skip する (同一バッチ内の前の INSERT も見える)。
+    /// - 小数の無い行は、追加前の印の秒単位の書き出しと同じ行も skip する。
     /// - **個別行の SELECT / INSERT が失敗しても他の行は進める** (try-each-row 戦略)。
     ///   失敗した行は `summary.errors` で件数を返し、ログを残す。
-    /// - トランザクション全体の `prepare` / `commit` が失敗した場合のみ `Err` を返す。
+    /// - 追加前の一覧取得やトランザクション全体の準備・commit が失敗した場合は `Err` を返す。
     pub fn bulk_add_if_no_duplicate(
         &mut self,
         video_path: &Path,
-        entries: &[(f64, Option<&str>)],
-        dedup_tolerance_secs: f64,
+        entries: &[ParsedEntry],
     ) -> Result<BulkAddSummary, rusqlite::Error> {
         let key = crate::path_key::normalize_keep_drive(video_path);
         let now = std::time::SystemTime::now()
@@ -345,24 +407,18 @@ impl VideoBookmarkDb {
         let mut skipped = 0usize;
         let mut errors = 0usize;
         {
-            let mut check_stmt = tx.prepare(
-                "SELECT EXISTS(
-                     SELECT 1 FROM video_bookmarks
-                      WHERE path = ?1 AND pts_secs >= ?2 AND pts_secs <= ?3
-                      LIMIT 1
-                 )",
-            )?;
+            let original = Self::query_marker_meta(&tx, &key)?;
+            let (exported, _) = parse_chapter_text(&format_chapter_lines(&original, true));
+            let mut check_stmt = tx.prepare(SAME_POSITION_QUERY)?;
             let mut insert_stmt = tx.prepare(
                 "INSERT INTO video_bookmarks
                     (path, pts_secs, title, thumb_webp, created_at)
                  VALUES (?1, ?2, ?3, NULL, ?4)",
             )?;
-            for (pts_secs, title) in entries {
-                let lo = *pts_secs - dedup_tolerance_secs;
-                let hi = *pts_secs + dedup_tolerance_secs;
+            for entry in entries {
+                let pts_secs = entry.pts_secs;
                 // try-each-row: 1 行ごとに Err を吸収し、ループを継続する。
-                let exists_result: Result<bool, rusqlite::Error> = check_stmt
-                    .query_row(rusqlite::params![&key, lo, hi], |row| row.get::<_, bool>(0));
+                let exists_result = same_position_exists(&mut check_stmt, &key, pts_secs);
                 let exists = match exists_result {
                     Ok(b) => b,
                     Err(e) => {
@@ -373,14 +429,16 @@ impl VideoBookmarkDb {
                         continue;
                     }
                 };
-                if exists {
+                if exists
+                    || (entry.precision == TimePrecision::WholeSecond && exported.contains(entry))
+                {
                     skipped += 1;
                     continue;
                 }
-                let title_arg = normalize_bookmark_title(*title);
+                let title_arg = normalize_bookmark_title(Some(&entry.title));
                 match insert_stmt.execute(rusqlite::params![
                     &key,
-                    *pts_secs,
+                    pts_secs,
                     title_arg.as_deref(),
                     now,
                 ]) {
@@ -452,6 +510,204 @@ fn normalize_bookmark_title(title: Option<&str>) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(crate) mod bulk_1413_cases {
+    use super::*;
+
+    type Bookmark = (f64, Option<&'static str>);
+
+    enum Input {
+        Paste(&'static str),
+        Export(bool),
+    }
+
+    pub(crate) struct Case {
+        pub name: &'static str,
+        original: &'static [Bookmark],
+        input: Input,
+        added: &'static [Bookmark],
+        pub skipped: usize,
+    }
+
+    impl Case {
+        pub fn prepare(&self, db: &VideoBookmarkDb, path: &Path) -> Vec<ParsedEntry> {
+            db.clear_for(path).unwrap();
+            for &(pts, title) in self.original {
+                db.add(path, pts, title, &[]).unwrap();
+            }
+            let text = match self.input {
+                Input::Paste(text) => text.to_owned(),
+                Input::Export(seconds_only) => {
+                    format_chapter_lines(&db.list_marker_meta(path), seconds_only)
+                }
+            };
+            let (entries, errors) = parse_chapter_text(&text);
+            assert!(errors.is_empty(), "{}: {errors:?}", self.name);
+            assert_eq!(
+                entries.len(),
+                self.added.len() + self.skipped,
+                "{}",
+                self.name
+            );
+            entries
+        }
+
+        pub fn added_count(&self) -> usize {
+            self.added.len()
+        }
+
+        pub fn assert_bookmarks(&self, db: &VideoBookmarkDb, path: &Path) {
+            let mut expected: Vec<_> = self
+                .original
+                .iter()
+                .chain(self.added)
+                .map(|&(pts, title)| (pts, title.map(str::to_owned)))
+                .collect();
+            expected.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(db.list_marker_meta(path), expected, "{}", self.name);
+        }
+    }
+
+    pub(crate) fn cases() -> Vec<Case> {
+        let mut cases = vec![
+            Case {
+                name: "fractional against existing",
+                original: &[(10.3, Some("A"))],
+                input: Input::Paste("0:10.600 B\n0:10.300 changed"),
+                added: &[(10.6, Some("B"))],
+                skipped: 1,
+            },
+            Case {
+                name: "whole second against existing",
+                original: &[(10.0, Some("A"))],
+                input: Input::Paste("0:11 B\n0:10 changed"),
+                added: &[(11.0, Some("B"))],
+                skipped: 1,
+            },
+            Case {
+                name: "near positions in one paste",
+                original: &[],
+                input: Input::Paste(
+                    "0:10.300 A\n0:10.600 B\n0:10.300 changed\n0:10 A\n0:11 B\n0:10 changed",
+                ),
+                added: &[
+                    (10.0, Some("A")),
+                    (10.3, Some("A")),
+                    (10.6, Some("B")),
+                    (11.0, Some("B")),
+                ],
+                skipped: 2,
+            },
+            Case {
+                name: "same whole second in one paste",
+                original: &[],
+                input: Input::Paste("0:10 A\n0:10 B"),
+                added: &[(10.0, Some("A"))],
+                skipped: 1,
+            },
+            Case {
+                name: "different title",
+                original: &[(10.3, Some("サビ"))],
+                input: Input::Paste("0:10 イントロ"),
+                added: &[(10.0, Some("イントロ"))],
+                skipped: 0,
+            },
+            Case {
+                name: "exported title",
+                original: &[(10.3, Some("サビ"))],
+                input: Input::Paste("0:10 サビ"),
+                added: &[],
+                skipped: 1,
+            },
+            Case {
+                name: "empty title",
+                original: &[(10.3, None)],
+                input: Input::Paste("0:10   "),
+                added: &[],
+                skipped: 1,
+            },
+            Case {
+                name: "explicit zero milliseconds",
+                original: &[(10.3, Some("サビ"))],
+                input: Input::Paste("0:10.000 サビ"),
+                added: &[(10.0, Some("サビ"))],
+                skipped: 0,
+            },
+            Case {
+                name: "fractional line inside an existing title",
+                original: &[(10.3, Some("A\n0:20.500 B"))],
+                input: Input::Paste("0:20.500 B"),
+                added: &[(20.5, Some("B"))],
+                skipped: 0,
+            },
+            Case {
+                name: "same position within tolerance",
+                original: &[(10.0, Some("A"))],
+                input: Input::Paste("0:10.0005 changed"),
+                added: &[],
+                skipped: 1,
+            },
+            Case {
+                name: "outside same position tolerance",
+                original: &[(10.0, Some("A"))],
+                input: Input::Paste("0:10.002 B"),
+                added: &[(10.002, Some("B"))],
+                skipped: 0,
+            },
+            Case {
+                name: "empty paste",
+                original: &[(10.0, Some("A"))],
+                input: Input::Paste("\n  \n"),
+                added: &[],
+                skipped: 0,
+            },
+            Case {
+                name: "missing title",
+                original: &[],
+                input: Input::Paste("\n0:10   \n0:11\n"),
+                added: &[(10.0, None), (11.0, None)],
+                skipped: 0,
+            },
+        ];
+        for seconds_only in [true, false] {
+            cases.push(Case {
+                name: "round trip close positions",
+                original: &[
+                    (9.9997, Some("before")),
+                    (10.0004, Some("after")),
+                    (10.3, Some("A")),
+                    (10.6, Some("B")),
+                ],
+                input: Input::Export(seconds_only),
+                added: &[],
+                skipped: 4,
+            });
+            cases.push(Case {
+                name: "round trip rounded across second boundary",
+                original: &[(9.9997, Some("before"))],
+                input: Input::Export(seconds_only),
+                added: &[],
+                skipped: 1,
+            });
+            cases.push(Case {
+                name: "round trip decorated titles",
+                original: &[
+                    (10.3, Some("- サビ")),
+                    (10.6, Some(": 序")),
+                    (11.3, Some("1. 曲名")),
+                    (12.3, Some("[Live] 曲")),
+                    (13.3, Some("0:30 から")),
+                    (14.3, None),
+                ],
+                input: Input::Export(seconds_only),
+                added: &[],
+                skipped: 6,
+            });
+        }
+        cases
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rusqlite::Connection;
@@ -460,6 +716,139 @@ mod tests {
         let conn = Connection::open_in_memory().expect("memory db");
         VideoBookmarkDb::init_schema(&conn).expect("schema");
         VideoBookmarkDb { conn }
+    }
+
+    #[test]
+    fn bulk_1413_db_duplicate_and_export_round_trip() {
+        let mut db = open_in_memory();
+        let path = Path::new("C:/v.mp4");
+        for case in bulk_1413_cases::cases() {
+            let entries = case.prepare(&db, path);
+            let result = db.bulk_add_if_no_duplicate(path, &entries).unwrap();
+            assert_eq!(result.added, case.added_count(), "{}", case.name);
+            assert_eq!(result.skipped_duplicates, case.skipped, "{}", case.name);
+            assert_eq!(result.errors, 0, "{}", case.name);
+            case.assert_bookmarks(&db, path);
+        }
+    }
+
+    #[test]
+    fn bulk_1413_db_continues_after_insert_error() {
+        let mut db = open_in_memory();
+        let path = Path::new("C:/v.mp4");
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER reject_bookmark BEFORE INSERT ON video_bookmarks
+             WHEN NEW.pts_secs = 11.0 BEGIN
+                 SELECT RAISE(FAIL, 'test insert failure');
+             END;",
+            )
+            .unwrap();
+        let (entries, errors) = parse_chapter_text("0:10 A\n0:11 fail\n0:10 duplicate\n0:12 B");
+        assert!(errors.is_empty());
+        let summary = db.bulk_add_if_no_duplicate(path, &entries).unwrap();
+        assert_eq!(summary.added, 2);
+        assert_eq!(summary.skipped_duplicates, 1);
+        assert_eq!(summary.errors, 1);
+        assert_eq!(
+            db.list_marker_meta(path),
+            vec![(10.0, Some("A".into())), (12.0, Some("B".into()))]
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_previous_skips_duplicate_positions_without_landed() {
+        assert_eq!(
+            marker_target(&[10.0, 30.0, 30.0], 30.2, None, false),
+            Some(MarkerTarget::Marker(0))
+        );
+        assert_eq!(
+            marker_target(&[299.6, 299.9, 299.9], 299.95, None, false),
+            Some(MarkerTarget::Marker(0))
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_walk_close_markers_and_picture_lag() {
+        let starts = [10.0, 10.2, 10.4, 10.6];
+        for lag in [0.0, 0.03] {
+            let mut pos = 9.0;
+            let mut landed = None;
+            for i in 0..4 {
+                assert_eq!(
+                    marker_target(&starts, pos, landed, true),
+                    Some(MarkerTarget::Marker(i))
+                );
+                pos = starts[i] - lag;
+                landed = Some(starts[i]);
+            }
+            assert_eq!(marker_target(&starts, pos, landed, true), None);
+            for i in (0..3).rev() {
+                assert_eq!(
+                    marker_target(&starts, pos, landed, false),
+                    Some(MarkerTarget::Marker(i))
+                );
+                pos = starts[i] - lag;
+                landed = Some(starts[i]);
+            }
+            assert_eq!(
+                marker_target(&starts, pos, landed, false),
+                Some(MarkerTarget::Start)
+            );
+        }
+        // 再生で 0.3 秒進んでも着いた印へ戻らない。
+        assert_eq!(
+            marker_target(&starts, 10.7, Some(10.4), false),
+            Some(MarkerTarget::Marker(1))
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_sparse_stale_landed_start_and_empty() {
+        let starts = [10.0, 30.0, 60.0];
+        for (pos, forward, expected) in [
+            (15.0, true, Some(MarkerTarget::Marker(1))),
+            (30.0, true, Some(MarkerTarget::Marker(2))),
+            (30.4, false, Some(MarkerTarget::Marker(0))),
+            (31.0, false, Some(MarkerTarget::Marker(1))),
+            (5.0, false, Some(MarkerTarget::Start)),
+            (0.02, false, None),
+            (60.0, true, None),
+        ] {
+            assert_eq!(marker_target(&starts, pos, None, forward), expected);
+        }
+        assert_eq!(
+            marker_target(&starts, 31.0, Some(30.0), false),
+            Some(MarkerTarget::Marker(1))
+        );
+        assert_eq!(
+            marker_target(&starts, 29.0, Some(30.0), true),
+            Some(MarkerTarget::Marker(1))
+        );
+        assert_eq!(marker_target(&[], 0.05, None, false), None);
+        assert_eq!(
+            marker_target(&[], 0.051, None, false),
+            Some(MarkerTarget::Start)
+        );
+        assert_eq!(marker_target(&[], 40.0, None, true), None);
+        assert_eq!(
+            marker_target(&[10.0, 10.001, 10.002], 10.0, Some(10.0), true),
+            Some(MarkerTarget::Marker(2))
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_manual_add_only_rejects_same_position() {
+        let db = open_in_memory();
+        let path = Path::new("near.mp4");
+        assert!(db.add_unless_same_position(path, 10.0).unwrap().is_some());
+        assert!(db.add_unless_same_position(path, 10.3).unwrap().is_some());
+        assert!(
+            db.add_unless_same_position(path, 10.0005)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(db.list(path).len(), 2);
     }
 
     #[test]
@@ -575,16 +964,16 @@ mod tests {
     fn add_if_no_duplicate_skips_existing_within_tolerance() {
         let db = open_in_memory();
         let p = Path::new("C:/v.mp4");
-        let id1 = db.add_if_no_duplicate(p, 13.0, Some("A"), 1.0).unwrap();
+        let id1 = db.add_if_no_duplicate(p, 13.0, Some("A")).unwrap();
         assert!(id1.is_some());
         // 同じ秒なら skip
-        let id2 = db.add_if_no_duplicate(p, 13.0, Some("dup"), 1.0).unwrap();
+        let id2 = db.add_if_no_duplicate(p, 13.0, Some("dup")).unwrap();
         assert!(id2.is_none());
-        // ±tolerance 内なら skip
-        let id3 = db.add_if_no_duplicate(p, 13.5, Some("near"), 1.0).unwrap();
+        // SAME_POSITION_SECS 内なら skip
+        let id3 = db.add_if_no_duplicate(p, 13.0005, Some("near")).unwrap();
         assert!(id3.is_none());
-        // tolerance を超えれば追加される
-        let id4 = db.add_if_no_duplicate(p, 15.0, Some("ok"), 1.0).unwrap();
+        // 近くても同じ位置でなければ追加される
+        let id4 = db.add_if_no_duplicate(p, 13.5, Some("ok")).unwrap();
         assert!(id4.is_some());
         let list = db.list(p);
         assert_eq!(list.len(), 2);
@@ -599,14 +988,11 @@ mod tests {
         // 既存ブックマーク 1 件 (5.0 秒) を準備
         db.add(p, 5.0, Some("existing"), &[]).unwrap();
         // バッチ: 既存と重複 / 範囲内 / 範囲外 / バッチ内重複
-        let entries = vec![
-            (5.0, Some("dup-with-existing")),
-            (5.4, Some("near-existing")),
-            (10.0, Some("ok-1")),
-            (10.5, Some("dup-in-batch")),
-            (20.0, Some("ok-2")),
-        ];
-        let summary = db.bulk_add_if_no_duplicate(p, &entries, 1.0).unwrap();
+        let (entries, errors) = parse_chapter_text(
+            "0:05 dup-with-existing\n0:05.0005 near-existing\n0:10 ok-1\n0:10.0005 dup-in-batch\n0:20 ok-2",
+        );
+        assert!(errors.is_empty());
+        let summary = db.bulk_add_if_no_duplicate(p, &entries).unwrap();
         assert_eq!(summary.added, 2);
         assert_eq!(summary.skipped_duplicates, 3);
         // 全件確認: existing + ok-1 + ok-2 の 3 件
@@ -621,7 +1007,7 @@ mod tests {
     fn bulk_add_if_no_duplicate_empty_batch_is_noop() {
         let mut db = open_in_memory();
         let summary = db
-            .bulk_add_if_no_duplicate(Path::new("C:/v.mp4"), &[], 1.0)
+            .bulk_add_if_no_duplicate(Path::new("C:/v.mp4"), &[])
             .unwrap();
         assert_eq!(summary.added, 0);
         assert_eq!(summary.skipped_duplicates, 0);
@@ -635,13 +1021,9 @@ mod tests {
         let mut db = open_in_memory();
         let p = Path::new("C:/v.mp4");
         db.add(p, 5.0, None, &[]).unwrap();
-        let entries = vec![
-            (5.0, Some("dup")),  // skipped
-            (10.0, Some("ok1")), // added
-            (5.5, Some("dup")),  // skipped (within tolerance)
-            (20.0, Some("ok2")), // added
-        ];
-        let summary = db.bulk_add_if_no_duplicate(p, &entries, 1.0).unwrap();
+        let (entries, errors) = parse_chapter_text("0:05 dup\n0:10 ok1\n0:05.0005 dup\n0:20 ok2");
+        assert!(errors.is_empty());
+        let summary = db.bulk_add_if_no_duplicate(p, &entries).unwrap();
         assert_eq!(summary.added, 2);
         assert_eq!(summary.skipped_duplicates, 2);
         assert_eq!(summary.errors, 0);
@@ -653,11 +1035,11 @@ mod tests {
     #[test]
     fn add_if_no_duplicate_isolates_by_video() {
         let db = open_in_memory();
-        db.add_if_no_duplicate(Path::new("C:/a.mp4"), 10.0, None, 1.0)
+        db.add_if_no_duplicate(Path::new("C:/a.mp4"), 10.0, None)
             .unwrap();
         // 別動画の同じ pts は追加される
         let added = db
-            .add_if_no_duplicate(Path::new("C:/b.mp4"), 10.0, None, 1.0)
+            .add_if_no_duplicate(Path::new("C:/b.mp4"), 10.0, None)
             .unwrap();
         assert!(added.is_some());
     }

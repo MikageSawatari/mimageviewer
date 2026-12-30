@@ -1,10 +1,11 @@
 use crate::app::App;
+use crate::ui_dialogs::steady_modal;
 
 pub(crate) fn draw_sidecar_restore_modal(
     ctx: &egui::Context,
     presentation: crate::app::SidecarRestorePresentation,
 ) -> bool {
-    egui::Modal::new(App::sidecar_restore_modal_layer().id)
+    steady_modal(ctx, App::sidecar_restore_modal_layer().id)
         .show(ctx, |ui| {
             ui.set_min_width(340.0);
             ui.horizontal(|ui| {

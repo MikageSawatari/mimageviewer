@@ -107,7 +107,6 @@ pub enum EffetuneFailure {
     LoadFailed(String),
     RestoreFailed(String),
     ProcessFailed(String),
-    LatencyExceeded { total_secs: f64 },
     HostLost(String),
     GuiFailed(String),
 }
@@ -121,7 +120,6 @@ impl EffetuneFailure {
             Self::LoadFailed(_) => "読み込みに失敗しました",
             Self::RestoreFailed(_) => "保存した設定を復元できませんでした",
             Self::ProcessFailed(_) => "音声処理に失敗しました",
-            Self::LatencyExceeded { .. } => "音声処理の遅延が上限を超えました",
             Self::HostLost(_) => "音声処理との接続が切れました",
             Self::GuiFailed(_) => "設定画面の操作に失敗しました",
         }
@@ -238,6 +236,7 @@ pub struct EffetuneAudioSlot {
     failure_tx: Mutex<Option<mpsc::Sender<EffetuneFailure>>>,
     failed_generation: AtomicU64,
     pre_limiter_enabled: AtomicBool,
+    stale: AtomicBool,
 }
 
 impl Default for EffetuneAudioSlot {
@@ -247,6 +246,7 @@ impl Default for EffetuneAudioSlot {
             failure_tx: Mutex::new(None),
             failed_generation: AtomicU64::new(0),
             pre_limiter_enabled: AtomicBool::new(true),
+            stale: AtomicBool::new(false),
         }
     }
 }
@@ -275,11 +275,49 @@ impl EffetuneAudioSlot {
     }
 
     fn publish(&self, generation: u64, bridge: Arc<DspBridge>) {
-        *self.current.lock().unwrap() = Some((generation, bridge));
+        let mut current = self.current.lock().unwrap();
+        self.stale.store(false, Ordering::Release);
+        *current = Some((generation, bridge));
     }
 
     fn clear(&self) {
-        *self.current.lock().unwrap() = None;
+        let mut current = self.current.lock().unwrap();
+        self.stale.store(false, Ordering::Release);
+        *current = None;
+    }
+
+    /// Processing permit holders and exclusive handoff workers write stale;
+    /// UI publish/clear also clear it when replacing or removing the bridge.
+    pub(crate) fn admit(&self, user_secs: f64, sound_secs: f64) -> Result<(), f64> {
+        let result = composition::admit_effetune(user_secs, sound_secs);
+        if result.is_err() {
+            self.stale.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        self.stale.load(Ordering::Acquire)
+    }
+
+    /// All reset entries use this gate, including recovery before a real block.
+    /// false means admission was declined, rather than a processor failure.
+    pub(crate) fn reset_if_admitted(
+        &self,
+        user_secs: f64,
+        sound_secs: f64,
+        reset: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        if self.admit(user_secs, sound_secs).is_err() {
+            return Ok(false);
+        }
+        reset()?;
+        self.stale.store(false, Ordering::Release);
+        Ok(true)
+    }
+
+    pub(crate) fn tail_allowed(&self, user_secs: f64, sound_secs: f64) -> bool {
+        self.admit(user_secs, sound_secs).is_ok() && !self.is_stale()
     }
 
     pub fn report_failure_once(&self, generation: u64, failure: EffetuneFailure) {
@@ -1222,6 +1260,7 @@ impl EffetuneController {
                 failure_tx: Mutex::new(Some(failure_tx)),
                 failed_generation: AtomicU64::new(0),
                 pre_limiter_enabled: AtomicBool::new(true),
+                stale: AtomicBool::new(false),
             }),
             bridge: None,
             bundle_path: bundle.ok(),
@@ -1977,9 +2016,8 @@ fn load_worker(
             EffetuneFailure::LoadFailed(error)
         }
     })?;
-    bridge
-        .try_reset_plugins_sync()
-        .map_err(EffetuneFailure::ProcessFailed)?;
+    // A freshly loaded bridge contains only warmup silence. When published during
+    // playback, it is used directly without going through a handoff.
     let rx = captures
         .request_initial(Arc::clone(&bridge), saved.is_some())
         .map_err(|error| EffetuneFailure::LoadFailed(error.to_string()))?;
@@ -2782,7 +2820,6 @@ mod tests {
             EffetuneFailure::LoadFailed("load".into()),
             EffetuneFailure::RestoreFailed("restore".into()),
             EffetuneFailure::ProcessFailed("process".into()),
-            EffetuneFailure::LatencyExceeded { total_secs: 2.1 },
             EffetuneFailure::HostLost("host".into()),
             EffetuneFailure::GuiFailed("attach".into()),
         ] {
@@ -3022,6 +3059,164 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(100));
     }
 
+    struct LatencyUiProcessor(AtomicU64);
+    impl crate::video::dsp::TestAudioProcessor for LatencyUiProcessor {
+        fn reset(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn latency(&self) -> u32 {
+            self.0.load(Ordering::Acquire) as u32
+        }
+        fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
+            output.copy_from_slice(input);
+            Ok(())
+        }
+    }
+
+    fn latency_ui_app() -> (crate::app::AppTestEnvForTest, Arc<LatencyUiProcessor>) {
+        let mut app = crate::app::setup_app_for_test();
+        let processor = Arc::new(LatencyUiProcessor(AtomicU64::new(107_520)));
+        let bridge = new_bridge();
+        bridge.install_audio_processor_for_test(processor.clone());
+        app.effetune.publish_running(bridge);
+        app.effetune.captures.latest.lock().unwrap().effective = Some(EffectiveState::Effective);
+        app.feedback_toasts_for_test.clear();
+        (app, processor)
+    }
+
+    #[test]
+    fn latency_ui_startup_and_transitions_emit_once_with_correct_severity() {
+        let (mut app, processor) = latency_ui_app();
+        app.poll_effetune_latency();
+        app.poll_effetune_latency();
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
+        assert_eq!(
+            app.feedback_toasts_for_test[0].1,
+            crate::feedback::FeedbackKind::Warning
+        );
+        assert_eq!(
+            app.feedback_toasts_for_test[0].0,
+            composition::latency_text(224, true)
+        );
+        processor.0.store(0, Ordering::Release);
+        app.poll_effetune_latency();
+        app.poll_effetune_latency();
+        assert_eq!(app.feedback_toasts_for_test.len(), 2);
+        assert_eq!(
+            app.feedback_toasts_for_test[1].1,
+            crate::feedback::FeedbackKind::Info
+        );
+        assert_eq!(
+            app.feedback_toasts_for_test[1].0,
+            "音の遅れが上限内に戻りました。"
+        );
+        processor.0.store(107_520, Ordering::Release);
+        app.poll_effetune_latency();
+        app.effetune.runtime = EffetuneRuntime::Idle;
+        app.poll_effetune_latency();
+        assert_eq!(app.feedback_toasts_for_test.len(), 3);
+    }
+
+    #[test]
+    fn latency_ui_button_stays_available_unlit_and_tooltip_keeps_fx_line() {
+        let (mut app, _) = latency_ui_app();
+        assert!(app.effetune_toolbar_available());
+        assert!(!app.effetune_toolbar_active());
+        assert!(!app.audio_effects_hud_state().configured);
+        assert_eq!(
+            app.effetune_toolbar_tooltip(),
+            composition::latency_text(224, false)
+        );
+        app.toggle_audio_effects_bypass(
+            &egui::Context::default(),
+            crate::app::VideoKeyActionSurface::EguiMusic,
+        );
+        let tooltip = app.effetune_toolbar_tooltip();
+        assert!(tooltip.contains(&composition::latency_text(224, false)));
+        assert!(tooltip.contains("一時的にオフ"));
+        assert!(app.effetune_toolbar_available());
+    }
+
+    #[test]
+    fn latency_ui_remote_tooltip_takes_priority_over_latency_explanation() {
+        let (mut app, _) = latency_ui_app();
+        assert!(app.effetune_latency_exceeded().is_some());
+        let handle = crate::remote_ipc::session::SessionHandle::new();
+        app.set_remote_session_handle(handle.clone());
+        handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+            client_id: "latency-tooltip".into(),
+            peer: mimageviewer_ipc::SessionPeerInfo {
+                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                device_name: None,
+            },
+        });
+        assert_eq!(
+            app.effetune_toolbar_tooltip(),
+            "リモート接続中は音響調整の窓を表示できません。接続が終了すると、表示していた窓が戻ります"
+        );
+    }
+
+    #[test]
+    fn latency_over_limit_hide_and_exit_still_capture_saved_configuration() {
+        let (mut app, _) = latency_ui_app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mixwright-state.json");
+        let state = fixture(r#"[{"name":"Gain","enabled":true}]"#, "[]", "A", false);
+        let reply = Arc::new(Mutex::new(state.clone()));
+        let capture_reply = Arc::clone(&reply);
+        app.effetune.captures = Arc::new(CaptureQueue::new_with_capture(path.clone(), move |_| {
+            Ok(capture_reply.lock().unwrap().clone())
+        }));
+        assert!(app.effetune_latency_exceeded().is_some());
+        app.effetune.capture_on_hide();
+        app.effetune
+            .pending_capture
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), state);
+        let exit_state = fixture(r#"[{"name":"Gain","enabled":true}]"#, "[]", "B", false);
+        assert_ne!(state, exit_state);
+        *reply.lock().unwrap() = exit_state.clone();
+        let fence = app.effetune.begin_exit_capture();
+        assert!(fence.is_some());
+        app.effetune.finish_for_exit(fence);
+        assert_eq!(fs::read(&path).unwrap(), exit_state);
+        assert!(matches!(
+            app.effetune.runtime,
+            EffetuneRuntime::Running { .. }
+        ));
+    }
+
+    #[test]
+    fn latency_stale_is_cleared_on_publish_clear_and_successful_reset() {
+        let slot = EffetuneAudioSlot::default();
+        slot.publish(1, DspBridge::new());
+        assert!(slot.admit(0.0, 2.1).is_err());
+        assert!(slot.is_stale());
+        assert!(!slot.tail_allowed(0.0, 0.1));
+        assert!(
+            slot.reset_if_admitted(0.0, 0.1, || Err("reset failed".into()))
+                .is_err()
+        );
+        assert!(slot.is_stale());
+        assert!(
+            !slot
+                .reset_if_admitted(0.0, 2.1, || panic!("must skip reset"))
+                .unwrap()
+        );
+        assert!(slot.reset_if_admitted(0.0, 0.1, || Ok(())).unwrap());
+        assert!(!slot.is_stale());
+        assert!(slot.admit(0.0, 2.1).is_err());
+        slot.publish(2, DspBridge::new());
+        assert!(!slot.is_stale());
+        assert!(slot.admit(0.0, 2.1).is_err());
+        slot.clear();
+        assert!(!slot.is_stale());
+    }
+
     #[test]
     fn pump_failure_is_reported_once_and_stops_that_generation_immediately() {
         let slot = EffetuneAudioSlot::default();
@@ -3030,7 +3225,7 @@ mod tests {
         slot.publish(7, DspBridge::new());
         assert!(slot.snapshot().is_some());
         slot.report_failure_once(7, EffetuneFailure::ProcessFailed("first".into()));
-        slot.report_failure_once(7, EffetuneFailure::LatencyExceeded { total_secs: 2.5 });
+        slot.report_failure_once(7, EffetuneFailure::ProcessFailed("fixture".into()));
         assert!(slot.snapshot().is_none());
         assert_eq!(
             rx.try_recv().unwrap(),

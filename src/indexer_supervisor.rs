@@ -473,6 +473,7 @@ fn supervisor_loop(
         &config.ownership,
         &fts_scan_extensions(),
         |_| "test".into(),
+        || false,
     )
     .unwrap();
     control

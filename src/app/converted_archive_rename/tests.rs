@@ -30,6 +30,8 @@ fn adopt_rename(app: &mut App, old: &Path, new: &Path, tree: bool) {
     assert!(!enumeration.incomplete);
     let (tx, rx) = mpsc::channel();
     app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+        source_path: old.to_path_buf(),
+        destination_path: new.to_path_buf(),
         rx: rx.into(),
         collection_scope: if tree {
             crate::collection_store::CollectionSourceMigrationScope::Tree
@@ -38,6 +40,7 @@ fn adopt_rename(app: &mut App, old: &Path, new: &Path, tree: bool) {
         },
     });
     tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+        origin_destination_was_absent: false,
         target: old.to_owned(),
         new_path: new.to_owned(),
         operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
@@ -455,10 +458,13 @@ fn section1886_handler_delete_waits_for_rename_and_suppresses_cache_stage() {
     );
     let (_tx, rx) = mpsc::channel();
     app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+        source_path: a.clone(),
+        destination_path: b.clone(),
         rx: rx.into(),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
     });
-    app.start_delete_files(
+    let mut delete_calls = 0;
+    app.start_delete_files_with(
         &egui::Context::default(),
         vec![
             crate::ui_dialogs::context_menu::DeleteTarget::from_grid_item(&GridItem::Folder(
@@ -466,7 +472,12 @@ fn section1886_handler_delete_waits_for_rename_and_suppresses_cache_stage() {
             ))
             .unwrap(),
         ],
+        |paths, scopes, _, _| {
+            delete_calls += 1;
+            crate::app::drive_root_898_tests::fake_delete_pending(paths, scopes)
+        },
     );
+    assert_eq!(delete_calls, 0);
     assert!(app.delete_pending.is_none());
     std::fs::rename(&a, &b).unwrap();
     adopt_rename(app, &a, &b, true);

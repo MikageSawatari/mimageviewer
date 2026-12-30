@@ -3186,15 +3186,23 @@ impl App {
         screen: crate::keymap::OperationScreenId,
         context: RightDragContext,
         opened: &[crate::keymap::OperationScreenId],
-    ) -> Vec<crate::ring_shortcut::MouseGestureBinding> {
+    ) -> Vec<(
+        crate::assigned_route::AssignmentOrigin,
+        crate::ring_shortcut::MouseGestureBinding,
+    )> {
         let mut bindings = Vec::new();
         if screen.is_added()
             && opened.contains(&screen)
             && let Some(assignments) = self.settings.ring_shortcuts.screens.get(screen.name())
         {
-            bindings.extend(assignments.gestures.iter().cloned());
+            bindings.extend(assignments.gestures.iter().cloned().map(|binding| {
+                (
+                    crate::assigned_route::AssignmentOrigin::Own(screen),
+                    binding,
+                )
+            }));
         }
-        let own_patterns: Vec<_> = bindings.iter().map(|b| b.pattern.clone()).collect();
+        let own_patterns: Vec<_> = bindings.iter().map(|(_, b)| b.pattern.clone()).collect();
         for binding in &self
             .settings
             .ring_shortcuts
@@ -3202,9 +3210,17 @@ impl App {
             .bindings
         {
             if !own_patterns.contains(&binding.pattern) {
-                bindings.push(binding.clone());
+                bindings.push((
+                    crate::assigned_route::AssignmentOrigin::Legacy(
+                        crate::assigned_route::screen_for_right_drag(context),
+                    ),
+                    binding.clone(),
+                ));
             }
         }
+        bindings.sort_by(|(_, a), (_, b)| {
+            crate::ring_shortcut::compare_mouse_gesture_patterns(&a.pattern, &b.pattern)
+        });
         bindings
     }
 
@@ -3601,27 +3617,10 @@ impl App {
                     },
                     rows: bindings
                         .iter()
-                        .enumerate()
-                        .map(|(index, binding)| RightDragGuideRow {
+                        .map(|(origin, binding)| RightDragGuideRow {
                             label: format_mouse_gesture_pattern(&binding.pattern),
                             value: self.assignment_action_label(
-                                if opened.contains(&screen)
-                                    && index
-                                        < self
-                                            .settings
-                                            .ring_shortcuts
-                                            .screens
-                                            .get(screen.name())
-                                            .map_or(0, |s| s.gestures.len())
-                                {
-                                    crate::assigned_route::AssignmentOrigin::Own(screen)
-                                } else {
-                                    crate::assigned_route::AssignmentOrigin::Legacy(
-                                        crate::assigned_route::screen_for_right_drag(
-                                            surface_context,
-                                        ),
-                                    )
-                                },
+                                *origin,
                                 &binding.action,
                                 action_context,
                                 overview_actions,
@@ -3629,7 +3628,9 @@ impl App {
                             ),
                         })
                         .collect(),
-                    selected_row: bindings.iter().position(|b| b.pattern == gesture.pattern),
+                    selected_row: bindings
+                        .iter()
+                        .position(|(_, b)| b.pattern == gesture.pattern),
                     short_click_hint: if overview_actions.is_some() {
                         "短押し操作なし".to_string()
                     } else {
@@ -6361,6 +6362,12 @@ impl App {
                     _ => crate::settings::SortOrder::FileName,
                 }
             }
+            RingPickerGridSortTarget::Global if self.items_are_rating_view => {
+                match self.rating_view_sort.normalized_for_rating_view() {
+                    crate::rating_view::RatingViewSort::Normal(sort) => sort,
+                    _ => crate::settings::SortOrder::FileName,
+                }
+            }
             RingPickerGridSortTarget::Global | RingPickerGridSortTarget::Locked(_) => {
                 self.settings.sort_order
             }
@@ -6391,15 +6398,7 @@ impl App {
             .as_ref()
             .map(|p| p.colorize.clone())
             .unwrap_or_default();
-        let post_filter = if actual_post_filter == PostFilter::None && colorize.is_enabled() {
-            match colorize.palette {
-                crate::colorize::ColorizePalette::Legacy4Color => PostFilter::PseudoColor4,
-                crate::colorize::ColorizePalette::LegacySkin => PostFilter::PseudoColorSkin,
-                crate::colorize::ColorizePalette::Custom => actual_post_filter,
-            }
-        } else {
-            actual_post_filter
-        };
+        let post_filter = Self::picker_shown_post_filter(actual_post_filter, &colorize);
         let upscale_model_key = params.and_then(|p| p.upscale_model);
         let video_volume = self.settings.video_volume;
         let video_playback_speed = self.video_playback_speed;
@@ -6470,6 +6469,63 @@ impl App {
             video_volume,
             video_playback_speed,
             video_continuous_mode,
+        }
+    }
+
+    fn picker_shown_post_filter(
+        actual: PostFilter,
+        colorize: &crate::colorize::ColorizeParams,
+    ) -> PostFilter {
+        if actual != PostFilter::None || !colorize.is_enabled() {
+            return actual;
+        }
+        match colorize.palette {
+            crate::colorize::ColorizePalette::Legacy4Color => PostFilter::PseudoColor4,
+            crate::colorize::ColorizePalette::LegacySkin => PostFilter::PseudoColorSkin,
+            crate::colorize::ColorizePalette::Custom => actual,
+        }
+    }
+
+    /// The rows whose starting value comes from the page's saved edits (§1.1367).
+    fn admit_picker_adjustment_row(&mut self, row: RingPickerRowId) -> bool {
+        if !matches!(
+            row,
+            RingPickerRowId::PostFilter | RingPickerRowId::UpscaleModel
+        ) {
+            return true;
+        }
+        let Some(owner) = self.ring_picker.as_ref().map(|picker| picker.owner) else {
+            return true;
+        };
+        // A closed owner is handled by the existing preview and commit checks.
+        self.with_owner_viewer_context(owner, |app| app.admit_saved_page_edits())
+            .unwrap_or(true)
+    }
+
+    /// The picker can open before the page's saved edits arrive. Rows the user has not
+    /// changed take the values that were just accepted.
+    pub(crate) fn refresh_open_picker_adjustment_values(&mut self) {
+        let Some(fs_idx) = self.ring_picker.as_ref().and_then(|picker| {
+            (picker.context == RingShortcutContext::ImageFullscreen
+                && picker.owner == self.projected_viewer_context_id())
+            .then(|| self.picker_owner_fullscreen_idx(picker))
+            .flatten()
+        }) else {
+            return;
+        };
+        let params = self.effective_params(fs_idx).clone();
+        let Some(picker) = self.ring_picker.as_mut() else {
+            return;
+        };
+        if !picker.dirty_rows.contains(&RingPickerRowId::PostFilter) {
+            picker.post_filter =
+                Self::picker_shown_post_filter(params.post_filter, &params.colorize);
+            picker.original.post_filter = params.post_filter;
+            picker.original.colorize = params.colorize;
+        }
+        if !picker.dirty_rows.contains(&RingPickerRowId::UpscaleModel) {
+            picker.upscale_model_key = params.upscale_model.clone();
+            picker.original.upscale_model_key = params.upscale_model;
         }
     }
 
@@ -7315,6 +7371,9 @@ impl App {
         {
             return;
         }
+        if !self.admit_picker_adjustment_row(row) {
+            return;
+        }
         let ai_mode = self.settings.ai_feature_mode;
         let sort_capabilities = self.listing_sort_capabilities();
         let Some(picker) = self.ring_picker.as_mut() else {
@@ -7336,8 +7395,7 @@ impl App {
                 let options = if matches!(
                     picker.grid_sort_target,
                     RingPickerGridSortTarget::Collection(_)
-                ) || self.items_are_bookmark_view
-                {
+                ) {
                     SortOrder::collection_options()
                 } else {
                     SortOrder::all()
@@ -7843,6 +7901,9 @@ impl App {
     }
 
     fn set_ring_picker_post_filter_selection(&mut self, ctx: &egui::Context, filter: PostFilter) {
+        if !self.admit_picker_adjustment_row(RingPickerRowId::PostFilter) {
+            return;
+        }
         let mut changed = false;
         if let Some(picker) = self.ring_picker.as_mut() {
             if picker.post_filter != filter {
@@ -7883,6 +7944,9 @@ impl App {
                 .as_ref()
                 .is_some_and(|picker| !self.picker_item_rating_input_allowed(picker.context))
         {
+            return;
+        }
+        if !self.admit_picker_adjustment_row(row) {
             return;
         }
         let ai_mode = self.settings.ai_feature_mode;
@@ -8961,6 +9025,12 @@ impl App {
     fn grid_picker_sort_choice_changed(&self, choice: FolderSortChoice) -> bool {
         match choice {
             FolderSortChoice::Manual => !self.folder_manual_order_applied(),
+            FolderSortChoice::Standard(order) if self.items_are_bookmark_view => {
+                self.bookmark_view_sort != crate::bookmark_browser::BookmarkViewSort::Normal(order)
+            }
+            FolderSortChoice::Standard(order) if self.items_are_rating_view => {
+                self.rating_view_sort != crate::rating_view::RatingViewSort::Normal(order)
+            }
             FolderSortChoice::Standard(order) => {
                 self.settings.sort_order != order || self.folder_order.manual_active()
             }
@@ -8981,10 +9051,24 @@ impl App {
         if !self.grid_picker_sort_choice_changed(choice) && !retry_lazy {
             return;
         }
-        let before_order = self.settings.sort_order;
+        if let FolderSortChoice::Standard(order) = choice {
+            if self.items_are_bookmark_view {
+                self.choose_bookmark_view_sort(order);
+                self.grid_scroll.set_reveal_requested(true);
+                return;
+            }
+            if self.items_are_rating_view {
+                self.set_rating_view_sort(crate::rating_view::RatingViewSort::Normal(order));
+                self.grid_scroll.set_reveal_requested(true);
+                return;
+            }
+        }
+        let before_order = crate::rating_sort::ListingOrderRequest::from_settings(&self.settings);
         let changed = self.select_folder_sort(choice);
         if matches!(choice, FolderSortChoice::Standard(_)) && (changed || retry_lazy) {
-            if self.settings.sort_order != before_order {
+            if crate::rating_sort::ListingOrderRequest::from_settings(&self.settings)
+                != before_order
+            {
                 self.settings.save();
             }
             self.apply_sort_change_reload_with_color_policy(
@@ -9129,6 +9213,9 @@ impl App {
     }
 
     fn preview_picker_post_filter(&mut self, fs_idx: usize, picker: &mut RingPickerState) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         use crate::ring_shortcut::{
             RingPickerPostFilterLayer as Layer, RingPickerPostFilterPreviewBase,
         };
@@ -9242,6 +9329,9 @@ impl App {
         next: PostFilter,
         original_colorize: &crate::colorize::ColorizeParams,
     ) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let scope = self.resolve_adjust_scope(fs_idx);
         let old_params = self.effective_params(fs_idx).clone();
         let params = Self::picker_post_filter_params(old_params.clone(), next, original_colorize);
@@ -9261,6 +9351,9 @@ impl App {
     }
 
     fn apply_picker_upscale_model(&mut self, fs_idx: usize, next: Option<String>) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let guidance = self.upscale_model_selection_guidance(
             crate::ai::upscale_selection::UpscaleRequest::from_saved(next.as_deref()),
         );
@@ -14653,6 +14746,58 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_picker_only_reseeds_when_a_changed_choice_is_applied() {
+        use crate::settings::SortOrder;
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.choose_sort_order(SortOrder::Shuffle);
+        let seed = app.settings.listing_shuffle_seed;
+        app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(SortOrder::Shuffle));
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        app.settings.sort_order = SortOrder::FileName;
+        app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(SortOrder::Shuffle));
+        assert_ne!(app.settings.listing_shuffle_seed, seed);
+    }
+
+    #[test]
+    fn opening_rating_ring_uses_the_view_sort_instead_of_global_settings() {
+        use crate::rating_view::RatingViewSort;
+        use crate::ring_shortcut::RingShortcutContext;
+        use crate::settings::SortOrder;
+        for view_sort in [
+            RatingViewSort::Normal(SortOrder::Shuffle),
+            RatingViewSort::Normal(SortOrder::FileNameDesc),
+            RatingViewSort::RatedAtDesc,
+            RatingViewSort::RatedAtAsc,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.items_are_rating_view = true;
+            app.settings.sort_order = SortOrder::FileName;
+            app.rating_view_sort = view_sort;
+            let ctx = egui::Context::default();
+            app.open_gamepad_ring_picker(&ctx);
+            let picker = app
+                .ring_picker
+                .as_ref()
+                .expect("actual ring open must create the picker");
+            assert_eq!(picker.context, RingShortcutContext::Grid);
+            let expected = match view_sort {
+                RatingViewSort::Normal(order) => order,
+                _ => SortOrder::FileName,
+            };
+            assert_eq!(
+                picker.grid_sort_choice,
+                FolderSortChoice::Standard(expected)
+            );
+            assert_eq!(
+                app.grid_picker_sort_choice_changed(picker.grid_sort_choice),
+                !matches!(view_sort, RatingViewSort::Normal(order) if order == expected)
+            );
+            assert_eq!(app.settings.sort_order, SortOrder::FileName);
+            assert_eq!(app.rating_view_sort, view_sort);
+        }
+    }
+
+    #[test]
     fn bookmark_picker_opens_on_its_supported_active_sort() {
         let mut app = crate::app::setup_app_for_test();
         app.settings.sort_order = crate::settings::SortOrder::RatingDesc;
@@ -15518,6 +15663,105 @@ mod tests {
         app.finish_page_identity_preparation_for_test();
         assert!(app.folder_manual_order_eligible());
         app
+    }
+
+    #[test]
+    fn manual_to_same_shuffle_ring_persists_new_seed_once() {
+        use crate::settings::SortOrder;
+        let mut app = folder_manual_picker_fixture();
+        app.settings.choose_sort_order(SortOrder::Shuffle);
+        app.settings.save();
+        let original_seed = app.settings.listing_shuffle_seed;
+        app.folder_order.enter_manual();
+        let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+        picker.grid_sort_choice = FolderSortChoice::Standard(SortOrder::Shuffle);
+        mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+        let before = crate::settings::save_generation();
+        app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+        assert!(!app.folder_order.manual_active());
+        let seed = app.settings.listing_shuffle_seed;
+        assert_ne!(seed, original_seed);
+        assert_eq!(crate::settings::save_generation(), before + 1);
+        let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert_eq!(saved.sort_order, SortOrder::Shuffle);
+        assert_eq!(saved.listing_shuffle_seed, seed);
+        app.apply_grid_picker_state(picker);
+        assert_eq!(app.settings.listing_shuffle_seed, seed);
+        assert_eq!(crate::settings::save_generation(), before + 1);
+    }
+
+    #[test]
+    fn bookmark_created_at_ring_uses_actual_sort_and_shared_choice_once() {
+        use crate::bookmark_browser::BookmarkViewSort;
+        use crate::settings::SortOrder;
+        for order in [SortOrder::FileName, SortOrder::Shuffle] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.sort_order = order;
+            app.settings.listing_shuffle_seed = 17;
+            // The first list install hides the plug-in windows and saves that once.
+            app.settings.vst3_gui_visible = false;
+            app.items_are_bookmark_view = true;
+            app.bookmark_view_sort = BookmarkViewSort::CreatedAtDesc;
+            let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+            picker.grid_sort_choice = FolderSortChoice::Standard(order);
+            mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+            assert!(app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            let before = crate::settings::save_generation();
+            app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+            assert_eq!(app.bookmark_view_sort, BookmarkViewSort::Normal(order));
+            assert!(!app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            assert_eq!(crate::settings::save_generation(), before + 1);
+            let seed = app.settings.listing_shuffle_seed;
+            if order == SortOrder::Shuffle {
+                assert_ne!(seed, 17);
+            } else {
+                assert_eq!(seed, 17);
+            }
+            app.apply_grid_picker_state(picker);
+            assert_eq!(app.settings.listing_shuffle_seed, seed);
+            assert_eq!(crate::settings::save_generation(), before + 1);
+            let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+                .unwrap()
+                .load_into_settings()
+                .unwrap();
+            assert_eq!(saved.sort_order, order);
+            assert_eq!(saved.listing_shuffle_seed, seed);
+        }
+    }
+
+    #[test]
+    fn rating_time_ring_uses_actual_sort_and_rating_setter_once() {
+        use crate::rating_view::RatingViewSort;
+        use crate::settings::SortOrder;
+        for order in [SortOrder::FileName, SortOrder::Shuffle] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.sort_order = order;
+            app.settings.listing_shuffle_seed = 17;
+            app.items_are_rating_view = true;
+            app.rating_view_sort = RatingViewSort::RatedAtDesc;
+            let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+            picker.grid_sort_choice = FolderSortChoice::Standard(order);
+            mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+            assert!(app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            let before = crate::settings::save_generation();
+            app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+            assert_eq!(app.rating_view_sort, RatingViewSort::Normal(order));
+            assert_eq!(app.settings.rating_view_sort, RatingViewSort::Normal(order));
+            assert!(!app.grid_picker_sort_choice_changed(picker.grid_sort_choice));
+            assert_eq!(crate::settings::save_generation(), before + 1);
+            let seed = app.settings.listing_shuffle_seed;
+            if order == SortOrder::Shuffle {
+                assert_ne!(seed, 17);
+            } else {
+                assert_eq!(seed, 17);
+            }
+            app.apply_grid_picker_state(picker);
+            assert_eq!(app.settings.listing_shuffle_seed, seed);
+            assert_eq!(crate::settings::save_generation(), before + 1);
+        }
     }
 
     #[test]

@@ -61,6 +61,12 @@ pub(crate) struct PacketReader {
 }
 
 impl PacketReader {
+    /// Auxiliary request telemetry: seeks reset metrics, while replaying held
+    /// packets must not count the same physical read twice.
+    pub(super) fn read_counts(&self) -> (u64, usize) {
+        (self.metrics.packets, self.held.len())
+    }
+
     #[cfg(test)]
     pub(super) fn from_held_for_test(held: VecDeque<Packet>) -> Self {
         Self {

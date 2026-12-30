@@ -299,6 +299,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | ViewCvdSimDeutan
         | ViewCvdSimTritan
         | ViewCvdSimAchromat
+        | ToggleOtherMediaPlayback
         | ClearVideoMediaMemory
         | ClearBookResumePositions
         | UndoLastAction
@@ -419,6 +420,12 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsFixedJumpNext
         | FsFixedJumpPrevNoRtl
         | FsFixedJumpNextNoRtl
+        | FsPageJumpBackSmall
+        | FsPageJumpForwardSmall
+        | FsPageJumpBackMedium
+        | FsPageJumpForwardMedium
+        | FsPageJumpBackLarge
+        | FsPageJumpForwardLarge
         | FsStackJumpPrev
         | FsStackJumpNext
         | RatingItem1
@@ -481,6 +488,7 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsScrubZoomHold
         | FsPanorama
         | FsPanoramaProjection
+        | FsResetView
         | FsDepthParallax
         | FsFisheyeIn
         | FsFisheyeOut
@@ -615,6 +623,12 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoSeekForwardLarge
         | VideoFrameStepBack
         | VideoFrameStepForward
+        | VideoFrameJumpBackSmall
+        | VideoFrameJumpForwardSmall
+        | VideoFrameJumpBackMedium
+        | VideoFrameJumpForwardMedium
+        | VideoFrameJumpBackLarge
+        | VideoFrameJumpForwardLarge
         | VideoVolumeUp
         | VideoVolumeDown
         | VideoMute
@@ -639,6 +653,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoSeekStripToggle
         | VideoSeekStripNone
         | VideoSeekStripThumbnails
+        | VideoTimelineRangeNarrower
+        | VideoTimelineRangeWider
         | VideoSeekStripWaveform
         | VideoScaleFilterNext
         | VideoAnime4kRemeasure

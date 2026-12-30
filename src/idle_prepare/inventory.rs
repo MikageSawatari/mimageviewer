@@ -1,10 +1,10 @@
 //! Bounded, in-memory delivery of committed inventory changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const LIMIT: usize = 5_000;
+pub(super) const LIMIT: usize = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Scope {
@@ -64,34 +64,11 @@ pub(crate) enum ListState {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RecheckOutcome {
-    Checked,
-    Failed,
-    Cancelled,
-}
-
-/// Completion of an explicit request is separate from actual row changes.
-/// Even if the row was already updated or gone, the requester can advance.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct RecheckFinished {
-    pub(crate) path: String,
-    pub(crate) outcome: RecheckOutcome,
-}
-
-#[derive(Default)]
-enum RecheckSlot {
-    #[default]
-    Free,
-    Pending,
-    Finished(RecheckFinished),
-}
-
 #[derive(Default)]
 struct State {
     changes: Changes,
     lists: BTreeMap<String, ListState>,
-    recheck: RecheckSlot,
+    rechecks: BTreeSet<String>,
     wake: Option<Wake>,
 }
 
@@ -170,12 +147,11 @@ impl InventoryChanges {
     pub(crate) fn set_waker(&self, wake: Option<Wake>) {
         let (old, notify) = {
             let mut state = self.0.lock().unwrap();
-            let notify =
-                if !state.changes.is_empty() || matches!(state.recheck, RecheckSlot::Finished(_)) {
-                    wake.clone()
-                } else {
-                    None
-                };
+            let notify = if !state.changes.is_empty() {
+                wake.clone()
+            } else {
+                None
+            };
             (std::mem::replace(&mut state.wake, wake), notify)
         };
         drop(old);
@@ -184,32 +160,20 @@ impl InventoryChanges {
         }
     }
 
-    pub(crate) fn take(&self) -> (Changes, Option<RecheckFinished>) {
-        let mut state = self.0.lock().unwrap();
-        let changes = std::mem::take(&mut state.changes);
-        let finished = if matches!(state.recheck, RecheckSlot::Finished(_)) {
-            let RecheckSlot::Finished(finished) = std::mem::take(&mut state.recheck) else {
-                unreachable!()
-            };
-            Some(finished)
-        } else {
-            None
-        };
-        (changes, finished)
+    pub(crate) fn take(&self) -> Changes {
+        std::mem::take(&mut self.0.lock().unwrap().changes)
     }
 
-    /// One outstanding request, including a completed but unconsumed result.
-    /// The actual command channel can therefore never grow from these requests.
+    /// Coalesce outstanding requests for the same normalized path across places.
     pub(crate) fn begin_recheck(&self, path: PathBuf) -> Option<BodyRecheck> {
+        let key = crate::metadata_ownership::root_key(&path);
         let mut state = self.0.lock().unwrap();
-        if !matches!(state.recheck, RecheckSlot::Free) {
+        if !state.rechecks.insert(key) {
             return None;
         }
-        state.recheck = RecheckSlot::Pending;
         Some(BodyRecheck {
             path,
             recipient: self.clone(),
-            outcome: RecheckOutcome::Cancelled,
         })
     }
 }
@@ -222,7 +186,7 @@ fn ready_is_visible_before_full_wakes_consumer() {
     let (tx, rx) = std::sync::mpsc::channel();
     inbox.set_waker(Some(Arc::new(move || {
         let snapshot = reader.list_state_and_full(Some("q:/fiction"), std::iter::empty());
-        tx.send((snapshot, reader.take().0)).unwrap();
+        tx.send((snapshot, reader.take())).unwrap();
     })));
     inbox.set_list_state("q:/fiction", ListState::Building);
     assert!(rx.try_recv().is_err());
@@ -237,32 +201,22 @@ fn ready_is_visible_before_full_wakes_consumer() {
 pub(crate) struct BodyRecheck {
     path: PathBuf,
     recipient: InventoryChanges,
-    outcome: RecheckOutcome,
 }
 
 impl BodyRecheck {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
-
-    pub(crate) fn finish(mut self, outcome: RecheckOutcome) {
-        self.outcome = outcome;
-    }
 }
 
 impl Drop for BodyRecheck {
     fn drop(&mut self) {
-        let wake = {
-            let mut state = self.recipient.0.lock().unwrap();
-            state.recheck = RecheckSlot::Finished(RecheckFinished {
-                path: crate::metadata_ownership::root_key(&self.path),
-                outcome: self.outcome,
-            });
-            state.wake.clone()
-        };
-        if let Some(wake) = wake {
-            wake();
-        }
+        self.recipient
+            .0
+            .lock()
+            .unwrap()
+            .rechecks
+            .remove(&crate::metadata_ownership::root_key(&self.path));
     }
 }
 
@@ -284,7 +238,7 @@ mod tests {
         let (wake, notified) = channel();
         inbox.set_waker(Some(Arc::new(move || wake.send(()).unwrap())));
         notified.try_recv().unwrap();
-        let (Changes::Paths(paths), None) = inbox.take() else {
+        let Changes::Paths(paths) = inbox.take() else {
             panic!("exactly the limit is permitted")
         };
         assert_eq!(paths.len(), LIMIT);
@@ -294,24 +248,37 @@ mod tests {
         let mut extra = Changes::default();
         extra.record("q:/fiction/overflow".into(), Scope::File);
         inbox.publish(extra);
-        assert_eq!(inbox.take(), (Changes::Full, None));
+        assert_eq!(inbox.take(), Changes::Full);
         assert!(notified.try_recv().is_err());
-        assert_eq!(inbox.take(), (Changes::default(), None));
+        assert_eq!(inbox.take(), Changes::default());
     }
 
     #[test]
-    fn idle_prepare_inventory_recheck_slot_includes_unconsumed_result() {
+    fn idle_prepare_inventory_rechecks_are_deduplicated_and_released_on_drop() {
         let inbox = InventoryChanges::default();
-        let path = PathBuf::from("Q:/fiction/one.jpg");
-        let request = inbox.begin_recheck(path.clone()).unwrap();
-        assert!(inbox.begin_recheck(path.clone()).is_none());
-        assert_eq!(inbox.take(), (Changes::default(), None));
-        request.finish(RecheckOutcome::Checked);
-        assert!(inbox.begin_recheck(path.clone()).is_none());
-        let (_, result) = inbox.take();
-        assert_eq!(result.unwrap().outcome, RecheckOutcome::Checked);
-        drop(inbox.begin_recheck(path).unwrap());
-        assert_eq!(inbox.take().1.unwrap().outcome, RecheckOutcome::Cancelled);
+        let (wake, notified) = channel();
+        inbox.set_waker(Some(Arc::new(move || wake.send(()).unwrap())));
+        let mut requests = Vec::new();
+        for n in 0..LIMIT {
+            requests.push(
+                inbox
+                    .begin_recheck(PathBuf::from(format!("Q:/fiction/{n}.jpg")))
+                    .unwrap(),
+            );
+        }
+        let first = PathBuf::from("q:/FICTION/0.JPG");
+        let extra = PathBuf::from("q:/fiction/extra.jpg");
+        assert!(inbox.begin_recheck(first.clone()).is_none());
+        // The notification limit does not limit outstanding rechecks.
+        let extra_request = inbox.begin_recheck(extra.clone()).unwrap();
+        assert!(inbox.begin_recheck(extra.clone()).is_none());
+        assert!(inbox.begin_recheck(first.clone()).is_none());
+        drop(requests.remove(0));
+        assert!(inbox.begin_recheck(first).is_some());
+        drop(extra_request);
+        assert!(inbox.begin_recheck(extra).is_some());
+        assert!(inbox.take().is_empty());
+        assert!(notified.try_recv().is_err());
     }
 
     #[test]
@@ -321,7 +288,7 @@ mod tests {
         let (sender, receiver) = channel();
         inbox.set_waker(Some(Arc::new(move || sender.send(copy.take()).unwrap())));
         inbox.full_review();
-        assert_eq!(receiver.try_recv().unwrap(), (Changes::Full, None));
+        assert_eq!(receiver.try_recv().unwrap(), Changes::Full);
         inbox.set_waker(None); // break the closure's deliberate Arc cycle
     }
 }

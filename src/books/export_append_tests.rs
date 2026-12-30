@@ -16,10 +16,10 @@ fn exported_file_cancellation_before_and_after_final_rename() {
             temp.path().join("data"),
             root.clone(),
             "out".into(),
-            vec![BookPageSource::File {
+            pages_without_origin(vec![BookPageSource::File {
                 src: source,
                 original_name: "export.gif".into(),
-            }],
+            }]),
             Default::default(),
             None,
             |at, _| {
@@ -61,10 +61,10 @@ fn exported_file_does_not_recreate_book_removed_before_copy() {
         temp.path().join("data"),
         root.clone(),
         "out".into(),
-        vec![BookPageSource::File {
+        pages_without_origin(vec![BookPageSource::File {
             src: source.clone(),
             original_name: "export.gif".into(),
-        }],
+        }]),
         Default::default(),
         None,
         |at, _| {

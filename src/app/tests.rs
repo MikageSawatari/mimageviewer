@@ -1,3 +1,4 @@
+mod origin1345_dialog;
 mod pdf_password_1230_tests;
 mod pdf_password_1244_open_tests;
 mod pdf_password_1244_tests;
@@ -8187,6 +8188,7 @@ fn phase_a_unchanged_tool_close_never_deletes_shared_preview() {
 fn phase_a_nonresident_edit_result_close_preserves_shared_preview() {
     let (mut app, _image, key) = phase_a_seed_shared_preview();
     app.mask_pages.insert(0);
+    app.mask_page_keys.insert(key.clone());
     assert!(matches!(
         app.snapshot_edit_preview_close_update(0),
         Some(EditPreviewCloseUpdate::Skip {
@@ -11371,10 +11373,6 @@ fn effetune_tooltip_uses_user_reasons_without_diagnostic_details() {
         (
             EffetuneFailure::ProcessFailed(diagnostic.into()),
             "音声処理に失敗しました",
-        ),
-        (
-            EffetuneFailure::LatencyExceeded { total_secs: 2.1 },
-            "音声処理の遅延が上限を超えました",
         ),
         (
             EffetuneFailure::HostLost(diagnostic.into()),
@@ -31029,6 +31027,166 @@ mod phase_c_folder_nav_history_tests {
 
     #[cfg(windows)]
     #[test]
+    fn section1415_context_jump_retires_each_mixed_listing_only_on_success() {
+        use crate::app::top_level_grid_view::{
+            SmartFolderViewState, TopLevelGridRestore, TopLevelGridSurface as Surface,
+        };
+        use crate::bookmark_browser::{BookmarkBrowserRow, BookmarkRowSource};
+        use crate::ui_dialogs::context_menu::{
+            JumpToFolderDestination, JumpToFolderRequest, JumpToFolderSelection,
+        };
+        for listing in ["rating", "smart", "expansion", "history", "bookmarks"] {
+            let mut app = setup_app();
+            app.active_quick_folder_slot = None;
+            app.settings.sidecar_backup_enabled = false;
+            let origin = app.tmp.path().join("origin");
+            let destination = app.tmp.path().join("destination");
+            std::fs::create_dir_all(&destination).unwrap();
+            std::fs::create_dir_all(&origin).unwrap();
+            let exact = destination.join("z-target.mp4");
+            std::fs::write(&exact, []).unwrap();
+            std::fs::write(destination.join("a-other.mp4"), []).unwrap();
+            app.install_new_items(vec![GridItem::Video(exact.clone())], vec![None]);
+            app.visible_indices = vec![0];
+            app.selected = Some(0);
+            let restore = TopLevelGridRestore::Folder(origin.clone());
+            let (surface, path) = match listing {
+                "rating" => {
+                    app.items_are_rating_view = true;
+                    app.rating_view_stars = 4;
+                    app.rating_view_rows_stars = Some(4);
+                    app.rating_view_return_to =
+                        Some(crate::app::tests::grid_origin_for_test(restore.clone()));
+                    (
+                        Surface::Rating { stars: 4 },
+                        super::rating_view_synthetic_path(),
+                    )
+                }
+                "smart" => {
+                    let id = uuid::Uuid::new_v4();
+                    app.items_are_smart_folder_view = true;
+                    app.current_smart_folder_id = Some(id);
+                    app.smart_folder_saved_folder = Some(origin.clone());
+                    (
+                        Surface::SmartFolder(SmartFolderViewState::root(id, vec![])),
+                        super::smart_folder::smart_folder_synthetic_path(id),
+                    )
+                }
+                "expansion" => {
+                    app.items_are_subfolder_expansion_view = true;
+                    app.subfolder_expansion_root = Some(origin.clone());
+                    app.subfolder_expansion_saved_folder = Some(origin.clone());
+                    (
+                        Surface::SubfolderExpansion,
+                        super::subfolder_expansion_synthetic_path(),
+                    )
+                }
+                "history" => {
+                    app.items_are_reading_history_view = true;
+                    (
+                        Surface::ReadingHistory(
+                            crate::app::top_level_grid_view::ReadingHistoryRootRestore::unavailable(
+                            ),
+                        ),
+                        super::reading_history_synthetic_path(),
+                    )
+                }
+                "bookmarks" => {
+                    app.items_are_bookmark_view = true;
+                    let row = BookmarkBrowserRow {
+                        source: BookmarkRowSource::Media {
+                            id: 1,
+                            path: exact.clone(),
+                            pts_secs: 0.0,
+                            title: None,
+                            is_audio: false,
+                        },
+                        item: GridItem::Video(exact.clone()),
+                        relative_page_provenance: None,
+                        image_meta: None,
+                        marker_thumbnail: None,
+                        created_at_ms: 0,
+                        missing: false,
+                    };
+                    app.bookmark_browser_rows = vec![row.clone()];
+                    app.bookmark_view_state = Some(super::BookmarkViewState::Restoring {
+                        grid: super::BookmarkViewReturnGridState::capture(
+                            &app.bookmark_browser_rows,
+                            app.selected,
+                            row.stable_key(),
+                            0.0,
+                        ),
+                    });
+                    (Surface::Bookmarks, super::bookmark_view_synthetic_path())
+                }
+                _ => unreachable!(),
+            };
+            app.current_folder = Some(path.clone());
+            app.top_level_grid_view
+                .begin(surface.clone(), Some(restore));
+            let request = || JumpToFolderRequest {
+                destination: JumpToFolderDestination::PhysicalDirectory(destination.clone()),
+                selection: JumpToFolderSelection::ExactPath(exact.clone()),
+                origin: None,
+            };
+            let ctx = egui::Context::default();
+            assert!(app.begin_context_jump_to_folder(request()).is_none());
+            let ready = take_context_jump_ready(
+                &mut app,
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "test denied",
+                )),
+            );
+            assert!(app.resolve_main_folder_open_ready(&ctx, ready).is_none());
+            assert_eq!(app.top_level_grid_view.surface(), &surface, "{listing}");
+            assert_eq!(app.current_folder.as_ref(), Some(&path));
+            assert!(app.top_level_grid_view.return_to().is_some());
+            assert!(app.context_menu_is_mixed_folder_listing());
+            assert_eq!(app.selected, Some(0));
+            match listing {
+                "rating" => assert!(app.rating_view_return_to.is_some()),
+                "smart" => assert_eq!(app.smart_folder_saved_folder.as_ref(), Some(&origin)),
+                "expansion" => {
+                    assert_eq!(app.subfolder_expansion_saved_folder.as_ref(), Some(&origin))
+                }
+                "bookmarks" => assert!(app.bookmark_view_state.is_some()),
+                _ => {}
+            }
+            assert!(app.begin_context_jump_to_folder(request()).is_none());
+            let ready = take_context_jump_ready(&mut app, Ok(scan_directory(&destination)));
+            assert!(app.resolve_main_folder_open_ready(&ctx, ready).is_none());
+            finish_context_jump_hydration(&mut app);
+            assert_eq!(app.current_folder.as_ref(), Some(&destination), "{listing}");
+            assert_eq!(app.top_level_grid_view.surface(), &Surface::Folder);
+            assert!(app.top_level_grid_view.return_to().is_none());
+            assert!(!app.context_menu_is_mixed_folder_listing());
+            assert!(
+                !app.items_are_rating_view
+                    && !app.items_are_smart_folder_view
+                    && !app.items_are_subfolder_expansion_view
+                    && !app.items_are_reading_history_view
+                    && !app.items_are_bookmark_view
+            );
+            assert!(app.rating_view_nav_stack.is_empty() && app.rating_view_return_to.is_none());
+            assert!(
+                app.current_smart_folder_id.is_none() && app.smart_folder_saved_folder.is_none()
+            );
+            assert!(
+                app.subfolder_expansion_root.is_none()
+                    && app.subfolder_expansion_saved_folder.is_none()
+            );
+            assert!(app.reading_history_return_from.is_none() && app.bookmark_view_state.is_none());
+            assert_eq!(
+                app.items[app.selected.expect("exact target selected")].drag_source_path(),
+                Some(exact.as_path()),
+                "{listing}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn context_jump_consumes_canonical_return_and_selects_exact_tag_target() {
         use crate::app::top_level_grid_view::{TopLevelGridSurface, TopLevelSearchView};
         use crate::ui_dialogs::context_menu::{
@@ -36432,7 +36590,7 @@ mod phase_c_drill_nav_tests {
 
         assert_eq!(
             app.fullscreen_page_number_label(2).as_deref(),
-            Some("2 / 3")
+            Some("3 / 4")
         );
         assert_eq!(app.fullscreen_page_number_label(1), None);
     }
@@ -41645,6 +41803,31 @@ mod favorite_adjustment_defaults_tests {
 
     #[cfg(windows)]
     #[test]
+    fn viewer_drop_1301_passive_builder_keeps_drop_disabled_across_patches() {
+        let app = setup_app();
+        let ctx = egui::Context::default();
+        let window = contextless_test_window(&ctx, 1301);
+        let placement = app.detached_viewer_window_placement();
+        let build = |initial, visible| {
+            App::build_detached_image_window_builder(
+                &window,
+                placement,
+                initial,
+                visible,
+                app.settings.ui_scale_factor,
+                app.settings.always_on_top,
+            )
+        };
+        let mut previous = build(true, false);
+        assert_eq!(previous.drag_and_drop, Some(false));
+        for next in [build(false, true), build(false, false), build(false, true)] {
+            assert_eq!(next.drag_and_drop, Some(false));
+            assert!(!previous.patch(next).1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn passive_detached_builder_explicitly_follows_window_level() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
@@ -43520,7 +43703,7 @@ mod favorite_adjustment_defaults_tests {
             )
             .unwrap();
         app.view_trim_book_preference = P::FollowGlobal;
-        app.view_trim_save_pending = true;
+        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
         let pending = app.take_pending_view_trim_transfer().unwrap();
         assert_eq!(
             pending
@@ -47371,10 +47554,16 @@ mod favorite_adjustment_defaults_tests {
             true,
         );
         assert!(app.rename_pending.is_none());
-        app.start_delete_files(
+        let mut delete_calls = 0;
+        app.start_delete_files_with(
             &ctx,
             vec![DeleteTarget::from_grid_item(&GridItem::Image(old.clone())).unwrap()],
+            |paths, scopes, _, _| {
+                delete_calls += 1;
+                crate::app::drive_root_898_tests::fake_delete_pending(paths, scopes)
+            },
         );
+        assert_eq!(delete_calls, 0);
         assert!(app.delete_pending.is_none());
         app.start_book_rename(&ctx, "Before".into(), "After".into());
         app.start_book_delete(&ctx, "Before".into());
@@ -48035,6 +48224,8 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            source_path: app.tmp.path().join("before.jpg"),
+            destination_path: app.tmp.path().join("after.jpg"),
             rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
         });
@@ -48045,6 +48236,7 @@ mod favorite_adjustment_defaults_tests {
         app.rename_target = None;
         app.rename_target_is_file = false;
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            origin_destination_was_absent: false,
             converted_archive_rels: Vec::new(),
             converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("before.jpg"),
@@ -48089,11 +48281,14 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            source_path: app.tmp.path().join("old-folder"),
+            destination_path: app.tmp.path().join("new-folder"),
             rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
         });
         app.rename_target_is_file = true; // The dialog field must not override captured scope.
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            origin_destination_was_absent: false,
             converted_archive_rels: Vec::new(),
             converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("old-folder"),
@@ -48107,6 +48302,7 @@ mod favorite_adjustment_defaults_tests {
 
         for result in [
             Ok(crate::shell_file_ops::ShellRenameOutcome {
+                origin_destination_was_absent: false,
                 converted_archive_rels: Vec::new(),
                 converted_archive_enumeration_incomplete: false,
                 target: app.tmp.path().join("cancelled"),
@@ -48121,6 +48317,8 @@ mod favorite_adjustment_defaults_tests {
         ] {
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                source_path: app.tmp.path().join("cancelled"),
+                destination_path: app.tmp.path().join("cancelled-new"),
                 rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
@@ -48163,10 +48361,13 @@ mod favorite_adjustment_defaults_tests {
             let mut app = setup_app();
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                source_path: app.tmp.path().join("before.jpg"),
+                destination_path: app.tmp.path().join("after.jpg"),
                 rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
             tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                origin_destination_was_absent: false,
                 converted_archive_rels: Vec::new(),
                 converted_archive_enumeration_incomplete: false,
                 target: app.tmp.path().join("before.jpg"),
@@ -49368,12 +49569,14 @@ mod favorite_adjustment_defaults_tests {
                     false,
                     crate::settings::SortOrder::FileNameDesc,
                     &[true; 6],
+                    0,
                 )
             } else {
                 crate::global_search_ui::build_flat_items(
                     &app.global_search,
                     crate::settings::SortOrder::FileNameDesc,
                     &[true; 6],
+                    0,
                 )
             };
             app.install_new_items(items, metas);
@@ -66683,6 +66886,7 @@ ar{n}.png"
                 &mut rows,
                 crate::rating_view::RatingViewSort::default(),
                 &crate::settings::GridDisplayOrder::default(),
+                0,
             );
             [normal, rated]
         };
@@ -70543,12 +70747,57 @@ mod native_video_rating_key_tests {
                     assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 4);
                 }
                 let ctx = egui::Context::default();
+                let recycle_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 if book_delete {
                     app.start_book_delete(&ctx, "Book".into());
                     assert!(app.book_structural_op.is_some());
                 } else {
                     let delete_target = DeleteTarget::from_grid_item(&app.items[0]).unwrap();
-                    app.start_delete_files(&ctx, vec![delete_target]);
+                    let expected_target = target.clone();
+                    let temp_root = app.tmp.path().to_owned();
+                    let worker_calls = std::sync::Arc::clone(&recycle_calls);
+                    app.start_delete_files_with(
+                        &ctx,
+                        vec![delete_target],
+                        move |paths, scopes, _, stack| {
+                            crate::delete_worker::spawn_with_recycler_for_test(
+                                paths,
+                                scopes,
+                                stack,
+                                move |_, paths| {
+                                    worker_calls.lock().unwrap().push(paths.to_vec());
+                                    if paths != [expected_target.clone()]
+                                        || !expected_target.starts_with(&temp_root)
+                                        || expected_target == temp_root
+                                    {
+                                        return crate::delete_worker::DeleteChunkOutcome::all_failed(
+                                            paths,
+                                            "unexpected test delete target".into(),
+                                        );
+                                    }
+                                    let result = if delete_tree {
+                                        std::fs::remove_dir_all(&expected_target)
+                                    } else {
+                                        std::fs::remove_file(&expected_target)
+                                    };
+                                    match result {
+                                        Ok(()) => crate::delete_worker::DeleteChunkOutcome {
+                                            succeeded: paths.to_vec(),
+                                            failed: Vec::new(),
+                                            shell_aborted: false,
+                                            retryable: false,
+                                        },
+                                        Err(error) => {
+                                            crate::delete_worker::DeleteChunkOutcome::all_failed(
+                                                paths,
+                                                error.to_string(),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    );
                     assert!(app.delete_pending.is_some());
                 }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -70560,6 +70809,9 @@ mod native_video_rating_key_tests {
                         "delete must finish while the cancelled import is held"
                     );
                     std::thread::yield_now();
+                }
+                if !book_delete {
+                    assert_eq!(*recycle_calls.lock().unwrap(), vec![vec![target.clone()]]);
                 }
                 assert!(!target.exists());
                 assert!(!untouched_ticket.load(std::sync::atomic::Ordering::Acquire));
@@ -72639,6 +72891,561 @@ mod still_window_mode_key_tests {
             new_owner
         );
         assert!(!cancelled.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[cfg(windows)]
+    fn normalize_1431_install_unmeasured(
+        app: &mut App,
+        path: PathBuf,
+        playing: bool,
+    ) -> crate::app::normalize::NormalizeTargetKey {
+        use crate::video::normalize_types::NormalizeUiState;
+
+        std::fs::write(&path, b"source identity").unwrap();
+        let idx = app.items.len();
+        app.items.push(GridItem::Video(path.clone()));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.rebuild_visible_indices();
+        let mut player =
+            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_opened_audio_stream_for_test(1, 1);
+        player.reset_normalize_gains(true);
+        player.set_normalize_gain_for_stream(1, 1.0);
+        player.set_playing(playing);
+        app.fs_cache.insert(
+            idx,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.fullscreen_idx = Some(idx);
+        let key = crate::app::normalize::NormalizeTargetKey::new(idx, path, 1);
+        app.normalize_ui_states
+            .insert(key.clone(), NormalizeUiState::OnUnmeasured);
+        assert!(app.normalize_auto_scan_target_ready(idx));
+        assert_eq!(app.fs_video_player(idx).unwrap().intent_playing(), playing);
+        key
+    }
+
+    #[cfg(windows)]
+    fn normalize_1431_hold_scan_open(
+        app: &mut App,
+    ) -> std::sync::mpsc::Sender<crate::app::normalize::NormalizeMessage> {
+        // The fake source cannot be decoded. Keep the worker's error from
+        // ending this scan before the ownership transitions under test.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.normalize_state.as_mut().unwrap().rx = rx;
+        tx
+    }
+
+    #[cfg(windows)]
+    fn normalize_1431_apply_provisional(
+        app: &mut App,
+        tx: &std::sync::mpsc::Sender<crate::app::normalize::NormalizeMessage>,
+    ) {
+        use crate::app::normalize::NormalizeMessage;
+        use crate::video::normalize_types::NormalizeResult;
+
+        tx.send(NormalizeMessage::Provisional(NormalizeResult {
+            gain_db: -3.0,
+            integrated_lufs: -11.0,
+            true_peak_db: -1.0,
+            target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+        }))
+        .unwrap();
+        app.poll_normalize_scan(&egui::Context::default());
+        let scan = app.normalize_state.as_ref().unwrap();
+        assert!(!scan.was_playing);
+        assert!(scan.provisional_applied);
+        assert!(app.fs_video_player(scan.fs_idx).unwrap().intent_playing());
+    }
+
+    #[cfg(windows)]
+    fn normalize_1431_start_pair(
+        app: &mut AppTestEnv,
+        playing: bool,
+        provisional: bool,
+    ) -> (
+        ViewerContextId,
+        crate::app::normalize::NormalizeTargetKey,
+        crate::app::normalize::NormalizeTargetKey,
+        std::sync::mpsc::Sender<crate::app::normalize::NormalizeMessage>,
+    ) {
+        use std::sync::atomic::Ordering;
+
+        app.settings.audio_normalize_enabled = true;
+        let first_path = app.tmp.path().join("normalize-1431-first.mkv");
+        let second_path = app.tmp.path().join("normalize-1431-second.mkv");
+        let first = normalize_1431_install_unmeasured(app, first_path, playing);
+        if playing {
+            assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
+        } else {
+            app.start_normalize_scan(first.fs_idx);
+        }
+        let scan = app.normalize_state.as_ref().unwrap();
+        assert_eq!(scan.was_playing, playing);
+        let cancelled = scan.cancel.clone();
+        assert_eq!(
+            app.fs_video_player(first.fs_idx)
+                .unwrap()
+                .audio_preroll_suspended(),
+            playing
+        );
+        let first_tx = normalize_1431_hold_scan_open(app);
+        if provisional {
+            normalize_1431_apply_provisional(app, &first_tx);
+        }
+        let first_owner = app.stash_mounted_and_start_fresh("normalize_1431_pair");
+        let second = normalize_1431_install_unmeasured(app, second_path, true);
+        assert!(app.maybe_start_normalize_scan_for_play_intent(second.fs_idx));
+        let tx = normalize_1431_hold_scan_open(app);
+        assert!(cancelled.load(Ordering::Acquire));
+        drop(first_tx);
+        assert_eq!(
+            app.normalize_state.as_ref().unwrap().owner_context_id,
+            app.projected_viewer_context_id()
+        );
+        (first_owner, first, second, tx)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_yielded_playback_does_not_steal_scan_back_during_poll() {
+        use crate::video::normalize_types::NormalizeUiState;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        let (first_owner, first, second, _tx) = normalize_1431_start_pair(&mut app, true, false);
+        let second_owner = app.projected_viewer_context_id();
+        let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        assert!(app.normalize_auto_scan_suppressed.is_empty());
+        // Check ownership during each poll, with the second scan's sender still live.
+        // On the old code, the first poll resumes the automatic scan and cancels this Arc.
+        for _ in 0..4 {
+            app.with_viewer_context(first_owner, |owner| {
+                owner.poll_video(&ctx);
+                assert!(!cancel.load(Ordering::Acquire));
+                let scan = owner.normalize_state.as_ref().unwrap();
+                assert_eq!(scan.owner_context_id, second_owner);
+                assert!(Arc::ptr_eq(&scan.cancel, &cancel));
+                let player = owner.fs_video_player(first.fs_idx).unwrap();
+                assert!(player.intent_playing());
+                assert!(!player.audio_preroll_suspended());
+                assert_eq!(
+                    owner.normalize_ui_states.get(&first),
+                    Some(&NormalizeUiState::OnUnmeasured)
+                );
+                assert_eq!(owner.normalize_auto_scan_suppressed.len(), 1);
+                assert!(owner.normalize_auto_scan_suppressed.contains(&first));
+            })
+            .unwrap();
+            app.poll_video(&ctx);
+            let scan = app.normalize_state.as_ref().unwrap();
+            assert_eq!(scan.owner_context_id, second_owner);
+            assert!(Arc::ptr_eq(&scan.cancel, &cancel));
+            assert!(!cancel.load(Ordering::Acquire));
+            assert!(app.normalize_auto_scan_suppressed.is_empty());
+            assert_eq!(
+                app.normalize_ui_states.get(&second),
+                Some(&NormalizeUiState::Scanning)
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_yield_preserves_provisional_gain_and_playback() {
+        use crate::video::normalize_types::NormalizeUiState;
+
+        let mut app = setup_app();
+        let (first_owner, first, _, _tx) = normalize_1431_start_pair(&mut app, true, true);
+        app.with_viewer_context(first_owner, |owner| {
+            let player = owner.fs_video_player(first.fs_idx).unwrap();
+            assert!(player.intent_playing());
+            assert!(!player.audio_preroll_suspended());
+            let gain = player
+                .normalize_gain_for_stream(first.stream_index)
+                .unwrap();
+            assert!((gain - 10.0_f64.powf(-3.0 / 20.0)).abs() < 1e-6);
+            assert_eq!(
+                owner.normalize_ui_states.get(&first),
+                Some(&NormalizeUiState::ProvisionalApplied { gain_db: -3.0 })
+            );
+            assert!(owner.normalize_auto_scan_suppressed.contains(&first));
+        })
+        .unwrap();
+        assert!(app.normalize_auto_scan_suppressed.is_empty());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_yield_of_inactive_stream_does_not_suppress_or_preserve_provisional() {
+        use crate::app::normalize::NormalizeTargetKey;
+        use crate::video::normalize_types::NormalizeUiState;
+        use std::sync::atomic::Ordering;
+
+        let mut app = setup_app();
+        app.settings.audio_normalize_enabled = true;
+        let path = app
+            .tmp
+            .path()
+            .join("normalize-1431-yield-inactive-stream.mkv");
+        let first = normalize_1431_install_unmeasured(&mut app, path, true);
+        let measured = NormalizeTargetKey::new(first.fs_idx, first.file_path.clone(), 2);
+        let measured_gain = 10.0_f64.powf(6.0 / 20.0);
+        let measured_ui = NormalizeUiState::OnApplied { gain_db: 6.0 };
+        let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&first.fs_idx) else {
+            unreachable!()
+        };
+        player.set_opened_audio_stream_for_test(2, 1);
+        player.set_opened_audio_stream_for_test(1, 1);
+        player.set_normalize_gain_for_stream(2, measured_gain);
+        app.normalize_ui_states
+            .insert(measured.clone(), measured_ui);
+
+        assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
+        let first_tx = normalize_1431_hold_scan_open(&mut app);
+        let first_cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        normalize_1431_apply_provisional(&mut app, &first_tx);
+        let result = app.select_video_audio_track(first.fs_idx, 2);
+        assert_eq!(
+            result.outcome,
+            crate::video::AudioTrackSelectOutcome::Requested
+        );
+        assert!(!result.normalize_unresolved);
+        let player = app.fs_video_player(first.fs_idx).unwrap();
+        player.apply_desired_audio_track_for_test();
+        assert_eq!(player.applied_audio_stream_index(), Some(2));
+        assert!(player.intent_playing());
+        assert_eq!(player.normalize_gain_for_stream(2), Some(measured_gain));
+        assert_eq!(app.normalize_ui_state_for_player(first.fs_idx), measured_ui);
+        assert_eq!(
+            app.normalize_ui_states.get(&first),
+            Some(&NormalizeUiState::ProvisionalApplied { gain_db: -3.0 })
+        );
+        let scan = app.normalize_state.as_ref().unwrap();
+        assert_eq!(scan.stream_index, 1);
+        assert!(scan.provisional_applied);
+        assert!(!scan.was_playing);
+        assert!(!first_cancel.load(Ordering::Acquire));
+
+        let first_owner = app.stash_mounted_and_start_fresh("normalize_1431_inactive_stream");
+        let path = app
+            .tmp
+            .path()
+            .join("normalize-1431-yield-inactive-stream-other.mkv");
+        let other = normalize_1431_install_unmeasured(&mut app, path, true);
+        assert!(app.maybe_start_normalize_scan_for_play_intent(other.fs_idx));
+        let _other_tx = normalize_1431_hold_scan_open(&mut app);
+        assert!(first_cancel.load(Ordering::Acquire));
+        drop(first_tx);
+        assert_eq!(
+            app.normalize_state.as_ref().unwrap().owner_context_id,
+            app.projected_viewer_context_id()
+        );
+
+        app.with_viewer_context(first_owner, |owner| {
+            assert!(owner.normalize_auto_scan_suppressed.is_empty());
+            assert_eq!(
+                owner.normalize_ui_states.get(&first),
+                Some(&NormalizeUiState::OnUnmeasured)
+            );
+            assert_eq!(owner.normalize_ui_states.get(&measured), Some(&measured_ui));
+            assert_eq!(
+                owner.normalize_ui_state_for_player(first.fs_idx),
+                measured_ui
+            );
+            let player = owner.fs_video_player(first.fs_idx).unwrap();
+            assert_eq!(player.applied_audio_stream_index(), Some(2));
+            assert_eq!(player.normalize_gain_for_stream(2), Some(measured_gain));
+            assert!(player.intent_playing());
+            assert!(!player.audio_preroll_suspended());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_paused_yield_can_scan_on_next_play_intent() {
+        use crate::video::normalize_types::NormalizeUiState;
+        use std::sync::atomic::Ordering;
+
+        let mut app = setup_app();
+        let (first_owner, first, _, _tx) = normalize_1431_start_pair(&mut app, false, false);
+        let second_cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        let _first_tx = app
+            .with_viewer_context(first_owner, |owner| {
+                owner.poll_video(&egui::Context::default());
+                let player = owner.fs_video_player(first.fs_idx).unwrap();
+                assert!(!player.intent_playing());
+                assert!(!player.audio_preroll_suspended());
+                assert_eq!(
+                    owner.normalize_ui_states.get(&first),
+                    Some(&NormalizeUiState::OnUnmeasured)
+                );
+                assert!(owner.normalize_auto_scan_suppressed.is_empty());
+                assert!(owner.normalize_auto_scan_target_ready(first.fs_idx));
+                assert!(!second_cancel.load(Ordering::Acquire));
+                player.set_playing(true);
+                // Use poll_video's auto-scan phase directly so the new fake scanner's
+                // immediate error cannot be consumed later in that same poll.
+                assert!(owner.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
+                let tx = normalize_1431_hold_scan_open(owner);
+                owner.poll_video(&egui::Context::default());
+                assert_eq!(
+                    owner.normalize_state.as_ref().unwrap().owner_context_id,
+                    first_owner
+                );
+                assert_eq!(
+                    owner.normalize_ui_states.get(&first),
+                    Some(&NormalizeUiState::Scanning)
+                );
+                tx
+            })
+            .unwrap();
+        assert!(second_cancel.load(Ordering::Acquire));
+    }
+
+    #[cfg(windows)]
+    fn normalize_1431_resolve_unmeasured(
+        owner: &mut App,
+        key: &crate::app::normalize::NormalizeTargetKey,
+    ) {
+        use crate::app::normalize::NormalizeLookupMessage;
+        use crate::video::normalize_gain::NormalizeTrackGain;
+
+        let player = owner.fs_video_player(key.fs_idx).unwrap();
+        let NormalizeTrackGain::Pending(Some(request)) =
+            player.normalize_track_gain(key.stream_index)
+        else {
+            panic!("expected the reopened track's lookup request");
+        };
+        // Supply a cache miss for this exact lookup. The real lookup can also
+        // return a miss for this new file, but cannot overwrite the resolved request.
+        owner
+            .normalize_lookup_tx
+            .send(NormalizeLookupMessage {
+                owner_context_id: owner.projected_viewer_context_id(),
+                key: key.clone(),
+                request,
+                result: Ok(None),
+            })
+            .unwrap();
+        owner.poll_normalize_lookups();
+        assert!(owner.normalize_auto_scan_target_ready(key.fs_idx));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_manual_reopen_and_global_reon_clear_yield_suppression() {
+        use crate::video::normalize_types::NormalizeUiState;
+
+        for route in ["manual", "reopen", "global_reon"] {
+            let mut app = setup_app();
+            let ctx = egui::Context::default();
+            let (first_owner, first, second, _tx) =
+                normalize_1431_start_pair(&mut app, true, false);
+            app.with_viewer_context(first_owner, |owner| {
+                assert!(owner.normalize_auto_scan_suppressed.contains(&first));
+                assert!(!owner.normalize_auto_scan_target_ready(first.fs_idx));
+                owner
+                    .fs_video_player(first.fs_idx)
+                    .unwrap()
+                    .set_playing(false);
+            })
+            .unwrap();
+            let _reon_tx = if route == "global_reon" {
+                app.disable_normalize_globally();
+                app.handle_toggle_normalize(&ctx, second.fs_idx);
+                assert!(app.settings.audio_normalize_enabled);
+                Some(normalize_1431_hold_scan_open(&mut app))
+            } else {
+                None
+            };
+            let _first_tx = app
+                .with_viewer_context(first_owner, |owner| {
+                    match route {
+                        "manual" => owner.start_normalize_scan(first.fs_idx),
+                        "reopen" | "global_reon" => {
+                            if route == "reopen" {
+                                owner.init_normalize_state_for_opened_video(first.fs_idx);
+                            }
+                            normalize_1431_resolve_unmeasured(owner, &first);
+                            owner
+                                .fs_video_player(first.fs_idx)
+                                .unwrap()
+                                .set_playing(true);
+                            assert!(owner.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
+                        }
+                        _ => unreachable!(),
+                    }
+                    assert!(
+                        !owner.normalize_auto_scan_suppressed.contains(&first),
+                        "{route}"
+                    );
+                    assert_eq!(
+                        owner.normalize_state.as_ref().unwrap().owner_context_id,
+                        first_owner,
+                        "{route}"
+                    );
+                    assert_eq!(
+                        owner.normalize_ui_states.get(&first),
+                        Some(&NormalizeUiState::Scanning),
+                        "{route}"
+                    );
+                    normalize_1431_hold_scan_open(owner)
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_global_off_clears_suppression_in_all_contexts() {
+        use crate::video::normalize_types::NormalizeUiState;
+        use std::sync::atomic::Ordering;
+
+        let mut app = setup_app();
+        let (first_owner, first, second, _tx) = normalize_1431_start_pair(&mut app, true, false);
+        let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        app.with_viewer_context(first_owner, |owner| {
+            assert!(owner.normalize_auto_scan_suppressed.contains(&first));
+            owner.disable_normalize_globally();
+            assert!(owner.normalize_auto_scan_suppressed.is_empty());
+            assert_eq!(
+                owner.normalize_ui_state_for_player(first.fs_idx),
+                NormalizeUiState::Off
+            );
+        })
+        .unwrap();
+        assert!(!app.settings.audio_normalize_enabled);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(app.normalize_state.is_none());
+        assert!(app.normalize_auto_scan_suppressed.is_empty());
+        assert_eq!(
+            app.normalize_ui_state_for_player(second.fs_idx),
+            NormalizeUiState::Off
+        );
+        let player = app.fs_video_player(second.fs_idx).unwrap();
+        assert!(player.intent_playing());
+        assert!(!player.audio_preroll_suspended());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_same_context_supersession_does_not_suppress_old_target() {
+        use crate::app::normalize::NormalizeTargetKey;
+        use crate::video::normalize_types::NormalizeUiState;
+        use std::sync::atomic::Ordering;
+
+        for (switch_track, provisional) in [(false, false), (false, true), (true, true)] {
+            let mut app = setup_app();
+            app.settings.audio_normalize_enabled = true;
+            let first_path = app.tmp.path().join("normalize-1431-same-context.mkv");
+            let first = normalize_1431_install_unmeasured(&mut app, first_path, true);
+            let other_video = if switch_track {
+                let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&first.fs_idx)
+                else {
+                    unreachable!()
+                };
+                player.set_opened_audio_stream_for_test(2, 1);
+                player.set_opened_audio_stream_for_test(1, 1);
+                None
+            } else {
+                let path = app.tmp.path().join("normalize-1431-same-context-other.mkv");
+                let key = normalize_1431_install_unmeasured(&mut app, path, true);
+                app.fullscreen_idx = Some(first.fs_idx);
+                Some(key)
+            };
+            assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
+            let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+            let first_tx = normalize_1431_hold_scan_open(&mut app);
+            if provisional {
+                normalize_1431_apply_provisional(&mut app, &first_tx);
+            }
+            let second = if let Some(key) = other_video {
+                app.fullscreen_idx = Some(key.fs_idx);
+                key
+            } else {
+                let player = app.fs_video_player(first.fs_idx).unwrap();
+                assert_eq!(
+                    player.select_audio_track(2).outcome,
+                    crate::video::AudioTrackSelectOutcome::Requested
+                );
+                player.apply_desired_audio_track_for_test();
+                player.set_normalize_gain_for_stream(2, 1.0);
+                let key = NormalizeTargetKey::new(first.fs_idx, first.file_path.clone(), 2);
+                app.normalize_ui_states
+                    .insert(key.clone(), NormalizeUiState::OnUnmeasured);
+                key
+            };
+            assert!(app.maybe_start_normalize_scan_for_play_intent(second.fs_idx));
+            let _tx = normalize_1431_hold_scan_open(&mut app);
+            assert!(cancel.load(Ordering::Acquire));
+            drop(first_tx);
+            assert!(app.normalize_auto_scan_suppressed.is_empty());
+            assert_eq!(
+                app.normalize_ui_states.get(&first),
+                Some(&NormalizeUiState::OnUnmeasured)
+            );
+            assert_eq!(
+                app.normalize_ui_states.get(&second),
+                Some(&NormalizeUiState::Scanning)
+            );
+            if switch_track {
+                let player = app.fs_video_player(first.fs_idx).unwrap();
+                assert_eq!(
+                    player.select_audio_track(1).outcome,
+                    crate::video::AudioTrackSelectOutcome::Requested
+                );
+                player.apply_desired_audio_track_for_test();
+                app.cancel_blocking_normalize_scan_for_other_track(first.fs_idx, 1);
+                assert!(app.normalize_auto_scan_target_ready(first.fs_idx));
+                assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
+                assert_eq!(app.normalize_state.as_ref().unwrap().stream_index, 1);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_1431_live_media_fork_moves_yield_suppression_with_player() {
+        use crate::video::normalize_types::NormalizeUiState;
+
+        let mut app = setup_app();
+        let (first_owner, first, _, _tx) = normalize_1431_start_pair(&mut app, true, false);
+        let forked = app
+            .with_viewer_context(first_owner, |owner| {
+                assert!(owner.normalize_auto_scan_suppressed.contains(&first));
+                owner.bind_mounted_context_for_test(1431);
+                let forked = owner.fork_mounted_live_media_context(1431);
+                assert!(!owner.normalize_auto_scan_suppressed.contains(&first));
+                forked
+            })
+            .unwrap();
+        assert_ne!(forked, first_owner);
+        app.with_viewer_context(forked, |owner| {
+            assert_eq!(
+                owner.normalize_key_for_player(first.fs_idx),
+                Some(first.clone())
+            );
+            assert!(owner.normalize_auto_scan_suppressed.contains(&first));
+            assert_eq!(
+                owner.normalize_ui_states.get(&first),
+                Some(&NormalizeUiState::OnUnmeasured)
+            );
+            assert!(
+                owner
+                    .fs_video_player(first.fs_idx)
+                    .unwrap()
+                    .intent_playing()
+            );
+            assert!(!owner.normalize_auto_scan_target_ready(first.fs_idx));
+        })
+        .unwrap();
+        assert!(app.normalize_auto_scan_suppressed.is_empty());
     }
 
     #[test]
@@ -76238,6 +77045,7 @@ mod still_window_mode_key_tests {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let video = push_video(&mut app, r"C:\clips\a.mp4");
+        let image = push_image(&mut app, r"C:\pics\next.jpg");
         app.settings.detached_viewer_open_images_in_window = false;
         app.settings.fullfeature_media_window = true;
         app.fullscreen_idx = Some(video);
@@ -76253,7 +77061,7 @@ mod still_window_mode_key_tests {
             Condvar::new(),
         )));
 
-        assert!(app.park_active_detached_context_for_new_grid_open(&ctx, video));
+        assert!(app.park_active_detached_context_for_new_grid_open(&ctx, image));
 
         assert_eq!(
             app.detached_image_windows.len(),
@@ -83538,6 +84346,35 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 "{case} restore must not synthesize pause/play"
             );
             assert_eq!(app.fullscreen_idx, Some(video));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn tray_residency_keeps_shared_and_exclusive_output_in_use() {
+        for exclusive in [false, true] {
+            let mut app = setup_app();
+            let path = app.tmp.path().join("tray-standby-1408.mp4");
+            let video = push_video(&mut app, path.to_str().unwrap());
+            app.fullscreen_idx = Some(video);
+            app.selected = Some(video);
+            app.viewer_presentation = ViewerPresentation::Fullscreen;
+            let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+            let output = crate::video::audio::install_standby_test_output(&mut player, exclusive);
+            player.set_playing(true);
+            assert!(player.intent_playing());
+            app.fs_cache.insert(
+                video,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            assert_eq!(app.prepare_media_session_for_tray_residency(), 1);
+            output.assert_still_in_use();
+            app.window_visible = false;
+            app.sync_after_restore(&egui::Context::default());
+            output.assert_still_in_use();
         }
     }
 
@@ -96629,7 +97466,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let video = push_video(&mut app, r"C:\clips\menu.mp4");
         app.fullscreen_idx = Some(video);
         let left_down = NativeVideoMouseButtonEvent {
-            receipt: crate::mouse_seek_debug::test_receipt(1),
+            receipt: crate::mouse_seek_debug::NativeVideoInputReceipt {
+                mouse_button_message_time: Some(150),
+                ..crate::mouse_seek_debug::test_receipt(1)
+            },
             owner: crate::video::native_window::test_mouse_input_owner(),
             button: NativeVideoMouseButton::Left,
             down: true,
@@ -96656,29 +97496,33 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         // Win32 menu: TrackPopupMenuEx has already returned, then the queued presenter
         // down/up sequence arrives. Both halves must be consumed.
-        app.native_video_context_menu_dismiss_click_started_at = Some(std::time::Instant::now());
+        app.native_video_primary_press_use =
+            NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
+                opened: 100,
+                closed: 200,
+            });
         app.handle_native_video_mouse_button(&ctx, video, left_down);
         assert!(app.native_video_pointer_down.is_none());
-        assert!(
-            app.native_video_context_menu_dismiss_click_started_at
-                .is_some()
+        assert_eq!(
+            app.native_video_primary_press_use,
+            NativeVideoPrimaryPressUse::Spent
         );
         app.handle_native_video_mouse_button(&ctx, video, left_up);
         assert!(app.native_video_pointer_down.is_none());
-        assert!(
-            app.native_video_context_menu_dismiss_click_started_at
-                .is_none()
+        assert_eq!(
+            app.native_video_primary_press_use,
+            NativeVideoPrimaryPressUse::Spent
         );
 
         // A stale correlation marker must not suppress a later ordinary click.
-        app.native_video_context_menu_dismiss_click_started_at =
-            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.native_video_primary_press_use =
+            NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
+                opened: 10,
+                closed: 20,
+            });
         app.handle_native_video_mouse_button(&ctx, video, left_down);
         assert!(app.native_video_pointer_down.is_some());
-        assert!(
-            app.native_video_context_menu_dismiss_click_started_at
-                .is_none()
-        );
+        assert!(app.native_video_primary_press_use == NativeVideoPrimaryPressUse::Idle);
     }
 
     #[test]
@@ -99786,10 +100630,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(true),
             "deferred holdover should keep the transparent still-image fullscreen style"
         );
+        // egui recreates the window (hidden) when the taskbar attribute changes (1.1309).
+        let mut window = app.build_still_fullscreen_viewport_builder();
+        assert_eq!(window.taskbar, Some(true));
+        let (_, recreate) = window.patch(builder);
+        assert!(!recreate, "deferred holdover must reuse the visible window");
         assert_eq!(
-            builder.taskbar,
+            window.taskbar,
             Some(true),
-            "deferred holdover must keep the still-image fullscreen window style"
+            "deferred holdover must keep the still-image taskbar button"
         );
     }
 
@@ -99862,10 +100711,18 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(true),
             "PDF deferred reopen should keep the transparent still-image fullscreen style"
         );
+        // egui recreates the window (hidden) when the taskbar attribute changes (1.1309).
+        let mut window = app.build_still_fullscreen_viewport_builder();
+        assert_eq!(window.taskbar, Some(true));
+        let (_, recreate) = window.patch(builder);
+        assert!(
+            !recreate,
+            "PDF deferred reopen must reuse the visible window"
+        );
         assert_eq!(
-            builder.taskbar,
+            window.taskbar,
             Some(true),
-            "PDF deferred reopen should not switch to the video/backdrop fullscreen builder"
+            "PDF deferred reopen must keep the still-image taskbar button"
         );
     }
 
@@ -112882,7 +113739,7 @@ fn continuous_reanchor_preserves_pointer_panels_and_page_trim_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(first, page_override);
-    app.view_trim_save_pending = true;
+    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
     app.fs_vertical_scroll = 125.0;
 
     app.reanchor_continuous_reading_viewer(
@@ -112907,7 +113764,7 @@ fn continuous_reanchor_preserves_pointer_panels_and_page_trim_override() {
         app.view_trim_page_overrides.get(&first),
         Some(&page_override)
     );
-    assert!(!app.view_trim_save_pending);
+    assert!(!app.view_trim_save_pending.is_pending());
 
     app.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
     app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
@@ -112944,11 +113801,11 @@ fn file_change_persists_trim_when_panel_is_hidden_and_keeps_page_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(idx, page_override);
-    app.view_trim_save_pending = true;
+    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
 
     app.reset_fs_side_panel_runtime_for_file_change();
 
-    assert!(!app.view_trim_save_pending);
+    assert!(!app.view_trim_save_pending.is_pending());
     assert_eq!(app.view_trim_page_overrides.get(&idx), Some(&page_override));
     assert!(!app.adjustment_mode.is_open());
 }
@@ -122573,6 +123430,10 @@ mod audio_idle_upgrade_tests;
 #[path = "tests/effetune_auto_open.rs"]
 mod effetune_auto_open_tests;
 
+#[cfg(windows)]
+#[path = "tests/auto_bypass_host.rs"]
+mod auto_bypass_host_tests;
+
 #[path = "tests/merge_adoption.rs"]
 mod merge_adoption_tests;
 
@@ -123858,4 +124719,195 @@ fn bookmark_install_from_another_surface_sets_bookmark_address() {
     app.address = "C:/old-folder".into();
     assert!(app.install_bookmark_view_rows_with_sources(vec![], None));
     assert_eq!(app.address, "ブックマーク");
+}
+
+#[test]
+fn listing_shuffle_rating_reselection_changes_seed() {
+    let mut app = setup_app_for_test();
+    let choice = crate::rating_view::RatingViewSort::Normal(crate::settings::SortOrder::Shuffle);
+    app.set_rating_view_sort(choice);
+    let seed = app.settings.listing_shuffle_seed;
+    app.set_rating_view_sort(choice);
+    assert_ne!(app.settings.listing_shuffle_seed, seed);
+    assert_eq!(app.rating_view_sort, choice);
+}
+
+#[test]
+fn shuffle_rating_worker_adopts_the_selected_seed_order() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    let mut keys = Vec::new();
+    for i in 0..24 {
+        let path = app.tmp.path().join(format!("shuffle-worker-{i}.jpg"));
+        std::fs::write(&path, b"image").unwrap();
+        let key = crate::adjustment_db::normalize_path(&path);
+        let meta = crate::rating_db::RatingMeta::new(crate::rating_db::RatingItemKind::Image)
+            .with_source_path(&path);
+        app.rating_db
+            .as_ref()
+            .unwrap()
+            .set_user_rating(&key, 3, Some(&meta))
+            .unwrap();
+        keys.push(key);
+    }
+    let wait = |app: &mut App| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (!app.items_are_rating_view || app.rating_view_pending.is_some())
+            && std::time::Instant::now() < deadline
+        {
+            app.poll_rating_view();
+            app.poll_sidecar_restore(&egui::Context::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.items_are_rating_view && app.rating_view_pending.is_none());
+        app.finish_page_identity_preparation_for_test();
+    };
+    app.enter_rating_view(3);
+    wait(&mut app);
+    app.settings.listing_shuffle_seed = 0;
+    app.set_rating_view_sort(crate::rating_view::RatingViewSort::Normal(
+        crate::settings::SortOrder::Shuffle,
+    ));
+    let seed = app.settings.listing_shuffle_seed;
+    assert_ne!(seed, 0);
+    assert!(app.rating_view_pending.is_some());
+    wait(&mut app);
+    let expected = |seed| {
+        let mut sorted = keys.clone();
+        sorted.sort_by_key(|key| crate::slideshow_shuffle::path_rank(seed, key));
+        sorted
+    };
+    assert_ne!(
+        expected(seed),
+        expected(0),
+        "fixture must distinguish the captured seed from zero"
+    );
+    assert_eq!(
+        app.rating_view_rows
+            .iter()
+            .map(|row| row.key.clone())
+            .collect::<Vec<_>>(),
+        expected(seed)
+    );
+    assert_eq!(
+        app.items
+            .iter()
+            .map(|item| crate::adjustment_db::normalize_path(item.drag_source_path().unwrap()))
+            .collect::<Vec<_>>(),
+        expected(seed)
+    );
+}
+
+#[test]
+fn folder_projection_seed_only_changes_shuffle_including_favorite_presentation() {
+    let mut settings = crate::settings::Settings::default();
+    let normal = folder_projection_key_with_presentation(&settings, false, None);
+    settings.listing_shuffle_seed = 17;
+    assert_eq!(
+        folder_projection_key_with_presentation(&settings, false, None),
+        normal
+    );
+    settings.sort_order = crate::settings::SortOrder::Shuffle;
+    let shuffled = folder_projection_key_with_presentation(&settings, false, None);
+    settings.listing_shuffle_seed = 23;
+    assert_ne!(
+        folder_projection_key_with_presentation(&settings, false, None),
+        shuffled
+    );
+    let mut presentation = crate::settings::FavoriteViewState::from_settings(&settings);
+    presentation.sort_order = crate::settings::SortOrder::FileName;
+    assert_eq!(
+        folder_projection_key_with_presentation(&settings, false, Some(&presentation)),
+        normal
+    );
+    presentation.sort_order = crate::settings::SortOrder::Shuffle;
+    let shuffled = folder_projection_key_with_presentation(&settings, false, Some(&presentation));
+    settings.listing_shuffle_seed = 29;
+    assert_ne!(
+        folder_projection_key_with_presentation(&settings, false, Some(&presentation)),
+        shuffled
+    );
+}
+
+#[test]
+fn current_view_order_snapshot_rejects_old_shuffle_seed_only() {
+    let mut settings = crate::settings::Settings::default();
+    settings.sort_order = crate::settings::SortOrder::Shuffle;
+    settings.listing_shuffle_seed = 17;
+    let captured = CurrentViewOrderSnapshot::from_settings(&settings);
+    assert!(captured.matches(&settings));
+    settings.choose_sort_order(crate::settings::SortOrder::Shuffle);
+    assert!(
+        !captured.matches(&settings),
+        "an in-flight scan must not adopt the old seed"
+    );
+    settings.sort_order = crate::settings::SortOrder::FileName;
+    let captured = CurrentViewOrderSnapshot::from_settings(&settings);
+    settings.listing_shuffle_seed = settings.listing_shuffle_seed.wrapping_add(1);
+    assert!(
+        captured.matches(&settings),
+        "inactive shuffle seeds do not stale a normal scan"
+    );
+}
+
+#[test]
+fn staged_rating_navigation_restarts_when_shuffle_is_reselected() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    app.active_quick_folder_slot = None;
+    app.settings.rating_view_sort =
+        crate::rating_view::RatingViewSort::Normal(crate::settings::SortOrder::Shuffle);
+    app.settings.listing_shuffle_seed = 17;
+    app.enter_rating_view(3);
+    assert!(
+        app.rating_view_pending
+            .as_ref()
+            .unwrap()
+            .navigation
+            .is_some()
+    );
+    let old_sequence = app.rating_view_request_sequence;
+    app.set_rating_view_sort(crate::rating_view::RatingViewSort::Normal(
+        crate::settings::SortOrder::Shuffle,
+    ));
+    let selected = app
+        .settings
+        .rating_view_sort
+        .order_request(app.settings.listing_shuffle_seed);
+    app.poll_staged_rating_navigation();
+    assert!(app.rating_view_request_sequence > old_sequence);
+    assert_eq!(
+        app.rating_view_pending
+            .as_ref()
+            .unwrap()
+            .navigation
+            .as_ref()
+            .unwrap()
+            .target_sort,
+        selected
+    );
+    assert!(
+        !app.items_are_rating_view,
+        "the old worker result must not commit the navigation"
+    );
+}
+
+#[test]
+fn pending_rating_rebuild_restarts_after_global_shuffle_seed_changes() {
+    let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut app = setup_app_for_test();
+    app.items_are_rating_view = true;
+    app.rating_view_stars = 3;
+    app.rating_view_sort =
+        crate::rating_view::RatingViewSort::Normal(crate::settings::SortOrder::Shuffle);
+    app.settings.listing_shuffle_seed = 17;
+    app.request_rating_view_build();
+    let old_sequence = app.rating_view_request_sequence;
+    app.settings.listing_shuffle_seed = 23;
+    app.poll_rating_view();
+    assert!(app.rating_view_request_sequence > old_sequence);
+    assert_eq!(
+        app.rating_view_pending.as_ref().unwrap().sort,
+        app.rating_view_sort.order_request(23)
+    );
 }

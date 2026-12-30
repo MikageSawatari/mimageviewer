@@ -479,6 +479,7 @@ pub(crate) fn apply_metadata(
     manifest: &crate::image_folder_zip::ImageFolderManifest,
     plan: &ZipMetadataPlan,
 ) -> CopyReply {
+    let _trim_book_write = crate::page_edit_write_epoch::VIEW_TRIM_BOOK_WRITES.begin();
     let mut count = copy_store_rows(
         data_dir,
         manifest,

@@ -92,3 +92,24 @@ pub(crate) fn normalize_fixture_effects(
         })
         .collect()
 }
+
+/// Inventory from the same scopes as the physical key collector; no hand-picked peers.
+pub(crate) fn press_peers(
+    scopes: &[crate::keymap::KeyContext],
+    excluded: &[crate::keymap::KeyAction],
+) -> Vec<crate::keymap::KeyAction> {
+    crate::keymap::KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.is_user_facing()
+                && a.trigger() == crate::keymap::KeyTrigger::Press
+                && scopes.contains(&a.context())
+                && !excluded.contains(a)
+        })
+        .collect()
+}
+
+pub(crate) fn admissions_active() -> bool {
+    ADMISSIONS.get()
+}

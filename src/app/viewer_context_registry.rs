@@ -963,6 +963,9 @@ struct DirectMediaMainRestore {
     basis_generation: u64,
     origin: PathBuf,
     selected: Option<usize>,
+    /// The main rows. The projection keeps the reader's rows, which its positional
+    /// edits still describe, until the table transition is over.
+    items: Vec<GridItem>,
 }
 
 enum Projection {
@@ -2324,7 +2327,7 @@ impl App {
         }
     }
 
-    pub(super) fn publish_accepted_local_page_edits(
+    pub(crate) fn publish_accepted_local_page_edits(
         &mut self,
         documents: &HashMap<String, local_adjust_core::LocalAdjustmentLayers>,
     ) {
@@ -2428,6 +2431,7 @@ impl App {
                     let Some(layers) = documents.get(&key) else {
                         continue;
                     };
+                    state.local_adjust_load_states.remove(&key);
                     snapshot_changed |= update_snapshot(
                         state.page_edit_snapshot.as_deref_mut(),
                         &key,
@@ -2466,6 +2470,95 @@ impl App {
                     .local_adjust_cache
                     .retain(|key, _| !changed.contains(&key.idx));
                 if snapshot_changed || !changed.is_empty() {
+                    state.page_edit_revision = state.page_edit_revision.wrapping_add(1);
+                }
+                changed
+            }};
+        }
+        let changed = publish!(&mut *self);
+        for idx in changed {
+            self.clear_conceal_caches(idx);
+            self.invalidate_compare_prepared_for_idx(idx);
+        }
+        #[cfg(windows)]
+        let mut invalidations = Vec::new();
+        #[cfg(windows)]
+        for (id, slot) in self.viewer_contexts.table.slots.iter_mut() {
+            let resident = matches!(slot, Slot::AtRest(_));
+            let bundle = match slot {
+                Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
+            };
+            let changed = publish!(bundle);
+            if resident && !changed.is_empty() {
+                invalidations.push((*id, changed));
+            }
+        }
+        #[cfg(windows)]
+        for (id, indices) in invalidations {
+            self.with_viewer_context_state(id, |app| {
+                for idx in indices {
+                    app.clear_conceal_caches(idx);
+                    app.invalidate_compare_prepared_for_idx(idx);
+                }
+            })
+            .expect("accepted local edit context remains resident");
+        }
+    }
+
+    /// Accepted crop values replace all projections and supersede a matching drag.
+    pub(crate) fn publish_accepted_crop_page_edits(
+        &mut self,
+        key: &str,
+        accepted: Option<crate::export_crop::CropSettings>,
+    ) {
+        if self
+            .export_crop_drag
+            .as_ref()
+            .is_some_and(|drag| drag.before.owner.target.page_key == key)
+        {
+            self.export_crop_drag = None;
+        }
+        if self
+            .export_crop_create_drag
+            .as_ref()
+            .is_some_and(|drag| drag.before.owner.target.page_key == key)
+        {
+            self.export_crop_create_drag = None;
+        }
+        macro_rules! publish {
+            ($state:expr) => {{
+                let state = $state;
+                let mut changed = false;
+                if let Some(snapshot) = state.page_edit_snapshot.as_mut() {
+                    changed |= snapshot.export_crop.get(key).copied() != accepted;
+                    if let Some(crop) = accepted {
+                        snapshot.export_crop.insert(key.to_owned(), crop);
+                    } else {
+                        snapshot.export_crop.remove(key);
+                    }
+                }
+                {
+                    for idx in 0..state.items.len() {
+                        let item_key = if let Some(snapshot) = &state.page_edit_snapshot {
+                            snapshot.order.key_at(idx).map(str::to_owned)
+                        } else {
+                            crate::edit_source::page_key_for_grid_item(&state.items[idx])
+                        };
+                        if item_key.as_deref() != Some(key) {
+                            continue;
+                        }
+                        changed |= state.export_crop_page_settings.get(&idx).copied() != accepted
+                            || state.export_crop_pages.contains(&idx) != accepted.is_some();
+                        if let Some(crop) = accepted {
+                            state.export_crop_page_settings.insert(idx, crop);
+                            state.export_crop_pages.insert(idx);
+                        } else {
+                            state.export_crop_page_settings.remove(&idx);
+                            state.export_crop_pages.remove(&idx);
+                        }
+                    }
+                }
+                if changed {
                     state.page_edit_revision = state.page_edit_revision.wrapping_add(1);
                 }
             }};
@@ -2771,7 +2864,7 @@ pub(in crate::app) struct ViewerContextBundle {
     view_trim_page_overrides:
         std::collections::HashMap<usize, crate::view_trim::ViewTrimPageOverride>,
     view_trim_dirty_page_overrides: std::collections::HashSet<usize>,
-    view_trim_save_pending: bool,
+    view_trim_save_pending: super::view_trim_books::PendingViewTrimSave,
     fs_cache: ItemsGenerationMap<FsCacheEntry>,
     fs_lanczos_cache: crate::gpu_lanczos::GpuLanczosCache,
     fullscreen_navigator_interaction: crate::ui_fullscreen::FullscreenNavigatorInteractionOwner,
@@ -2949,6 +3042,7 @@ pub(in crate::app) struct ViewerContextBundle {
     local_adjust_page_layers:
         std::collections::HashMap<usize, local_adjust_core::LocalAdjustmentLayers>,
     local_adjust_pages: std::collections::HashSet<usize>,
+    local_adjust_load_states: std::collections::HashMap<String, LocalAdjustLoadState>,
     local_adjust_selected_layers: std::collections::HashMap<usize, usize>,
     local_adjust_generation: std::collections::HashMap<usize, u64>,
     local_adjust_cache: std::collections::HashMap<LocalAdjustResultKey, LocalAdjustCacheEntry>,
@@ -3577,6 +3671,18 @@ impl<'a> ContextRef<'a> {
         match self.source {
             ContextRefSource::Mounted(app) => app.viewer_presentation,
             ContextRefSource::AtRest(bundle) => bundle.viewer_session.presentation,
+        }
+    }
+
+    /// Terminal presentation closure excludes this player from shared transport commands.
+    pub(in crate::app) fn media_playback_closing(self) -> bool {
+        match self.source {
+            ContextRefSource::Mounted(app) => app
+                .video_presentation_transition
+                .has_pending_terminal_close(),
+            ContextRefSource::AtRest(bundle) => bundle
+                .video_presentation_transition
+                .has_pending_terminal_close(),
         }
     }
 
@@ -4319,7 +4425,7 @@ impl ViewerContextBundle {
             view_trim_book_settings: crate::view_trim::ViewTrimBookSettings::default(),
             view_trim_page_overrides: std::collections::HashMap::new(),
             view_trim_dirty_page_overrides: std::collections::HashSet::new(),
-            view_trim_save_pending: false,
+            view_trim_save_pending: Default::default(),
             fs_cache: ItemsGenerationMap::new("fs_cache"),
             fs_lanczos_cache: crate::gpu_lanczos::GpuLanczosCache::default(),
             fullscreen_navigator_interaction:
@@ -4470,6 +4576,7 @@ impl ViewerContextBundle {
             mask_detect_context: Box::default(),
             adjustment_page_params: std::collections::HashMap::new(),
             local_adjust_page_layers: std::collections::HashMap::new(),
+            local_adjust_load_states: Default::default(),
             local_adjust_pages: std::collections::HashSet::new(),
             local_adjust_selected_layers: std::collections::HashMap::new(),
             local_adjust_generation: std::collections::HashMap::new(),
@@ -4912,6 +5019,7 @@ impl App {
             mask_detect_context,
             adjustment_page_params,
             local_adjust_page_layers,
+            local_adjust_load_states,
             local_adjust_pages,
             local_adjust_selected_layers,
             local_adjust_generation,
@@ -5257,6 +5365,7 @@ impl App {
         std::mem::swap(&mut self.mask_detect.context, mask_detect_context);
         swap_field!(adjustment_page_params);
         swap_field!(local_adjust_page_layers);
+        swap_field!(local_adjust_load_states);
         swap_field!(local_adjust_pages);
         swap_field!(local_adjust_selected_layers);
         swap_field!(local_adjust_generation);
@@ -5328,8 +5437,12 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn capture_direct_media_main_restore(&self) -> Option<DirectMediaMainRestore> {
-        let snapshot = self.snapshot.as_ref()?;
+    fn capture_direct_media_main_restore(&mut self) -> Option<DirectMediaMainRestore> {
+        if !self.direct_media_reader_active() {
+            return None;
+        }
+        let owner = self.projected_viewer_context_id();
+        let snapshot = self.snapshot.as_mut()?;
         let crate::snapshot::SnapshotSourceLabel::DirectMedia {
             basis_generation, ..
         } = &snapshot.source_label
@@ -5337,10 +5450,11 @@ impl App {
             return None;
         };
         Some(DirectMediaMainRestore {
-            owner: self.projected_viewer_context_id(),
+            owner,
             basis_generation: *basis_generation,
             origin: snapshot.origin.clone(),
             selected: snapshot.saved_selected,
+            items: std::mem::take(&mut snapshot.saved_items),
         })
     }
 
@@ -5355,7 +5469,9 @@ impl App {
                 && record.source == restore.origin
                 && self.current_folder.as_ref() == Some(&record.source)
         });
-        self.bump_items_generation();
+        if !self.restore_direct_media_item_rows(restore.items) {
+            self.bump_items_generation();
+        }
         if record_matches_basis {
             let projection_key = self.current_folder_projection_key(&restore.origin);
             let record = self.folder_observation.as_mut().unwrap();
@@ -5667,6 +5783,7 @@ impl App {
             passthrough_rendition_cache,
             adjustment_page_params,
             local_adjust_page_layers,
+            local_adjust_load_states,
             local_adjust_pages,
             local_adjust_selected_layers,
             local_adjust_generation,
@@ -6012,6 +6129,7 @@ impl App {
             passthrough_rendition_cache,
             adjustment_page_params,
             local_adjust_page_layers,
+            local_adjust_load_states,
             local_adjust_pages,
             local_adjust_selected_layers,
             local_adjust_generation,
@@ -6052,7 +6170,6 @@ impl App {
                 .checked_add(1)
                 .expect("folder order revision exhausted");
             self.folder_order = restored_order;
-            self.items = std::mem::take(&mut snapshot.saved_items);
             self.thumbnails = std::mem::take(&mut snapshot.saved_thumbnails);
             self.converted_archive_cache_paths =
                 std::mem::take(&mut snapshot.saved_converted_archive_sources);
@@ -6069,10 +6186,10 @@ impl App {
                 .set_position(snapshot.saved_scroll_offset_y);
             self.zip_nav = snapshot.saved_zip_nav.take();
             self.top_level_grid_view = top_level_grid_view::TopLevelGridView::default();
-            // The payload movement is complete here. Generation retirement,
+            // The payload movement is complete here. The main rows, generation retirement,
             // observation rebind and cursor publication belong to the stable
             // source projection after finish_fork, not this table operation.
-            let basis_len = self.items.len();
+            let basis_len = self.image_metas.len();
             self.checked.retain(|idx| *idx < basis_len);
             self.rating_cache.retain(|idx, _| *idx < basis_len);
             self.rotation_cache.remove(&basis_len);
@@ -6141,6 +6258,7 @@ impl App {
         detached.thumb_adjust_tex = self.thumb_adjust_tex.clone();
         detached.adjustment_page_params = self.adjustment_page_params.clone();
         detached.local_adjust_page_layers = self.local_adjust_page_layers.clone();
+        detached.local_adjust_load_states = self.local_adjust_load_states.clone();
         detached.local_adjust_pages = self.local_adjust_pages.clone();
         detached.local_adjust_selected_layers = self.local_adjust_selected_layers.clone();
         detached.local_adjust_generation = self.local_adjust_generation.clone();
@@ -6699,13 +6817,30 @@ impl App {
     /// Trim changes affect display geometry, not source pixels or detection results.
     /// Parked contexts keep their pan/rotation and reanchor through the normal renderer.
     pub(crate) fn invalidate_auto_view_trim_display_in_parked_contexts(&mut self) {
+        let trim_books = &self.view_trim_books;
         for id in self.viewer_contexts.table.other_ids() {
             let Some(bundle) = self.viewer_contexts.table.at_rest_mut(id) else {
                 continue;
             };
-            if bundle.view_trim_book_preference
-                != crate::view_trim::ViewTrimBookPreference::FollowGlobal
-            {
+            let uses_source = bundle.projection_recipe.extracted_surface().is_some()
+                || bundle.items_are_bookmark_view
+                || bundle.items_are_reading_history_view;
+            let follows_global = if uses_source {
+                bundle
+                    .fullscreen_idx
+                    .into_iter()
+                    .chain(bundle.fullscreen_page_layout.page_indices())
+                    .any(|idx| {
+                        trim_books
+                            .state_for_item(bundle.items.get(idx), &bundle.view_trim_save_pending)
+                            .preference
+                            == crate::view_trim::ViewTrimBookPreference::FollowGlobal
+                    })
+            } else {
+                bundle.view_trim_book_preference
+                    == crate::view_trim::ViewTrimBookPreference::FollowGlobal
+            };
+            if !follows_global {
                 continue;
             }
             bundle.fullscreen_page_layout.clear();
@@ -9465,6 +9600,7 @@ mod tests {
             let revision = app.details_cell_content_revisions.tags;
             let projected = app.projected_viewer_context_id();
             let summary = crate::books::BookAppendSummary {
+                origin_recording_failed: false,
                 ai_notes: Default::default(),
                 shelf: None,
                 book_name: "book".into(),
@@ -10772,6 +10908,10 @@ mod tests {
             .split_once("\n}\n")
             .unwrap()
             .0;
+        assert!(
+            bundle.contains("view_trim_save_pending: super::view_trim_books::PendingViewTrimSave")
+        );
+        assert!(!bundle.contains("view_trim_books: "));
         let mut fields = bundle
             .lines()
             .filter_map(|line| line.trim().split_once(':').map(|(name, _)| name))

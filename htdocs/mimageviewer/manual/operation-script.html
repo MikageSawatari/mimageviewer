@@ -178,10 +178,10 @@ fn rate3_next(s) {
     <p>操作カスタマイズの表示名は常に「スクリプト操作 N」です。<code>label</code> は環境設定のスロット一覧と右クリックの
     「スクリプト」メニューに表示されます。右クリックには名前の付いたスロットだけが並び、該当するスロットが無ければメニューも出ません。
     動画の全画面表示では右クリックからの実行に対応していません。キー・リングなどの割り当てを使ってください。</p>
-    <p>使う画面を限るキーは、操作カスタマイズの「一覧」「画像」「動画・音声」の画面で
-    「スクリプト操作 N」を選んで割り当てます。画像の欄のキーは画像を見ているときだけ、動画の欄のキーは動画・音楽を見ているときだけ働きます。
-    画像の欄は、F12 で別ウィンドウにしたメインの画像でも使えます。</p>
-    <p>「全体共通」の欄のキーは、一覧・画像・動画で使えます。スクリプト操作のキーは多くの操作より先に受け付けますが、
+    <p>使う画面を限るキーは、操作カスタマイズの「操作から探す」で、
+    「一覧」「画像」「動画・音声」と付いた「スクリプト操作 1〜20」を選んで割り当てます。画像のキーは画像を見ているときだけ、動画・音声のキーは動画・音楽を見ているときだけ働きます。
+    画像のキーは、F12 で別ウィンドウにしたメインの画像でも使えます。</p>
+    <p>「全体共通」のキーは、一覧・画像・動画で使えます。スクリプト操作のキーは多くの操作より先に受け付けますが、
     同じキーをほかの操作にも割り当てると、どちらが動くかは画面によって異なります。重ならないキーを選んでください。
     スクリプトとして受け付けた後は、何もしない場合も同じキーの通常の操作へは戻りません。画面ごとのスクリプトと全体共通のスクリプトに同じキーを割り当てた場合は、
     スクリプトが受け付けられるときは画面ごとのスロットを実行します。どの欄の「スクリプト操作 N」も、呼び出すスロットは同じ番号です。</p>
@@ -236,7 +236,7 @@ fn rate3_next(s) {
       <tr><td>A</td><td>画像の全画面</td><td><code>FsSpreadSingle</code>、<code>FsViewSpread</code>、<code>FsSpreadLtr</code>、<code>FsSpreadLtrCover</code>、<code>FsSpreadRtl</code>、<code>FsSpreadRtlCover</code>、<code>FsReadingDirectionToggle</code>、<code>FsBgCycle</code>、<code>FsFitModeCycle</code>、<code>FsZoomIn</code>、<code>FsZoomOut</code>、<code>FsToggleMetadata</code>、<code>FsNavigatorToggle</code>、<code>FsPixelGrid</code>、<code>FsPageTurnAnimationToggle</code>、<code>FsDepthParallax</code>、<code>FsSlideshow</code></td></tr>
       <tr><td>A</td><td>動画・音声の全画面</td><td><code>VideoPlayPause</code>、<code>VideoAudioEffectsToggle</code>、<code>VideoMute</code>、<code>VideoVolumeUp</code>、<code>VideoVolumeDown</code>、<code>VideoLoop</code>、<code>VideoAbRepeat</code>、<code>VideoAbRepeatSetStart</code>、<code>VideoAbRepeatSetEnd</code>、<code>VideoAbRepeatClear</code>、<code>VideoSeekStart</code>、<code>VideoSeekBackSmall</code>、<code>VideoSeekForwardSmall</code>、<code>VideoSeekBackMedium</code>、<code>VideoSeekForwardMedium</code>、<code>VideoSeekBackLarge</code>、<code>VideoSeekForwardLarge</code>、<code>VideoSeekStripToggle</code></td></tr>
       <tr><td>A</td><td>一覧</td><td><code>GridColumnCount1..20</code>、<code>GridToggleDetailsView</code></td></tr>
-      <tr><td>B</td><td>画像の全画面</td><td><code>FsPagePrev</code>、<code>FsPageNext</code>、<code>FsJumpFirst</code>、<code>FsJumpLast</code>、<code>FsFixedJumpPrev</code>、<code>FsFixedJumpNext</code></td></tr>
+      <tr><td>B</td><td>画像の全画面</td><td><code>FsPagePrev</code>、<code>FsPageNext</code>、<code>FsJumpFirst</code>、<code>FsJumpLast</code>、<code>FsFixedJumpPrev</code>、<code>FsFixedJumpNext</code>、<code>FsPageJumpBackSmall</code>、<code>FsPageJumpForwardSmall</code>、<code>FsPageJumpBackMedium</code>、<code>FsPageJumpForwardMedium</code>、<code>FsPageJumpBackLarge</code>、<code>FsPageJumpForwardLarge</code></td></tr>
       <tr><td>B</td><td>一覧</td><td><code>GridMoveFirst</code>、<code>GridMoveLast</code></td></tr>
       <tr><td>C</td><td>画像の全画面</td><td><code>FsSiblingPrev</code>、<code>FsSiblingNext</code>、<code>FsCtrlNavPrev</code>、<code>FsCtrlNavNext</code>、<code>FsListOrderPrev</code>、<code>FsListOrderNext</code>、<code>FsSiblingPrevLast</code>、<code>FsListOrderPrevLast</code>、<code>FsClose</code>、<code>FsBackToList</code></td></tr>
       <tr><td>C</td><td>動画・音声の全画面</td><td><code>VideoPrevFile</code>、<code>VideoNextFile</code>、<code>VideoCloseFullscreen</code></td></tr>

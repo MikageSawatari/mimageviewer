@@ -18,6 +18,7 @@ pub const APPLICATION_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_FRAME_BYTES: usize = 128 * 1024;
 pub const RESTART_MESSAGE: &str = "mIV を再起動してください";
 
+pub mod instance;
 #[cfg(windows)]
 pub mod transport;
 

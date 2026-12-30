@@ -956,6 +956,10 @@ impl crate::app::App {
         debug_assert!(
             matches!(order, crate::rating_sort::ListingOrderRequest::Standard(sort) if !sort.is_rating())
                 || matches!(
+                    order,
+                    crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                )
+                || matches!(
                     &listing,
                     StackListingSource::Normal(_, StackRatingSource::Prepared(_))
                         | StackListingSource::Subfolder(_, StackRatingSource::Prepared(_))
@@ -2345,8 +2349,12 @@ impl crate::app::App {
         // 判定する。別 media/still のときだけ現 active context を先に park する。
         // (review-v2.3.0 追補4: stack flat grid open)
         #[cfg(windows)]
-        if let std::ops::ControlFlow::Break(admission) =
-            self.prepare_detached_context_for_grid_open_with_admission(ctx, agg_idx)
+        if let std::ops::ControlFlow::Break(admission) = self
+            .prepare_detached_context_for_grid_open_with_admission(
+                ctx,
+                agg_idx,
+                crate::app::GridOpenListChange::Replace,
+            )
         {
             return crate::app::ActionRouteResult::new(true, admission);
         }
@@ -2651,6 +2659,7 @@ impl crate::app::App {
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         // The worker's exact page-key snapshot owns this new order, including real members of
         // a synthetic sub-folder expansion. Never hydrate by the synthetic folder prefix.
+        // The common row boundary has already discarded positional documents.
         self.install_prepared_page_edits(edits);
         self.local_adjust_generation.clear();
         self.local_adjust_cache.clear();
@@ -2726,6 +2735,43 @@ mod tests {
                 crate::app::book_materialization::ProjectionRecipe::OrdinaryList
             );
         }
+    }
+
+    #[test]
+    fn stale_context_edit_1321_stack_switch_drops_positional_documents() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("stale-context-stack");
+        let page = folder.join("page_01.jpg");
+        let prepared = read_stack_candidate(
+            StackCandidateOrder::new(vec![GridItem::Image(page.clone())], vec![None]),
+            Default::default(),
+            false,
+            false,
+            &AtomicBool::new(false),
+            Default::default(),
+            None,
+        )
+        .into_prepared()
+        .unwrap()
+        .unwrap();
+        // Position 0 held another page before the switch.
+        app.local_adjust_page_layers.insert(
+            0,
+            local_adjust_core::LocalAdjustmentLayers::new(vec![
+                local_adjust_core::LocalAdjustmentLayer::new(
+                    "previous page",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                ),
+            ]),
+        );
+
+        app.swap_stack_view_items(prepared, &folder, Some(0));
+
+        assert_eq!(app.items, vec![GridItem::Image(page)]);
+        assert!(app.local_adjust_page_layers.is_empty());
+        let order = &app.page_edit_snapshot.as_ref().unwrap().order;
+        assert_eq!(order.key_at(0), app.page_path_key(0).as_deref());
     }
 
     #[test]
@@ -3241,6 +3287,100 @@ mod tests {
         assert!(!app.conceal_mode);
     }
 
+    /// The panel drag of a detached viewer is saved by the park, after the stamp check.
+    #[cfg(windows)]
+    #[test]
+    fn stack_grouping_1367_drag_saved_by_detached_park_rereads_edits_on_worker() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = app.tmp.path().join("page-edit-stack-drag");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["111_p0.png", "111_p1.png", "solo.png"] {
+            image::RgbImage::new(2, 2).save(folder.join(name)).unwrap();
+        }
+        app.settings.stack_separator = '_';
+        app.settings.stack_script_enabled = false;
+        let key = crate::adjustment_db::normalize_path(&folder.join("solo.png"));
+        let trim = crate::view_trim::ViewTrimPageOverride::from_margins(
+            crate::view_trim::ViewTrimMargins {
+                left: 0.125,
+                ..Default::default()
+            },
+        );
+        app.view_trim_db
+            .as_ref()
+            .unwrap()
+            .set_page_override(&key, trim)
+            .unwrap();
+        let (ready, deliver) = hold_stack_grouping_completion(&mut app, &ctx, folder.clone());
+        let index_of = |app: &crate::app::App| {
+            (0..app.items.len())
+                .find(|&idx| app.page_path_key(idx).as_deref() == Some(key.as_str()))
+                .expect("the unstacked image stays in the list")
+        };
+        let idx = index_of(&app);
+        app.fullscreen_idx = Some(idx);
+        app.selected = Some(idx);
+        app.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = false;
+        let original = app.effective_params(idx).clone();
+        let mut dragged = original.clone();
+        dragged.brightness = 48.0;
+        app.apply_adjustment_panel_edit_frame(
+            idx,
+            crate::app::AdjustScopeSelection::Page,
+            original,
+            dragged.clone(),
+            true,
+            true,
+            false,
+        );
+        assert!(app.adjustment_dragging);
+        assert!(
+            ready
+                .read
+                .result
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .stamps_current(),
+            "the unfinished drag has not been saved yet"
+        );
+        // Any trim read on the UI thread would now come back empty.
+        app.view_trim_db = None;
+
+        assert!(deliver.send(Ok(Some(ready))).is_ok());
+        app.poll_stack_script(&ctx);
+        finish_list_hydration_for_test(&mut app, &ctx);
+
+        assert!(app.stack_view.is_some());
+        assert!(!app.adjustment_dragging);
+        assert!(app.page_edit_snapshot.is_none());
+        assert!(
+            app.page_edit_reconcile_pending.is_some(),
+            "the outdated edits are read again on the worker"
+        );
+        assert!(
+            app.adjustment_page_params.is_empty(),
+            "no saved edit is read on the UI thread"
+        );
+        assert_eq!(
+            app.view_trim_page_overrides.get(&index_of(&app)),
+            Some(&trim),
+            "the prepared trim serves until the worker read lands"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.page_edit_reconcile_pending.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            app.poll_page_edit_reconciliation(&ctx);
+            std::thread::yield_now();
+        }
+        let idx = index_of(&app);
+        assert_eq!(app.adjustment_page_params.get(&idx), Some(&dragged));
+    }
+
     #[test]
     fn stack_grouping_completion_preserves_cold_list_pdf_password_request_and_input() {
         let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
@@ -3677,6 +3817,7 @@ mod tests {
                 crate::rating_sort::ListingOrderRequest::from_sort(
                     initial,
                     app.settings.rating_sort_unrated_position,
+                    app.settings.listing_shuffle_seed,
                 )
             );
             app.settings.sort_order = changed;
@@ -5187,5 +5328,71 @@ mod tests {
         assert_ne!(keys[0], keys[2]);
         assert_ne!(keys[0], keys[4]);
         assert_ne!(keys[2], keys[6]);
+    }
+}
+
+#[cfg(test)]
+mod item_rows_1321_tests {
+    use super::*;
+
+    #[test]
+    fn stale_context_edit_1321_stack_switch_projects_pending_after_prepared_adoption() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("rows-stack");
+        app.current_folder = Some(folder.clone());
+        let old = GridItem::Image(folder.join("a.png"));
+        let other = GridItem::Image(folder.join("b.png"));
+        app.items = vec![old.clone(), other.clone()];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 2];
+        app.image_metas = vec![None; 2];
+        let target = app.page_adjustment_target_for_idx(0).unwrap();
+        app.set_local_adjust_layers_for_target(
+            &target,
+            local_adjust_core::LocalAdjustmentLayers::new(vec![
+                local_adjust_core::LocalAdjustmentLayer::new(
+                    "pending",
+                    local_adjust_core::LocalMask::Full,
+                    local_adjust_core::LocalEffect::None,
+                ),
+            ]),
+        );
+        let items = vec![other, old];
+        let stamp = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample();
+        let snapshot = crate::app::page_edit_snapshot::PageEditSnapshot {
+            order: Arc::new(
+                crate::app::page_edit_snapshot::PageKeyOrder::from_items(&items).unwrap(),
+            ),
+            stamp: Some(stamp),
+            ..Default::default()
+        };
+        let page_identity_index = Arc::new(
+            crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+                &items,
+                None,
+                app.settings.file_type_visibility.clone(),
+            ),
+        );
+        app.swap_stack_view_items(
+            StackPreparedItems {
+                page_identity_index,
+                items,
+                metas: vec![None; 2],
+                videos: Vec::new(),
+                edits: crate::app::page_edit_snapshot::StablePageEditProjection {
+                    snapshot,
+                    projection: Default::default(),
+                    stamp,
+                },
+                rating_cache: Default::default(),
+                tags_cache: Default::default(),
+                rating_stamp: stamp,
+                tag_stamp: stamp,
+            },
+            &folder,
+            None,
+        );
+        assert!(!app.local_adjust_page_layers.contains_key(&0));
+        assert_eq!(app.local_adjust_page_layers[&1][0].name, "pending");
+        app.finish_local_adjust_writes();
     }
 }

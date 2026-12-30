@@ -201,16 +201,21 @@ impl Runtime {
         deadline
     }
     pub fn shutdown(&mut self) {
+        let _ = self.shutdown_worker();
+    }
+    fn shutdown_worker(&mut self) -> bool {
         let deadline = self.signal_shutdown();
         if let Some(worker) = self.worker.take() {
             while !worker.is_finished() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
             if worker.is_finished() {
-                let _ = worker.join();
+                return worker.join().is_ok();
             }
             // Dropping an unfinished JoinHandle detaches it, including handles owned there.
+            return false;
         }
+        true
     }
 }
 
@@ -675,16 +680,19 @@ fn start_group(
             Some(group),
             migration,
             next_places,
+            || shared.state.lock().unwrap().shutdown.is_some(),
         );
         match prepared {
             Ok(mut ready) => {
-                let shutdown = shared.state.lock().unwrap().shutdown;
-                if let Some(deadline) = shutdown {
+                let view = shared.state.lock().unwrap();
+                if let Some(deadline) = view.shutdown {
+                    drop(view);
                     ready.signal_stop();
                     ready.join_until(deadline);
                     return;
                 }
                 ready.start();
+                drop(view);
                 if let Some(current) = places.as_mut() {
                     current.absorb(ready);
                 } else {
@@ -1433,7 +1441,7 @@ pub(crate) mod tests {
                 .initial_scan_skipped
         );
         assert_eq!(
-            runtime.place_router().inventory_changes().take().0,
+            runtime.place_router().inventory_changes().take(),
             crate::idle_prepare::inventory::Changes::Full
         );
         runtime.shutdown();
@@ -1671,6 +1679,8 @@ pub(crate) mod tests {
         assert!(runtime.shared.state.lock().unwrap().controls.is_empty());
         release.send(()).unwrap();
         settled(&runtime);
+        // The worker dispatches the check just after it reports the configuration.
+        runtime.wait_full_check_dispatched_for_test();
         {
             let view = runtime.shared.state.lock().unwrap();
             assert_eq!(view.full_check_dispatched, 1);
@@ -1870,6 +1880,112 @@ pub(crate) mod tests {
         *runtime.shared.gate.lock().unwrap() = None;
         runtime.shutdown();
     }
+    #[test]
+    fn shutdown_during_file_list_migration_rolls_back_and_restarts_with_walk() {
+        use crate::file_list_db::FileListDb;
+        use crate::file_list_migration::{MIGRATED, set_checkpoint_hook};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let f = favorite(1, tmp.path().join("photos"), true);
+        std::fs::create_dir(&f.path).unwrap();
+        let live = f.path.join("live.png");
+        image::RgbImage::new(2, 2).save(&live).unwrap();
+        let live_key = crate::search_index_db::normalize_path(&live);
+        let root = crate::search_index_db::normalize_path(&f.path);
+        let initial_stores = stores(tmp.path());
+        let paths: Vec<_> = (0..259)
+            .map(|i| format!("{root}/legacy-{i:04}.png"))
+            .collect();
+        for path in &paths {
+            initial_stores
+                .meta
+                .upsert_meta_ok(
+                    path,
+                    f.id,
+                    &f.path,
+                    crate::fts_index::IndexKind::Image,
+                    1,
+                    1,
+                )
+                .unwrap();
+        }
+        seed_documents(&initial_stores, paths.into_iter().map(|path| (path, f.id)));
+
+        let (entered, checkpoints) = crossbeam_channel::unbounded();
+        let (release, wait) = crossbeam_channel::bounded(1);
+        set_checkpoint_hook(
+            initial_stores.meta.database_path().unwrap(),
+            Arc::new(move |copied| {
+                entered.send(copied).unwrap();
+                if copied == 256 {
+                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+            }),
+        );
+        let initial = Configuration::new(&[f.clone()], vec![]);
+        let mut runtime = Runtime::start(initial_stores, initial.clone()).unwrap();
+        assert_eq!(
+            checkpoints.recv_timeout(Duration::from_secs(60)).unwrap(),
+            256
+        );
+        runtime.signal_shutdown();
+        release.send(()).unwrap();
+        assert!(runtime.shutdown_worker(), "runtime must join its worker");
+        assert!(
+            checkpoints.try_iter().next().is_none(),
+            "copied another batch"
+        );
+        assert!(runtime.place_router().workers_for_test().is_empty());
+        drop(runtime);
+
+        let list_path = tmp.path().join("file_list.db");
+        let list = FileListDb::open_at(&list_path).unwrap();
+        {
+            let conn = rusqlite::Connection::open_with_flags(
+                &list_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM list_files", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        let scope = crate::metadata_ownership::OwnedRange {
+            root,
+            exclusions: vec![],
+        };
+        assert!(list.walked(&f.path).unwrap().is_none());
+        assert_eq!(list.state(MIGRATED).unwrap().as_deref(), Some("1"));
+        assert!(!tmp.path().join("file_list.db.rebuild").exists());
+        drop(list);
+
+        let mut restarted = Runtime::start(stores(tmp.path()), initial).unwrap();
+        settled(&restarted);
+        initial_done(&restarted);
+        let router = restarted.place_router();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while router.list_state(&f.path) != crate::idle_prepare::inventory::ListState::Ready {
+            assert!(Instant::now() < deadline, "list walk did not finish");
+            std::thread::yield_now();
+        }
+        let list = FileListDb::open_at(&list_path).unwrap();
+        let rows = list.read_range(&scope).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, live_key);
+        assert!(rows[0].body_mtime_ms.is_some());
+        assert!(list.walked(&f.path).unwrap().is_some());
+        assert_eq!(list.state(MIGRATED).unwrap().as_deref(), Some("1"));
+        assert!(
+            !restarted.shared.state.lock().unwrap().controls[&f.id]
+                .snapshot_stats()
+                .initial_scan_skipped
+        );
+        assert!(restarted.shutdown_worker());
+    }
+
     #[test]
     fn shutdown_during_worker_owned_join_cannot_respawn() {
         let tmp = tempfile::tempdir().unwrap();

@@ -20,9 +20,10 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetCapture, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_NO,
-    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IDC_WAIT, LoadCursorW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetCursor,
+    GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetClientRect, GetCursorPos,
+    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    IDC_NO, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IDC_WAIT, LoadCursorW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetCursor,
 };
 
 use super::NativeVideoPlacement;
@@ -326,6 +327,8 @@ pub(crate) struct NativeWindowHost {
     diagnostics: NativeDiagnostics,
     #[cfg(test)]
     focus_claim_probe: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    #[cfg(test)]
+    hud_raise_probe: Option<(bool, bool)>, // (foreground allowed, UI thread menu open)
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -396,6 +399,7 @@ impl NativeWindowHost {
                 "pump",
             ),
             focus_claim_probe: None,
+            hud_raise_probe: None,
             _not_send_or_sync: PhantomData,
         }
     }
@@ -486,6 +490,8 @@ impl NativeWindowHost {
             ),
             #[cfg(test)]
             focus_claim_probe: None,
+            #[cfg(test)]
+            hud_raise_probe: None,
             _not_send_or_sync: PhantomData,
         };
         debug_assert_eq!(this.render_targets().presenter().generation(), generation);
@@ -738,6 +744,8 @@ impl NativeWindowHost {
             diagnostics,
             #[cfg(test)]
             focus_claim_probe,
+            #[cfg(test)]
+            hud_raise_probe,
             _not_send_or_sync,
         } = self;
         let windows = match (windows, topology) {
@@ -771,6 +779,8 @@ impl NativeWindowHost {
             diagnostics,
             #[cfg(test)]
             focus_claim_probe,
+            #[cfg(test)]
+            hud_raise_probe,
             _not_send_or_sync,
         };
         this.diagnostics.snapshot("host", || {
@@ -1140,6 +1150,14 @@ impl NativeWindowHost {
         require_editor_snapshot: bool,
     ) -> super::dsp::HudRaiseForegroundDecision {
         self.assert_owner_thread();
+        #[cfg(test)]
+        if let Some((allowed, _)) = self.hud_raise_probe {
+            return super::dsp::HudRaiseForegroundDecision {
+                allowed,
+                foreground_hwnd: self.hwnd().0 as usize as u64,
+                classification: "test_foreground",
+            };
+        }
         if !self.has_hud() {
             return super::dsp::HudRaiseForegroundDecision {
                 allowed: false,
@@ -1193,6 +1211,11 @@ impl NativeWindowHost {
         probe
     }
 
+    #[cfg(test)]
+    pub(crate) fn inject_hud_raise_probe_for_test(&mut self, foreground: bool, menu_open: bool) {
+        self.hud_raise_probe = Some((foreground, menu_open));
+    }
+
     pub(crate) fn try_raise_hud_to_top(&self) -> &'static str {
         self.assert_owner_thread();
         let decision = self.hud_raise_foreground_decision(true);
@@ -1208,6 +1231,29 @@ impl NativeWindowHost {
                 "no_editor_snapshot" => "raise_no_snapshot",
                 _ => "raise_foreground_denied",
             };
+        }
+        // Keep menu suppression out of the shared foreground/region decision:
+        // apply_latest_visual would otherwise hide the pinned HUD during menus.
+        let menu_open = || unsafe {
+            if self.main_hwnd_for_raise == 0 {
+                return false;
+            }
+            let thread = GetWindowThreadProcessId(HWND(self.main_hwnd_for_raise as *mut _), None);
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            thread != 0
+                && GetGUIThreadInfo(thread, &mut info).is_ok()
+                && (info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)).0 != 0
+        };
+        #[cfg(test)]
+        let menu_open = || {
+            self.hud_raise_probe
+                .map_or_else(menu_open, |(_, open)| open)
+        };
+        if menu_open() {
+            return "raise_menu_open";
         }
         if let NativeOwnedWindows::PresenterAndHud { hud, .. } = &self.windows {
             return if hud.raise_to_top() {

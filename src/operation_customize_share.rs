@@ -133,6 +133,7 @@ impl OperationCustomizeBundle {
     }
 
     /// Compare settings, excluding export metadata, seen hints and normalization-only changes.
+    #[cfg(test)]
     pub(crate) fn settings_eq(&self, other: &Self) -> bool {
         let mut left = self.clone();
         let mut right = other.clone();
@@ -243,10 +244,30 @@ pub fn parse_json_with_screens(
     bundle.keymap.overrides = ordered_overrides;
 
     let mut original_ring = bundle.ring_shortcuts.clone();
+    // Migration discards shadowed/empty rows, rather than replacing them with
+    // standard actions. Unknown/unsupported actions still count as before.
+    for &context in crate::ring_shortcut::RightDragContext::all() {
+        let unset = match context {
+            crate::ring_shortcut::RightDragContext::Grid => original_ring.right_drag_grid.is_none(),
+            crate::ring_shortcut::RightDragContext::ImageFullscreen => {
+                original_ring.right_drag_image.is_none()
+            }
+            crate::ring_shortcut::RightDragContext::VideoFullscreen => {
+                original_ring.right_drag_video.is_none()
+            }
+            crate::ring_shortcut::RightDragContext::EditMode => {
+                original_ring.right_drag_edit.is_none()
+            }
+        };
+        if unset {
+            original_ring.set_right_drag_mode(context, original_ring.right_drag_mode(context));
+        }
+    }
     crate::assigned_route::canonicalize_assignments(&mut original_ring, opened);
     bundle.ring_shortcuts.sanitize_with_screens(opened);
-    if original_ring != bundle.ring_shortcuts {
-        let changed = structured_change_count(&original_ring, &bundle.ring_shortcuts).max(1);
+    let changed = gesture_replacement_count(&original_ring, &bundle.ring_shortcuts)
+        + nongesture_change_count(&original_ring, &bundle.ring_shortcuts);
+    if changed != 0 {
         ignored_items += changed;
         warnings.push(format!(
             "対応していないリング/マウス設定を {changed} 件、標準値へ置き換えました。"
@@ -593,6 +614,87 @@ fn ring_settings_for_comparison(settings: &RingShortcutSettings) -> RingShortcut
     settings
 }
 
+fn gesture_replacement_count(before: &RingShortcutSettings, after: &RingShortcutSettings) -> usize {
+    use crate::ring_shortcut::*;
+    fn rows(
+        before: &[MouseGestureBinding],
+        after: &[MouseGestureBinding],
+        inheriting: bool,
+    ) -> usize {
+        let mut seen = HashSet::new();
+        before
+            .iter()
+            .map(|row| {
+                let Some(pattern) = normalize_mouse_gesture_pattern(row.pattern.clone()) else {
+                    return 1;
+                };
+                if !seen.insert(pattern.clone())
+                    || (!inheriting && row.action == RingActionId::None)
+                {
+                    return 0;
+                }
+                usize::from(
+                    after
+                        .iter()
+                        .find(|r| r.pattern == pattern)
+                        .map(|r| &r.action)
+                        != Some(&row.action),
+                )
+            })
+            .sum()
+    }
+    let base: usize = RightDragContext::all()
+        .iter()
+        .map(|&c| {
+            rows(
+                &before.mouse_gesture_profile(c).bindings,
+                &after.mouse_gesture_profile(c).bindings,
+                false,
+            )
+        })
+        .sum();
+    base + before
+        .screens
+        .iter()
+        .map(|(name, b)| {
+            rows(
+                &b.gestures,
+                after
+                    .screens
+                    .get(name)
+                    .map_or(&[], |a| a.gestures.as_slice()),
+                true,
+            )
+        })
+        .sum::<usize>()
+}
+fn nongesture_change_count(before: &RingShortcutSettings, after: &RingShortcutSettings) -> usize {
+    fn strip(settings: &RingShortcutSettings) -> serde_json::Value {
+        let mut value = serde_json::to_value(settings).expect("serializable settings");
+        let object = value.as_object_mut().unwrap();
+        for name in [
+            "mouse_gestures_grid",
+            "mouse_gestures_image",
+            "mouse_gestures_video",
+            "mouse_gestures_edit",
+        ] {
+            object.remove(name);
+        }
+        if let Some(screens) = object.get_mut("screens").and_then(|v| v.as_object_mut()) {
+            screens.retain(|_, v| {
+                let fields = v.as_object_mut().unwrap();
+                fields.remove("gestures");
+                !fields.is_empty()
+            });
+            if screens.is_empty() {
+                object.remove("screens");
+            }
+        }
+        value
+    }
+    value_change_count(&strip(before), &strip(after))
+}
+
 fn structured_change_count<T: Serialize>(a: &T, b: &T) -> usize {
     let Ok(a) = serde_json::to_value(a) else {
         return 0;
@@ -805,7 +907,7 @@ mod tests {
         assert_eq!(old.ignored_items, 0);
         assert_eq!(
             old.bundle.ring_shortcuts.seekbar_wheel_settings(),
-            (false, 5)
+            (true, 5)
         );
         // Imported out-of-range widths remain lossless; input consumers clamp
         // their effective width, rather than mutating unrelated settings.
@@ -1554,6 +1656,62 @@ mod tests {
         assert_eq!(
             settings.context_menu_layout,
             ContextMenuLayoutSettings::default()
+        );
+    }
+}
+
+#[cfg(test)]
+mod redesign_1319_tests {
+    use super::*;
+
+    #[test]
+    fn redesign_1319_shared_file_discards_shadowed_and_empty_rows_without_replacement_warnings() {
+        let mut bundle = OperationCustomizeBundle::defaults();
+        bundle.ring_shortcuts = crate::ring_shortcut::redesign_1319_tests::legacy_fixture();
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &bundle.ring_shortcuts,
+            &imported.bundle.ring_shortcuts,
+        );
+        // A pure migration contains no unknown/unsupported actions: only hidden
+        // second rows and explicit None may disappear without replacement warnings.
+        for &context in crate::ring_shortcut::RightDragContext::all() {
+            bundle
+                .ring_shortcuts
+                .mouse_gesture_profile_mut(context)
+                .bindings = vec![
+                crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![crate::ring_shortcut::MouseGestureDirection::Up],
+                    crate::ring_shortcut::RingActionId::None,
+                ),
+                crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![crate::ring_shortcut::MouseGestureDirection::Up],
+                    crate::ring_shortcut::RingActionId::CopyFiles,
+                ),
+            ];
+        }
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        assert_eq!(imported.ignored_items, 0);
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        for &context in crate::ring_shortcut::RightDragContext::all() {
+            assert!(
+                imported
+                    .bundle
+                    .ring_shortcuts
+                    .mouse_gesture_profile(context)
+                    .bindings
+                    .is_empty()
+            );
+        }
+        bundle.ring_shortcuts.mouse_gestures_image.bindings[0].action =
+            crate::ring_shortcut::RingActionId::Unknown("future_action".into());
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        assert_eq!(imported.ignored_items, 1);
+        assert!(
+            imported
+                .warnings
+                .iter()
+                .any(|w| w.contains("標準値へ置き換えました"))
         );
     }
 }

@@ -19,6 +19,7 @@
 //! `cargo check` で型エラーが出たらそこを最初に疑うこと。
 
 use super::media_timeline::MediaTimeline;
+use ffmpeg_the_third as ffmpeg;
 
 #[cfg(test)]
 #[path = "timeline_origin_tests.rs"]
@@ -2652,6 +2653,7 @@ fn enumerate_audio_tracks_with_decoder_and_timeline(
     use ffmpeg_the_third::format::stream::Disposition;
     use ffmpeg_the_third::media::Type as MediaType;
 
+    let file_text = crate::media_tag_text::FileTagText::from_input(input);
     let mut audio_ordinal = 0;
     input
         .streams()
@@ -2666,13 +2668,16 @@ fn enumerate_audio_tracks_with_decoder_and_timeline(
                 return None;
             }
             let metadata = stream.metadata();
+            let metadata = file_text.dict(&metadata);
             let language = metadata
                 .get("language")
+                .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("und"))
                 .map(str::to_owned);
             let title = metadata
                 .get("title")
+                .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
@@ -2700,7 +2705,10 @@ fn enumerate_audio_tracks_with_decoder_and_timeline(
                 };
                 origin.and_then(|start| valid_stream_secs(start + duration))
             } else if raw_start == 0 || raw_start == ffmpeg_the_third::ffi::AV_NOPTS_VALUE {
-                metadata.get("DURATION").and_then(parse_stream_duration_tag)
+                metadata
+                    .get("DURATION")
+                    .as_deref()
+                    .and_then(parse_stream_duration_tag)
             } else {
                 None
             };
@@ -2718,6 +2726,30 @@ fn enumerate_audio_tracks_with_decoder_and_timeline(
             })
         })
         .collect()
+}
+
+#[test]
+fn tag_text_1370_stream_title_and_embedded_text() {
+    let (_dir, input) = crate::media_tag_text::tests::raw_metadata_input();
+    let tracks = enumerate_audio_tracks_with_decoder(&input, |_| true);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].title.as_deref(), Some("夜空のテスト"));
+    assert_eq!(tracks[0].language.as_deref(), Some("jpn"));
+    assert_eq!(tracks[0].end_secs, Some(1.0));
+    assert_eq!(
+        read_embedded_lyrics(&input).as_deref(),
+        Some("夜空のテスト")
+    );
+}
+
+#[test]
+fn tag_text_1370_sibling_stream_title_and_lyrics() {
+    for chapter in [false, true] {
+        let (_dir, input) = crate::media_tag_text::tests::sibling_input(chapter);
+        let tracks = enumerate_audio_tracks_with_decoder(&input, |_| true);
+        assert_eq!(tracks[0].title.as_deref(), Some("猫"));
+        assert_eq!(read_embedded_lyrics(&input).as_deref(), Some("猫"));
+    }
 }
 
 fn valid_stream_secs(value: f64) -> Option<f64> {
@@ -2853,6 +2885,24 @@ struct VideoSetup {
     hw_probe: D3d11vaProbe,
 }
 
+/// Shared timed-video selection; cover art is never playback video.
+pub(super) fn select_video_stream(
+    input: &ffmpeg::format::context::Input,
+) -> Option<ffmpeg::format::stream::Stream<'_>> {
+    use ffmpeg::media::Type as MediaType;
+    let is_real_video_stream = |s: &ffmpeg::format::stream::Stream| {
+        s.parameters().medium() == MediaType::Video
+            && !s
+                .disposition()
+                .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC)
+    };
+    input
+        .streams()
+        .best(MediaType::Video)
+        .filter(&is_real_video_stream)
+        .or_else(|| input.streams().find(&is_real_video_stream))
+}
+
 fn run_decoder(
     path: PathBuf,
     clock: Arc<AvClock>,
@@ -2964,17 +3014,7 @@ fn run_decoder(
     // `best(Video)` が万一 attached-pic を返しても、その裏に本物の video があれば拾えるよう
     // find() で再探索する。`best()` を単に filter するだけだと、real video + cover art で
     // best が attached-pic を返した場合に real video を取り逃す。
-    let is_real_video_stream = |s: &ffmpeg::format::stream::Stream| {
-        s.parameters().medium() == MediaType::Video
-            && !s
-                .disposition()
-                .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC)
-    };
-    let selected_video_stream = input
-        .streams()
-        .best(MediaType::Video)
-        .filter(&is_real_video_stream)
-        .or_else(|| input.streams().find(&is_real_video_stream));
+    let selected_video_stream = select_video_stream(&input);
     let video_setup: Option<VideoSetup> = match selected_video_stream {
         Some(video_stream) => {
             let video_stream_idx = video_stream.index();
@@ -8715,6 +8755,8 @@ fn emit_d3d11va_decoder_teardown_vram(
 /// する RAII ラッパー。AVCodecContext は内部で別途 `av_buffer_ref` するので、ここで
 /// drop しても codec 側のライフタイムには影響しない (refcount 管理)。
 struct HwDevice {
+    #[cfg(windows)]
+    _gpu_use: Option<crate::idle_release::UseLease>,
     buf_ref: *mut ffmpeg_the_third::ffi::AVBufferRef,
     format_probe: Option<Arc<HwFormatProbeState>>,
 }
@@ -9506,18 +9548,21 @@ fn try_init_d3d11va_for_codec(
         //    gpu_video_device があれば mIV の D3D11 デバイスを共有、なければ FFmpeg
         //    が新デバイスを作る (= 旧経路)。
         #[cfg(windows)]
-        let (buf_ref, hw_frames_cache_gpu): (
+        let (buf_ref, hw_frames_cache_gpu, gpu_use): (
             *mut AVBufferRef,
             Option<&std::sync::Arc<crate::video::gpu_renderer::GpuVideoDevice>>,
+            Option<crate::idle_release::UseLease>,
         ) = if let Some(gpu_dev) = gpu_video_device {
+            let gpu_use = gpu_dev.begin_use();
             match crate::video::gpu_renderer::create_ffmpeg_hw_device_ctx(gpu_dev) {
                 Ok(b) => {
                     crate::logger::log(format!(
                         "HW: D3D11VA shared with GpuVideoDevice for decoder {codec_name_for_log}"
                     ));
-                    (b, Some(gpu_dev))
+                    (b, Some(gpu_dev), Some(gpu_use))
                 }
                 Err(e) => {
+                    drop(gpu_use);
                     crate::logger::log(format!(
                         "HW: shared D3D11 setup failed ({e}), falling back to ffmpeg-owned device"
                     ));
@@ -9535,7 +9580,7 @@ fn try_init_d3d11va_for_codec(
                         ));
                         return None;
                     }
-                    (buf, None)
+                    (buf, None, None)
                 }
             }
         } else {
@@ -9551,7 +9596,7 @@ fn try_init_d3d11va_for_codec(
                 crate::logger::log(format!("HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}"));
                 return None;
             }
-            (buf, None)
+            (buf, None, None)
         };
         #[cfg(not(windows))]
         let buf_ref: *mut AVBufferRef = {
@@ -9593,6 +9638,8 @@ fn try_init_d3d11va_for_codec(
             "HW: D3D11VA initialized for decoder {codec_name_for_log}"
         ));
         Some(HwDevice {
+            #[cfg(windows)]
+            _gpu_use: gpu_use,
             buf_ref,
             format_probe: Some(format_probe),
         })
@@ -9711,14 +9758,15 @@ fn duration_to_secs(dur: i64) -> f64 {
 /// 最初に値が取れたもの (空文字でない) を返す。Phase 5.4 の埋め込みメタ抽出用。
 fn read_embedded_lyrics(input: &ffmpeg_the_third::format::context::Input) -> Option<String> {
     let started = std::time::Instant::now();
-    let result = input
-        .metadata()
+    let file_text = crate::media_tag_text::FileTagText::from_input(input);
+    let result = file_text
+        .dict(&input.metadata())
         .iter()
         .find_map(|(key, value)| {
             ((key.to_ascii_lowercase().starts_with("lyrics")
                 || key.eq_ignore_ascii_case("UNSYNCEDLYRICS"))
                 && !value.is_empty())
-            .then(|| crate::effetune::now_playing::lyrics::prefix(value).to_owned())
+            .then(|| crate::effetune::now_playing::lyrics::prefix(&value).to_owned())
         })
         .filter(|text| !text.is_empty());
     if crate::perf::is_enabled() {
@@ -10614,9 +10662,7 @@ pub(in crate::video) mod audio_track_fixture_tests {
     ) -> Arc<crate::video::audio_device::AudioOutputRequest> {
         use crate::video::audio_device::*;
         struct Stream;
-        impl PhysicalOutput for Stream {
-            fn pause(&self) {}
-        }
+        impl PhysicalOutput for Stream {}
         let request = AudioOutputRequest::new(events, false);
         request.arm(
             Box::new(SharedCpal(|| {
@@ -11490,8 +11536,8 @@ pub(in crate::video) mod audio_track_fixture_tests {
                     "missing native lyrics tag: {extension}"
                 );
                 let input = ffmpeg_the_third::format::input(&path).unwrap();
-                let keys: Vec<_> = input
-                    .metadata()
+                let keys: Vec<_> = crate::media_tag_text::FileTagText::from_input(&input)
+                    .dict(&input.metadata())
                     .iter()
                     .map(|(key, _)| key.to_owned())
                     .collect();
@@ -13090,6 +13136,74 @@ mod deinterlace_fixture_tests {
                 selected.pts_secs
             );
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod gpu_tests {
+    use super::*;
+    use ffmpeg_the_third as ffmpeg;
+
+    #[test]
+    fn video_idle_1311_shared_hw_decoder_tracks_use_and_cpu_does_not() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        ffmpeg::init().unwrap();
+        let device = crate::video::gpu_renderer::GpuVideoDevice::new().expect("D3D11 video device");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/mpeg-keyframe-seek/control.mp4");
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let stream_index = stream.index();
+        let params = clone_codec_parameters(&stream.parameters()).unwrap();
+        let codec_id = params.id();
+        assert_eq!(codec_id, ffmpeg::codec::Id::H264);
+        assert_eq!(device.active_use_count_for_test(), 0);
+        let mut hw = open_video_decoder_with_candidates(&params, codec_id, true, Some(&device))
+            .expect("shared HW decoder");
+        assert_eq!(device.active_use_count_for_test(), 1);
+        assert!(hw.hw_device.as_ref().unwrap()._gpu_use.is_some());
+
+        let mut frame = ffmpeg::util::frame::video::Video::empty();
+        for packet in input.packets() {
+            let (stream, packet) = packet.unwrap();
+            if stream.index() != stream_index {
+                continue;
+            }
+            hw.decoder.send_packet(&packet).unwrap();
+            if hw.decoder.receive_frame(&mut frame).is_ok() {
+                break;
+            }
+        }
+        assert_eq!(frame.format(), ffmpeg::format::Pixel::D3D11);
+        // The cache and the decoded frame keep separate references to the surfaces.
+        let frames_ref = unsafe { (*frame.as_ptr()).hw_frames_ctx };
+        assert!(!frames_ref.is_null());
+        drop(hw);
+        assert_eq!(device.active_use_count_for_test(), 0);
+        let before = unsafe { ffmpeg::ffi::av_buffer_get_ref_count(frames_ref) };
+        assert!(before > 1);
+        assert!(device.consume_idle_release_for_test());
+        let new_use = device.begin_use();
+        device.release_unused(crate::video::gpu_renderer::ReleaseReason::Idle5Min);
+        assert_eq!(
+            unsafe { ffmpeg::ffi::av_buffer_get_ref_count(frames_ref) },
+            before
+        );
+        drop(new_use);
+        assert!(device.consume_idle_release_for_test());
+        device.release_unused(crate::video::gpu_renderer::ReleaseReason::Idle5Min);
+        assert_eq!(
+            unsafe { ffmpeg::ffi::av_buffer_get_ref_count(frames_ref) },
+            before - 1
+        );
+        drop(frame);
+
+        let cpu = open_video_decoder_with_candidates(&params, codec_id, false, Some(&device))
+            .expect("CPU decoder");
+        assert!(cpu.hw_device.is_none());
+        assert_eq!(device.active_use_count_for_test(), 0);
+        drop(cpu);
+        assert_eq!(device.active_use_count_for_test(), 0);
     }
 }
 

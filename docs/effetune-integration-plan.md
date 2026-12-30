@@ -109,7 +109,6 @@ enum EffetuneFailure {
     LoadFailed(String),
     RestoreFailed(String),      // 保存済み状態を適用できなかった (§5.4)
     ProcessFailed(String),      // pump からの連続失敗報告
-    LatencyExceeded { total_secs: f64 },
     HostLost(String),
 }
 ```
@@ -163,7 +162,8 @@ enum EffetuneFailure {
   - **2 秒上限はプラグイン遅延の合計に掛ける** (リミッター・time stretch の遅延は上限の外)。
     優先順位は **ユーザーチェーン優先**。ユーザーチェーンは既存どおり自分の中で上限を守る。
   - EffeTune 段を **適用する前に** 「ユーザーチェーンの遅延 + EffeTune の現在の遅延」を確認し、
-    上限を超えるなら適用せず controller へ `LatencyExceeded` を報告する。
+    上限を超えるなら適用せず素通しにする。故障にはせず、`Running` のまま、上限内に戻ったら
+    音響調整だけを reset してから通す (§1.1310、正本は [sound-latency-limit-plan.md](sound-latency-limit-plan.md))。
     値を丸めると音と映像がずれるため、丸めない。遅延が処理の後で変わった場合は、次のブロックの
     適用前の確認で捉える。
   - EffeTune の bridge では `total_latency_samples` の **自動 bypass を使わない** (bridge に

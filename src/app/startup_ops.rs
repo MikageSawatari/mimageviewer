@@ -658,6 +658,12 @@ impl App {
             path: requested,
             request: open_request,
         } = explicit;
+        if let ViewerOpenIntent::ViewerDrop = open_request.intent
+            && let Err(reason) = self.viewer_drop_open_admission(ctx)
+        {
+            self.notify_viewer_drop(reason);
+            return StartupOpenAdmission::Refused(ActivationOpenRefusal::DocumentModal);
+        }
         if self.remote_session_blocks_local_control() {
             if matches!(source, StartupOpenPathSource::InitialStartup) {
                 self.startup_open_path = Some(ExplicitOpenPath::new(requested, open_request));
@@ -751,6 +757,10 @@ impl App {
         let requested_owner = match crate::pdf_loader::LeasedEpubPath::try_new(requested.clone()) {
             Ok(owner) => owner,
             Err(reason) => {
+                if let ViewerOpenIntent::ViewerDrop = open_request.intent {
+                    self.notify_viewer_drop("削除中のため開けません");
+                    return StartupOpenAdmission::Refused(ActivationOpenRefusal::EpubDeleting);
+                }
                 match source {
                     StartupOpenPathSource::Agent => {
                         return StartupOpenAdmission::Refused(ActivationOpenRefusal::EpubDeleting);
@@ -903,6 +913,10 @@ impl App {
         let policy = self.folder_scan_policy();
         let folder_order_handle = self.folder_order_handle();
         let scan_main = unresolved_open_owner_is_main(&owner);
+        let viewer_drop = owner
+            .viewer_open_adoption()
+            .request()
+            .is_some_and(|request| matches!(request.intent, ViewerOpenIntent::ViewerDrop));
         let repaint_ctx = ctx.clone();
         let perf_seq = self.input_seq;
         #[cfg(test)]
@@ -965,6 +979,9 @@ impl App {
                 perf_seq,
                 resolve_ms,
             );
+            if viewer_drop {
+                super::viewer_drop_startup::discard_missing_viewer_drop_target(&mut result);
+            }
             if !cancel_w.load(Ordering::Relaxed) {
                 let _ = tx.send(result);
             }
@@ -1084,6 +1101,9 @@ impl App {
     fn poll_startup_open_path_resolve_at(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         if self.remote_session_blocks_local_control() {
             self.cancel_unresolved_open_for_remote_session();
+            return;
+        }
+        if self.cancel_blocked_viewer_drop_startup(ctx) {
             return;
         }
         // This request was accepted before the restore modal started. Keep the receiver and its
@@ -1343,6 +1363,14 @@ impl App {
             }
             return;
         }
+        if let Some(reason) = self.viewer_drop_startup_refusal(&owner, &result, ctx) {
+            self.resume_activation_held_open(held, held_duration);
+            if let Some(diagnostic) = diagnostic {
+                diagnostic.finish(Outcome::Cancelled);
+            }
+            self.notify_viewer_drop(reason);
+            return;
+        }
         let source = owner.source();
         let is_default = result.default_target.is_some();
         // Default restoration retains the owned loader's archive error/dialog contract.
@@ -1501,7 +1529,7 @@ impl App {
             .is_some_and(|pending| matches!(pending.owner, StartupOpenPathOwner::Activation(_)))
     }
 
-    fn resume_activation_held_open(
+    pub(super) fn resume_activation_held_open(
         &mut self,
         held: Option<Box<StartupOpenPathResolvePending>>,
         held_duration: std::time::Duration,
@@ -2911,7 +2939,7 @@ impl App {
             .iter()
             .position(|idx| *idx >= insert_at)
             .unwrap_or(reader_order.len());
-        reader_items.push(prepared.item);
+        reader_items.push(prepared.item.clone());
         reader_metas.push(prepared.metadata);
         let entries: Vec<_> = reader_items
             .iter()
@@ -2929,7 +2957,7 @@ impl App {
             crate::rating_sort::RatingSortKey::Unsupported => None,
         };
         self.retire_folder_order_for_listing();
-        self.items = reader_items;
+        self.push_tail_item_row(prepared.item);
         // Ordinary media exceptions retain their list recipe. A video page in a
         // compiled book keeps the compiled-book owner and fixed numeric order.
         if self.projection_recipe.extracted_surface().is_none()
@@ -3190,7 +3218,13 @@ fn direct_media_insertion_index(
     } else {
         crate::rating_sort::ListingOrderRequest::from_settings(settings)
     };
-    let target_name = sort.standard_fallback().name_key(&target.item.name());
+    let target_name = sort.row_key(
+        &target.item.name(),
+        target
+            .item
+            .drag_source_path()
+            .expect("physical startup target"),
+    );
     let listing_meta = |meta: Option<(i64, i64)>| match meta {
         Some((mtime, size)) => crate::settings::ListingSortMetadata::new(mtime, Some(size)),
         None => crate::settings::ListingSortMetadata::new(0, None),
@@ -3203,26 +3237,52 @@ fn direct_media_insertion_index(
             if item_row != target_row {
                 return item_row > target_row;
             }
-            let name = sort.standard_fallback().name_key(&item.name());
+            let name = match item.drag_source_path() {
+                Some(path) => sort.row_key(&item.name(), path),
+                // An accepted physical listing may already contain collapsed filename stacks.
+                None if matches!(
+                    sort,
+                    crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                ) =>
+                {
+                    sort.row_key(&item.name(), Path::new(&item.display_path()))
+                }
+                None => sort
+                    .standard_fallback()
+                    .row_key_without_shuffle(&item.name()),
+            };
             let comparison = match sort {
-                crate::rating_sort::ListingOrderRequest::Standard(sort) => sort
-                    .compare_listing_keys(
+                crate::rating_sort::ListingOrderRequest::Standard(_)
+                | crate::rating_sort::ListingOrderRequest::Shuffle { .. } => {
+                    sort.standard_fallback().compare_listing_keys(
                         &target_name,
                         listing_meta(target.metadata),
                         &name,
                         listing_meta(metadata.get(index).copied().flatten()),
-                    ),
+                    )
+                }
                 crate::rating_sort::ListingOrderRequest::Rating(spec) => spec.compare(
                     target.rating,
-                    &target_name,
+                    &target_name.name,
                     crate::rating_sort::physical_item_key(item)
                         .map(|_| ratings.get(&index).copied().unwrap_or(0))
                         .and_then(crate::rating_sort::RatingSortKey::supported)
                         .unwrap_or(crate::rating_sort::RatingSortKey::Unsupported),
-                    &name,
+                    &name.name,
                 ),
             };
-            comparison.is_lt()
+            comparison
+                .then_with(|| {
+                    if matches!(
+                        sort,
+                        crate::rating_sort::ListingOrderRequest::Shuffle { .. }
+                    ) {
+                        target.item.display_path().cmp(&item.display_path())
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .is_lt()
         })
         .unwrap_or(items.len())
 }
@@ -3449,7 +3509,11 @@ fn resolve_default_startup_target(
                             )
                         };
                     DefaultStartupTarget::Folder {
-                        intent: StartupListIntent::RestoreList { target, cursor },
+                        intent: StartupListIntent::RestoreList {
+                            origin_page: None,
+                            target,
+                            cursor,
+                        },
                         cursor: None,
                     }
                 } else {
@@ -3598,6 +3662,10 @@ fn scan_startup_resolved_target(
 mod agent_open_tests;
 
 #[cfg(test)]
+#[path = "viewer_drop_startup_tests.rs"]
+mod viewer_drop_startup_tests;
+
+#[cfg(test)]
 #[path = "startup_scan_tests.rs"]
 mod startup_scan_tests;
 
@@ -3611,6 +3679,39 @@ mod startup_default_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn direct_media_shuffle_insertion_accepts_collapsed_stack_sibling() {
+        let settings = crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: 71,
+            ..Default::default()
+        };
+        let siblings = vec![GridItem::Stack {
+            key: "group".into(),
+            representative: "c:/images/group1.jpg".into(),
+            count: 2,
+        }];
+        let prepared = DirectMediaPrepared {
+            item: GridItem::Image("c:/images/hidden.jpg".into()),
+            metadata: None,
+            rating: crate::rating_sort::RatingSortKey::supported(0).unwrap(),
+            rating_generation: 0,
+            rotation: crate::rotation_db::Rotation::None,
+            tags: Default::default(),
+        };
+        let rank = |item: &GridItem| {
+            crate::slideshow_shuffle::path_rank(
+                71,
+                &crate::adjustment_db::normalize_path(Path::new(&item.display_path())),
+            )
+        };
+        let expected = usize::from(rank(&siblings[0]) < rank(&prepared.item));
+        assert_eq!(
+            direct_media_insertion_index(&siblings, &[None], &HashMap::new(), &settings, &prepared),
+            expected
+        );
+    }
+
     use super::*;
 
     // A controlled resolver completion must include the same directory scan as
@@ -5694,6 +5795,51 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_startup_insertion_matches_rebuilt_listing() {
+        let settings = crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: 59,
+            ..Default::default()
+        };
+        let request = crate::rating_sort::ListingOrderRequest::from_settings(&settings);
+        let mut rows = (0..24)
+            .map(|i| {
+                let path = PathBuf::from(format!("c:/shuffle/{i}.jpg"));
+                let key = request.row_key(path.file_name().unwrap().to_str().unwrap(), &path);
+                (GridItem::Image(path), key)
+            })
+            .collect::<Vec<_>>();
+        let meta = crate::settings::ListingSortMetadata::new(0, None);
+        rows.sort_by(|a, b| {
+            settings
+                .sort_order
+                .compare_listing_keys(&a.1, meta, &b.1, meta)
+        });
+        let complete = rows.into_iter().map(|(item, _)| item).collect::<Vec<_>>();
+        for expected in 0..complete.len() {
+            let mut siblings = complete.clone();
+            let prepared = DirectMediaPrepared {
+                item: siblings.remove(expected),
+                metadata: None,
+                rating: crate::rating_sort::RatingSortKey::Unsupported,
+                rating_generation: 0,
+                rotation: crate::rotation_db::Rotation::None,
+                tags: Default::default(),
+            };
+            assert_eq!(
+                direct_media_insertion_index(
+                    &siblings,
+                    &vec![None; siblings.len()],
+                    &HashMap::new(),
+                    &settings,
+                    &prepared,
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn direct_compiled_video_insertion_keeps_numeric_mixed_page_order() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("books");
@@ -6723,6 +6869,103 @@ mod tests {
         );
         assert!(result.resolved.is_some());
         assert_eq!(result.bookmark_relative_page_openable, Some(false));
+    }
+    #[cfg(windows)]
+    fn stale_context_1321_document(name: &str) -> local_adjust_core::LocalAdjustmentLayers {
+        local_adjust_core::LocalAdjustmentLayers::new(vec![
+            local_adjust_core::LocalAdjustmentLayer::new(
+                name,
+                local_adjust_core::LocalMask::Full,
+                local_adjust_core::LocalEffect::None,
+            ),
+        ])
+    }
+    #[cfg(windows)]
+    fn stale_context_1321_fork(app: &mut App, live: bool, page: usize) -> super::ViewerContextId {
+        app.fullscreen_idx = Some(page);
+        app.selected = Some(if live { 0 } else { page });
+        if live {
+            let window = app.ensure_detached_viewer_window_id();
+            app.fork_mounted_live_media_context(window)
+        } else {
+            let root = app.current_folder.clone().unwrap();
+            app.fork_materialized_still_context(&root, page)
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn stale_context_edit_1321_direct_reader_append_and_fork_keep_prefix_values() {
+        for live in [false, true] {
+            let mut app = direct_reader_fixture();
+            let basis = app.items.clone();
+            let target = app.page_adjustment_target_for_idx(0).unwrap();
+            app.set_local_adjust_layers_for_target(&target, stale_context_1321_document("prefix"));
+            app.page_edit_snapshot =
+                Some(Box::new(crate::app::page_edit_snapshot::PageEditSnapshot {
+                    order: Arc::new(
+                        crate::app::page_edit_snapshot::PageKeyOrder::from_items(&app.items)
+                            .unwrap(),
+                    ),
+                    ..Default::default()
+                }));
+            let prepared = direct_fixture_target(&app, "m.png");
+            app.install_direct_media_reader(prepared).unwrap();
+            assert_eq!(app.page_edit_snapshot.as_ref().unwrap().order.len(), 3);
+            assert_eq!(app.local_adjust_page_layers[&0][0].name, "prefix");
+            app.local_adjust_page_layers
+                .insert(2, stale_context_1321_document("reader page"));
+            let generation = app.items_generation;
+            let reader = stale_context_1321_fork(&mut app, live, 2);
+            assert_eq!(app.items, basis);
+            assert_eq!(app.items_generation, generation.wrapping_add(1));
+            assert_eq!(app.local_adjust_page_layers.len(), 1);
+            assert_eq!(app.local_adjust_page_layers[&0][0].name, "prefix");
+            assert_eq!(app.page_edit_snapshot.as_ref().unwrap().order.len(), 2);
+            app.with_viewer_context(reader, |owner| {
+                assert_eq!(owner.items.len(), 3);
+                if !live {
+                    assert_eq!(owner.local_adjust_page_layers[&0][0].name, "prefix");
+                    assert_eq!(owner.local_adjust_page_layers[&2][0].name, "reader page");
+                }
+            })
+            .unwrap();
+            app.finish_local_adjust_writes();
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn stale_context_edit_1321_diverged_fork_restores_main_rows_after_the_table_transition() {
+        for live in [false, true] {
+            let mut app = direct_reader_fixture();
+            let basis = app.items.clone();
+            let prepared = direct_fixture_target(&app, "m.png");
+            app.install_direct_media_reader(prepared).unwrap();
+            app.remove_items_batch(&[0]);
+            app.local_adjust_page_layers
+                .insert(0, stale_context_1321_document("reader survivor"));
+            app.local_adjust_selected_layers.insert(0, 0);
+            let generation = app.items_generation;
+            let reader = stale_context_1321_fork(&mut app, live, 1);
+            assert_eq!(app.items, basis);
+            assert_eq!(app.items_generation, generation.wrapping_add(1));
+            assert!(!app.local_adjust_page_layers.contains_key(&0));
+            assert_eq!(app.local_adjust_page_layers[&1][0].name, "reader survivor");
+            assert_eq!(app.local_adjust_selected_layers.get(&0), None);
+            assert_eq!(app.local_adjust_selected_layers[&1], 0);
+            app.with_viewer_context(reader, |owner| {
+                assert_eq!(owner.items.len(), 2);
+                assert_eq!(owner.items[0], basis[1]);
+                if !live {
+                    assert_eq!(
+                        owner.local_adjust_page_layers[&0][0].name,
+                        "reader survivor"
+                    );
+                    assert_eq!(owner.local_adjust_selected_layers[&0], 0);
+                    assert!(!owner.local_adjust_page_layers.contains_key(&1));
+                }
+            })
+            .unwrap();
+        }
     }
 }
 

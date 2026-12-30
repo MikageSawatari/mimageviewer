@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::app::listing_sort::without_lazy_metric_request;
+use crate::ui_dialogs::steady_modal;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1005,7 +1006,7 @@ fn apply_duplicate_filters_to_media(
 }
 
 struct SubfolderEntrySortKey {
-    name: crate::filename_sort::SortNameKey,
+    name: crate::settings::ListingRowKey,
     parent: crate::filename_sort::SortNameKey,
     row: usize,
     rating: Option<crate::rating_sort::RatingSortKey>,
@@ -1037,14 +1038,15 @@ fn compare_subfolder_entry_indices(
         ak.row
             .cmp(&bk.row)
             .then_with(|| match request {
-                crate::rating_sort::ListingOrderRequest::Standard(sort) => {
-                    sort.compare_listing_keys(&ak.name, a_meta, &bk.name, b_meta)
-                }
+                crate::rating_sort::ListingOrderRequest::Standard(_)
+                | crate::rating_sort::ListingOrderRequest::Shuffle { .. } => request
+                    .standard_fallback()
+                    .compare_listing_keys(&ak.name, a_meta, &bk.name, b_meta),
                 crate::rating_sort::ListingOrderRequest::Rating(spec) => spec.compare(
                     ak.rating.expect("complete rating facts for subfolder row"),
-                    &ak.name,
+                    &ak.name.name,
                     bk.rating.expect("complete rating facts for subfolder row"),
-                    &bk.name,
+                    &bk.name.name,
                 ),
             })
             .then_with(|| a.path.cmp(&b.path))
@@ -1200,7 +1202,8 @@ fn sorted_entry_indices_for_request(
             .unwrap_or_default();
         let kind = entry.kind.display_kind();
         let rating = match request {
-            crate::rating_sort::ListingOrderRequest::Standard(_) => None,
+            crate::rating_sort::ListingOrderRequest::Standard(_)
+            | crate::rating_sort::ListingOrderRequest::Shuffle { .. } => None,
             crate::rating_sort::ListingOrderRequest::Rating(_) => {
                 let key = crate::adjustment_db::normalize_path(&entry.path);
                 Some(
@@ -1211,7 +1214,7 @@ fn sorted_entry_indices_for_request(
             }
         };
         keys.push(SubfolderEntrySortKey {
-            name: request.standard_fallback().name_key(name),
+            name: request.row_key(name, &entry.path),
             parent: crate::filename_sort::SortNameKey::file_name(&parent),
             row: display_order.row_for(kind),
             rating,
@@ -3044,7 +3047,7 @@ impl App {
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned());
             let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("subfolder_expansion_scan_modal")).show(ctx, |ui| {
+            steady_modal(ctx, egui::Id::unique("subfolder_expansion_scan_modal")).show(ctx, |ui| {
                 ui.set_min_width(460.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -3088,7 +3091,7 @@ impl App {
             let item_count = confirm.snapshot.entries.len();
             let mut proceed = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("subfolder_expansion_confirm")).show(ctx, |ui| {
+            steady_modal(ctx, egui::Id::unique("subfolder_expansion_confirm")).show(ctx, |ui| {
                 ui.set_min_width(420.0);
                 ui.heading("大量の項目をサブ展開");
                 ui.add_space(8.0);
@@ -3132,7 +3135,7 @@ impl App {
         };
         let progress = pending.progress.clone();
         let mut cancel = false;
-        egui::Modal::new(egui::Id::unique("subfolder_expansion_install_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("subfolder_expansion_install_modal")).show(ctx, |ui| {
             // 数百万件の進捗でも件数行が折り返されない幅を確保する。
             ui.set_min_width(460.0);
             ui.horizontal(|ui| {
@@ -3265,6 +3268,56 @@ fn remove_paths_from_snapshot(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn shuffle_subfolder_producer_uses_paths_and_retains_folder_grouping() {
+        use crate::settings::{GridDisplayOrder, SubfolderExpansionOrder};
+        let root = PathBuf::from("c:/root");
+        let entries = ["b/same.jpg", "a/other.jpg", "a/same.jpg", "b/other.jpg"].map(|name| {
+            SubfolderExpansionEntry {
+                path: root.join(name),
+                kind: SubfolderExpansionEntryKind::Image,
+                mtime: 0,
+                file_size: 1,
+            }
+        });
+        let request = crate::rating_sort::ListingOrderRequest::Shuffle { seed: 65 };
+        for grouping in [
+            SubfolderExpansionOrder::Flat,
+            SubfolderExpansionOrder::FolderGrouped,
+        ] {
+            let actual = sorted_entry_indices_for_request(
+                &entries,
+                request,
+                None,
+                grouping,
+                &GridDisplayOrder::default(),
+                &root,
+                None,
+                None,
+                2,
+            )
+            .unwrap();
+            let mut expected: Vec<_> = (0..entries.len()).collect();
+            expected.sort_by_key(|&idx| {
+                let path = &entries[idx].path;
+                let parent = if grouping == SubfolderExpansionOrder::FolderGrouped {
+                    path.parent()
+                } else {
+                    None
+                };
+                (
+                    parent,
+                    crate::slideshow_shuffle::path_rank(
+                        65,
+                        &crate::adjustment_db::normalize_path(path),
+                    ),
+                )
+            });
+            assert_eq!(actual, expected);
+        }
+    }
+
     use super::*;
 
     fn pending_stack_followup_fixture() -> crate::app::AppTestEnvForTest {
@@ -6007,7 +6060,7 @@ mod tests {
                     .unwrap_or_default();
                 let kind = entry.kind.display_kind();
                 SubfolderEntrySortKey {
-                    name: sort.name_key(name),
+                    name: sort.row_key_without_shuffle(name),
                     parent: crate::filename_sort::SortNameKey::file_name(&parent),
                     row: display_order.row_for(kind),
                     rating: None,

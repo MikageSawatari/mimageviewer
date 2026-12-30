@@ -509,6 +509,7 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridDeleteConcealMask => &[Screen::Grid],
         ToggleDetachedViewerMode
         | ToggleAlwaysOnTop
+        | ToggleOtherMediaPlayback
         | ViewCvdSimToggle
         | ViewCvdSimCycle
         | ViewCvdSimProtan
@@ -613,6 +614,12 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsFixedJumpNext
         | FsFixedJumpPrevNoRtl
         | FsFixedJumpNextNoRtl
+        | FsPageJumpBackSmall
+        | FsPageJumpForwardSmall
+        | FsPageJumpBackMedium
+        | FsPageJumpForwardMedium
+        | FsPageJumpBackLarge
+        | FsPageJumpForwardLarge
         | FsStackJumpPrev
         | FsStackJumpNext
         | FsContinuousScrollForward
@@ -807,6 +814,12 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoSeekForwardLarge
         | VideoFrameStepBack
         | VideoFrameStepForward
+        | VideoFrameJumpBackSmall
+        | VideoFrameJumpForwardSmall
+        | VideoFrameJumpBackMedium
+        | VideoFrameJumpForwardMedium
+        | VideoFrameJumpBackLarge
+        | VideoFrameJumpForwardLarge
         | VideoVolumeUp
         | VideoVolumeDown
         | VideoNextFile
@@ -833,6 +846,8 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoSeekStripToggle
         | VideoSeekStripNone
         | VideoSeekStripThumbnails
+        | VideoTimelineRangeNarrower
+        | VideoTimelineRangeWider
         | VideoSeekStripWaveform
         | VideoScaleFilterNext
         | VideoAnime4kRemeasure
@@ -869,6 +884,7 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsListOrderNext
         | FsPanorama
         | FsPanoramaProjection
+        | FsResetView
         | VideoPlayPause => &[Screen::Image, Screen::Video],
         FsPageOverviewToggle => &[Screen::Image, Screen::PageOverview],
         FsPageOverviewConfirm
@@ -1176,6 +1192,12 @@ fn key_condition(key: KeyAction, screen: Screen) -> Condition {
                 | KeyAction::VideoPin
                 | KeyAction::VideoFrameStepBack
                 | KeyAction::VideoFrameStepForward
+                | KeyAction::VideoFrameJumpBackSmall
+                | KeyAction::VideoFrameJumpForwardSmall
+                | KeyAction::VideoFrameJumpBackMedium
+                | KeyAction::VideoFrameJumpForwardMedium
+                | KeyAction::VideoFrameJumpBackLarge
+                | KeyAction::VideoFrameJumpForwardLarge
                 | KeyAction::VideoTileMode
                 | KeyAction::VideoRotateCw
                 | KeyAction::VideoRotateCcw
@@ -1191,6 +1213,7 @@ fn key_condition(key: KeyAction, screen: Screen) -> Condition {
                 | KeyAction::FsDisplayMirrorToggle
                 | KeyAction::FsPanorama
                 | KeyAction::FsPanoramaProjection
+                | KeyAction::FsResetView
                 | KeyAction::VideoAdjustSlot1
                 | KeyAction::VideoAdjustSlot2
                 | KeyAction::VideoAdjustSlot3

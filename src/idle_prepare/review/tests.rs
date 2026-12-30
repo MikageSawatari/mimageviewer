@@ -374,7 +374,7 @@ fn auto_tag_reset_preserves_thumbnail_counting_cursor_and_finished_snapshot() {
     };
     let cursor = plan.cursor;
     let pending = plan.pending.clone();
-    let counts = plan.counts.clone();
+    let counts = f.work.review.folder_counts.clone();
     let opens = f.work.review.backend.catalog_opens;
     assert_eq!(opens, 1);
     f.work.discard_checks();
@@ -386,7 +386,7 @@ fn auto_tag_reset_preserves_thumbnail_counting_cursor_and_finished_snapshot() {
     };
     assert_eq!(plan.cursor, cursor);
     assert_eq!(plan.pending, pending);
-    assert_eq!(plan.counts, counts);
+    assert_eq!(f.work.review.folder_counts, counts);
     assert_eq!(f.work.review.backend.catalog_opens, opens);
     assert!(matches!(f.next(), Search::Exhausted));
     assert_eq!(f.work.review.backend.catalog_opens, 2);
@@ -650,6 +650,10 @@ fn pending_full_preserves_counts_in_record_completed_and_save_progress() {
     f.db.save_counts(id, KIND, previous).unwrap();
     f.work
         .review
+        .folder_counts
+        .insert((root_key(&f.root), id), (2, 0));
+    f.work
+        .review
         .progress
         .lock()
         .unwrap()
@@ -659,14 +663,14 @@ fn pending_full_preserves_counts_in_record_completed_and_save_progress() {
     f.work.review.record_completed(
         &f.work.context,
         id,
-        Source::Review,
+        &root_key(&f.root),
         true,
         Duration::from_millis(10),
     );
     assert_eq!(f.work.review.progress.lock().unwrap().counts[&id], previous);
     assert!(f.work.review.progress.lock().unwrap().mean_ms.is_some());
     inventory.set_list_state(&root_key(&f.root), ListState::Building);
-    f.work.review.counts_dirty = true;
+    f.work.review.counts_dirty.insert(id);
     f.work.review.save_progress(&f.work.context, &f.db).unwrap();
     assert_eq!(f.counts(), Some(previous));
     assert_eq!(f.work.review.progress.lock().unwrap().counts[&id], previous);
@@ -972,17 +976,178 @@ fn migrated_sidecar_stamp_rechecks_actual_body_and_does_not_recreate() {
     corrected.body_mtime_ms = Some(stamp.body_mtime_ms);
     corrected.body_size = Some(stamp.body_size);
     f.list.upsert_file(&corrected).unwrap();
-    pending
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .finish(crate::idle_prepare::inventory::RecheckOutcome::Checked);
+    drop(pending.lock().unwrap().take().unwrap());
     f.notice(&path, Scope::File);
     assert!(matches!(f.next(), Search::Exhausted));
     assert!(f.work.review.recent.is_empty());
     assert!(f.work.context.inventory.begin_recheck(path).is_some());
     assert_eq!(f.counts().unwrap().completed, 1);
+}
+
+#[test]
+fn migrated_sidecar_stamps_recheck_all_cached_images_in_one_folder() {
+    let mut f = Fixture::new();
+    std::fs::create_dir_all(&f.root).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    for name in ["one.png", "two.png", "three.png"] {
+        let path = f.image(name, true);
+        let (stamp, mtime) = metadata_stamp(&path).unwrap();
+        // A migrated signature includes a newer sidecar instead of the body.
+        let sidecar = f.root.join(format!("{name}.txt"));
+        std::fs::write(&sidecar, b"notes").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(sidecar)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs((mtime + 10) as u64))
+            .unwrap();
+        f.put(&path, mtime + 10, stamp.body_size + 5, false);
+        save_stamp(
+            &catalog,
+            name,
+            mtime,
+            stamp.body_size,
+            b"fictional cached image",
+        );
+    }
+    drop(catalog);
+    let inbox = f.work.context.inventory.clone();
+    let pending = Arc::new(Mutex::new(Vec::new()));
+    let requests = pending.clone();
+    f.work.review.backend.request_recheck = Arc::new(move |path| {
+        if let Some(request) = inbox.begin_recheck(path) {
+            requests.lock().unwrap().push(request);
+            true
+        } else {
+            false
+        }
+    });
+    f.reset();
+    for _ in 0..3 {
+        let candidate = f.candidate();
+        assert!(matches!(
+            f.create(candidate).unwrap(),
+            CreateOutcome::AlreadyExists
+        ));
+    }
+    // The place worker has not answered any of the three requests yet.
+    let requests = std::mem::take(&mut *pending.lock().unwrap());
+    assert_eq!(requests.len(), 3);
+    crate::file_list_supervisor::tests::deliver_body_rechecks_for_test(
+        &f.list,
+        &f.root,
+        requests,
+        ReviewInventorySink(f.work.context.inventory.clone()),
+    );
+    let rows = f.list.directory_images(&f.root).unwrap();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert!(row.body_size.is_some());
+        assert!(row.sig_mtime > row.body_mtime_ms.unwrap() / 1000);
+    }
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (3, 3));
+    f.reset();
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (3, 3));
+}
+
+#[test]
+fn migrated_incremental_and_review_creation_reconcile_counts_after_body_recheck() {
+    let mut f = Fixture::new();
+    let a = f.image("a.png", true);
+    let b = f.image("b.png", false);
+    let (stamp, mtime) = metadata_stamp(&a).unwrap();
+    let sidecar = f.root.join("a.png.txt");
+    std::fs::write(&sidecar, b"notes").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(sidecar)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs((mtime + 10) as u64))
+        .unwrap();
+    f.put(&a, mtime + 10, stamp.body_size + 5, false);
+    let (broken_stamp, _) = metadata_stamp(&b).unwrap();
+    f.db.skip(KIND, &broken_stamp, SkipReason::UnreadableImage)
+        .unwrap();
+
+    let inbox = f.work.context.inventory.clone();
+    // The old single-request slot would refuse a's request while b is pending.
+    let pending = Arc::new(Mutex::new(vec![inbox.begin_recheck(b.clone()).unwrap()]));
+    let requests = pending.clone();
+    let attempts = f.requests.clone();
+    f.work.review.backend.request_recheck = Arc::new(move |path| {
+        attempts.lock().unwrap().push(path.clone());
+        if let Some(request) = inbox.begin_recheck(path) {
+            requests.lock().unwrap().push(request);
+            true
+        } else {
+            false
+        }
+    });
+
+    f.reset();
+    for _ in 0..10 {
+        if !matches!(f.work.review.stage, Stage::Counting(_)) {
+            break;
+        }
+        assert!(matches!(f.step(), Search::More));
+    }
+    assert!(matches!(
+        &f.work.review.stage,
+        Stage::Building(plan) if plan.cursor.is_none() && plan.page.is_empty()
+    ));
+    assert_counts(&f, 1, (2, 0));
+
+    // Deliver a's notice before the review reads its first creation page.
+    f.notice(&a, Scope::File);
+    let candidate = f.candidate();
+    assert_eq!(candidate.source, Source::Incremental);
+    assert_eq!(candidate.row.key, root_key(&a));
+    assert!(candidate.row.body_stamp().is_none());
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    assert_counts(&f, 1, (2, 1));
+    assert_eq!(pending.lock().unwrap().len(), 2);
+
+    // No recheck has finished, so the review reads the old migrated signature
+    // and encounters the same image again, even though the thumbnail exists.
+    let candidate = f.candidate();
+    assert_eq!(candidate.source, Source::Review);
+    assert_eq!(candidate.row.key, root_key(&a));
+    assert!(candidate.row.body_stamp().is_none());
+    assert_eq!(candidate.row.sig_mtime, mtime + 10);
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::AlreadyExists
+    ));
+    assert_eq!(f.requests.lock().unwrap().len(), 2);
+
+    let requests = std::mem::take(&mut *pending.lock().unwrap());
+    assert_eq!(requests.len(), 2); // b and a, with a's duplicate coalesced
+    assert_eq!(root_key(requests[0].path()), root_key(&b));
+    assert_eq!(root_key(requests[1].path()), root_key(&a));
+    crate::file_list_supervisor::tests::deliver_body_rechecks_for_test(
+        &f.list,
+        &f.root,
+        requests,
+        ReviewInventorySink(f.work.context.inventory.clone()),
+    );
+    let row = f
+        .list
+        .directory_images(&f.root)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.path == root_key(&a))
+        .unwrap();
+    assert_eq!(row.body_mtime_ms, Some(stamp.body_mtime_ms));
+    assert_eq!(row.body_size, Some(stamp.body_size));
+    assert!(f.db.is_skipped(KIND, &broken_stamp).unwrap());
+
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (2, 1));
 }
 
 #[test]
@@ -1108,7 +1273,106 @@ fn incremental_precedes_review_and_overflow_restarts() {
 }
 
 #[test]
-fn incremental_creation_does_not_increment_previous_review_counts() {
+fn idle_prepare_incremental_batch_yields_to_creation_despite_new_notices() {
+    let mut f = Fixture::new();
+    f.reset();
+    assert!(matches!(f.next(), Search::Exhausted));
+    let first = f.image("queued.png", true);
+    f.notice(&first, Scope::File);
+    assert!(matches!(f.step(), Search::More));
+    let mut added = 0;
+    let candidate = loop {
+        assert!(added < 5, "notifications starved a counted candidate");
+        let path = f.image(&format!("added-{added}.png"), true);
+        f.notice(&path, Scope::File);
+        added += 1;
+        match f.step() {
+            Search::More => {}
+            Search::Found(candidate) => break candidate,
+            other => panic!("unexpected review result: {other:?}"),
+        }
+    };
+    assert_eq!(candidate.row.key, root_key(&first));
+    // Leaving the candidate unconsumed (e.g. model missing) must not starve counts.
+    assert!(matches!(f.step(), Search::More));
+    assert_counts(&f, 1, (1 + added, 0));
+    let path = f.image(&format!("added-{added}.png"), true);
+    f.notice(&path, Scope::File);
+    added += 1;
+    let candidate = f.candidate();
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1 + added, 1 + added));
+}
+
+#[test]
+fn idle_prepare_incremental_batch_yields_to_review_when_no_incremental_candidate() {
+    let mut f = Fixture::new();
+    let first = f.image("review.png", true);
+    f.reset();
+    assert_eq!(f.candidate().row.key, root_key(&first));
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    for name in ["cached-one.png", "cached-two.png"] {
+        let path = f.image(name, true);
+        let (stamp, mtime) = metadata_stamp(&path).unwrap();
+        save_stamp(
+            &catalog,
+            name,
+            mtime,
+            stamp.body_size,
+            b"fictional cached image",
+        );
+        f.notice(&path, Scope::File);
+        if name == "cached-one.png" {
+            assert!(matches!(f.step(), Search::More));
+        }
+    }
+    drop(catalog);
+    let Search::Found(candidate) = f.step() else {
+        panic!("new notifications starved the review candidate");
+    };
+    assert_eq!(candidate.row.key, root_key(&first));
+    assert_eq!(candidate.source, Source::Review);
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (3, 3));
+}
+
+#[test]
+fn idle_prepare_batch_does_not_offer_review_candidate_invalidated_by_pending_notice() {
+    let mut f = Fixture::new();
+    let first = f.image("review.png", true);
+    f.reset();
+    assert_eq!(f.candidate().row.key, root_key(&first));
+    let cached = f.image("cached.png", true);
+    let (stamp, mtime) = metadata_stamp(&cached).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    save_stamp(
+        &catalog,
+        "cached.png",
+        mtime,
+        stamp.body_size,
+        b"fictional cached image",
+    );
+    drop(catalog);
+    f.notice(&cached, Scope::File);
+    assert!(matches!(f.step(), Search::More));
+    std::fs::remove_file(&first).unwrap();
+    deliver(&f, std::slice::from_ref(&first));
+    // The completed batch would otherwise hand out the stale review candidate.
+    assert!(matches!(f.step(), Search::More));
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (1, 1));
+}
+
+#[test]
+fn incremental_creation_updates_counts_before_and_after_create() {
     let mut f = Fixture::new();
     f.image("broken.png", false);
     f.reset();
@@ -1124,15 +1388,612 @@ fn incremental_creation_does_not_increment_previous_review_counts() {
     f.notice(&path, Scope::File);
     let candidate = f.candidate();
     assert_eq!(candidate.source, Source::Incremental);
+    assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 0)));
     assert!(matches!(
         f.create(candidate).unwrap(),
         CreateOutcome::Created
     ));
     assert!(matches!(f.next(), Search::Exhausted));
-    assert_eq!(f.counts(), Some(before));
+    assert_eq!(f.counts().map(|c| (c.target, c.completed)), Some((2, 1)));
     let progress = f.work.review.progress.lock().unwrap();
-    assert_eq!(progress.counts[&Uuid::from_u128(1)], before);
+    assert_eq!(progress.counts[&Uuid::from_u128(1)], f.counts().unwrap());
     assert!(progress.mean_ms.is_some());
+}
+
+// Production place writer delivers committed changes through this sink.
+struct ReviewInventorySink(InventoryChanges);
+impl crate::file_list_supervisor::PlaceSink for ReviewInventorySink {
+    fn event(&mut self, _: crate::file_list_supervisor::PlaceEvent) {}
+    fn inventory_changed(&mut self, changes: Changes) {
+        self.0.publish(changes);
+    }
+}
+
+fn write_source(root: &Path, name: &str, valid: bool) -> PathBuf {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if valid {
+        image::RgbImage::from_pixel(16, 12, image::Rgb([80, 100, 170]))
+            .save(&path)
+            .unwrap();
+    } else {
+        std::fs::write(&path, b"fictional broken raster").unwrap();
+    }
+    path
+}
+
+fn deliver(f: &Fixture, paths: &[PathBuf]) {
+    crate::file_list_supervisor::tests::deliver_changes_for_test(
+        &f.list,
+        &f.root,
+        paths,
+        ReviewInventorySink(f.work.context.inventory.clone()),
+    );
+}
+
+fn assert_counts(f: &Fixture, id: u128, expected: (i64, i64)) {
+    let id = Uuid::from_u128(id);
+    let db = f.db.counts(id, KIND).unwrap().unwrap();
+    let progress = f.work.progress().snapshot(KIND).unwrap();
+    assert_eq!((db.target, db.completed), expected);
+    assert_eq!(
+        (progress.counts[&id].target, progress.counts[&id].completed),
+        expected
+    );
+}
+
+fn finish_thumbnails(f: &mut Fixture) {
+    for _ in 0..100 {
+        match f.next() {
+            Search::Found(candidate) => {
+                f.create(candidate).unwrap();
+            }
+            Search::Exhausted => return,
+            other => panic!("unexpected review result: {other:?}"),
+        }
+    }
+    panic!("review did not finish");
+}
+
+#[test]
+fn idle_prepare_committed_add_remove_and_rename_update_counts() {
+    let mut f = Fixture::new();
+    let first = f.image("first.png", true);
+    f.reset();
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1, 1));
+
+    let next = write_source(&f.root, "next.png", true);
+    deliver(&f, std::slice::from_ref(&next));
+    let c = f.candidate();
+    assert_eq!(c.row.key, root_key(&next));
+    assert_counts(&f, 1, (2, 1));
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::Created));
+    assert_eq!(
+        f.work.progress().snapshot(KIND).unwrap().counts[&Uuid::from_u128(1)].completed,
+        2
+    );
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (2, 2));
+
+    std::fs::remove_file(&first).unwrap();
+    deliver(&f, &[first]);
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1, 1));
+
+    let renamed = f.root.join("renamed.png");
+    std::fs::rename(&next, &renamed).unwrap();
+    deliver(&f, &[next, renamed]);
+    let c = f.candidate();
+    assert_counts(&f, 1, (1, 0));
+    f.create(c).unwrap();
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1, 1));
+
+    let one = write_source(&f.root, "discard/one.png", true);
+    let two = write_source(&f.root, "discard/deep/two.png", true);
+    deliver(&f, &[one, two]);
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (3, 3));
+    let removed = f.root.join("discard");
+    std::fs::remove_dir_all(&removed).unwrap();
+    deliver(&f, &[removed]);
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1, 1));
+
+    let old = f.root.join("old-folder");
+    let new = f.root.join("new-folder");
+    let child = write_source(&f.root, "old-folder/deep/child.png", true);
+    deliver(&f, &[child]);
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (2, 2));
+    std::fs::rename(&old, &new).unwrap();
+    deliver(&f, &[old, new]);
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (2, 2));
+}
+
+#[test]
+fn idle_prepare_changes_during_count_and_build_replace_folder_totals() {
+    let mut f = Fixture::new();
+    let removed = f.image("removed.png", true);
+    let retained = f.image("retained.png", true);
+    f.reset();
+    assert!(matches!(f.step(), Search::More)); // folder page
+    assert!(matches!(f.step(), Search::More)); // counted folder
+    let added = write_source(&f.root, "added.png", true);
+    let added_again = write_source(&f.root, "added-again.png", true);
+    std::fs::remove_file(&removed).unwrap();
+    let opens = f.work.review.backend.catalog_opens;
+    deliver(&f, &[removed, added, added_again]);
+    let first = f.candidate();
+    assert_eq!(first.source, Source::Incremental);
+    assert_counts(&f, 1, (3, 0));
+    assert_eq!(f.work.review.backend.catalog_opens, opens + 1);
+    f.create(first).unwrap();
+    let second = f.candidate();
+    assert_eq!(second.source, Source::Incremental);
+    f.create(second).unwrap();
+    let review = f.candidate();
+    assert_eq!(review.source, Source::Review);
+    assert_eq!(review.row.key, root_key(&retained));
+    // Another change while the build has a checked page/candidate.
+    let last = write_source(&f.root, "last.png", true);
+    std::fs::remove_file(&retained).unwrap();
+    deliver(&f, &[retained, last]);
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (3, 3));
+}
+
+#[test]
+fn idle_prepare_incremental_unreadable_increases_only_target() {
+    let mut f = Fixture::new();
+    f.reset();
+    finish_thumbnails(&mut f);
+    let bad = write_source(&f.root, "broken.png", false);
+    deliver(&f, &[bad]);
+    let c = f.candidate();
+    assert_counts(&f, 1, (1, 0));
+    assert!(matches!(f.create(c).unwrap(), CreateOutcome::Unreadable(_)));
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1, 0));
+}
+
+#[test]
+fn idle_prepare_incremental_ai_counts_and_unknown_caption_total() {
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut f = Fixture::new();
+    let mut settings = (*f.work.context.shared_settings.latest()).clone();
+    settings.auto_tag_targets = settings.targets.clone();
+    settings.caption_targets = settings.targets.clone();
+    f.work.context.shared_settings.replace(settings);
+    let model = f.dir.path().join("fictional.onnx");
+    f.work
+        .auto_tags
+        .backend
+        .install_fake_model_for_test(move |_| Some(model.clone()));
+    f.reset();
+    let next = |f: &mut Fixture, kind| {
+        for _ in 0..30 {
+            match f.work.find_step(kind, &mut f.db).unwrap() {
+                Search::More => {}
+                result => return result,
+            }
+        }
+        panic!("AI review did not settle");
+    };
+    for kind in [Kind::AutoTag, Kind::Caption] {
+        assert!(matches!(next(&mut f, kind), Search::Exhausted));
+    }
+    let added = write_source(&f.root, "new.png", true);
+    deliver(&f, &[added]);
+    for kind in [Kind::AutoTag, Kind::Caption] {
+        let Search::Found(candidate) = next(&mut f, kind) else {
+            panic!("expected AI candidate")
+        };
+        let progress = f.work.progress().snapshot(kind).unwrap();
+        let id = Uuid::from_u128(1);
+        assert_eq!(
+            (progress.counts[&id].target, progress.counts[&id].completed),
+            (1, 0)
+        );
+        if kind == Kind::Caption {
+            assert!(progress.unknown_completed);
+            assert_eq!(f.db.counts(id, kind).unwrap(), None);
+            f.work.captions.backend.install_fake(|_| {});
+        } else {
+            assert_eq!(f.db.counts(id, kind).unwrap(), Some(progress.counts[&id]));
+        }
+        assert!(matches!(
+            f.work.prepare(kind, &Admission::for_test()).unwrap(),
+            Preparation::Ready
+        ));
+        assert!(matches!(
+            f.work
+                .create(kind, candidate, &Admission::for_test(), &mut f.db)
+                .unwrap(),
+            CreateOutcome::Created
+        ));
+        f.work.release_resources().unwrap();
+        assert!(matches!(next(&mut f, kind), Search::Exhausted));
+        let progress = f.work.progress().snapshot(kind).unwrap();
+        assert!(!progress.unknown_completed);
+        assert_eq!(
+            (progress.counts[&id].target, progress.counts[&id].completed),
+            (1, 1)
+        );
+        assert_eq!(f.db.counts(id, kind).unwrap(), Some(progress.counts[&id]));
+    }
+    let removed = f.root.join("new.png");
+    std::fs::remove_file(&removed).unwrap();
+    deliver(&f, &[removed]);
+    for kind in [Kind::AutoTag, Kind::Caption] {
+        assert!(matches!(next(&mut f, kind), Search::Exhausted));
+        let id = Uuid::from_u128(1);
+        let progress = f.work.progress().snapshot(kind).unwrap();
+        assert_eq!(
+            (progress.counts[&id].target, progress.counts[&id].completed),
+            (0, 0)
+        );
+        assert_eq!(f.db.counts(id, kind).unwrap(), Some(progress.counts[&id]));
+    }
+}
+
+#[test]
+fn idle_prepare_caption_missing_model_counts_later_arrivals_with_candidate_held() {
+    let mut f = Fixture::new();
+    enable_caption_only(&mut f);
+    f.reset();
+    let next = |f: &mut Fixture| {
+        for _ in 0..30 {
+            match f.work.find_step(Kind::Caption, &mut f.db).unwrap() {
+                Search::More => {}
+                result => return result,
+            }
+        }
+        panic!("caption review did not settle");
+    };
+    assert!(matches!(next(&mut f), Search::Exhausted));
+    for (name, total) in [("one.png", 1), ("two.png", 2)] {
+        let path = write_source(&f.root, name, true);
+        deliver(&f, &[path]);
+        assert!(matches!(next(&mut f), Search::Found(_)));
+        assert!(matches!(
+            f.work
+                .prepare(Kind::Caption, &Admission::for_test())
+                .unwrap(),
+            Preparation::Unavailable(_)
+        ));
+        let progress = f.work.progress().snapshot(Kind::Caption).unwrap();
+        assert!(progress.unknown_completed);
+        let id = Uuid::from_u128(1);
+        assert_eq!(progress.counts[&id].target, total);
+        assert_eq!(f.db.counts(id, Kind::Caption).unwrap(), None);
+    }
+}
+
+#[test]
+fn idle_prepare_other_changes_preserve_missing_and_building_favorite_counts() {
+    let mut f = Fixture::new();
+    let missing = f.root.join("missing");
+    let building = f.root.join("building");
+    let settings = Settings {
+        favorites: vec![
+            favorite(&f.root, 1, IdlePrepareRange::All),
+            favorite(&missing, 2, IdlePrepareRange::All),
+            favorite(&building, 3, IdlePrepareRange::All),
+        ],
+        ..Default::default()
+    };
+    f.work
+        .context
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(
+            &settings,
+            &f.dir.path().join("books"),
+        ));
+    f.put(&missing.join("photo.png"), NOW, 12, true);
+    std::fs::create_dir_all(&building).unwrap();
+    let built = f.image("building/photo.png", true);
+    let (stamp, time) = metadata_stamp(&built).unwrap();
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &building).unwrap();
+    save_stamp(&catalog, "photo.png", time, stamp.body_size, b"fixture");
+    drop(catalog);
+    let state_root = building.clone();
+    f.work.context.list_state = Arc::new(move |path| {
+        (
+            if path == state_root {
+                ListState::Building
+            } else {
+                ListState::Ready
+            },
+            false,
+        )
+    });
+    f.reset();
+    f.work.review.missing.insert(
+        Uuid::from_u128(2),
+        Missing {
+            root: missing.clone(),
+            retry_at: None,
+        },
+    );
+    while matches!(f.work.review.stage, Stage::Counting(_)) {
+        assert!(matches!(f.step(), Search::More));
+    }
+    assert_counts(&f, 2, (1, 0));
+    assert_eq!(f.db.counts(Uuid::from_u128(3), KIND).unwrap(), None);
+    let before = f.db.counts(Uuid::from_u128(2), KIND).unwrap();
+    let added = write_source(&f.root, "new.png", true);
+    deliver(&f, &[added]);
+    let c = f.candidate();
+    assert_eq!(c.favorite, Uuid::from_u128(1));
+    f.create(c).unwrap();
+    assert!(matches!(f.next(), Search::MissingDrive(_)));
+    assert_eq!(f.db.counts(Uuid::from_u128(2), KIND).unwrap(), before);
+    assert_eq!(
+        f.work.progress().snapshot(KIND).unwrap().counts[&Uuid::from_u128(2)],
+        before.unwrap()
+    );
+    assert_eq!(f.db.counts(Uuid::from_u128(3), KIND).unwrap(), None);
+    assert!(
+        !f.work
+            .progress()
+            .snapshot(KIND)
+            .unwrap()
+            .counts
+            .contains_key(&Uuid::from_u128(3))
+    );
+}
+
+#[test]
+fn idle_prepare_build_end_recounts_manual_completion() {
+    let mut f = Fixture::new();
+    let other = f.image("other.png", true);
+    let path = f.image("manual.png", true);
+    let row = f
+        .work
+        .context
+        .reader
+        .by_key(&root_key(&path))
+        .unwrap()
+        .unwrap();
+    f.db.skip(
+        KIND,
+        &Review::<Thumbnails>::stamp(&row).unwrap(),
+        SkipReason::UnreadableImage,
+    )
+    .unwrap();
+    // Give the skipped row the newer inventory signature so the build has already
+    // passed it when the manual creator fills the catalog.
+    let other_time = f
+        .work
+        .context
+        .reader
+        .by_key(&root_key(&other))
+        .unwrap()
+        .unwrap()
+        .sig_mtime;
+    let mut row = list_file(&path, other_time + 1, row.body_size.unwrap(), true);
+    let (stamp, time) = metadata_stamp(&path).unwrap();
+    row.body_mtime_ms = Some(stamp.body_mtime_ms);
+    f.list.upsert_file(&row).unwrap();
+    f.reset();
+    let candidate = f.candidate();
+    assert_eq!(candidate.row.key, root_key(&other));
+    let catalog = CatalogDb::open(&f.work.review.backend.cache_dir, &f.root).unwrap();
+    save_stamp(&catalog, "manual.png", time, stamp.body_size, b"fixture");
+    drop(catalog);
+    f.work.discard_checks();
+    let candidate = f.candidate();
+    assert_eq!(candidate.row.key, root_key(&other));
+    f.create(candidate).unwrap();
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (2, 2));
+}
+
+#[test]
+fn idle_prepare_inventory_arrivals_survive_input_wait() {
+    use crate::idle_prepare::owner::{Clock, IdlePrepareOwner, Status};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct ActiveInput {
+        active: AtomicBool,
+        now: Instant,
+    }
+    impl Clock for ActiveInput {
+        fn now(&self) -> Instant {
+            self.now
+        }
+        fn wait_duration(&self, _: Instant, _: Instant) -> Duration {
+            Duration::from_secs(3600)
+        }
+    }
+    impl Conditions for ActiveInput {
+        fn last_input_elapsed(&self) -> Option<Duration> {
+            self.active
+                .load(Ordering::Acquire)
+                .then_some(Duration::ZERO)
+        }
+        fn power(&self) -> Power {
+            Power::Ac
+        }
+        fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+            Ok(u64::MAX)
+        }
+        fn wall_ms(&self) -> i64 {
+            NOW * 1000
+        }
+    }
+    let mut f = Fixture::new();
+    let old = f.image("old.png", true);
+    let input = Arc::new(ActiveInput {
+        active: AtomicBool::new(false),
+        now: Instant::now(),
+    });
+    f.work.context.conditions = input.clone();
+    let owner = IdlePrepareOwner::with_clock(
+        Policy {
+            enabled: true,
+            ..Default::default()
+        },
+        &[KIND],
+        input.clone(),
+    );
+    let inventory = f.work.context.inventory.clone();
+    inventory.set_waker(Some(owner.inventory_waker()));
+    let progress = f.work.progress();
+    let data = f.dir.path().to_owned();
+    drop(f.db);
+    owner.start(f.work, data.clone()).unwrap();
+    let exhausted = |status: &Status| {
+        matches!(
+            status,
+            Status::Waiting {
+                reason: WaitReason::NoRemaining,
+                ..
+            }
+        )
+    };
+    owner.wait_for_status_for_test(exhausted);
+    let db = IdlePrepareDb::open(&data).unwrap();
+    let id = Uuid::from_u128(1);
+    let before = db.counts(id, KIND).unwrap().unwrap();
+    assert_eq!((before.target, before.completed), (1, 1));
+    input.active.store(true, Ordering::Release);
+    let added = write_source(&f.root, "added.png", true);
+    crate::file_list_supervisor::tests::deliver_changes_for_test(
+        &f.list,
+        &f.root,
+        &[added],
+        ReviewInventorySink(inventory.clone()),
+    );
+    owner.wait_for_status_for_test(|status| {
+        matches!(
+            status,
+            Status::Waiting {
+                reason: WaitReason::NotIdle,
+                ..
+            }
+        )
+    });
+    assert_eq!(db.counts(id, KIND).unwrap(), Some(before));
+    assert_eq!(progress.snapshot(KIND).unwrap().counts[&id], before);
+    // Another committed change while input still blocks work.
+    let another = write_source(&f.root, "another.png", true);
+    std::fs::remove_file(&old).unwrap();
+    crate::file_list_supervisor::tests::deliver_changes_for_test(
+        &f.list,
+        &f.root,
+        &[another, old],
+        ReviewInventorySink(inventory.clone()),
+    );
+    assert_eq!(progress.snapshot(KIND).unwrap().counts[&id], before);
+    input.active.store(false, Ordering::Release);
+    owner.condition_waker()();
+    owner.wait_for_status_for_test(|status| {
+        exhausted(status) && progress.snapshot(KIND).unwrap().counts[&id].target == 2
+    });
+    let count = db.counts(id, KIND).unwrap().unwrap();
+    assert_eq!((count.target, count.completed), (2, 2));
+    assert_eq!(progress.snapshot(KIND).unwrap().counts[&id], count);
+    owner.stop();
+    owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+    inventory.set_waker(None);
+}
+
+#[test]
+fn idle_prepare_partial_count_keeps_other_favorite_totals() {
+    let mut f = Fixture::new();
+    let other = f.root.join("inner");
+    let settings = Settings {
+        favorites: vec![
+            favorite(&f.root, 1, IdlePrepareRange::All),
+            favorite(&other, 2, IdlePrepareRange::All),
+        ],
+        ..Default::default()
+    };
+    f.work
+        .context
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(
+            &settings,
+            &f.dir.path().join("books"),
+        ));
+    f.image("outer.png", true);
+    std::fs::create_dir_all(&other).unwrap();
+    f.image("inner/one.png", true);
+    f.reset();
+    finish_thumbnails(&mut f);
+    let previous = f.counts().unwrap();
+    f.image("inner/two.png", true);
+    f.work.review.missing.insert(
+        Uuid::from_u128(2),
+        Missing {
+            root: other,
+            retry_at: Some(f.work.context.now),
+        },
+    );
+    assert!(matches!(f.step(), Search::More));
+    assert_eq!(f.work.review.review_only, Some(Uuid::from_u128(2)));
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 2, (2, 2));
+    assert_eq!(f.counts(), Some(previous));
+    assert_eq!(
+        f.work.progress().snapshot(KIND).unwrap().counts[&Uuid::from_u128(1)],
+        previous
+    );
+    let added = write_source(&f.root, "outer-two.png", true);
+    deliver(&f, &[added]);
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (2, 2));
+    assert_counts(&f, 2, (2, 2));
+}
+
+#[test]
+fn idle_prepare_replaced_favorite_root_counts_both_favorites_in_one_folder() {
+    let mut f = Fixture::new();
+    let inner = f.root.join("album.png");
+    std::fs::create_dir_all(&inner).unwrap();
+    let settings = Settings {
+        favorites: vec![
+            favorite(&f.root, 1, IdlePrepareRange::All),
+            favorite(&inner, 2, IdlePrepareRange::All),
+        ],
+        ..Default::default()
+    };
+    f.work
+        .context
+        .shared_settings
+        .replace(SettingsSnapshot::from_settings(
+            &settings,
+            &f.dir.path().join("books"),
+        ));
+    f.image("outer.png", true);
+    f.image("album.png/inside.png", true);
+    f.reset();
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1, 1));
+    assert_counts(&f, 2, (1, 1));
+    std::fs::remove_dir_all(&inner).unwrap();
+    write_source(&f.root, "album.png", true);
+    deliver(&f, &[inner]);
+    let c = f.candidate();
+    assert_eq!(c.favorite, Uuid::from_u128(2));
+    assert_counts(&f, 1, (1, 1));
+    assert_counts(&f, 2, (1, 0));
+    f.create(c).unwrap();
+    finish_thumbnails(&mut f);
+    assert_counts(&f, 1, (1, 1));
+    assert_counts(&f, 2, (1, 1));
+    let folder = root_key(&f.root);
+    assert_eq!(
+        f.work.review.folder_counts[&(folder.clone(), Uuid::from_u128(1))],
+        (1, 1)
+    );
+    assert_eq!(
+        f.work.review.folder_counts[&(folder, Uuid::from_u128(2))],
+        (1, 1)
+    );
 }
 
 #[cfg(windows)]
@@ -1671,7 +2532,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
     let first = &mut f.work.review;
     let mut second = Review::new(
         Kind::AutoTag,
-        SecondBackend { complete: true },
+        SecondBackend { complete: false },
         context.shared_settings.latest(),
     );
     second
@@ -1691,14 +2552,18 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
         first.incremental_step(context, &f.db).unwrap(),
         Some(Search::More)
     ));
-    assert_eq!(first.incremental.as_ref().unwrap().row.key, key);
-    assert!(context.inventory.take().0.is_empty());
+    assert_eq!(first.incremental.front().unwrap().row.key, key);
+    assert!(context.inventory.take().is_empty());
     second.apply_changes(context, &f.db).unwrap();
     assert!(matches!(
         second.incremental_step(context, &f.db).unwrap(),
         Some(Search::More)
     ));
-    assert_eq!(second.incremental.as_ref().unwrap().row.key, key);
+    assert_eq!(second.incremental.front().unwrap().row.key, key);
+    // The initial notification now includes the existence check. Keep the row
+    // incomplete until the delivery has been observed, then simulate its completion
+    // before the Full review, which must still publish (1, 1).
+    second.backend.complete = true;
 
     let id = Uuid::from_u128(1);
     let old = Counts {
@@ -1714,7 +2579,7 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
         [&mut first.pending, &mut second.pending],
     );
     first.apply_changes(context, &f.db).unwrap();
-    assert!(context.inventory.take().0.is_empty());
+    assert!(context.inventory.take().is_empty());
     assert!(matches!(second.pending, Changes::Full));
     let partial = Counts {
         target: 3,
@@ -1724,8 +2589,14 @@ fn inventory_delivery_fans_out_paths_and_full_without_premature_counts() {
     for state in [ListState::Ready, ListState::Building] {
         context.list_state = Arc::new(move |_| (state, false));
         second.publish_counts(context, &f.db, id, partial).unwrap();
-        second.record_completed(context, id, Source::Review, true, Duration::from_millis(1));
-        second.counts_dirty = true;
+        second.record_completed(
+            context,
+            id,
+            &root_key(&f.root),
+            true,
+            Duration::from_millis(1),
+        );
+        second.counts_dirty.insert(id);
         second.save_progress(context, &f.db).unwrap();
         assert_eq!(f.db.counts(id, Kind::AutoTag).unwrap(), Some(old));
         assert_eq!(second.progress.lock().unwrap().counts[&id], old);
@@ -2222,6 +3093,159 @@ fn caption_absent_model_counts_targets_without_opening_caption_db_or_gpu() {
     assert!(!data.join("ai_caption.db").exists());
     owner.stop();
     owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+}
+
+#[test]
+fn caption_missing_model_finishes_pending_recounts_before_owner_sleeps() {
+    use crate::idle_prepare::decision::{PreparationProblem, Remaining};
+    use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct LimitedObservations(Arc<AtomicUsize>);
+    impl Conditions for LimitedObservations {
+        fn last_input_elapsed(&self) -> Option<Duration> {
+            assert!(
+                self.0.fetch_add(1, Ordering::SeqCst) < 64,
+                "owner kept searching instead of sleeping"
+            );
+            None
+        }
+        fn power(&self) -> Power {
+            Power::Ac
+        }
+        fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+            Ok(u64::MAX)
+        }
+        fn wall_ms(&self) -> i64 {
+            NOW * 1000
+        }
+    }
+    struct NoGpu;
+    impl super::super::gpu::Counters for NoGpu {
+        fn sample(
+            &mut self,
+            _: Option<&crate::ai::vlm_worker::Adapter>,
+        ) -> super::super::gpu::Sample {
+            panic!("no GPU probe for an absent model");
+        }
+    }
+
+    for cached_missing in [false, true] {
+        let mut f = Fixture::new();
+        enable_caption_only(&mut f);
+        if cached_missing {
+            // First let the real owner discover that the model is missing.
+            // The next notification then exercises the cached preparation result.
+            f.put(&f.root.join("old.png"), NOW, 12, true);
+        }
+        f.work.gpu = GpuGate::new(Box::new(NoGpu));
+        let observations = Arc::new(AtomicUsize::new(0));
+        f.work.context.conditions = Arc::new(LimitedObservations(observations.clone()));
+        let armed = Arc::new(AtomicBool::new(false));
+        let pause = armed.clone();
+        let (entered, recount_finished) = crossbeam_channel::bounded(1);
+        let (release, resume) = crossbeam_channel::bounded(1);
+        let inventory = f.work.context.inventory.clone();
+        let changes = inventory.clone();
+        f.work.context.list_state = Arc::new(move |path| {
+            // publish_counts runs after the folder scan has released its reader.
+            if pause.swap(false, Ordering::SeqCst) {
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            let (_, full) = changes.list_state_and_full(Some(&root_key(path)), std::iter::empty());
+            (ListState::Ready, full)
+        });
+        let owner = IdlePrepareOwner::new(
+            Policy {
+                enabled: true,
+                ..Default::default()
+            },
+            &[Kind::Caption],
+        );
+        f.work.set_stopping(owner.stopping_flag());
+        inventory.set_waker(Some(owner.inventory_waker()));
+        let progress = f.work.progress();
+        let data = f.dir.path().to_owned();
+        drop(f.db);
+        owner.start(f.work, data.clone()).unwrap();
+        let missing = |status: &Status| {
+            matches!(
+                status,
+                Status::Waiting {
+                    reason: WaitReason::Unavailable {
+                        kind: Kind::Caption,
+                        reason: PreparationProblem::ModelMissing
+                    },
+                    until: None,
+                }
+            )
+        };
+        owner.wait_for_status_for_test(|status| {
+            if cached_missing {
+                missing(status)
+            } else {
+                matches!(
+                    status,
+                    Status::Waiting {
+                        reason: WaitReason::NoRemaining,
+                        ..
+                    }
+                )
+            }
+        });
+
+        let initial = if cached_missing { 1 } else { 0 };
+        let id = Uuid::from_u128(1);
+        assert_eq!(
+            progress.snapshot(Kind::Caption).unwrap().counts[&id].target,
+            initial
+        );
+
+        armed.store(true, Ordering::SeqCst);
+        let a = f.root.join("a.png");
+        f.list.upsert_file(&list_file(&a, NOW, 12, true)).unwrap();
+        let mut notice = Changes::default();
+        notice.record(root_key(&a), Scope::File);
+        inventory.publish(notice);
+        recount_finished
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+
+        // A's folder has been counted. B arrives before its candidate is offered,
+        // so the next Search distributes B but first returns A's retained candidate.
+        let b = f.root.join("b.png");
+        f.list.upsert_file(&list_file(&b, NOW, 12, true)).unwrap();
+        let mut notice = Changes::default();
+        notice.record(root_key(&b), Scope::File);
+        inventory.publish(notice);
+        release.send(()).unwrap();
+
+        // No further wake: the worker must finish B before publishing the
+        // terminal, untimed model-missing wait.
+        owner.wait_for_status_for_test(missing);
+        let caption = progress.snapshot(Kind::Caption).unwrap();
+        assert_eq!(caption.counts[&id].target, initial + 2);
+        assert_eq!(caption.counts[&id].completed, 0);
+        assert!(caption.unknown_completed);
+        let db = IdlePrepareDb::open(&data).unwrap();
+        // Unknown completed counts are displayed in memory and are not persisted.
+        assert_eq!(db.counts(id, Kind::Caption).unwrap(), None);
+        let (_, kinds) = owner.status_and_kinds();
+        assert_eq!(
+            kinds
+                .iter()
+                .find(|kind| kind.kind == Kind::Caption)
+                .unwrap()
+                .remaining,
+            Remaining::Unavailable(PreparationProblem::ModelMissing)
+        );
+        assert!(observations.load(Ordering::SeqCst) < 64);
+        assert!(!data.join("ai_caption.db").exists());
+        owner.stop();
+        owner.wait_for_status_for_test(|status| *status == Status::Stopped);
+        inventory.set_waker(None);
+    }
 }
 
 #[test]

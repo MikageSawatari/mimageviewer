@@ -517,7 +517,12 @@ pub(super) fn remote_grid_sort_state(
             .filter(|order| order.lazy_metric().is_none())
             .map(|order| mimageviewer_ipc::RemoteGridSortOption {
                 value: sort_order_wire_value(order),
-                label: order.label().to_owned(),
+                label: if order == crate::settings::SortOrder::Shuffle {
+                    "シャッフル"
+                } else {
+                    order.label()
+                }
+                .to_owned(),
                 short_label: order.short_label().to_owned(),
             })
             .collect(),
@@ -1245,7 +1250,12 @@ mod adjustment_value_tests {
         assert_eq!(state.options.len(), options.len());
         for (option, order) in state.options.iter().zip(options) {
             assert_eq!(option.value, sort_order_wire_value(*order));
-            assert_eq!(option.label, order.label());
+            let expected_label = if *order == crate::settings::SortOrder::Shuffle {
+                order.short_label()
+            } else {
+                order.label()
+            };
+            assert_eq!(option.label, expected_label);
             assert_eq!(option.short_label, order.short_label());
             assert_eq!(parse_sort_order_wire(&option.value), Ok(*order));
         }

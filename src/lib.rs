@@ -33,7 +33,6 @@ mod diagnostic_time;
 mod help_ask;
 #[doc(hidden)]
 pub use ui_dialogs::draw_help_ask_snapshot_fixture;
-pub use ui_dialogs::preferences::operation_customize::snapshots::OperationCustomizeSnapshot;
 
 #[cfg(test)]
 mod allocator_tests {
@@ -252,6 +251,7 @@ pub mod book_composition;
 pub(crate) mod book_export;
 mod book_fs_journal;
 pub mod book_order;
+pub(crate) mod book_page_origin;
 pub mod book_resume_db;
 pub mod book_resume_key;
 pub(crate) mod book_scope;
@@ -412,6 +412,7 @@ pub mod gpu_info;
 pub mod gpu_lanczos_spike;
 mod grid_input_diagnostics;
 pub mod grid_item;
+mod idle_release;
 mod ime_focus;
 pub mod indexer_manager;
 pub mod indexer_progress;
@@ -435,6 +436,7 @@ pub(crate) mod local_adjust_parameter_edit;
 pub(crate) mod local_adjust_write_worker;
 pub(crate) mod log_writer;
 pub mod logger;
+pub(crate) mod media_tag_text;
 pub(crate) mod media_tags;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_app_icon_color_settings_snapshot_fixture;
@@ -710,6 +712,7 @@ pub use ui_metadata_panel::{
     draw_exif_gps_snapshot_fixture, draw_paused_metadata_panel_snapshot_fixture,
     draw_similar_panel_snapshot_fixture, draw_similar_states_snapshot_fixture,
 };
+mod https_client;
 pub mod music_note_color;
 pub mod ui_music_panels;
 pub mod ui_music_spectrum;
@@ -1710,12 +1713,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         startup_windows_diag::set_log_dir(data_dir::get().join("logs"));
     }
 
-    // シングルインスタンス検出 (Windows): Named Mutex で 2 重起動を排除する。
-    // インストーラの AppMutex と名前を合わせることでアップデート時の「閉じてください」
-    // ダイアログ自動連携も兼ねる (`single_instance::MUTEX_NAME` 参照)。
-    // is_first_instance() == false のときは既にもう 1 つ mIV が動いているので
-    // 静かに exit する (トレイ常駐中でもここで落ちる = ユーザーはトレイアイコンから
-    // 復帰することで操作を再開できる)。
+    // Admission must finish before opening shared settings or databases.
     #[cfg(windows)]
     let skip_single_instance = dcomp_presenter_config.is_some() || {
         #[cfg(feature = "test-script")]
@@ -1736,12 +1734,20 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     session.instance = if skip_single_instance {
         None
     } else {
-        let guard = startup_operation(
+        let admission = startup_result(
             miv_startup::Stage::Instance,
             "core-instance",
-            single_instance::SingleInstanceGuard::acquire,
+            single_instance::acquire_for_startup,
         );
-        if !guard.is_first_instance() {
+        let guard = match admission {
+            Ok(guard) => guard,
+            Err(notice) => {
+                miv_startup::record_detail("process.disposition", "instance-exit-timeout");
+                entry_trace.finish(miv_startup::Outcome::Error);
+                exit_startup_with_notice(1, session, Some(notice.to_owned()));
+            }
+        };
+        if guard.is_none() {
             if mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(
                 start_in_tray,
                 startup_open_path.is_some(),
@@ -1797,7 +1803,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             entry_trace.finish(miv_startup::Outcome::Ok);
             exit_gui_startup(0, session);
         }
-        Some(guard)
+        guard
     };
 
     if gui_diagnostics_admitted(
@@ -2497,6 +2503,12 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     Arc::clone(&raw_develop_executor),
                 )
             });
+            #[cfg(windows)]
+            {
+                let repaint = cc.egui_ctx.clone();
+                app.dsp_bridge
+                    .set_gui_result_wake(Arc::new(move || repaint.request_repaint()));
+            }
             app.install_hq_startup(&hq_models, hq_startup_notice);
             depth_export_workers.set_idle_activity(app.idle_prepare.owner.activity_source());
             app.depth_export_workers = Some(depth_export_workers);
@@ -2628,6 +2640,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                             crate::logger::log(
                                 "GPU video device: created (D3D11 + video processor)".to_string(),
                             );
+                            dev.start_idle_release();
                             app.gpu_video_device = Some(dev);
                         }
                         Err(e) => {
@@ -3342,3 +3355,6 @@ pub(crate) mod index_list_feed;
 
 #[cfg(test)]
 pub(crate) mod file_list_test_probe;
+
+#[doc(hidden)]
+pub use ui_dialogs::preferences::operation_customize::screen::snapshots::OperationScreenSnapshot;

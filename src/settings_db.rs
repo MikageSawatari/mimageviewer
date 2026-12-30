@@ -53,7 +53,7 @@ const RECENT_OPEN_WITH_LAUNCH_MIGRATION_META_KEY: &str = "recent_open_with_apps_
 const FOLDER_THUMB_SORT_DEFAULT_V2_META_KEY: &str = "folder_thumb_sort_default_v2";
 const SINGLETON_ENDPOINT_MIGRATION_META_KEY: &str = "singleton_spread_endpoints_v1";
 const REMOTE_LISTING_SETTINGS_SQL: &str = r#"SELECT key, value FROM settings_kv WHERE key IN (
-    'file_type_visibility', 'sort_order', 'rating_sort_unrated_position', 'show_hidden_files', 'grid_display_order',
+    'file_type_visibility', 'sort_order', 'listing_shuffle_seed', 'rating_sort_unrated_position', 'show_hidden_files', 'grid_display_order',
     'archive_file_handling', 'archive_convert_without_dialog', 'epub_file_handling',
     'same_name_folder_book', 'skip_zip_if_folder_exists', 'skip_archive_if_zip_exists', 'skip_epub_if_pdf_exists',
     'skip_image_if_video_exists', 'video_thumb_use_sidecar_image', 'audio_thumbnail_indicator',
@@ -322,6 +322,7 @@ fn next_agent_permission_epoch() -> u64 {
 pub(crate) struct RemoteListingSettings {
     file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     sort_order: crate::settings::SortOrder,
+    listing_shuffle_seed: u64,
     rating_sort_unrated_position: crate::rating_sort::RatingSortUnratedPosition,
     show_hidden_files: bool,
     grid_display_order: crate::settings::GridDisplayOrder,
@@ -415,6 +416,7 @@ impl RemoteListingSettings {
         Self {
             file_type_visibility: settings.file_type_visibility.clone(),
             sort_order: settings.sort_order,
+            listing_shuffle_seed: settings.listing_shuffle_seed,
             rating_sort_unrated_position: settings.rating_sort_unrated_position,
             show_hidden_files: settings.show_hidden_files,
             grid_display_order: settings.grid_display_order.clone(),
@@ -445,6 +447,7 @@ impl RemoteListingSettings {
     pub(crate) fn apply_to(self, settings: &mut Settings) {
         settings.file_type_visibility = self.file_type_visibility;
         settings.sort_order = self.sort_order;
+        settings.listing_shuffle_seed = self.listing_shuffle_seed;
         settings.rating_sort_unrated_position = self.rating_sort_unrated_position;
         settings.show_hidden_files = self.show_hidden_files;
         settings.grid_display_order = self.grid_display_order;
@@ -1508,6 +1511,7 @@ impl SettingsDb {
         crate::db_backup::rotate_generation_backups(
             data_dir,
             "settings.db",
+            crate::db_backup::MAX_GENERATIONS,
             &|msg| log_diag(&format!("settings_db: {msg}")),
             &|tmp| self.backup_to(tmp).map_err(|e| e.to_string()),
         )
@@ -2188,6 +2192,21 @@ fn init_schema_inner(conn: &Connection) -> rusqlite::Result<()> {
 /// `FavoriteEntry` はリリース済みの永続型なので、列追加は既存行を保つ ALTER で行う。
 /// JSON 側の serde default だけでは SQLite の複合テーブルを移行できない。
 fn migrate_favorites_table(conn: &Connection) -> rusqlite::Result<()> {
+    if !table_has_column(conn, "favorites", "auto_index_similar")? {
+        conn.execute(
+            "ALTER TABLE favorites
+             ADD COLUMN auto_index_similar INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "favorites", "cover_auto_crop")? {
+        conn.execute(
+            "ALTER TABLE favorites
+             ADD COLUMN cover_auto_crop INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // v6.10 (§1.1268). Keep new columns after every released step above.
     if !table_has_column(conn, "favorites", "idle_prepare_captions")? {
         conn.execute(
             "ALTER TABLE favorites ADD COLUMN idle_prepare_captions INTEGER NOT NULL DEFAULT 0",
@@ -2203,20 +2222,6 @@ fn migrate_favorites_table(conn: &Connection) -> rusqlite::Result<()> {
     if !table_has_column(conn, "favorites", "idle_prepare_range")? {
         conn.execute(
             "ALTER TABLE favorites ADD COLUMN idle_prepare_range INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if !table_has_column(conn, "favorites", "auto_index_similar")? {
-        conn.execute(
-            "ALTER TABLE favorites
-             ADD COLUMN auto_index_similar INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if !table_has_column(conn, "favorites", "cover_auto_crop")? {
-        conn.execute(
-            "ALTER TABLE favorites
-             ADD COLUMN cover_auto_crop INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -3574,6 +3579,7 @@ fn apply_remote_listing_setting(
     match key {
         "file_type_visibility" => assign!(file_type_visibility),
         "sort_order" => assign!(sort_order),
+        "listing_shuffle_seed" => assign!(listing_shuffle_seed),
         "rating_sort_unrated_position" => assign!(rating_sort_unrated_position),
         "show_hidden_files" => assign!(show_hidden_files),
         "grid_display_order" => assign!(grid_display_order),
@@ -7687,6 +7693,91 @@ mod tests {
     }
 
     #[test]
+    fn older_reader_classifies_listing_shuffle_as_incompatible() {
+        #[derive(serde::Deserialize)]
+        enum PreviousSortOrder {
+            FileName,
+            FileNameDesc,
+            Numeric,
+            NumericDesc,
+            DateAsc,
+            DateDesc,
+            SizeAsc,
+            SizeDesc,
+            DurationAsc,
+            DurationDesc,
+            RatingAsc,
+            RatingDesc,
+            PageCountAsc,
+            PageCountDesc,
+        }
+        let wire = serde_json::to_string(&crate::settings::SortOrder::Shuffle).unwrap();
+        let error = match serde_json::from_str::<PreviousSortOrder>(&wire) {
+            Ok(_) => panic!("previous reader must reject listing shuffle"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            classify_settings_deserialization_error(error),
+            SettingsDbError::Incompatible(_)
+        ));
+    }
+
+    #[test]
+    fn shuffle_settings_seed_roundtrip_and_remote_overlay_preserve_full_u64() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let settings = Settings {
+            sort_order: crate::settings::SortOrder::Shuffle,
+            listing_shuffle_seed: u64::MAX,
+            ..Default::default()
+        };
+        db.save_full(&settings).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.sort_order, settings.sort_order);
+        assert_eq!(loaded.listing_shuffle_seed, u64::MAX);
+        assert!(loaded.toolbar_sort_shuffle_option_migrated);
+        let overlay = db
+            .load_remote_listing_settings(&Settings::default())
+            .unwrap();
+        let mut startup = Settings::default();
+        overlay.apply_to(&mut startup);
+        assert_eq!(startup.sort_order, crate::settings::SortOrder::Shuffle);
+        assert_eq!(startup.listing_shuffle_seed, u64::MAX);
+    }
+
+    #[test]
+    fn shuffle_missing_seed_defaults_to_zero_and_toolbar_marker_roundtrips() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        settings
+            .toolbar_sort_items
+            .retain(|order| *order != crate::settings::SortOrder::Shuffle);
+        settings.toolbar_sort_shuffle_option_migrated = false;
+        db.save_full(&settings).unwrap();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'listing_shuffle_seed'",
+                [],
+            )
+            .unwrap();
+        let mut loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.listing_shuffle_seed, 0);
+        crate::settings::apply_load_time_migrations(&mut loaded);
+        assert_eq!(loaded.toolbar_sort_items, crate::settings::SortOrder::all());
+        assert!(loaded.toolbar_sort_shuffle_option_migrated);
+        loaded
+            .toolbar_sort_items
+            .retain(|order| *order != crate::settings::SortOrder::Shuffle);
+        db.save_full(&loaded).unwrap();
+        let mut restored = db.load_into_settings().unwrap();
+        crate::settings::apply_load_time_migrations(&mut restored);
+        assert_eq!(restored.toolbar_sort_items, loaded.toolbar_sort_items);
+        assert!(restored.toolbar_sort_shuffle_option_migrated);
+    }
+
+    #[test]
     fn remote_listing_settings_overlay_reads_every_live_field_only() {
         use crate::settings::{
             ArchiveFileHandling, GridDisplayOrder, GridItemDisplayKind, SortOrder, ThumbAspect,
@@ -8477,6 +8568,74 @@ mod tests {
         ));
         db.save_full(&changed).unwrap();
         assert!(db.load_into_settings().unwrap().favorites[0].idle_prepare_auto_tags);
+    }
+
+    #[test]
+    fn upgrade_1268_keeps_released_steps_first_and_released_values() {
+        // The statements run in source order, so this fixes the released order too.
+        let source = include_str!("settings_db.rs");
+        let start = source.find("fn migrate_favorites_table").unwrap();
+        let body = &source[start..start + source[start..].find("\n}").unwrap()];
+        let steps = body
+            .split("table_has_column(conn, \"favorites\", \"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            steps,
+            [
+                "auto_index_similar",
+                "cover_auto_crop",
+                "idle_prepare_captions",
+                "idle_prepare_auto_tags",
+                "idle_prepare_range",
+            ]
+        );
+
+        // v6.9.0 has the two released columns and no idle_prepare data.
+        let guard = DataDirOverrideGuard::new();
+        let dir = guard.path();
+        let db = SettingsDb::create_new(dir).unwrap();
+        let mut settings = Settings::default();
+        let mut first = FavoriteEntry::new("fiction".into(), PathBuf::from("Q:/fiction"));
+        first.auto_index_similar = true;
+        first.cover_auto_crop = crate::settings::FavoriteCoverAutoCropPreference::On;
+        first.auto_index_metadata = true;
+        let second = FavoriteEntry::new("other".into(), PathBuf::from("Q:/other"));
+        settings.favorites = vec![first.clone(), second.clone()];
+        settings.sort_order = crate::settings::SortOrder::Shuffle;
+        settings.listing_shuffle_seed = u64::MAX;
+        settings.skip_offline_change_scan = true;
+        settings
+            .toolbar_sort_items
+            .retain(|order| *order != crate::settings::SortOrder::Shuffle);
+        db.save_full(&settings).unwrap();
+        drop(db);
+        let conn = Connection::open(dir.join("settings.db")).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE favorites DROP COLUMN idle_prepare_range;
+             ALTER TABLE favorites DROP COLUMN idle_prepare_auto_tags;
+             ALTER TABLE favorites DROP COLUMN idle_prepare_captions;
+             DELETE FROM settings_kv WHERE key LIKE 'idle_prepare_%';",
+        )
+        .unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            let db = SettingsDb::open(dir).unwrap();
+            let mut loaded = db.load_into_settings().unwrap();
+            crate::settings::apply_load_time_migrations(&mut loaded);
+            assert!(favorite_entries_equal(
+                &loaded.favorites,
+                &[first.clone(), second.clone()]
+            ));
+            assert_eq!(loaded.sort_order, settings.sort_order);
+            assert_eq!(loaded.listing_shuffle_seed, u64::MAX);
+            assert!(loaded.skip_offline_change_scan);
+            // Shuffle was removed by the user after its migration, so it stays removed.
+            assert_eq!(loaded.toolbar_sort_items, settings.toolbar_sort_items);
+            assert!(loaded.idle_prepare_enabled);
+            db.save_full(&loaded).unwrap();
+        }
     }
 
     #[test]

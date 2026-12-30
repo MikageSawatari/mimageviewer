@@ -582,13 +582,31 @@ mod file_drop_worker_tests {
         std::fs::create_dir_all(&child).unwrap();
         let file = temp.path().join("file.txt");
         std::fs::write(&file, b"file contents").unwrap();
+        // A valid destination proves that the block below really counts and refuses.
+        let accepted = temp.path().join("accepted");
+        std::fs::create_dir(&accepted).unwrap();
+        let (outcome, shell_calls) =
+            crate::shell_file_ops::with_transfer_shell_blocked_for_test(|| {
+                copy_dropped_paths_blocking(
+                    None,
+                    vec![file.clone(), source.clone()],
+                    accepted.clone(),
+                    crate::shell_file_ops::transfer_items_blocking,
+                )
+            });
+        assert_eq!((shell_calls, outcome.failed), (1, 2));
+        assert!(std::fs::read_dir(&accepted).unwrap().next().is_none());
         for destination in [source.clone(), child.clone()] {
-            let outcome = copy_dropped_paths_blocking(
-                None,
-                vec![file.clone(), source.clone()],
-                destination.clone(),
-                crate::shell_file_ops::transfer_items_blocking,
-            );
+            let (outcome, shell_calls) =
+                crate::shell_file_ops::with_transfer_shell_blocked_for_test(|| {
+                    copy_dropped_paths_blocking(
+                        None,
+                        vec![file.clone(), source.clone()],
+                        destination.clone(),
+                        crate::shell_file_ops::transfer_items_blocking,
+                    )
+                });
+            assert_eq!(shell_calls, 0);
             assert_eq!(outcome.attempted, 2);
             assert_eq!(outcome.failed, 2);
             assert!(outcome.first_errors[0].contains("フォルダ自身またはその配下"));

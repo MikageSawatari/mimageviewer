@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::app::listing_sort::without_lazy_metric_request;
+use crate::ui_dialogs::steady_modal;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -3576,6 +3577,7 @@ impl App {
             Some(super::OpenPathKind::File),
         ) {
             Ok(child) => {
+                transition.restore_intent.clear_origin_page();
                 if let SmartFolderTransitionTarget::Child { source, .. } = &mut transition.target {
                     *source = load_source;
                 }
@@ -6721,7 +6723,7 @@ fn load_edit_key_sets_readonly(
 
 struct SmartEntrySortKey {
     display_row: usize,
-    name: crate::filename_sort::SortNameKey,
+    name: crate::settings::ListingRowKey,
     relative_parent: Arc<crate::filename_sort::SortNameKey>,
     rating: Option<crate::rating_sort::RatingSortKey>,
 }
@@ -6750,7 +6752,6 @@ fn build_smart_entry_sort_keys_for_request(
     display_order: &crate::settings::GridDisplayOrder,
 ) -> Vec<SmartEntrySortKey> {
     let request = without_lazy_metric_request(request);
-    let sort = request.standard_fallback();
     let mut relative_parent_keys =
         HashMap::<PathBuf, Arc<crate::filename_sort::SortNameKey>>::new();
     included
@@ -6783,10 +6784,11 @@ fn build_smart_entry_sort_keys_for_request(
                         crate::settings::GridItemDisplayKind::VideoAudio
                     }
                 }),
-                name: sort.name_key(name),
+                name: request.row_key(name, &entry.path),
                 relative_parent,
                 rating: match request {
-                    crate::rating_sort::ListingOrderRequest::Standard(_) => None,
+                    crate::rating_sort::ListingOrderRequest::Standard(_)
+                    | crate::rating_sort::ListingOrderRequest::Shuffle { .. } => None,
                     crate::rating_sort::ListingOrderRequest::Rating(_) => Some(
                         facts
                             .expect("smart-folder rating sort requires complete facts")
@@ -6842,6 +6844,7 @@ impl SmartFolderPresentation {
                 crate::rating_sort::ListingOrderRequest::from_sort(
                     state.sort_order,
                     app.settings.rating_sort_unrated_position,
+                    app.settings.listing_shuffle_seed,
                 ),
             ),
             display: state.grid_display_order.normalized(),
@@ -6898,12 +6901,15 @@ fn compare_smart_entries_for_request(
         crate::rating_sort::ListingOrderRequest::Standard(sort) => {
             compare_smart_entries_within_group(sort, a, ak, b, bk)
         }
+        crate::rating_sort::ListingOrderRequest::Shuffle { .. } => {
+            compare_smart_entries_within_group(crate::settings::SortOrder::Shuffle, a, ak, b, bk)
+        }
         crate::rating_sort::ListingOrderRequest::Rating(spec) => spec
             .compare(
                 ak.rating.expect("complete smart-folder rating facts"),
-                &ak.name,
+                &ak.name.name,
                 bk.rating.expect("complete smart-folder rating facts"),
-                &bk.name,
+                &bk.name.name,
             )
             .then_with(|| a.path.cmp(&b.path)),
     }
@@ -9461,7 +9467,24 @@ impl App {
         self.current_folder = Some(synthetic.clone());
         self.current_folder_last_mtime = None;
         self.current_folder_signature = None;
-        self.items = items;
+        // The child's row order and loaded documents must not describe the returned rows.
+        self.replace_item_rows(
+            items,
+            super::item_rows::RowPageEdits::Carry(Box::new(super::item_rows::CarriedPageEdits {
+                projection: super::page_edit_snapshot::PageEditProjection {
+                    adjustment: adjustment_page_params,
+                    export_crop_pages: export_crop_page_settings.keys().copied().collect(),
+                    export_crop: export_crop_page_settings,
+                    view_trim: view_trim_page_overrides,
+                    mask: mask_pages,
+                    conceal: conceal_pages,
+                    comic: comic_pages,
+                    local_adjust: local_adjust_pages,
+                },
+                local_documents: std::collections::HashMap::new(),
+                selected_layers: std::collections::HashMap::new(),
+            })),
+        );
         self.projection_recipe = super::book_materialization::ProjectionRecipe::ExtractedResult(
             super::book_materialization::ExtractedSurface::SmartFolder,
         );
@@ -9469,7 +9492,6 @@ impl App {
         self.retire_smart_folder_payloads([Box::new(retired_index) as RetiredSmartFolderPayload]);
         self.thumbnails = thumbnails;
         self.image_metas = image_metas;
-        self.bump_items_generation();
         self.invalidate_idx_state_and_queues();
         // The restored samples still describe these moved items, but their installed App
         // generation is new so stale child work cannot publish into the root.
@@ -9498,14 +9520,6 @@ impl App {
         self.search_filter_origin_folder = search_filter_origin_folder;
         self.rating_cache = rating_cache;
         self.replace_tags_cache(tags_cache);
-        self.local_adjust_pages = local_adjust_pages;
-        self.adjustment_page_params = adjustment_page_params;
-        self.export_crop_page_settings = export_crop_page_settings;
-        self.export_crop_pages = self.export_crop_page_settings.keys().copied().collect();
-        self.view_trim_page_overrides = view_trim_page_overrides;
-        self.mask_pages = mask_pages;
-        self.conceal_pages = conceal_pages;
-        self.comic_pages = comic_pages;
         self.folder_pin_map = folder_pin_map;
         self.converted_archive_cache_paths = converted_archive_cache_paths;
         self.catch_up_converted_archive_sources();
@@ -10764,58 +10778,56 @@ impl App {
             let scanning = matches!(transition.phase, SmartFolderTransitionPhase::RootScan(_));
             let counting = matches!(transition.phase, SmartFolderTransitionPhase::RootCount(_));
             let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("smart_folder_transition_progress_modal")).show(
-                ctx,
-                |ui| {
-                    ui.set_min_width(460.0);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.heading(if scanning {
-                            "スマートフォルダを走査中..."
-                        } else if counting {
-                            "スマートフォルダの件数を確認中..."
-                        } else {
-                            "スマートフォルダの表示を準備中..."
-                        });
+            let id = egui::Id::unique("smart_folder_transition_progress_modal");
+            steady_modal(ctx, id).show(ctx, |ui| {
+                ui.set_min_width(460.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.heading(if scanning {
+                        "スマートフォルダを走査中..."
+                    } else if counting {
+                        "スマートフォルダの件数を確認中..."
+                    } else {
+                        "スマートフォルダの表示を準備中..."
                     });
-                    ui.add_space(6.0);
-                    if scanning {
-                        ui.label(format!("対象項目: {} 件", progress.containers_found));
-                        ui.label(format!("確認済みフォルダ: {} 件", progress.dirs_scanned));
-                        if let Some(current_dir) = progress.current_dir.as_ref() {
-                            let full_path = current_dir.to_string_lossy().into_owned();
-                            ui.label("現在のフォルダ:").on_hover_text(&full_path);
-                            ui.add(
-                                egui::Label::new(
-                                    current_dir
-                                        .file_name()
-                                        .and_then(|name| name.to_str())
-                                        .unwrap_or(&full_path),
-                                )
-                                .truncate(),
+                });
+                ui.add_space(6.0);
+                if scanning {
+                    ui.label(format!("対象項目: {} 件", progress.containers_found));
+                    ui.label(format!("確認済みフォルダ: {} 件", progress.dirs_scanned));
+                    if let Some(current_dir) = progress.current_dir.as_ref() {
+                        let full_path = current_dir.to_string_lossy().into_owned();
+                        ui.label("現在のフォルダ:").on_hover_text(&full_path);
+                        ui.add(
+                            egui::Label::new(
+                                current_dir
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or(&full_path),
                             )
-                            .on_hover_text(full_path);
-                        }
-                    } else if !counting {
-                        ui.label(format!(
-                            "{}: {} / {} 件",
-                            progress.phase.label(),
-                            progress.completed,
-                            progress.total
-                        ));
-                        if progress.total > 0 {
-                            ui.add(
-                                egui::ProgressBar::new(
-                                    progress.completed as f32 / progress.total as f32,
-                                )
-                                .show_percentage(),
-                            );
-                        }
+                            .truncate(),
+                        )
+                        .on_hover_text(full_path);
                     }
-                    ui.add_space(8.0);
-                    cancel = ui.button("中止").clicked();
-                },
-            );
+                } else if !counting {
+                    ui.label(format!(
+                        "{}: {} / {} 件",
+                        progress.phase.label(),
+                        progress.completed,
+                        progress.total
+                    ));
+                    if progress.total > 0 {
+                        ui.add(
+                            egui::ProgressBar::new(
+                                progress.completed as f32 / progress.total as f32,
+                            )
+                            .show_percentage(),
+                        );
+                    }
+                }
+                ui.add_space(8.0);
+                cancel = ui.button("中止").clicked();
+            });
             if cancel {
                 self.cancel_staged_smart_root_modal_request(request_id);
             }
@@ -10830,18 +10842,16 @@ impl App {
             let name = confirm.snapshot.definition.name.clone();
             let mut proceed = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("smart_folder_transition_large_confirm")).show(
-                ctx,
-                |ui| {
-                    ui.heading("スマートフォルダを表示");
-                    ui.label(format!("「{name}」の結果は {count} 件です。"));
-                    ui.label("一覧の準備に時間とメモリを使用する可能性があります。");
-                    ui.horizontal(|ui| {
-                        proceed = ui.button("続行").clicked();
-                        cancel = ui.button("中止").clicked();
-                    });
-                },
-            );
+            let id = egui::Id::unique("smart_folder_transition_large_confirm");
+            steady_modal(ctx, id).show(ctx, |ui| {
+                ui.heading("スマートフォルダを表示");
+                ui.label(format!("「{name}」の結果は {count} 件です。"));
+                ui.label("一覧の準備に時間とメモリを使用する可能性があります。");
+                ui.horizontal(|ui| {
+                    proceed = ui.button("続行").clicked();
+                    cancel = ui.button("中止").clicked();
+                });
+            });
             if cancel {
                 self.cancel_staged_smart_root_modal_request(request_id);
             } else if proceed
@@ -10879,7 +10889,7 @@ impl App {
             let name = confirm.snapshot.definition.name.clone();
             let mut proceed = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::unique("smart_folder_large_confirm")).show(ctx, |ui| {
+            steady_modal(ctx, egui::Id::unique("smart_folder_large_confirm")).show(ctx, |ui| {
                 ui.heading("スマートフォルダを表示");
                 ui.label(format!("「{name}」の結果は {count} 件です。"));
                 ui.label("一覧の準備に時間とメモリを使用する可能性があります。");
@@ -10928,7 +10938,7 @@ impl App {
             return;
         };
         let mut cancel = false;
-        egui::Modal::new(egui::Id::unique("smart_folder_progress_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("smart_folder_progress_modal")).show(ctx, |ui| {
             // サブ展開と同じ幅・構成にして、走査中は背面の一覧を操作できないことを
             // 見た目でも明示する。処理本体と cancel の所有境界は変更しない。
             ui.set_min_width(460.0);
@@ -11005,6 +11015,37 @@ pub(crate) use tests::install_rating_rule_test_root;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn shuffle_smart_folder_producer_keeps_request_seed_and_uses_full_paths() {
+        let entries = [
+            smart_entry("c:/a/same.zip", 0, "a"),
+            smart_entry("c:/b/same.zip", 0, "b"),
+            smart_entry("c:/a/other.zip", 0, "a"),
+        ];
+        let request = crate::rating_sort::ListingOrderRequest::Shuffle { seed: 75 };
+        let keys = build_smart_entry_sort_keys_for_request(
+            &entries,
+            &[0, 1, 2],
+            request,
+            None,
+            &crate::settings::GridDisplayOrder::default(),
+        );
+        let mut actual = vec![0, 1, 2];
+        actual.sort_by(|&a, &b| {
+            compare_smart_entries_for_request(request, &entries[a], &keys[a], &entries[b], &keys[b])
+        });
+        let mut expected = vec![0, 1, 2];
+        expected.sort_by_key(|&idx| {
+            crate::slideshow_shuffle::path_rank(
+                75,
+                &crate::adjustment_db::normalize_path(&entries[idx].path),
+            )
+        });
+        assert_eq!(actual, expected);
+        assert_ne!(keys[0].name.shuffle_rank, keys[1].name.shuffle_rank);
+    }
+
     // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
     // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
@@ -12404,6 +12445,44 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn origin1345_smart_saved_pdf_removes_only_original_page_selection() {
+        for recorded in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (epub, owner) = stage_smart_epub_conversion(&mut app);
+            let pdf = epub.with_extension("pdf");
+            let cursor = crate::settings::ListCursorHint {
+                name: "previous.jpg".into(),
+                rows_above: Some(2),
+            };
+            let target = crate::settings::StartupListTarget::PhysicalList {
+                logical_path: epub.clone(),
+                zip_prefix: None,
+            };
+            app.smart_folder_transition.as_mut().unwrap().restore_intent =
+                super::StartupListIntent::RestoreList {
+                    target: target.clone(),
+                    cursor: Some(cursor.clone()),
+                    origin_page: recorded.then(|| super::startup_list_restore::OriginPageTarget {
+                        request_id: 1345,
+                        origin: crate::book_page_origin::PageOrigin::DocumentPage {
+                            document: epub.clone(),
+                            page: 8,
+                        },
+                    }),
+                };
+            assert!(app.supply_smart_saved_epub_pdf(&epub, &pdf, &owner));
+            assert_eq!(
+                app.smart_folder_transition.as_ref().unwrap().restore_intent,
+                super::StartupListIntent::RestoreList {
+                    target,
+                    cursor: Some(cursor),
+                    origin_page: None
+                }
+            );
+        }
     }
 
     #[test]

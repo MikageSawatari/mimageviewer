@@ -10,5 +10,124 @@
     "heading_id": "スペクトラムオーバーレイ",
     "before_heading_id": "プラグイン一覧",
     "reason": "Preserve shared spectrum instructions at category level before splitting plugin sections, including the existing heading id."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "Web版と「標準」ドライバーではWebAssemblyが必要で、ネイティブDSPにも対応しています。",
+    "replacement": "",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "f0-saturation"
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "f0-saturation",
+    "anchor": "<h3 id=\"リスニング向上ガイド-4\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"f0-saturation-リスニング向上ガイド-4\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "f0-saturation",
+    "anchor": "<h3 id=\"パラメータ-4\">パラメータ</h3>",
+    "replacement": "<h3 id=\"f0-saturation-パラメータ-4\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "f0-saturation",
+    "anchor": "<h3 id=\"グラフ表示\">グラフ表示</h3>",
+    "replacement": "<h3 id=\"f0-saturation-グラフ表示\">グラフ表示</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "hard-clipping",
+    "anchor": "<h3 id=\"リスニング向上ガイド-5\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"リスニング向上ガイド-4\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "hard-clipping",
+    "anchor": "<h3 id=\"パラメータ-5\">パラメータ</h3>",
+    "replacement": "<h3 id=\"パラメータ-4\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "harmonic-distortion",
+    "anchor": "<h3 id=\"リスニング向上ガイド-6\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"リスニング向上ガイド-5\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "harmonic-distortion",
+    "anchor": "<h3 id=\"パラメータ-6\">パラメータ</h3>",
+    "replacement": "<h3 id=\"パラメータ-5\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "multiband-saturation",
+    "anchor": "<h3 id=\"リスニング向上ガイド-7\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"リスニング向上ガイド-6\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "multiband-saturation",
+    "anchor": "<h3 id=\"パラメータ-7\">パラメータ</h3>",
+    "replacement": "<h3 id=\"パラメータ-6\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "saturation",
+    "anchor": "<h3 id=\"リスニング向上ガイド-8\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"リスニング向上ガイド-7\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "saturation",
+    "anchor": "<h3 id=\"パラメータ-8\">パラメータ</h3>",
+    "replacement": "<h3 id=\"パラメータ-7\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "sub-synth",
+    "anchor": "<h3 id=\"リスニング向上ガイド-9\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"リスニング向上ガイド-8\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "sub-synth",
+    "anchor": "<h3 id=\"パラメータ-9\">パラメータ</h3>",
+    "replacement": "<h3 id=\"パラメータ-8\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "tube-simulator",
+    "anchor": "<h3 id=\"リスニング向上ガイド-10\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"リスニング向上ガイド-9\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "tube-simulator",
+    "anchor": "<h3 id=\"パラメータ-10\">パラメータ</h3>",
+    "replacement": "<h3 id=\"パラメータ-9\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "モノラルまたはステレオ音声ではStereoを、マルチチャンネル音声ではステレオペアを選びます。",
+    "replacement": "チャンネルは **Stereo** のまま使います。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "f0-saturation"
   }
 ]

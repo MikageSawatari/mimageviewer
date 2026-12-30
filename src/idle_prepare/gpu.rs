@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
-// Provisional until the tagger's actual peak is measured.
-const AUTO_TAG_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-// Provisional until the caption worker's peak is measured.
+// RTX 4060 Ti measurement: mIV and children used 199-243 MB idle,
+// 1262 MB at tagger peak (~1.0 GB increase).
+const AUTO_TAG_MODEL_BYTES: u64 = 3 * 1024 * 1024 * 1024 / 2;
+// Same measurement: 4564 MB at caption peak (~4.2 GB increase).
 const CAPTION_MODEL_BYTES: u64 = 9 * 1024 * 1024 * 1024 / 2;
 const RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 const START_BELOW: f64 = 20.0;

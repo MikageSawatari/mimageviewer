@@ -13,6 +13,13 @@ impl App {
         close_owner: &mut Option<super::super::DetachedCloseOwner>,
         hud_activity: &mut bool,
     ) -> NativeResolvedAction {
+        #[cfg(test)]
+        if crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return NativeResolvedAction {
+                outcome: NativeVideoKeyOutcome::Action(action),
+                accepted: true,
+            };
+        }
         let mut accepted = true;
         let resolved_action = Some(action);
         let outcome = match action {
@@ -89,6 +96,11 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStart)
             }
+            KeyAction::ToggleOtherMediaPlayback => {
+                self.toggle_other_media_playback(ctx);
+                *hud_activity = false;
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::ClearVideoMediaMemory | KeyAction::ClearBookResumePositions => {
                 let action = resolved_action.expect("resolved clear action");
                 self.execute_saved_position_clear(action, crate::app::ActionSurface::Viewer);
@@ -110,6 +122,11 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::FsToggleWindowMode)
             }
+            KeyAction::FsResetView => {
+                *hud_activity = false;
+                accepted = self.reset_fs_view_for_input(ctx, fs_idx, true);
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::FsPanoramaProjection => {
                 if self.native_video_panorama_input_active(fs_idx)
                     && self.cycle_panorama_projection().is_some()
@@ -129,6 +146,16 @@ impl App {
             KeyAction::VideoFrameStepForward => {
                 self.step_video_frame(ctx, fs_idx, 1);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoFrameStepForward)
+            }
+            KeyAction::VideoFrameJumpBackSmall
+            | KeyAction::VideoFrameJumpForwardSmall
+            | KeyAction::VideoFrameJumpBackMedium
+            | KeyAction::VideoFrameJumpForwardMedium
+            | KeyAction::VideoFrameJumpBackLarge
+            | KeyAction::VideoFrameJumpForwardLarge => {
+                let (direction, step) = action.video_frame_jump().expect("frame jump action");
+                self.step_video_frames(ctx, fs_idx, direction, step);
+                NativeVideoKeyOutcome::Action(action)
             }
             KeyAction::VideoSeekBackSmall => {
                 let result = self.execute_video_key_action(
@@ -512,6 +539,11 @@ impl App {
                 self.sync_native_video_seek_strip(ctx, fs_idx);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripWaveform)
             }
+            KeyAction::VideoTimelineRangeNarrower | KeyAction::VideoTimelineRangeWider => {
+                accepted = self.apply_video_timeline_range_action(ctx, fs_idx, action);
+                *hud_activity = false; // The shared range executor updates activity only on change.
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::VideoBookmark => {
                 self.add_native_video_bookmark(fs_idx, None);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoBookmark)
@@ -648,6 +680,12 @@ impl App {
                 action,
                 KeyAction::VideoFrameStepBack
                     | KeyAction::VideoFrameStepForward
+                    | KeyAction::VideoFrameJumpBackSmall
+                    | KeyAction::VideoFrameJumpForwardSmall
+                    | KeyAction::VideoFrameJumpBackMedium
+                    | KeyAction::VideoFrameJumpForwardMedium
+                    | KeyAction::VideoFrameJumpBackLarge
+                    | KeyAction::VideoFrameJumpForwardLarge
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoPrevFile

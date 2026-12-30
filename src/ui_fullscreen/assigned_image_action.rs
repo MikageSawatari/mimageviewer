@@ -27,6 +27,7 @@ fn image_action_rejects_repeat(key: KeyAction) -> bool {
     matches!(
         key,
         ToggleAlwaysOnTop
+            | ToggleOtherMediaPlayback
             | ViewCvdSimToggle
             | ViewCvdSimCycle
             | ViewCvdSimProtan
@@ -48,6 +49,7 @@ fn image_action_rejects_repeat(key: KeyAction) -> bool {
             | FsSiblingPrevLast
             | FsListOrderPrevLast
             | FsDisplayMirrorToggle
+            | FsResetView
     )
 }
 
@@ -64,6 +66,12 @@ pub(super) fn image_action_is_navigation(key: KeyAction) -> bool {
             | FsFixedJumpNext
             | FsFixedJumpPrev
             | FsFixedJumpNextNoRtl
+            | FsPageJumpBackSmall
+            | FsPageJumpForwardSmall
+            | FsPageJumpBackMedium
+            | FsPageJumpForwardMedium
+            | FsPageJumpBackLarge
+            | FsPageJumpForwardLarge
             | FsFixedJumpPrevNoRtl
             | FsStackJumpNext
             | FsStackJumpPrev
@@ -570,8 +578,9 @@ impl App {
         {
             return false;
         }
-        true
+        key != FsResetView || self.fs_reset_view_input_allowed(ctx, idx)
     }
+
     pub(super) fn apply_assigned_image_key_body(
         &mut self,
         ctx: &egui::Context,
@@ -667,6 +676,14 @@ impl App {
                     && self.execute_cvd_sim_action(ctx, key))
                 .into();
             }
+            ToggleOtherMediaPlayback => {
+                if !(remote_target || self.cvd_sim_shortcuts_allowed(ctx))
+                    || !self.saved_position_clear_shortcuts_allowed()
+                {
+                    return ImageActionResult::Rejected;
+                }
+                self.toggle_other_media_playback(ctx);
+            }
             ClearVideoMediaMemory | ClearBookResumePositions => {
                 if !self.saved_position_clear_shortcuts_allowed() {
                     return ImageActionResult::Rejected;
@@ -758,6 +775,7 @@ impl App {
                 if key == FsFisheyeIn { 1.0 } else { -1.0 },
             ),
             FsPlaneTiltReset => self.reset_plane_tilt(ctx),
+            FsResetView => return self.reset_fs_view_for_input(ctx, fs_idx, false).into(),
             FsLoupeLockToggle => {
                 if !image_exclusive_key_allowed(key, self.fs_exclusive_view_active(fs_idx)) {
                     return ImageActionResult::Rejected;
@@ -1237,7 +1255,16 @@ impl App {
         forward: bool,
         action: &mut FsKeyAction,
     ) {
-        if let Some(new_idx) = self.fullscreen_large_jump_target(fs_idx, forward) {
+        let target = self.fullscreen_large_jump_target(fs_idx, forward);
+        self.apply_image_jump_target(target, forward, action);
+    }
+    pub(super) fn apply_image_jump_target(
+        &mut self,
+        target: Option<usize>,
+        forward: bool,
+        action: &mut FsKeyAction,
+    ) {
+        if let Some(new_idx) = target {
             action.jump_to = Some(new_idx);
         } else {
             self.fs_boundary_hint = Some(FsBoundaryHint::Edge {

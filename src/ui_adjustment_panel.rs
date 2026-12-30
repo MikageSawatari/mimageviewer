@@ -14632,6 +14632,10 @@ impl App {
         reset_all_params: bool,
     ) {
         let was_dragging = self.adjustment_dragging;
+        // A drag that has already started owns a complete draft and is allowed to finish.
+        if !was_dragging && (changed || is_dragging) && !self.admit_saved_page_edits() {
+            return;
+        }
         let write_target = adjustment_panel_write_target(
             effective_scope_selection_after,
             self.adjustment_standard_for_idx(fs_idx),
@@ -16727,6 +16731,9 @@ impl App {
 
     /// 現在ページの実効値を場所の標準へ移し、同値になった個別設定を既存 prune で畳む。
     pub(crate) fn apply_current_params_to_standard(&mut self, fs_idx: usize) {
+        if !self.admit_saved_page_edits() {
+            return;
+        }
         let params = self.effective_params(fs_idx).clone();
         let AdjustmentStandard::Writable(scope) = self.adjustment_standard_for_idx(fs_idx) else {
             return;
@@ -16838,86 +16845,85 @@ impl App {
             "お気に入りの標準設定が削除されます"
         };
         let response = crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Modal::new(id)
-                .area(egui::Modal::default_area(id).order(egui::Order::Debug))
-                .show(ctx, |ui| {
-                    crate::os_theme::apply_dark_ui(ui);
-                    ui.set_min_width(420.0);
-                    ui.heading(title);
-                    ui.add_space(8.0);
-                    if let [target] = pending.targets.as_slice() {
-                        ui.label(format!(
-                            "お気に入り「{}」の標準設定を解除します。",
-                            target.name
-                        ));
-                        ui.label("このお気に入りの標準設定が削除されます");
-                    } else {
-                        ui.set_max_width(500.0);
-                        ui.label(format!(
-                            "選んだ {} 件のお気に入りの標準設定を解除します。",
-                            pending.targets.len()
-                        ));
-                        ui.label(format!(
-                            "{} 件の専用の標準設定が消えます",
-                            pending.disappearing_count
-                        ));
-                        ui.spacing_mut().scroll =
-                            crate::ui_dialogs::non_overlapping_dialog_scroll_style(
-                                ui.spacing().scroll,
-                            );
-                        egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                for target in &pending.targets {
-                                    ui.add(egui::Label::new(&target.name).wrap());
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(target.path.to_string_lossy())
-                                                .monospace()
-                                                .weak(),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            });
-                    }
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    // Confirming or canceling requires a new press, not an OS key repeat.
-                    // InputState has already classified repeats from keys_down. Keep releases
-                    // and fresh presses intact, and leave input owned by higher layers alone.
-                    if ctx.memory(|memory| memory.allows_interaction(ui.layer_id())) {
-                        ctx.input_mut(|input| {
-                            input.events.retain(|event| {
-                                !matches!(
-                                    event,
-                                    egui::Event::Key {
-                                        key: egui::Key::Enter | egui::Key::Space,
-                                        pressed: true,
-                                        repeat: true,
-                                        ..
-                                    }
-                                )
-                            });
+            crate::ui_dialogs::steady_modal_on(ctx, id, egui::Order::Debug).show(ctx, |ui| {
+                crate::os_theme::apply_dark_ui(ui);
+                ui.set_min_width(420.0);
+                ui.heading(title);
+                ui.add_space(8.0);
+                if let [target] = pending.targets.as_slice() {
+                    ui.label(format!(
+                        "お気に入り「{}」の標準設定を解除します。",
+                        target.name
+                    ));
+                    ui.label("このお気に入りの標準設定が削除されます");
+                } else {
+                    ui.set_max_width(500.0);
+                    ui.label(format!(
+                        "選んだ {} 件のお気に入りの標準設定を解除します。",
+                        pending.targets.len()
+                    ));
+                    ui.label(format!(
+                        "{} 件の専用の標準設定が消えます",
+                        pending.disappearing_count
+                    ));
+                    ui.spacing_mut().scroll =
+                        crate::ui_dialogs::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for target in &pending.targets {
+                                ui.add(egui::Label::new(&target.name).wrap());
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(target.path.to_string_lossy())
+                                            .monospace()
+                                            .weak(),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         });
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                // Confirming or canceling requires a new press, not an OS key repeat.
+                // InputState has already classified repeats from keys_down. Keep releases
+                // and fresh presses intact, and leave input owned by higher layers alone.
+                if ctx.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+                    ctx.input_mut(|input| {
+                        input.events.retain(|event| {
+                            !matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter | egui::Key::Space,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        });
+                    });
+                }
+                ui.horizontal(|ui| {
+                    let ok = ui.button("OK");
+                    let cancel = ui.button("キャンセル");
+                    // Evaluate both buttons with the focus that existed on entry. Only then
+                    // transfer focus, so the key that opened this modal cannot activate OK.
+                    // The invisible sizing pass must not mark the transfer as complete.
+                    if !pending.focus_transferred
+                        && !ui.is_sizing_pass()
+                        && ui.is_visible()
+                        && ctx.memory(|memory| memory.allows_interaction(ok.layer_id))
+                    {
+                        ok.request_focus();
+                        pending.focus_transferred = true;
                     }
-                    ui.horizontal(|ui| {
-                        let ok = ui.button("OK");
-                        let cancel = ui.button("キャンセル");
-                        // Evaluate both buttons with the focus that existed on entry. Only then
-                        // transfer focus, so the key that opened this modal cannot activate OK.
-                        if !pending.focus_transferred
-                            && ctx.memory(|memory| memory.allows_interaction(ok.layer_id))
-                        {
-                            ok.request_focus();
-                            pending.focus_transferred = true;
-                        }
-                        (ok.clicked(), cancel.clicked())
-                    })
-                    .inner
+                    (ok.clicked(), cancel.clicked())
                 })
+                .inner
+            })
         });
         let (confirmed, canceled) = response.inner;
         let canceled =
@@ -17640,6 +17646,9 @@ impl App {
             )
             .map(|stages| stages.info);
         let control_owner = self.still_panel_control_owner(fs_idx);
+        let colorize_slots_before_read = (scope_selection_before == AdjustScopeSelection::Page
+            && self.saved_page_edits_pending())
+        .then(|| self.settings.colorize_preset_slots.clone());
         let scroll_output = body_child.allocate_ui_with_layout(
             egui::vec2(body_width, body_height),
             egui::Layout::top_down(egui::Align::LEFT),
@@ -17881,6 +17890,13 @@ impl App {
             },
         );
         let (mut changed, is_dragging, settings_changed) = scroll_output.inner;
+        // A colorize slot saves the page value on screen, which is not the saved one yet.
+        if let Some(before) = colorize_slots_before_read
+            && self.settings.colorize_preset_slots.slots != before.slots
+        {
+            self.settings.colorize_preset_slots = before;
+            self.admit_saved_page_edits();
+        }
         if cvd_sim_before
             != (
                 self.cvd_sim.enabled,
@@ -18013,7 +18029,10 @@ impl App {
             self.show_feedback_toast("個別設定を解除".to_string());
         }
         // ── 保存スロット: ダイアログで名称を入力 ──
-        if let Some(slot_idx) = save_to_slot {
+        if let Some(slot_idx) = save_to_slot
+            && (scope_selection_before == AdjustScopeSelection::Standard
+                || self.admit_saved_page_edits())
+        {
             // 既存スロットがあればその名前を初期値に、なければ空で開く
             let default_name = self.settings.preset_slots.slots[slot_idx]
                 .as_ref()

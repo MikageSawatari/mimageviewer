@@ -5,7 +5,7 @@
 //! immutable snapshot、text import/export の正本を提供する。
 
 mod db;
-pub(crate) use db::now_ms;
+pub(crate) use db::{new_shuffle_seed, now_ms};
 mod export_all;
 mod model;
 mod path;

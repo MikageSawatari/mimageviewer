@@ -125,8 +125,7 @@ impl App {
             .collect::<Vec<_>>();
         self.rating_view_rows = result.rows;
         self.rating_view_skipped = result.skipped;
-        // Persist/clear index-owned edits while indices still belong to the outgoing pages.
-        self.clear_page_edit_state();
+        // The row boundary persists and drops index-owned edits of the outgoing pages.
         self.install_new_items(prepared.items, prepared.image_metas);
         self.invalidate_idx_state_and_queues();
         self.rating_cache = prepared.rating_cache;
@@ -134,6 +133,9 @@ impl App {
         self.video_thumb_overrides = prepared.video_thumb_overrides;
         self.folder_pin_map = prepared.pin_map;
         self.items_are_rating_view = true;
+        self.projection_recipe = super::book_materialization::ProjectionRecipe::ExtractedResult(
+            super::book_materialization::ExtractedSurface::Rating,
+        );
         self.rating_view_rows_stars = Some(self.rating_view_stars);
         self.install_prepared_page_edits(prepared.page_edits);
         self.prepare_current_listing_page_identity_index(

@@ -3,6 +3,7 @@ use crate::app::App;
 use crate::grid_item::GridItem;
 use crate::image_combine::CombineSourceRef;
 use crate::loop_anim::{derive::*, model::*, render::*, source};
+use crate::ui_dialogs::steady_modal;
 use crate::ui_helpers::PanelSlider;
 use eframe::egui;
 use std::collections::BTreeMap;
@@ -4048,7 +4049,7 @@ fn confirmation_dialog(
     });
     crate::keyboard_input::claim_local_key(ctx, egui::Key::Enter, false);
     let mut choice = None;
-    let modal = egui::Modal::new(egui::Id::unique("loop_anim_confirmation"))
+    let modal = steady_modal(ctx, egui::Id::unique("loop_anim_confirmation"))
         .frame(egui::Frame::window(&ctx.global_style()))
         .show(ctx, |ui| {
             ui.set_max_width((ctx.content_rect().width() - 48.).clamp(1., 440.));

@@ -457,13 +457,18 @@ fn edge_drag(fixture: &Fixture) {
     });
 }
 fn final_frame(fixture: &Fixture) -> Frame {
+    final_frame_at(fixture, "final_frame")
+}
+fn final_frame_at(fixture: &Fixture, boundary: &str) -> Frame {
     let drawn = frames(fixture);
-    assert_eq!(drawn.len(), 1, "one final snapshot per item and boundary");
-    assert_eq!(commits(fixture), 1);
-    assert!(matches!(
-        fixture.trace.draw_events.borrow().last(),
-        Some(DrawEvent::Commit)
-    ));
+    let events = fixture.trace.draw_events.borrow();
+    assert_eq!(drawn.len(), 1, "{boundary}: one final snapshot; {events:?}");
+    assert_eq!(commits(fixture), 1, "{boundary}: {events:?}");
+    assert!(
+        matches!(events.last(), Some(DrawEvent::Commit)),
+        "{boundary}: {events:?}"
+    );
+    drop(events);
     let shown = fixture.shown();
     let frame = &drawn[0];
     assert_eq!(frame.window, draw_batch::physical(shown.window));
@@ -585,6 +590,16 @@ fn crop_lifecycle_rotation_reset_and_dpi_cancel_present_only_the_final_snapshot(
             _ => {}
         }
         clear(&fixture);
+        // C entry and middle-button reset also submit an asynchronous Raise.
+        // Keep that independent z-order reply outside the drawing boundary,
+        // instead of letting worker scheduling decide whether it follows Commit.
+        // The sender is declared after Fixture so unwinding releases the worker
+        // before Fixture::drop joins it.
+        let (entered, received) = mpsc::channel();
+        let (resume, released) = mpsc::channel();
+        if operation == 0 || operation == 7 {
+            *fixture.trace.store_raise_gate.lock().unwrap() = Some((entered, released));
+        }
         match operation {
             0 => fixture.key(ItemKey::C, false),
             1 => fixture.command(Command::ConfirmCrop),
@@ -628,7 +643,8 @@ fn crop_lifecycle_rotation_reset_and_dpi_cancel_present_only_the_final_snapshot(
                 bottom: 0.9,
             })),
         }
-        let frame = final_frame(&fixture);
+        let boundary = format!("operation={operation}");
+        let frame = final_frame_at(&fixture, &boundary);
         assert_eq!(frame.preview.is_some(), operation == 0 || operation == 9);
         if operation == 5 {
             assert_ne!(frame.window.rect.width, frame.window.rect.height);
@@ -636,6 +652,20 @@ fn crop_lifecycle_rotation_reset_and_dpi_cancel_present_only_the_final_snapshot(
         if operation == 7 {
             assert_eq!(frame.window.scale, 1.0);
             assert_eq!(frame.view.opacity, 1.0);
+        }
+        if operation == 0 || operation == 7 {
+            received.recv_timeout(Duration::from_secs(10)).unwrap();
+            let shown = fixture.shown();
+            clear(&fixture);
+            drop(resume);
+            fixture.settle();
+            assert!(
+                frames(&fixture).is_empty(),
+                "{boundary}: Raise must not redraw"
+            );
+            assert_eq!(commits(&fixture), 0, "{boundary}");
+            assert_eq!(fixture.shown().window, shown.window, "{boundary}");
+            assert_eq!(fixture.shown().view, shown.view, "{boundary}");
         }
     }
 }

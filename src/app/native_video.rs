@@ -513,7 +513,7 @@ impl VideoSeekStripSession {
 
 #[cfg(all(test, windows))]
 impl App {
-    pub(in crate::app) fn seed_video_seek_strip_context_for_test(
+    pub(crate) fn seed_video_seek_strip_context_for_test(
         &mut self,
         video_path: std::path::PathBuf,
         worker: crate::video::seek_strip_wave::SeekStripWaveWorker,
@@ -816,35 +816,58 @@ fn requested_video_seek_strip_view(
     last_choice: crate::settings::VideoSeekStripMode,
     last_span: crate::video::seek_strip_layout::SeekStripSpan,
     cycle_set: crate::video::seek_strip_layout::SeekStripCycleSet,
-    strip_available: bool,
+    has_duration: bool,
+    availability: crate::video::seek_strip::SeekStripMaterialAvailability,
 ) -> Option<crate::video::seek_strip_layout::SeekStripView> {
     use crate::video::seek_strip_layout::SeekStripView;
-    if !strip_available {
+    if !has_duration {
         return None;
     }
-    let span = if current.is_visible() {
-        current.span()
+    let effective = if current
+        .mode()
+        .is_some_and(|mode| !availability.allows(mode))
+    {
+        SeekStripView::Hidden
+    } else {
+        current
+    };
+    let span = if effective.is_visible() {
+        effective.span()
     } else {
         last_span
     };
-    match action {
-        KeyAction::VideoSeekStripCycle => Some(cycle_set.next(current)),
-        KeyAction::VideoSeekStripToggle => Some(if current.is_visible() {
-            SeekStripView::Hidden
-        } else {
-            SeekStripView::showing(last_choice, span)
-        }),
-        KeyAction::VideoSeekStripNone => Some(SeekStripView::Hidden),
-        KeyAction::VideoSeekStripThumbnails => Some(SeekStripView::showing(
-            crate::settings::VideoSeekStripMode::Thumbnails,
-            span,
-        )),
-        KeyAction::VideoSeekStripWaveform => Some(SeekStripView::showing(
-            crate::settings::VideoSeekStripMode::Waveform,
-            span,
-        )),
-        _ => None,
+    let next = match action {
+        KeyAction::VideoSeekStripCycle => {
+            let mut next = cycle_set.next(effective);
+            while next.mode().is_some_and(|mode| !availability.allows(mode)) {
+                next = cycle_set.next(next);
+            }
+            if !effective.is_visible() && !next.is_visible() {
+                return None;
+            }
+            next
+        }
+        KeyAction::VideoSeekStripToggle => {
+            if effective.is_visible() {
+                SeekStripView::Hidden
+            } else {
+                SeekStripView::showing(last_choice, span)
+            }
+        }
+        // メニューの「非表示」と同じく、見えていない場面の選択も外す。
+        KeyAction::VideoSeekStripNone => SeekStripView::Hidden,
+        KeyAction::VideoSeekStripThumbnails => {
+            SeekStripView::showing(crate::settings::VideoSeekStripMode::Thumbnails, span)
+        }
+        KeyAction::VideoSeekStripWaveform => {
+            SeekStripView::showing(crate::settings::VideoSeekStripMode::Waveform, span)
+        }
+        _ => return None,
+    };
+    if next.mode().is_some_and(|mode| !availability.allows(mode)) {
+        return None;
     }
+    Some(next)
 }
 
 #[cfg(windows)]
@@ -1532,6 +1555,13 @@ pub(crate) struct VideoResumePreviewCacheEntry {
 #[cfg(windows)]
 const VIDEO_RESUME_PREVIEW_SESSION_CACHE_CAP: usize = 8;
 
+#[cfg(windows)]
+enum NormalizeScanReleaseReason {
+    SupersededByOtherContext,
+    SupersededInSameContext,
+    Disabled,
+}
+
 /// Norm 操作 (toggle ON / OFF / scan 完了) を 1 セットで適用するヘルパー。
 ///
 /// 3 箇所 (`disable_normalize_globally` / `apply_normalize_gain_db_to_player` /
@@ -1579,6 +1609,7 @@ pub(super) fn apply_normalize_gain_with_perf(
                         .audio_stream_id()
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
+                ("request_id", player.audio_request_id().into()),
                 (
                     "source_epoch",
                     player
@@ -1614,6 +1645,7 @@ pub(super) fn apply_normalize_gain_with_perf(
                         .audio_stream_id()
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
+                ("request_id", player.audio_request_id().into()),
                 (
                     "source_epoch",
                     player
@@ -1998,7 +2030,7 @@ impl App {
         let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
             return;
         };
-        let Some(stream_id) = player.audio_stream_id() else {
+        let Some(request_id) = player.audio_request_id() else {
             return;
         };
         let source_key = crate::path_key::normalize_keep_drive(player.path());
@@ -2030,7 +2062,8 @@ impl App {
             Some(&source_key),
             self.input_seq,
             &[
-                ("stream_id", serde_json::Value::from(stream_id)),
+                ("stream_id", player.audio_stream_id().into()),
+                ("request_id", request_id.into()),
                 (
                     "viewer_context_id",
                     serde_json::Value::from(self.projected_viewer_context_id().serial()),
@@ -2153,6 +2186,12 @@ impl App {
                     current_player
                         .and_then(crate::video::VideoPlayer::audio_stream_id)
                         .map_or(serde_json::Value::Null, serde_json::Value::from),
+                ),
+                (
+                    "request_id",
+                    current_player
+                        .and_then(crate::video::VideoPlayer::audio_request_id)
+                        .into(),
                 ),
                 (
                     "source_epoch",
@@ -3635,9 +3674,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,
@@ -5184,7 +5222,7 @@ impl App {
         self.native_video_front_last_raise = None;
         self.native_video_front_recover_after_external_foreground = false;
         self.native_video_pointer_down = None;
-        self.native_video_context_menu_dismiss_click_started_at = None;
+        self.native_video_primary_press_use = Default::default();
         self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
         self.native_video_middle_press_start = None;
         self.native_video_last_move_client = None;
@@ -5910,7 +5948,6 @@ impl App {
             Ev::Window(WinEv::MouseButton(button))
                 if button.button == NativeVideoMouseButton::Left
                     && button.down == down
-                    && !button.double_click
         )
     }
 
@@ -6089,9 +6126,7 @@ impl App {
         let parked = self.native_video_parked_live_input_window_id;
         let eaten = matches!(event, WinEv::MouseActivationEaten(_));
         let left = match event {
-            WinEv::MouseButton(button)
-                if button.button == NativeVideoMouseButton::Left && !button.double_click =>
-            {
+            WinEv::MouseButton(button) if button.button == NativeVideoMouseButton::Left => {
                 Some(button.down)
             }
             _ => None,
@@ -6106,7 +6141,9 @@ impl App {
             let owner = parked
                 .map(RightDragOwner::DetachedWindow)
                 .unwrap_or(RightDragOwner::Root);
-            self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner);
+            if !self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, owner) {
+                self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
+            }
         }
         if let Some(window_id) = parked {
             if eaten {
@@ -6150,6 +6187,7 @@ impl App {
         {
             return false;
         }
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
         // Native release ownership survives egui idle and ParkedLive restoration.
         self.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
         if let Some(pending) = self
@@ -6964,10 +7002,7 @@ impl App {
                 if !self.seek_strip_event_stamp_is_current(fs_idx, stamp, false) {
                     return None;
                 }
-                if self.step_video_seek_strip_ranges(fs_idx, &steps) {
-                    self.mark_native_video_hud_activity(ctx);
-                    self.sync_native_video_seek_strip(ctx, fs_idx);
-                }
+                self.apply_video_seek_strip_range_steps(ctx, fs_idx, &steps);
             }
             crate::video::NativeVideoOutputEvent::SeekStripPresentation(presentation) => {
                 let (stamp, visible, window) = match presentation {
@@ -7751,7 +7786,6 @@ impl App {
             }
             crate::video::native_window::NativeVideoWindowEvent::MouseLeave => {
                 self.native_video_pointer_down = None;
-                self.native_video_context_menu_dismiss_click_started_at = None;
                 if matches!(
                     self.native_video_secondary_press_start,
                     NativeVideoSecondaryPress::Pending { .. }
@@ -8133,18 +8167,35 @@ impl App {
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
-        if self.video_continuous_mode.is_enabled() {
-            return None;
+        let serial = self.fs_video_player(fs_idx)?.current_seek_serial();
+        let (deadline, picture_end) = self.native_video_loop_boundary(fs_idx, serial);
+        // Publish once, even on early returns. Clearing before computing the new limit
+        // would let the presenter select a frame from the next section in between.
+        if let Some(player) = self.fs_video_player(fs_idx) {
+            player.set_loop_picture_end(serial, picture_end);
         }
-        // Phase 1: player + cache から必要データを snapshot。再生中でなければ何もしない。
-        // 一時停止 / scrub 中は baseline だけ最新位置に更新 (Codex P2 第7ラウンド —
+        deadline
+    }
+
+    fn native_video_loop_boundary(
+        &mut self,
+        fs_idx: usize,
+        serial: u64,
+    ) -> (Option<std::time::Duration>, Option<f64>) {
+        use crate::video::clock::DISPLAY_LEAD_TOLERANCE_SECS;
+
+        if self.video_continuous_mode.is_enabled() {
+            return (None, None);
+        }
+        // Phase 1: player + cache から必要データを snapshot。
+        // 一時停止 / scrub 中は baseline と表示制限を更新 (Codex P2 第7ラウンド —
         // 一時停止中に境界手前へ scrub すると即ループ開始点へ戻されるのを防ぐ)。
         // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
         let ab = self.player_ab_repeat(fs_idx);
         let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
-        let (cur, serial, is_playing, speed) = {
+        let (cur, is_playing, is_seeking, speed) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
-                return None;
+                return (None, None);
             };
             (
                 if ab_active {
@@ -8152,18 +8203,30 @@ impl App {
                 } else {
                     player.loop_position_secs()
                 },
-                player.current_seek_serial(),
                 player.is_playing(),
+                player.is_seeking(),
                 player.playback_speed(),
             )
         };
         if !is_playing {
             self.last_loop_pos.insert(fs_idx, (cur, serial));
-            return None;
+            // A settled pause already knows its interval. Keep its limit ready for
+            // playback to resume between ticks; an in-flight seek has no settled interval.
+            if is_seeking {
+                return (None, None);
+            }
         }
 
         if let crate::video::AbRepeatState::Active { a, b } = ab {
-            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
+            let (deadline, schedule_from) = if is_playing {
+                self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b)
+            } else {
+                (None, cur)
+            };
+            return (
+                deadline,
+                (schedule_from < b).then_some(b + DISPLAY_LEAD_TOLERANCE_SECS),
+            );
         }
         let display_mode = self.settings.video_loop_mode;
         // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
@@ -8172,7 +8235,7 @@ impl App {
             display_mode,
             crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
         ) {
-            return None;
+            return (None, None);
         }
         // bookmarks は cache 直読み (DB fallback しない)
         let bookmarks = match self
@@ -8181,7 +8244,7 @@ impl App {
             .filter(|c| c.fs_idx == fs_idx)
         {
             Some(c) => c.bookmarks.clone(),
-            None => return None,
+            None => return (None, None),
         };
 
         let chapters_owned = match self.fs_cache.get(&fs_idx) {
@@ -8189,7 +8252,7 @@ impl App {
                 .info()
                 .map(|i| i.chapters.clone())
                 .unwrap_or_default(),
-            _ => return None,
+            _ => return (None, None),
         };
         let chapter_starts = crate::video::decoder::boundary_starts_from_chapters(&chapters_owned);
         let bookmark_starts = crate::video_bookmarks::boundary_starts_from_bookmarks(&bookmarks);
@@ -8200,7 +8263,7 @@ impl App {
             eff,
             crate::settings::VideoLoopMode::Chapter | crate::settings::VideoLoopMode::Bookmark
         ) {
-            return None;
+            return (None, None);
         }
         let starts = match eff {
             crate::settings::VideoLoopMode::Chapter => chapter_starts,
@@ -8208,7 +8271,16 @@ impl App {
             _ => unreachable!(),
         };
         if starts.is_empty() {
-            return None;
+            return (None, None);
+        }
+
+        let next_boundary_from = |from: f64| {
+            let start = crate::settings::start_at(&starts, from).unwrap_or(0.0);
+            crate::settings::first_boundary_after(&starts, start)
+        };
+        let picture_end = |end: f64| end - DISPLAY_LEAD_TOLERANCE_SECS;
+        if !is_playing {
+            return (None, next_boundary_from(cur).map(picture_end));
         }
 
         let (prev_pos, prev_serial) = self
@@ -8268,9 +8340,11 @@ impl App {
                 cur
             }
         };
-        let schedule_start = crate::settings::start_at(&starts, schedule_from).unwrap_or(0.0);
-        crate::settings::first_boundary_after(&starts, schedule_start)
-            .and_then(|boundary| playback_position_deadline(schedule_from, boundary, speed))
+        let boundary = next_boundary_from(schedule_from);
+        (
+            boundary.and_then(|end| playback_position_deadline(schedule_from, end, speed)),
+            boundary.map(picture_end),
+        )
     }
 
     /// 音量ノーマライズ ボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
@@ -8441,7 +8515,10 @@ impl App {
                 "normalize_disabled",
                 state.provisional_result.map(|result| result.gain_db),
             );
-            self.resume_cancelled_normalize_scan_owner(&state);
+            self.resume_cancelled_normalize_scan_owner(
+                &state,
+                NormalizeScanReleaseReason::Disabled,
+            );
         }
         self.settings.audio_normalize_enabled = false;
         self.settings.save();
@@ -8478,10 +8555,19 @@ impl App {
     fn resume_cancelled_normalize_scan_owner(
         &mut self,
         state: &crate::app::normalize::NormalizeScanState,
+        reason: NormalizeScanReleaseReason,
     ) {
+        use crate::app::normalize::NormalizeTargetKey;
+        use crate::video::normalize_types::NormalizeUiState;
         let resume = |owner: &mut Self| {
             if let Some(FsCacheEntry::Video { player, .. }) = owner.fs_cache.get(&state.fs_idx) {
                 if player.path() == state.file_path.as_path() {
+                    let yielded =
+                        matches!(reason, NormalizeScanReleaseReason::SupersededByOtherContext)
+                            && player.applied_audio_stream_index() == Some(state.stream_index);
+                    // Capture playback debt or intent before restoring playback.
+                    let suppress_auto_scan =
+                        yielded && (state.was_playing || player.intent_playing());
                     if state.was_playing {
                         player.set_playing_internal(
                             true,
@@ -8489,14 +8575,21 @@ impl App {
                         );
                     }
                     player.set_audio_preroll_suspended(false);
-                    owner.normalize_ui_states.insert(
-                        crate::app::normalize::NormalizeTargetKey::new(
-                            state.fs_idx,
-                            state.file_path.clone(),
-                            state.stream_index,
-                        ),
-                        crate::video::normalize_types::NormalizeUiState::OnUnmeasured,
+                    let key = NormalizeTargetKey::new(
+                        state.fs_idx,
+                        state.file_path.clone(),
+                        state.stream_index,
                     );
+                    let ui_state = match (yielded, state.provisional_result) {
+                        (true, Some(result)) => NormalizeUiState::ProvisionalApplied {
+                            gain_db: result.gain_db,
+                        },
+                        _ => NormalizeUiState::OnUnmeasured,
+                    };
+                    if suppress_auto_scan {
+                        owner.normalize_auto_scan_suppressed.insert(key.clone());
+                    }
+                    owner.normalize_ui_states.insert(key, ui_state);
                 }
             }
         };
@@ -8557,8 +8650,8 @@ impl App {
     /// ノーマライズ ON + 未測定 + 再生 intent が立っている動画だけ、自動スキャンを開始する。
     ///
     /// 再生中の seek / play toggle / open 直後など複数経路から呼ぶため、ここで冪等性を
-    /// 一元的に守る。ユーザーキャンセルやスキャン失敗後は、この fullscreen セッション中の
-    /// 自動再発火を抑止し、手動 Norm クリックだけで再試行できるようにする。
+    /// 一元的に守る。ユーザーキャンセル、スキャン失敗、再生中に別 context へ測定を譲った後は、
+    /// この fullscreen セッション中の自動再発火を抑止する。
     #[cfg(windows)]
     pub(super) fn maybe_start_normalize_scan_for_play_intent(&mut self, fs_idx: usize) -> bool {
         let should_scan = match self.fs_cache.get(&fs_idx) {
@@ -8707,10 +8800,15 @@ impl App {
         let key =
             crate::app::normalize::NormalizeTargetKey::new(fs_idx, path.clone(), stream_index);
         self.normalize_auto_scan_suppressed.remove(&key);
-        // 既存 state を捨てる (cancel を立てておく) — 通常は is_some() で弾かれているが defensive
+        // 後から開始した scan を優先し、既存 scan の所有 context に復帰処理を行う。
         if let Some(prev) = self.normalize_state.take() {
             prev.cancel();
-            self.resume_cancelled_normalize_scan_owner(&prev);
+            let reason = if prev.owner_context_id == self.projected_viewer_context_id() {
+                NormalizeScanReleaseReason::SupersededInSameContext
+            } else {
+                NormalizeScanReleaseReason::SupersededByOtherContext
+            };
+            self.resume_cancelled_normalize_scan_owner(&prev, reason);
             self.emit_normalize_scan_diagnostic(
                 prev.fs_idx,
                 &prev.file_path,
@@ -9689,6 +9787,7 @@ impl App {
             | KeyAction::ViewCvdSimDeutan
             | KeyAction::ViewCvdSimTritan
             | KeyAction::ViewCvdSimAchromat
+            | KeyAction::ToggleOtherMediaPlayback
             | KeyAction::ClearVideoMediaMemory
             | KeyAction::ClearBookResumePositions
             | KeyAction::ToggleDetachedViewerMode
@@ -9701,6 +9800,7 @@ impl App {
             | KeyAction::FsListOrderNext
             | KeyAction::FsSiblingPrev
             | KeyAction::FsSiblingNext => true,
+            KeyAction::FsResetView => !row.shortcut_labels.is_empty(),
             action if action.is_location_navigation_action() => !row.shortcut_labels.is_empty(),
             KeyAction::VideoCompareToggle
             | KeyAction::VideoCompareCycle
@@ -10085,7 +10185,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_panorama(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_panorama_input_active(fs_idx) {
             return;
         }
@@ -10161,7 +10261,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
+    pub(crate) fn reset_native_video_zoom(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if !self.native_video_zoom_input_active(fs_idx) {
             return;
         }
@@ -10295,6 +10395,7 @@ impl App {
             });
         crate::video::NativeChromeSnapshot {
             policy: crate::video::NativeChromePolicy {
+                video_time_show_millis: self.settings.video_time_show_millis,
                 seekbar_wheel_reverse: self.settings.ring_shortcuts.seekbar_wheel_reverse,
                 seekbar_wheel_pixels: self.settings.ring_shortcuts.seekbar_wheel_pixels,
                 bars: self.native_bar_lock_state(),
@@ -10964,10 +11065,20 @@ impl App {
             current_surface,
             crate::video::seek_strip::SeekStripSurfaceIntent::OpenStrip {
                 may_open: crate::video::seek_strip::seek_strip_may_open(context)
-                    && player.seek_strip_material_availability().allows_open(),
+                    && player.seek_strip_material_availability().allows(mode),
             },
         );
         if desired_surface != crate::video::seek_strip::SeekStripSurface::Strip {
+            // ここに来る Open は前の動画のもの。残すと「帯は出ていない」という presenter の
+            // 見え方と食い違い、メニューで波形を選んでも古い操作として捨てられる。
+            if matches!(
+                self.video_seek_strip_runtime,
+                VideoSeekStripRuntime::Open(_)
+            ) {
+                self.stop_video_seek_strip_session(
+                    crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
+                );
+            }
             return false;
         }
         let path = player.path().clone();
@@ -11161,7 +11272,7 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&session.owner_fs_idx) {
             // fast source-swap 後は path が新動画へ変わっていても、同じ output owner から
             // 旧 payload を外す必要がある。別 fs context の同一 path には触れない。
-            player.set_native_seek_strip(None);
+            player.set_native_seek_strip(None, self.video_seek_strip_view().mode());
         }
         // 閉じるのは「埋まらないと諦めた」瞬間なので、ここが一番確実な採取点になる。
         // 待ち時間の閾値に届かないまま閉じられても、未着セルの有無だけは残す。
@@ -11184,30 +11295,35 @@ impl App {
         action: KeyAction,
     ) -> bool {
         debug_assert!(VIDEO_SEEK_STRIP_ACTIONS.contains(&action));
-        let strip_available = self
+        let (has_duration, availability) = self
             .fs_cache
             .get(&fs_idx)
             .and_then(|entry| match entry {
-                FsCacheEntry::Video { player, .. } => player
-                    .info()
-                    .map(|info| (info, player.seek_strip_material_availability())),
+                FsCacheEntry::Video { player, .. } => player.info().map(|info| {
+                    (
+                        crate::video::seek_strip::video_position_controls_available(
+                            info.duration_secs,
+                        ),
+                        player.seek_strip_material_availability(),
+                    )
+                }),
                 _ => None,
             })
-            .is_some_and(|(info, availability)| {
-                crate::video::seek_strip::video_position_controls_available(info.duration_secs)
-                    && availability.allows_open()
-            });
+            .unwrap_or((
+                false,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
+            ));
         let current = self.video_seek_strip_view();
-        // Cycle/toggle/direct-state shortcuts must be the same no-op as the disabled film button
-        // and unavailable upward drag. In particular, do not rewrite the remembered state merely
-        // because the current video has no usable duration.
+        // All input routes share the duration and mode policy. An unavailable thumbnail
+        // choice remains remembered while it is treated as hidden for cycling.
         let Some(next) = requested_video_seek_strip_view(
             action,
             current,
             self.settings.video_seek_strip_last_choice,
             self.settings.video_seek_strip_span,
             self.settings.video_seek_strip_cycle,
-            strip_available,
+            has_duration,
+            availability,
         ) else {
             return false;
         };
@@ -11221,6 +11337,21 @@ impl App {
         view: crate::video::seek_strip_layout::SeekStripView,
     ) -> bool {
         use crate::video::seek_strip_layout::SeekStripView;
+
+        if let SeekStripView::Showing(showing) = view {
+            let allowed = self.fs_cache.get(&fs_idx).is_some_and(|entry| match entry {
+                FsCacheEntry::Video { player, .. } => player.info().is_some_and(|info| {
+                    crate::video::seek_strip::video_position_controls_available(info.duration_secs)
+                        && player
+                            .seek_strip_material_availability()
+                            .allows(showing.mode)
+                }),
+                _ => false,
+            });
+            if !allowed {
+                return false;
+            }
+        }
 
         let previous_state = self.settings.video_seek_strip_state;
         let previous_span = self.settings.video_seek_strip_span;
@@ -11277,6 +11408,49 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(crate) fn apply_video_timeline_range_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        action: KeyAction,
+    ) -> bool {
+        let VideoSeekStripRuntime::Open(session) = &self.video_seek_strip_runtime else {
+            return false;
+        };
+        if session.owner_fs_idx != fs_idx
+            || !session.span.has_range_setting()
+            || self.settings.video_seek_strip_state.mode() != Some(session.center.mode())
+            || self.video_audio_vst_active_for(fs_idx)
+        {
+            return false;
+        }
+        let step = match action {
+            KeyAction::VideoTimelineRangeNarrower => {
+                crate::video::seek_strip::SeekStripRangeStep::Narrower
+            }
+            KeyAction::VideoTimelineRangeWider => {
+                crate::video::seek_strip::SeekStripRangeStep::Wider
+            }
+            _ => return false,
+        };
+        self.apply_video_seek_strip_range_steps(ctx, fs_idx, &[step]);
+        true
+    }
+
+    #[cfg(windows)]
+    fn apply_video_seek_strip_range_steps(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        steps: &[crate::video::seek_strip::SeekStripRangeStep],
+    ) {
+        if self.step_video_seek_strip_ranges(fs_idx, steps) {
+            self.mark_native_video_hud_activity(ctx);
+            self.sync_native_video_seek_strip(ctx, fs_idx);
+        }
+    }
+
+    #[cfg(windows)]
     fn step_video_seek_strip_ranges(
         &mut self,
         fs_idx: usize,
@@ -11288,7 +11462,10 @@ impl App {
         let VideoSeekStripRuntime::Open(session) = &self.video_seek_strip_runtime else {
             return false;
         };
-        if session.owner_fs_idx != fs_idx {
+        if session.owner_fs_idx != fs_idx
+            || !session.span.has_range_setting()
+            || self.video_audio_vst_active_for(fs_idx)
+        {
             return false;
         }
         let mode = session.center.mode();
@@ -11380,7 +11557,6 @@ impl App {
             && session.presentation != VideoSeekStripPresentationState::Suspended;
         let need_wave_worker = mode == crate::settings::VideoSeekStripMode::Waveform
             && session.wave_worker.is_none()
-            && matches!(session.axis, VideoSeekStripAxisState::Ready(_))
             && session.presentation != VideoSeekStripPresentationState::Suspended;
 
         let new_thumbnail_worker = need_thumbnail_worker.then(|| {
@@ -12123,7 +12299,6 @@ impl App {
                     session.min_interval_secs,
                     session.thumbnail_worker.is_none(),
                     session.wave_worker.is_none()
-                        && matches!(session.axis, VideoSeekStripAxisState::Ready(_))
                         && session.center.mode() == crate::settings::VideoSeekStripMode::Waveform,
                 ))
             }
@@ -12194,7 +12369,6 @@ impl App {
 
     #[cfg(windows)]
     pub(crate) fn sync_native_video_seek_strip(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        let wave_cache = self.video_tile_cache.clone();
         let current_path = self.fs_cache.get(&fs_idx).and_then(|entry| match entry {
             FsCacheEntry::Video { player, .. } if player.error().is_none() => {
                 Some(player.path().clone())
@@ -12306,12 +12480,24 @@ impl App {
                     .thumbnail_worker
                     .as_ref()
                     .map(|worker| worker.snapshot());
+                // 場面の全体表示は自前の軸を先に Ready にするので、可否は session の軸の状態に
+                // 関係なく worker の結果から取る。
+                if let Some(snapshot) = thumbnail_snapshot.as_ref() {
+                    match &snapshot.axis {
+                        crate::video::seek_strip_thumbs::StripAxisResolution::Unavailable(
+                            reason,
+                        ) => axis_unavailable = Some(*reason),
+                        crate::video::seek_strip_thumbs::StripAxisResolution::Ready(_) => {
+                            axis_became_available = true
+                        }
+                        _ => {}
+                    }
+                }
                 if let VideoSeekStripAxisState::Resolving { initial_time_secs } = &session.axis
                     && let Some(snapshot) = thumbnail_snapshot.as_ref()
                 {
                     match &snapshot.axis {
                         crate::video::seek_strip_thumbs::StripAxisResolution::Ready(axis) => {
-                            axis_became_available = true;
                             if matches!(
                                 session.center,
                                 crate::video::seek_strip::SeekStripCenter::Thumbnails { .. }
@@ -12326,36 +12512,16 @@ impl App {
                             }
                             session.axis =
                                 VideoSeekStripAxisState::Ready(std::sync::Arc::clone(axis));
-                            if matches!(
-                                session.center,
-                                crate::video::seek_strip::SeekStripCenter::Waveform { .. }
-                            ) && session.wave_worker.is_none()
-                            {
-                                session.wave_worker = Some(take_or_spawn_seek_strip_wave_worker(
-                                    &mut self.video_seek_strip_wave_holdover,
-                                    session.owner_fs_idx,
-                                    &session.video_path,
-                                    session.audio_stream_index,
-                                    session.default_audio_stream_index,
-                                    session.source_epoch,
-                                    session.items_generation,
-                                    wave_cache.clone(),
-                                ));
-                            }
                             Self::request_video_seek_strip_window(
                                 session,
                                 StripThumbnailRequestTrigger::WindowRecalculated,
                             );
                         }
-                        crate::video::seek_strip_thumbs::StripAxisResolution::Unavailable(
-                            reason,
-                        ) => {
-                            axis_unavailable = Some(*reason);
-                        }
+                        // 自前の軸がある全体表示は閉じず、今までどおり帯の中に理由を出す。
                         crate::video::seek_strip_thumbs::StripAxisResolution::Failed(error) => {
                             axis_failure = Some(error.clone());
                         }
-                        crate::video::seek_strip_thumbs::StripAxisResolution::Resolving => {}
+                        _ => {}
                     }
                 }
                 let mut visible_cells_pending = false;
@@ -12556,28 +12722,36 @@ impl App {
                     crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(reason);
                 if player.seek_strip_material_availability() != unavailable {
                     player.set_seek_strip_material_availability(unavailable);
-                    let text = reason.user_notice().to_string();
-                    let resolved = crate::feedback::resolve_timing(
-                        self.settings.notification_duration,
-                        crate::feedback::FeedbackKind::Warning,
-                        &text,
-                        crate::feedback::FeedbackTiming::Seconds(2.5),
-                    );
-                    player.show_native_overlay_toast(
-                        text,
-                        true,
-                        crate::feedback::FeedbackKind::Warning,
-                        Some(resolved),
-                    );
+                    crate::logger::log(format!(
+                        "[video-seek-strip] material unavailable: {reason:?}"
+                    ));
+                    if showing.mode == crate::settings::VideoSeekStripMode::Thumbnails {
+                        let text = reason.user_notice().to_string();
+                        let resolved = crate::feedback::resolve_timing(
+                            self.settings.notification_duration,
+                            crate::feedback::FeedbackKind::Warning,
+                            &text,
+                            crate::feedback::FeedbackTiming::Seconds(2.5),
+                        );
+                        player.show_native_overlay_toast(
+                            text,
+                            true,
+                            crate::feedback::FeedbackKind::Warning,
+                            Some(resolved),
+                        );
+                    }
                 }
             }
-            crate::logger::log(format!(
-                "[video-seek-strip] material unavailable: {reason:?}"
-            ));
-            self.close_video_seek_strip(crate::video::seek_strip::SeekStripCloseCause::Unavailable);
-            return;
+            if showing.mode == crate::settings::VideoSeekStripMode::Thumbnails {
+                self.close_video_seek_strip(
+                    crate::video::seek_strip::SeekStripCloseCause::Unavailable,
+                );
+                return;
+            }
         }
-        if let Some(error) = axis_failure {
+        if let Some(error) =
+            axis_failure.filter(|_| showing.mode == crate::settings::VideoSeekStripMode::Thumbnails)
+        {
             crate::logger::log(format!(
                 "[video-seek-strip] axis resolution failed: {error}"
             ));
@@ -12590,7 +12764,7 @@ impl App {
                     crate::video::seek_strip::SeekStripMaterialAvailability::Available,
                 );
             }
-            player.set_native_seek_strip(overlay);
+            player.set_native_seek_strip(overlay, Some(showing.mode));
         }
         let follow_tick_needed = matches!(
             &self.video_seek_strip_runtime,
@@ -12883,8 +13057,11 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn begin_native_video_context_menu_dismiss_click(&mut self) {
-        self.native_video_context_menu_dismiss_click_started_at = Some(std::time::Instant::now());
+    pub(crate) fn record_native_video_context_menu_ticks(
+        &mut self,
+        ticks: NativeVideoContextMenuTicks,
+    ) {
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::CanceledMenu(ticks);
     }
 
     #[cfg(windows)]
@@ -12968,7 +13145,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,
-        entries: Vec<(f64, String)>,
+        entries: Vec<crate::video_bookmarks_parser::ParsedEntry>,
     ) {
         if self.fullscreen_idx != Some(fs_idx) {
             return;
@@ -12988,34 +13165,25 @@ impl App {
         };
         // 動画長を超える時刻は登録しない (= 不正なリスト保護)。duration が 0 (未確定)
         // のときは range check を skip し、`finite_video_target_secs` の clamp に任せる。
-        let mut prepared: Vec<(f64, Option<String>)> = Vec::with_capacity(entries.len());
+        let mut prepared = Vec::with_capacity(entries.len());
         let mut skipped_out_of_range = 0usize;
-        for (pts_raw, title) in entries {
-            if duration > 0.0 && pts_raw > duration + 0.5 {
+        for mut entry in entries {
+            if duration > 0.0 && entry.pts_secs > duration + 0.5 {
                 skipped_out_of_range += 1;
                 continue;
             }
-            let pts = finite_video_target_secs(pts_raw, duration);
-            let title_opt = if title.trim().is_empty() {
-                None
-            } else {
-                Some(title)
-            };
-            prepared.push((pts, title_opt));
+            entry.pts_secs = finite_video_target_secs(entry.pts_secs, duration);
+            prepared.push(entry);
         }
         // 1 トランザクションで bulk INSERT。autocommit のオーバーヘッドを削減して
         // 大量貼り付け時に UI スレッドが長時間ブロックしないようにする (Codex P2 #2)。
-        let entries_ref: Vec<(f64, Option<&str>)> = prepared
-            .iter()
-            .map(|(pts, t)| (*pts, t.as_deref()))
-            .collect();
-        let result = if entries_ref.is_empty() {
+        let result = if prepared.is_empty() {
             Ok(crate::video_bookmarks::BulkAddSummary::default())
         } else {
             let Some(db) = self.user_video_bookmark_db() else {
                 return;
             };
-            db.bulk_add_if_no_duplicate(&path, &entries_ref, 1.0)
+            db.bulk_add_if_no_duplicate(&path, &prepared)
         };
         let (added, skipped_duplicates, errors) = match result {
             Ok(summary) => (summary.added, summary.skipped_duplicates, summary.errors),
@@ -13169,7 +13337,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn add_native_video_bookmark(&mut self, fs_idx: usize, target_secs: Option<f64>) {
+    pub(crate) fn add_native_video_bookmark(&mut self, fs_idx: usize, target_secs: Option<f64>) {
         let snapshot = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
                 if player.error().is_some() || player.info().is_none() {
@@ -13185,13 +13353,28 @@ impl App {
             _ => None,
         };
         let Some((path, pts)) = snapshot else { return };
+        if self.video_bookmark_db.is_none() {
+            crate::logger::log("bookmark add failed: DB not open".to_string());
+            self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+            return;
+        }
         let Some(db) = self.user_video_bookmark_db() else {
             return;
         };
         {
-            if let Err(e) = db.add(&path, pts, None, &[]) {
-                crate::logger::log(format!("video bookmark add failed: {e}"));
-            } else {
+            match db.add_unless_same_position(&path, pts) {
+                Ok(None) => {
+                    self.show_feedback_warning("同じ位置にブックマークがあります".to_string());
+                    return;
+                }
+                Err(e) => {
+                    crate::logger::log(format!("video bookmark add failed: {e}"));
+                    self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+                    return;
+                }
+                Ok(Some(_)) => {}
+            }
+            {
                 crate::logger::log(format!(
                     "video bookmark added: pts={pts:.2}s {}",
                     path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
@@ -13992,6 +14175,7 @@ impl App {
             KeyAction::ViewCvdSimDeutan,
             KeyAction::ViewCvdSimTritan,
             KeyAction::ViewCvdSimAchromat,
+            KeyAction::ToggleOtherMediaPlayback,
             KeyAction::ClearVideoMediaMemory,
             KeyAction::ClearBookResumePositions,
             KeyAction::ToggleDetachedViewerMode,
@@ -14019,6 +14203,12 @@ impl App {
         for action in [
             KeyAction::VideoFrameStepBack,
             KeyAction::VideoFrameStepForward,
+            KeyAction::VideoFrameJumpBackSmall,
+            KeyAction::VideoFrameJumpForwardSmall,
+            KeyAction::VideoFrameJumpBackMedium,
+            KeyAction::VideoFrameJumpForwardMedium,
+            KeyAction::VideoFrameJumpBackLarge,
+            KeyAction::VideoFrameJumpForwardLarge,
             KeyAction::VideoSeekBackSmall,
             KeyAction::VideoSeekForwardSmall,
             KeyAction::VideoSeekBackMedium,
@@ -14093,11 +14283,16 @@ impl App {
                 KeyAction::VideoBookmark,
                 KeyAction::VideoToggleAudioMode,
                 KeyAction::VideoNextAudioTrack,
+                KeyAction::VideoTimelineRangeNarrower,
+                KeyAction::VideoTimelineRangeWider,
             ] {
                 if matches(action) {
                     return Some(action);
                 }
             }
+        }
+        if !key.repeat && matches(KeyAction::FsResetView) {
+            return Some(KeyAction::FsResetView);
         }
         None
     }
@@ -14277,6 +14472,20 @@ impl App {
         }
         let mut hud_activity = true;
         if let Some(rating_key) = rating_key {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::admissions_active() {
+                for action in KeyAction::all()
+                    .iter()
+                    .copied()
+                    .filter(|a| a.context() == crate::keymap::KeyContext::Rating)
+                {
+                    if self.keymap.matches_vk_action(action, &key)
+                        && crate::ui_fullscreen::root_key_effect_probe::admission(action)
+                    {
+                        return NativeVideoKeyOutcome::Action(action);
+                    }
+                }
+            }
             return self.execute_native_video_rating_key(ctx, fs_idx, rating_key);
         }
         if !key.repeat && !self.video_audio_mode_hides_native_presenter_for(fs_idx) {
@@ -14285,6 +14494,12 @@ impl App {
                     .iter()
                     .position(|action| *action == resolved)
             }) {
+                #[cfg(test)]
+                if crate::ui_fullscreen::root_key_effect_probe::admission(
+                    VIDEO_ADJUST_SLOT_ACTIONS[slot_idx],
+                ) {
+                    return NativeVideoKeyOutcome::Action(VIDEO_ADJUST_SLOT_ACTIONS[slot_idx]);
+                }
                 self.dispatch_video_adjust_slot_key(
                     ctx,
                     slot_idx,
@@ -14302,6 +14517,10 @@ impl App {
             && !key.repeat
             && resolved_action == Some(KeyAction::FsToggleMetadata)
         {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::admission(KeyAction::FsToggleMetadata) {
+                return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
+            }
             self.execute_native_video_metadata_key(ctx, fs_idx);
             return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
         }
@@ -14421,7 +14640,11 @@ impl App {
             _ if !key.repeat
                 && matches!(
                     resolved_action,
-                    Some(KeyAction::ClearVideoMediaMemory | KeyAction::ClearBookResumePositions)
+                    Some(
+                        KeyAction::ToggleOtherMediaPlayback
+                            | KeyAction::ClearVideoMediaMemory
+                            | KeyAction::ClearBookResumePositions
+                    )
                 ) =>
             {
                 self.execute_native_video_resolved_action(
@@ -14561,6 +14784,16 @@ impl App {
                     ctx,
                     fs_idx,
                     resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if resolved_action.is_some_and(|a| a.video_frame_jump().is_some()) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("frame jump action"),
                     close_owner,
                     &mut hud_activity,
                 )
@@ -15235,6 +15468,44 @@ impl App {
                 )
                 .outcome
             }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoTimelineRangeNarrower, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoTimelineRangeNarrower,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoTimelineRangeWider, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoTimelineRangeWider,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat && resolved_action == Some(KeyAction::FsResetView) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsResetView,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
             _ => {
                 hud_activity = false;
                 NativeVideoKeyOutcome::NoMatch
@@ -15414,26 +15685,18 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn jump_native_video_marker(&mut self, fs_idx: usize, next: bool) {
-        const NAV_MARKER_EPSILON: f64 = 0.5;
-        // 「すでに先頭」と判定する閾値。マーカースキップ用 NAV_MARKER_EPSILON (0.5s) とは別に
-        // ここを小さく取ることで、現在位置 0.1s〜0.5s で J を押しても先頭へジャンプできる。
-        const ALREADY_AT_START_TOL: f64 = 0.05;
         let markers = self.collect_video_nav_markers(fs_idx);
-        let current = self
-            .fs_video_player(fs_idx)
-            .map(|p| p.user_seek_base_secs())
-            .unwrap_or(0.0);
-        let target = if next {
-            markers
-                .iter()
-                .find(|marker| marker.pts > current + NAV_MARKER_EPSILON)
-                .cloned()
-        } else {
-            markers
-                .iter()
-                .rev()
-                .find(|marker| marker.pts < current - NAV_MARKER_EPSILON)
-                .cloned()
+        let player = self.fs_video_player(fs_idx);
+        let current = player.map_or(0.0, |p| p.user_seek_base_secs());
+        let landed = player.and_then(|p| p.marker_landed_secs());
+        let starts: Vec<_> = markers
+            .iter()
+            .map(|m| player.map_or(m.pts, |p| p.clamp_seek_target(m.pts)))
+            .collect();
+        let decision = crate::video_bookmarks::marker_target(&starts, current, landed, next);
+        let target = match decision {
+            Some(crate::video_bookmarks::MarkerTarget::Marker(i)) => Some(markers[i].clone()),
+            _ => None,
         };
         match target {
             Some(marker) => {
@@ -15475,7 +15738,7 @@ impl App {
                 };
                 self.show_feedback_toast(toast);
             }
-            None if !next && current > ALREADY_AT_START_TOL => {
+            None if decision == Some(crate::video_bookmarks::MarkerTarget::Start) => {
                 // J キーで前のマーカーが見つからない (= 最初のマーカー手前または空) かつ
                 // 既に先頭に居なければ動画先頭へ seek。
                 if let Some(player) = self.fs_video_player(fs_idx) {
@@ -17451,9 +17714,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,
@@ -18182,7 +18444,6 @@ impl App {
             return None;
         }
         if event.button == NativeVideoMouseButton::Left
-            && !event.double_click
             && event.down
             && self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, right_drag_owner)
         {
@@ -18284,28 +18545,15 @@ impl App {
             // egui fallback menu の外側を動画上でクリックした場合。その click は menu を
             // 閉じるためだけの入力であり、背面 presenter の再生トグルへ渡さない。
             self.native_video_pointer_down = None;
-            self.native_video_context_menu_dismiss_click_started_at = None;
             if event.down {
+                self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
                 self.fs_context_menu_idx = None;
                 ctx.request_repaint();
             }
             return None;
         }
 
-        if let Some(started_at) = self.native_video_context_menu_dismiss_click_started_at {
-            // Win32 TrackPopupMenuEx を閉じたクリックは presenter の queue に遅れて届く。
-            // 500ms は click sequence の相関上限で、時間経過による挙動変更ではない。
-            if started_at.elapsed() <= std::time::Duration::from_millis(500) {
-                self.native_video_pointer_down = None;
-                if !event.down {
-                    self.native_video_context_menu_dismiss_click_started_at = None;
-                }
-                return None;
-            }
-            self.native_video_context_menu_dismiss_click_started_at = None;
-        }
-
-        if event.double_click {
+        if event.down && self.native_video_primary_press_use.is_spent(&event) {
             self.native_video_pointer_down = None;
             return None;
         }
@@ -19561,6 +19809,10 @@ mod configurable_video_seek_dispatch_tests {
                         rx: std::sync::mpsc::channel().1,
                     });
                 } else if action == KeyAction::VideoSeekStripToggle {
+                    app.settings.video_seek_strip_state =
+                        crate::settings::VideoSeekStripState::None;
+                    app.settings.video_seek_strip_last_choice =
+                        crate::settings::VideoSeekStripMode::Thumbnails;
                     app.fs_video_player(idx).unwrap().set_seek_strip_material_availability(
                         crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(
                             crate::video::seek_strip::StripAxisUnavailableReason::KeyframesTooSparse));
@@ -20155,6 +20407,31 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn reset_view_1391_native_help_includes_only_bound_reset() {
+        let (mut app, _) = setup_seek_app();
+        for binding in [false, true] {
+            app.keymap = crate::keymap::Keymap::from_ini_str(if binding {
+                "[FsCommon]\nFsResetView = F16\n"
+            } else {
+                "[FsCommon]\n"
+            });
+            let help = app.build_native_overlay_shortcut_help();
+            let rows: Vec<_> = help
+                .sections
+                .iter()
+                .flat_map(|section| &section.rows)
+                .filter(|row| row.description == KeyAction::FsResetView.description())
+                .collect();
+            if binding {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].keys, "F16");
+            } else {
+                assert!(rows.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn display_mirror_1039_native_handler_and_help_use_custom_shared_action() {
         let (mut app, idx) = setup_seek_app();
         let ctx = egui::Context::default();
@@ -20449,6 +20726,42 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn shared_media_native_key_dispatches_and_rejects_repeat() {
+        let (mut app, idx) = setup_seek_app();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        app.fs_cache.insert(
+            idx,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::local_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        let ctx = egui::Context::default();
+        app.keymap =
+            crate::keymap::Keymap::from_ini_str("[Global]\nToggleOtherMediaPlayback = F16\n");
+        let playing = |app: &App| {
+            let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+                panic!()
+            };
+            player.intent_playing()
+        };
+        let before = playing(&app);
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+            NativeVideoKeyOutcome::Action(KeyAction::ToggleOtherMediaPlayback)
+        ));
+        assert_eq!(playing(&app), !before);
+        let mut repeat = native_key(0x7f, false, false);
+        repeat.repeat = true;
+        app.dispatch_native_video_key_event(&ctx, idx, repeat);
+        assert_eq!(playing(&app), !before);
+        app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false));
+        assert_eq!(playing(&app), before);
+    }
+
+    #[test]
     fn saved_position_clear_native_keys_dispatch_independently_without_repeats() {
         let (mut app, idx) = setup_seek_app();
         let ctx = egui::Context::default();
@@ -20555,6 +20868,217 @@ mod configurable_video_seek_dispatch_tests {
         reset_seek_player(&mut app, idx);
         app.fullscreen_idx = Some(idx);
         (app, idx)
+    }
+
+    #[test]
+    fn bulk_1413_video_output_event_duplicate_and_export_round_trip() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        for case in crate::video_bookmarks::bulk_1413_cases::cases() {
+            let entries = case.prepare(app.video_bookmark_db.as_ref().unwrap(), &path);
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                Ev::BulkAddBookmarks { entries },
+            );
+            case.assert_bookmarks(app.video_bookmark_db.as_ref().unwrap(), &path);
+            let mut expected = format!("一括登録: {} 件追加", case.added_count());
+            if case.skipped > 0 {
+                expected.push_str(&format!(" / 重複 skip {} 件", case.skipped));
+            }
+            let toasts = probe.drain_toasts();
+            assert_eq!(toasts.len(), 1, "{}", case.name);
+            assert_eq!(toasts[0].0, expected, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn bulk_1413_video_output_event_range_clamp_and_counts() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => {
+                player.set_duration_for_test(20.0);
+                player.install_native_ui_probe_for_test()
+            }
+            _ => unreachable!(),
+        };
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        let (entries, errors) = crate::video_bookmarks_parser::parse_chapter_text(
+            "\n0:19.300\n0:20.500 end\n0:20.000 changed\n0:20.501 outside\n",
+        );
+        assert!(errors.is_empty());
+        app.handle_native_video_output_event(&ctx, idx, epoch, Ev::BulkAddBookmarks { entries });
+        assert_eq!(
+            app.video_bookmark_db
+                .as_ref()
+                .unwrap()
+                .list_marker_meta(&path),
+            vec![(19.3, None), (20.0, Some("end".into()))]
+        );
+        let toasts = probe.drain_toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(
+            toasts[0].0,
+            "一括登録: 2 件追加 / 重複 skip 1 件 / 範囲外 1 件"
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_egui_b_twice_rejects_same_position_with_feedback() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+        for press in 0..2 {
+            app.fs_feedback_toast = None;
+            for pressed in [true, false] {
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::B,
+                            physical_key: Some(egui::Key::B),
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let _ = app.keyboard_owner_for_pass(ctx);
+                        let _ = app.handle_video_input(ctx, idx, Some(&path));
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 1);
+            assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+            if press == 1 {
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+                    Some("同じ位置にブックマークがあります")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn near_marker_1359_dsp_wait_j_walks_close_markers() {
+        use crate::video::{PlaybackStartOrigin, SeekOrigin, SeekPlayback};
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.set_chapters_for_test(&[10.0, 10.2, 10.4]);
+            // Leave an issued seek behind, then move through the DSP handoff owner.
+            player.seek(10.8, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+            player.take_playback_success();
+            player.enable_dsp_acquisition_for_test();
+            player.seek(10.7, SeekPlayback::PreserveIntent, SeekOrigin::User);
+        }
+        let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().user_seek_base_secs(),
+            10.7
+        );
+        assert!(!app.fs_video_player(idx).unwrap().is_playing());
+        for target in [10.4, 10.2, 10.0] {
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4a, false, false));
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.user_seek_base_secs(), target);
+            assert_eq!(player.marker_landed_secs(), Some(target));
+            assert_eq!(
+                player.current_seek_serial(),
+                serial,
+                "seek stays in DSP handoff"
+            );
+            assert!(!player.is_playing());
+        }
+    }
+
+    #[test]
+    fn near_marker_1359_video_add_and_duplicate_feedback() {
+        let (mut app, idx) = setup_seek_app();
+        let path = app.fs_video_player(idx).unwrap().path().clone();
+        app.add_native_video_bookmark(idx, Some(10.0));
+        app.add_native_video_bookmark(idx, Some(10.3));
+        assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 2);
+        assert!(app.fs_feedback_toast.is_none());
+        app.fs_feedback_toast = None;
+        app.add_native_video_bookmark(idx, Some(10.3));
+        assert_eq!(app.video_bookmark_db.as_ref().unwrap().list(&path).len(), 2);
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|t| t.0.as_str()),
+            Some("同じ位置にブックマークがあります")
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_native_jk_walk_close_markers_and_clamped_end() {
+        for end in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let ctx = egui::Context::default();
+            let path = app.fs_video_player(idx).unwrap().path().clone();
+            let starts = if end {
+                vec![299.6, 299.8, 299.95]
+            } else {
+                vec![10.0, 10.2, 10.4, 10.6]
+            };
+            for t in &starts {
+                app.add_native_video_bookmark(idx, Some(*t));
+            }
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_position_for_test(starts[0] - 1.0);
+            for t in &starts {
+                app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4b, false, false));
+                let expected = t.min(299.9);
+                assert_eq!(
+                    app.fs_video_player(idx).unwrap().user_seek_base_secs(),
+                    expected
+                );
+            }
+            let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            let moves = app.fs_video_player(idx).unwrap().playback_moves();
+            app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4b, false, false));
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_moves(), moves);
+            assert_eq!(
+                app.fs_video_player(idx).unwrap().current_seek_serial(),
+                serial
+            );
+            assert_eq!(
+                app.fs_video_player(idx).unwrap().user_seek_base_secs(),
+                starts.last().unwrap().min(299.9)
+            );
+            for t in starts.iter().rev().skip(1) {
+                app.dispatch_native_video_key_event(&ctx, idx, native_key(0x4a, false, false));
+                assert_eq!(app.fs_video_player(idx).unwrap().user_seek_base_secs(), *t);
+            }
+            assert_eq!(
+                app.video_bookmark_db.as_ref().unwrap().list(&path).len(),
+                starts.len()
+            );
+        }
     }
 
     #[test]
@@ -21510,7 +22034,7 @@ mod configurable_video_seek_dispatch_tests {
     fn paused_seek_marker_requested_position_preserves_epsilon_and_start_tolerance() {
         use crate::video::{SeekOrigin, SeekPlayback};
         for (clock, requested, next, markers, expected) in [
-            (10.0, 11.7, true, vec![12.0, 20.0], 20.0),
+            (10.0, 11.7, true, vec![12.0, 20.0], 12.0),
             (10.0, 20.0, true, vec![12.0, 20.0, 25.0], 25.0),
             (10.0, 12.0, false, vec![6.0, 12.0, 20.0], 6.0),
             (10.0, 0.0, false, vec![6.0, 12.0], 0.0),
@@ -22907,7 +23431,10 @@ mod configurable_video_seek_dispatch_tests {
                     // The superseding scan's owner-release boundary, without starting a scanner.
                     let previous = app.normalize_state.take().unwrap();
                     previous.cancel();
-                    app.resume_cancelled_normalize_scan_owner(&previous);
+                    app.resume_cancelled_normalize_scan_owner(
+                        &previous,
+                        NormalizeScanReleaseReason::SupersededInSameContext,
+                    );
                     let other = idx + 1;
                     app.fs_cache.insert(
                         other,
@@ -23283,6 +23810,478 @@ mod native_video_key_observation_tests {
         let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
         player.set_opened_audio_stream_for_test(0, 0);
         player
+    }
+
+    fn sparse_1291_fixture(
+        mode: crate::settings::VideoSeekStripMode,
+        span: crate::video::seek_strip_layout::SeekStripSpan,
+        axis: crate::video::seek_strip_thumbs::StripAxisResolution,
+    ) -> (
+        crate::app::AppTestEnvForTest,
+        crate::video::NativeUiProbeForTest,
+    ) {
+        let mut app = crate::app::setup_app_for_test();
+        let path = std::path::PathBuf::from("sparse_1291_missing.mp4");
+        app.items.push(GridItem::Video(path.clone()));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.rebuild_visible_indices();
+        app.fullscreen_idx = Some(0);
+        let mut player = strip_player_with_audio_for_test(path.clone());
+        player.set_duration_for_test(600.0);
+        let probe = player.install_native_ui_probe_for_test();
+        let epoch = player.native_source_epoch().unwrap();
+        let worker = crate::video::seek_strip_wave::SeekStripWaveWorker::spawn(
+            path.clone(),
+            Some(0),
+            Some(0),
+            None,
+        );
+        let mut session = VideoSeekStripSession::for_wave_holdover_test(path, worker);
+        session.wave_worker = None;
+        session.items_generation = app.items_generation;
+        session.source_epoch = epoch;
+        session.span = span;
+        session.center = match mode {
+            crate::settings::VideoSeekStripMode::Waveform => {
+                crate::video::seek_strip::SeekStripCenter::Waveform {
+                    center_time_secs: 0.0,
+                }
+            }
+            crate::settings::VideoSeekStripMode::Thumbnails => {
+                crate::video::seek_strip::SeekStripCenter::Thumbnails { center_index: 0.0 }
+            }
+        };
+        session.thumbnail_worker = Some(crate::video::seek_strip_thumbs::SeekStripThumbnailWorker::with_axis_for_sparse_1291_test(axis));
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.settings.video_seek_strip_state = crate::settings::VideoSeekStripState::from_mode(mode);
+        app.settings.video_seek_strip_last_choice = mode;
+        app.settings.video_seek_strip_span = span;
+        app.video_seek_strip_runtime = VideoSeekStripRuntime::Open(Box::new(session));
+        (app, probe)
+    }
+
+    #[test]
+    fn sparse_1291_waveform_survives_unavailable_resolving_and_failed_axis() {
+        use crate::settings::VideoSeekStripMode::Waveform;
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        for span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+            for axis in [
+                Axis::Unavailable(R::KeyframesTooSparse),
+                Axis::Resolving,
+                Axis::Failed("synthetic".into()),
+            ] {
+                let unavailable = matches!(axis, Axis::Unavailable(_));
+                let (mut app, probe) = sparse_1291_fixture(Waveform, span, axis);
+                let original = app.video_seek_strip_view();
+                let ctx = egui::Context::default();
+                for _ in 0..2 {
+                    app.sync_native_video_seek_strip(&ctx, 0);
+                    let VideoSeekStripRuntime::Open(session) = &app.video_seek_strip_runtime else {
+                        panic!("waveform closed");
+                    };
+                    assert!(session.wave_worker.is_some());
+                    assert_eq!(app.video_seek_strip_view(), original);
+                    assert_eq!(app.settings.video_seek_strip_last_choice, Waveform);
+                    assert!(probe.drain_toasts().is_empty());
+                }
+                if unavailable {
+                    assert_eq!(
+                        app.fs_video_player(0)
+                            .unwrap()
+                            .seek_strip_material_availability(),
+                        A::Unavailable(R::KeyframesTooSparse)
+                    );
+                }
+            }
+        }
+    }
+
+    /// The whole view makes its own axis Ready before the worker answers, so a verdict taken only
+    /// while the session is Resolving is never seen and the cells keep loading forever.
+    #[test]
+    fn sparse_1291_whole_scene_view_closes_with_one_notice() {
+        use crate::settings::VideoSeekStripMode::Thumbnails;
+        use crate::video::seek_strip::StripAxisUnavailableReason as R;
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        let (mut app, probe) = sparse_1291_fixture(
+            Thumbnails,
+            SeekStripSpan::Whole,
+            Axis::Unavailable(R::KeyframesTooSparse),
+        );
+        let original = app.video_seek_strip_view();
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            app.sync_native_video_seek_strip(&ctx, 0);
+        }
+        assert!(matches!(
+            app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Closed
+        ));
+        assert_eq!(app.video_seek_strip_view(), original);
+        assert_eq!(probe.drain_toasts().len(), 1);
+    }
+
+    #[test]
+    fn sparse_1291_thumbnail_closes_once_then_waveform_opens_and_rejects_thumbnail_inputs() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::StripAxisUnavailableReason as R;
+        use crate::video::seek_strip_layout::{SeekStripSpan, SeekStripView};
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        for span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+            let (mut app, probe) =
+                sparse_1291_fixture(Thumbnails, span, Axis::Unavailable(R::KeyframesTooSparse));
+            let original = app.video_seek_strip_view();
+            let ctx = egui::Context::default();
+            app.sync_native_video_seek_strip(&ctx, 0);
+            assert!(matches!(
+                app.video_seek_strip_runtime,
+                VideoSeekStripRuntime::Closed
+            ));
+            assert_eq!(app.video_seek_strip_view(), original);
+            assert_eq!(
+                probe
+                    .drain_toasts()
+                    .iter()
+                    .map(|t| t.0.as_str())
+                    .collect::<Vec<_>>(),
+                vec![R::KeyframesTooSparse.user_notice()]
+            );
+            app.sync_native_video_seek_strip(&ctx, 0);
+            assert!(probe.drain_toasts().is_empty());
+            assert!(app.apply_video_seek_strip_action(0, KeyAction::VideoSeekStripWaveform));
+            // The path does not exist, so a real worker falls back to a time grid and would
+            // report the scenes as available. A sparse file always resolves to Unavailable.
+            let VideoSeekStripRuntime::Open(session) = &mut app.video_seek_strip_runtime else {
+                panic!("not open");
+            };
+            session.thumbnail_worker = Some(
+                crate::video::seek_strip_thumbs::SeekStripThumbnailWorker::with_axis_for_sparse_1291_test(
+                    Axis::Unavailable(R::KeyframesTooSparse),
+                ),
+            );
+            let waveform = app.video_seek_strip_view();
+            let id = match &app.video_seek_strip_runtime {
+                VideoSeekStripRuntime::Open(session) => session.session_id,
+                _ => panic!("not open"),
+            };
+            for rejected_span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+                let stamp = match &app.video_seek_strip_runtime {
+                    VideoSeekStripRuntime::Open(session) => session.render_stamp().at_generation(1),
+                    _ => unreachable!(),
+                };
+                assert!(app.seek_strip_expected_session_is_current(0, 1, Some(stamp)));
+                app.handle_native_video_output_event(
+                    &ctx,
+                    0,
+                    0,
+                    crate::video::NativeVideoOutputEvent::SetSeekStripView {
+                        view: SeekStripView::showing(Thumbnails, rejected_span),
+                        generation: 1,
+                        expected: Some(stamp),
+                    },
+                );
+                assert_eq!(app.video_seek_strip_view(), waveform);
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[FsVideo]\n{} = F16\n",
+                    KeyAction::VideoSeekStripThumbnails.ini_name()
+                ));
+                let key = crate::video::native_window::NativeVideoKeyEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(1291),
+                    virtual_key: 0x7f,
+                    scan_code: 0,
+                    extended: false,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    repeat: false,
+                };
+                assert_eq!(
+                    app.dispatch_native_video_key_event(&ctx, 0, key),
+                    NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripThumbnails)
+                );
+                assert!(!app.apply_video_seek_strip_action(0, KeyAction::VideoSeekStripThumbnails));
+                assert_eq!(app.video_seek_strip_view(), waveform);
+                assert_eq!(app.settings.video_seek_strip_last_choice, Waveform);
+                let VideoSeekStripRuntime::Open(session) = &app.video_seek_strip_runtime else {
+                    panic!("closed");
+                };
+                assert_eq!(session.session_id, id);
+                assert_eq!(session.center.mode(), Waveform);
+            }
+            // A new player's availability starts Unknown; the previous file must not gate it.
+            let path = std::path::PathBuf::from("sparse_1291_next_missing.mp4");
+            let mut player = strip_player_with_audio_for_test(path.clone());
+            player.set_duration_for_test(600.0);
+            app.items[0] = GridItem::Video(path);
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            app.stop_video_seek_strip_session(
+                crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
+            );
+            assert!(app.set_video_seek_strip_view(0, SeekStripView::showing(Thumbnails, span)));
+        }
+    }
+
+    #[test]
+    fn sparse_1291_waveform_policy_is_sent_with_payload_and_during_rebuild() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        use crate::video::seek_strip_thumbs::StripAxisResolution as Axis;
+        let (mut app, probe) = sparse_1291_fixture(
+            Waveform,
+            SeekStripSpan::Window,
+            Axis::Unavailable(R::KeyframesTooSparse),
+        );
+        app.sync_native_video_seek_strip(&egui::Context::default(), 0);
+        let policies = probe.drain_sparse_1291_strip_policies();
+        assert_eq!(policies.len(), 1);
+        assert!(policies[0].0);
+        assert_eq!(
+            policies[0].1.availability,
+            A::Unavailable(R::KeyframesTooSparse)
+        );
+        assert_eq!(policies[0].1.selected_mode, Some(Waveform));
+        app.stop_video_seek_strip_session(
+            crate::video::seek_strip::SeekStripCloseCause::VideoChanged,
+        );
+        let policies = probe.drain_sparse_1291_strip_policies();
+        assert_eq!(policies.len(), 1);
+        assert!(!policies[0].0);
+        assert_eq!(policies[0].1.selected_mode, Some(Waveform));
+        assert_eq!(
+            policies[0].1.availability,
+            A::Unavailable(R::KeyframesTooSparse)
+        );
+
+        // The fixture owns the shared data-dir lock, so release the first one before the next.
+        drop(app);
+        let (mut app, _) = sparse_1291_fixture(Thumbnails, SeekStripSpan::Window, Axis::Resolving);
+        assert!(app.set_video_seek_strip_runtime_mode(0, Waveform));
+        let VideoSeekStripRuntime::Open(session) = &app.video_seek_strip_runtime else {
+            panic!("closed");
+        };
+        assert!(matches!(
+            session.axis,
+            VideoSeekStripAxisState::Resolving { .. }
+        ));
+        assert!(session.wave_worker.is_some());
+    }
+
+    #[test]
+    fn sparse_1291_failed_thumbnail_axis_keeps_choice_and_whole_view_open() {
+        use crate::settings::VideoSeekStripMode::Thumbnails;
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        for span in [SeekStripSpan::Window, SeekStripSpan::Whole] {
+            let (mut app, probe) = sparse_1291_fixture(
+                Thumbnails,
+                span,
+                crate::video::seek_strip_thumbs::StripAxisResolution::Failed("synthetic".into()),
+            );
+            let original = app.video_seek_strip_view();
+            app.sync_native_video_seek_strip(&egui::Context::default(), 0);
+            // The whole view owns its own axis, so it stays open and shows its notice.
+            assert_eq!(
+                matches!(app.video_seek_strip_runtime, VideoSeekStripRuntime::Open(_)),
+                span == SeekStripSpan::Whole
+            );
+            assert_eq!(app.video_seek_strip_view(), original);
+            assert!(probe.drain_toasts().is_empty());
+        }
+    }
+
+    #[test]
+    fn sparse_1291_known_sparse_video_drops_the_previous_session_so_the_menu_works() {
+        use crate::settings::VideoSeekStripMode::{Thumbnails, Waveform};
+        use crate::video::seek_strip::{
+            SeekStripMaterialAvailability as A, StripAxisUnavailableReason as R,
+        };
+        use crate::video::seek_strip_layout::{SeekStripSpan, SeekStripView};
+        let (mut app, _probe) = sparse_1291_fixture(
+            Thumbnails,
+            SeekStripSpan::Window,
+            crate::video::seek_strip_thumbs::StripAxisResolution::Resolving,
+        );
+        let path = std::path::PathBuf::from("sparse_1291_known_missing.mp4");
+        let mut player = strip_player_with_audio_for_test(path.clone());
+        player.set_duration_for_test(600.0);
+        let _known_probe = player.install_native_ui_probe_for_test();
+        player.set_seek_strip_material_availability(A::Unavailable(R::KeyframesTooSparse));
+        app.items.push(GridItem::Video(path));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.rebuild_visible_indices();
+        app.fs_cache.insert(
+            1,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app.fullscreen_idx = Some(1);
+        let ctx = egui::Context::default();
+        app.sync_native_video_seek_strip(&ctx, 1);
+        assert!(matches!(
+            app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Closed
+        ));
+
+        let waveform = SeekStripView::showing(Waveform, SeekStripSpan::Window);
+        app.handle_native_video_output_event(
+            &ctx,
+            1,
+            0,
+            crate::video::NativeVideoOutputEvent::SetSeekStripView {
+                view: waveform,
+                generation: 1,
+                expected: None,
+            },
+        );
+        assert_eq!(app.video_seek_strip_view(), waveform);
+        assert!(matches!(
+            &app.video_seek_strip_runtime,
+            VideoSeekStripRuntime::Open(session) if session.owner_fs_idx == 1
+        ));
+    }
+
+    #[test]
+    fn sparse_1291_requested_action_table() {
+        sparse_1291_requested_action_cases(&[
+            crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(
+                crate::video::seek_strip::StripAxisUnavailableReason::KeyframesTooSparse,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn sparse_1291_requested_known_material_and_unknown_duration_table() {
+        sparse_1291_requested_action_cases(&[
+            crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
+            crate::video::seek_strip::SeekStripMaterialAvailability::Available,
+        ]);
+    }
+
+    fn sparse_1291_requested_action_cases(
+        availabilities: &[crate::video::seek_strip::SeekStripMaterialAvailability],
+    ) {
+        use crate::settings::VideoSeekStripMode::{Thumbnails as T, Waveform as W};
+        use crate::video::seek_strip::SeekStripMaterialAvailability as A;
+        use crate::video::seek_strip_layout::{
+            SeekStripCycleSet,
+            SeekStripSpan::{Whole, Window},
+            SeekStripView as V,
+        };
+        let tw = V::showing(T, Window);
+        let ta = V::showing(T, Whole);
+        let ww = V::showing(W, Window);
+        let wa = V::showing(W, Whole);
+        let cycles = [
+            SeekStripCycleSet::default(),
+            SeekStripCycleSet {
+                thumbnails_window: true,
+                thumbnails_whole: true,
+                waveform_window: false,
+                waveform_whole: false,
+            },
+            SeekStripCycleSet {
+                thumbnails_window: false,
+                thumbnails_whole: false,
+                waveform_window: true,
+                waveform_whole: true,
+            },
+        ];
+        for current in [V::Hidden, tw, ta, ww, wa] {
+            for last in [T, W] {
+                for last_span in [Window, Whole] {
+                    for (ci, cycle) in cycles.into_iter().enumerate() {
+                        for availability in availabilities.iter().copied() {
+                            let sparse = matches!(availability, A::Unavailable(_));
+                            let visible =
+                                current.is_visible() && !(sparse && current.mode() == Some(T));
+                            let span = if visible { current.span() } else { last_span };
+                            let cycle_next = if sparse {
+                                if current == wa || (current == ww && ci == 1) {
+                                    Some(V::Hidden)
+                                } else if current == ww {
+                                    Some(wa)
+                                } else if ci == 1 {
+                                    None
+                                } else {
+                                    Some(ww)
+                                }
+                            } else {
+                                Some(cycle.next(current))
+                            };
+                            let toggle = if visible {
+                                Some(V::Hidden)
+                            } else if sparse && last == T {
+                                None
+                            } else {
+                                Some(V::showing(last, span))
+                            };
+                            let table = [
+                                (KeyAction::VideoSeekStripCycle, cycle_next),
+                                (KeyAction::VideoSeekStripToggle, toggle),
+                                (KeyAction::VideoSeekStripNone, Some(V::Hidden)),
+                                (
+                                    KeyAction::VideoSeekStripThumbnails,
+                                    if sparse {
+                                        None
+                                    } else {
+                                        Some(V::showing(T, span))
+                                    },
+                                ),
+                                (KeyAction::VideoSeekStripWaveform, Some(V::showing(W, span))),
+                            ];
+                            for (action, expected) in table {
+                                assert_eq!(
+                                    requested_video_seek_strip_view(
+                                        action,
+                                        current,
+                                        last,
+                                        last_span,
+                                        cycle,
+                                        true,
+                                        availability
+                                    ),
+                                    expected,
+                                    "{action:?} {current:?} {last:?} {last_span:?} {ci} {availability:?}"
+                                );
+                                assert_eq!(
+                                    requested_video_seek_strip_view(
+                                        action,
+                                        current,
+                                        last,
+                                        last_span,
+                                        cycle,
+                                        false,
+                                        availability
+                                    ),
+                                    None
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn diagnostic_record(
@@ -24523,6 +25522,221 @@ mod native_video_key_observation_tests {
     }
 
     #[test]
+    fn timeline_range_1297_video_native_assigned_and_wheel_modes_and_rejections() {
+        use crate::app::assigned_action::{
+            AssignedOutcome, AssignedPress, AssignedSurface, RingScriptPhase,
+        };
+        use crate::settings::{VideoSeekStripMode, VideoSeekStripState};
+        use crate::video::seek_strip::{SeekStripCenter, SeekStripRangeStep};
+        use crate::video::seek_strip_layout::SeekStripSpan;
+        let _serial = crate::key_input::lock_test_input();
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        for mode in [VideoSeekStripMode::Thumbnails, VideoSeekStripMode::Waveform] {
+            for (action, step) in [
+                (
+                    KeyAction::VideoTimelineRangeNarrower,
+                    SeekStripRangeStep::Narrower,
+                ),
+                (
+                    KeyAction::VideoTimelineRangeWider,
+                    SeekStripRangeStep::Wider,
+                ),
+            ] {
+                for invalid in ["none", "whole", "closed", "owner", "vst", "endpoint"] {
+                    for route in 0..4 {
+                        let assigned = route == 1 || route == 3;
+                        let ctx = egui::Context::default();
+                        let mut app = crate::app::setup_app_for_test();
+                        let path = app.tmp.path().join("range.mp4");
+                        app.items = vec![crate::app::GridItem::Video(path.clone())];
+                        app.rebuild_page_identities_for_test();
+                        app.visible_indices = vec![0];
+                        app.fullscreen_idx = Some(0);
+                        app.fs_cache.insert(
+                            0,
+                            crate::fs_animation::FsCacheEntry::Video {
+                                player: Box::new(strip_player_with_audio_for_test(path.clone())),
+                                load_seq: 0,
+                            },
+                        );
+                        app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                            "[FsVideo]\n{} = F16\n",
+                            action.ini_name()
+                        ));
+                        app.settings.video_seek_strip_state = match mode {
+                            VideoSeekStripMode::Thumbnails => VideoSeekStripState::Thumbnails,
+                            VideoSeekStripMode::Waveform => VideoSeekStripState::Waveform,
+                        };
+                        app.settings.video_seek_strip_span = SeekStripSpan::Window;
+                        let worker = crate::video::seek_strip_wave::SeekStripWaveWorker::spawn(
+                            path.clone(),
+                            Some(0),
+                            Some(0),
+                            None,
+                        );
+                        let mut session =
+                            VideoSeekStripSession::for_wave_holdover_test(path, worker);
+                        session.center = match mode {
+                            VideoSeekStripMode::Thumbnails => {
+                                SeekStripCenter::Thumbnails { center_index: 0.0 }
+                            }
+                            VideoSeekStripMode::Waveform => SeekStripCenter::Waveform {
+                                center_time_secs: 0.0,
+                            },
+                        };
+                        if invalid == "whole" {
+                            session.span = SeekStripSpan::Whole;
+                        }
+                        if invalid == "owner" {
+                            session.owner_fs_idx = 1;
+                        }
+                        app.video_seek_strip_runtime =
+                            VideoSeekStripRuntime::Open(Box::new(session));
+                        if invalid == "closed" {
+                            app.video_seek_strip_runtime = VideoSeekStripRuntime::Closed;
+                        }
+                        if invalid == "vst" {
+                            app.video_audio_vst = Some(crate::app::VideoAudioVstState {
+                                fs_idx: 0,
+                                phase: crate::app::VideoAudioVstPhase::Active,
+                            });
+                        }
+                        let initial = if invalid == "endpoint" {
+                            crate::video::seek_strip::step_seek_strip_range(
+                                mode,
+                                if step == SeekStripRangeStep::Narrower {
+                                    0.0
+                                } else {
+                                    1e9
+                                },
+                                step,
+                            )
+                            .unwrap()
+                        } else {
+                            30.0
+                        };
+                        app.settings.video_seek_strip_min_interval_secs = initial;
+                        app.settings.video_seek_strip_waveform_span_secs = initial;
+                        let expected = if ["none", "endpoint"].contains(&invalid) {
+                            crate::video::seek_strip::step_seek_strip_range(mode, initial, step)
+                                .unwrap_or(initial)
+                        } else {
+                            initial
+                        };
+                        let generation = crate::settings::save_generation();
+                        if route >= 2 {
+                            if let Some(crate::fs_animation::FsCacheEntry::Video {
+                                player, ..
+                            }) = app.fs_cache.get_mut(&0)
+                            {
+                                drop(player.take_native_output());
+                            }
+                        }
+                        // The same step invoked by the wheel provides the control value.
+                        app.step_video_seek_strip_ranges(0, &[step]);
+                        let wheel_value = match mode {
+                            VideoSeekStripMode::Thumbnails => {
+                                app.settings.video_seek_strip_min_interval_secs
+                            }
+                            VideoSeekStripMode::Waveform => {
+                                app.settings.video_seek_strip_waveform_span_secs
+                            }
+                        };
+                        assert_eq!(wheel_value, expected);
+                        app.settings.video_seek_strip_min_interval_secs = initial;
+                        app.settings.video_seek_strip_waveform_span_secs = initial;
+                        if route >= 2 {
+                            crate::test_ui::run_1212_pass(
+                                &ctx,
+                                egui::RawInput {
+                                    focused: true,
+                                    events: if assigned {
+                                        vec![]
+                                    } else {
+                                        vec![egui::Event::Key {
+                                            key: egui::Key::F16,
+                                            physical_key: None,
+                                            pressed: true,
+                                            repeat: false,
+                                            modifiers: egui::Modifiers::NONE,
+                                        }]
+                                    },
+                                    ..Default::default()
+                                },
+                                |ctx| {
+                                    if assigned {
+                                        app.run_assigned_action(
+                                            ctx,
+                                            AssignedPress {
+                                                screen: crate::keymap::OperationScreenId::Video,
+                                                surface: AssignedSurface::EguiVideo,
+                                                action,
+                                                operation_id: None,
+                                                repeat: false,
+                                                source: "range1297",
+                                            },
+                                            RingScriptPhase::DrawOwned,
+                                        );
+                                    } else {
+                                        app.handle_fs_key_input(ctx, 0, false);
+                                    }
+                                },
+                            )
+                            .drop_without_applying_deltas();
+                            crate::key_input::clear_test_frame();
+                        } else if assigned {
+                            let result = app.run_assigned_native_video_action(
+                                &ctx,
+                                AssignedPress {
+                                    screen: crate::keymap::OperationScreenId::Video,
+                                    surface: AssignedSurface::NativeVideo,
+                                    action,
+                                    operation_id: None,
+                                    repeat: false,
+                                    source: "range1297",
+                                },
+                                RingScriptPhase::BeforeRender,
+                            );
+                            assert_eq!(
+                                matches!(result, AssignedOutcome::Executed { .. }),
+                                ["none", "endpoint"].contains(&invalid)
+                            );
+                        } else {
+                            let key = crate::video::native_window::NativeVideoKeyEvent {
+                                receipt: crate::mouse_seek_debug::gamepad_receipt(),
+                                virtual_key: 0x7f,
+                                scan_code: 0,
+                                extended: false,
+                                shift: false,
+                                ctrl: false,
+                                alt: false,
+                                repeat: false,
+                            };
+                            app.dispatch_native_video_key_event(&ctx, 0, key.clone());
+                            let mut repeat = key;
+                            repeat.repeat = true;
+                            app.dispatch_native_video_key_event(&ctx, 0, repeat);
+                        }
+                        let actual = match mode {
+                            VideoSeekStripMode::Thumbnails => {
+                                app.settings.video_seek_strip_min_interval_secs
+                            }
+                            VideoSeekStripMode::Waveform => {
+                                app.settings.video_seek_strip_waveform_span_secs
+                            }
+                        };
+                        assert_eq!(
+                            actual, wheel_value,
+                            "{action:?} mode={mode:?} invalid={invalid} assigned={assigned}"
+                        );
+                        assert_eq!(crate::settings::save_generation(), generation);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn same_native_batch_applies_every_range_step_after_one_exact_layout_check() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("clip.mp4");
@@ -24644,7 +25858,8 @@ mod native_video_key_observation_tests {
                     last_choice,
                     last_span,
                     cycle_set,
-                    false
+                    false,
+                    crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
                 ),
                 None,
                 "{action:?} must not change the remembered strip state"
@@ -24661,6 +25876,7 @@ mod native_video_key_observation_tests {
                 last_span,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             ),
             Some(SeekStripView::showing(
                 crate::settings::VideoSeekStripMode::Thumbnails,
@@ -24689,6 +25905,7 @@ mod native_video_key_observation_tests {
                 last_span,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             )
             .expect("表示できる動画では巡回する");
             assert_eq!(view, SeekStripView::Showing(expected));
@@ -24701,6 +25918,7 @@ mod native_video_key_observation_tests {
                 last_span,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             ),
             Some(SeekStripView::Hidden)
         );
@@ -24731,6 +25949,7 @@ mod native_video_key_observation_tests {
                 SeekStripSpan::Whole,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             )
             .expect("表示できる動画では戻せる");
             assert_eq!(
@@ -24749,6 +25968,7 @@ mod native_video_key_observation_tests {
                 SeekStripSpan::Window,
                 cycle_set,
                 true,
+                crate::video::seek_strip::SeekStripMaterialAvailability::Unknown,
             )
             .map(SeekStripView::span),
             Some(SeekStripSpan::Window)

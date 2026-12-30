@@ -604,9 +604,8 @@ impl App {
             navigation
                 .fs_seek_info
                 .as_ref()
-                .filter(|(anchor, _)| *anchor == idx)?
-                .1
-                .has_page_strip_content()
+                .filter(|(anchor, _)| *anchor == idx)?;
+            true
         } else {
             false
         };
@@ -630,24 +629,26 @@ impl App {
             let left_rot = self.peek_rotation(left)?;
             let right_rot = self.peek_rotation(right)?;
             if left_rot.is_none() && right_rot.is_none() {
-                let (l, r) = match self.resolved_view_trim_base_mode() {
-                    crate::view_trim::ViewTrimApplyMode::None => (None, None),
-                    crate::view_trim::ViewTrimApplyMode::Auto => {
-                        crate::view_trim::harmonize_spread_auto_bboxes(
-                            self.fs_scroll_resident_auto_trim(left)?,
-                            self.fs_scroll_resident_auto_trim(right)?,
-                        )
-                    }
-                    _ => (
-                        self.view_trim_spread_bbox(
+                let (l, r) = if self.resolved_view_trim_base_mode_for_idx(left)
+                    == crate::view_trim::ViewTrimApplyMode::Auto
+                    && self.resolved_view_trim_base_mode_for_idx(right)
+                        == crate::view_trim::ViewTrimApplyMode::Auto
+                {
+                    crate::view_trim::harmonize_spread_auto_bboxes(
+                        self.fs_scroll_resident_auto_trim(left)?,
+                        self.fs_scroll_resident_auto_trim(right)?,
+                    )
+                } else {
+                    (
+                        self.fs_scroll_resident_trim(
                             left,
-                            crate::view_trim::ViewTrimSpreadSide::Left,
-                        ),
-                        self.view_trim_spread_bbox(
+                            Some(crate::view_trim::ViewTrimSpreadSide::Left),
+                        )?,
+                        self.fs_scroll_resident_trim(
                             right,
-                            crate::view_trim::ViewTrimSpreadSide::Right,
-                        ),
-                    ),
+                            Some(crate::view_trim::ViewTrimSpreadSide::Right),
+                        )?,
+                    )
                 };
                 trims.extend([l, r]);
             } else {

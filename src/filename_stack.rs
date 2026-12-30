@@ -95,7 +95,6 @@ fn stem_of(path: &Path) -> &str {
 }
 
 /// `path` のファイル名 (拡張子付き) を返す (無ければ空文字列)。
-#[cfg(test)]
 fn name_of(path: &Path) -> &str {
     path.file_name().and_then(|s| s.to_str()).unwrap_or("")
 }
@@ -210,12 +209,24 @@ pub(crate) fn group_by_keys_with_order(
     order: crate::rating_sort::ListingOrderRequest,
     rating_keys: Option<&HashMap<String, crate::rating_sort::RatingSortKey>>,
 ) -> Vec<StackGroup> {
-    let crate::rating_sort::ListingOrderRequest::Rating(_) = order else {
-        let crate::rating_sort::ListingOrderRequest::Standard(sort) = order else {
-            unreachable!()
-        };
-        return group_by_keys(media, keys, sort);
-    };
+    match order {
+        crate::rating_sort::ListingOrderRequest::Standard(sort) => {
+            return group_by_keys(media, keys, sort);
+        }
+        crate::rating_sort::ListingOrderRequest::Shuffle { .. } => {
+            let mut groups = group_by_keys(media, keys, SortOrder::FileName);
+            for group in &mut groups {
+                group.members.sort_by(|a, b| {
+                    SortOrder::FileName
+                        .name_key(name_of(&a.path))
+                        .compare_file_name(&SortOrder::FileName.name_key(name_of(&b.path)))
+                        .then_with(|| a.path.cmp(&b.path))
+                });
+            }
+            return groups;
+        }
+        crate::rating_sort::ListingOrderRequest::Rating(_) => {}
+    }
     let rating_keys = rating_keys.expect("rating stack order requires complete physical facts");
     debug_assert!(media.iter().all(|member| {
         rating_keys.contains_key(&crate::adjustment_db::normalize_path(&member.path))
@@ -745,15 +756,69 @@ fn member_item(member: &StackMember) -> GridItem {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shuffle_stack_keeps_first_listing_anchor_and_sorts_only_members() {
+        use crate::rating_sort::ListingOrderRequest;
+        let media = vec![
+            img("b_10.jpg"),
+            img("a_2.jpg"),
+            img("b_2.jpg"),
+            img("a_1.jpg"),
+        ];
+        let items = media.iter().map(member_item).collect::<Vec<_>>();
+        let listing = StackListingOrder::from_items(&items);
+        let keys = vec!["b".into(), "a".into(), "b".into(), "a".into()];
+        let normal = group_by_keys_with_order(
+            media.clone(),
+            &keys,
+            ListingOrderRequest::Standard(SortOrder::DateDesc),
+            None,
+        );
+        assert_eq!(member_names(&normal[0]), ["b_10.jpg", "b_2.jpg"]);
+        let groups = group_by_keys_with_order(
+            media,
+            &keys,
+            ListingOrderRequest::Shuffle { seed: 17 },
+            None,
+        );
+        assert_eq!(super::tests::keys(&groups), ["b", "a"]);
+        assert_eq!(member_names(&groups[0]), ["b_2.jpg", "b_10.jpg"]);
+        assert_eq!(member_names(&groups[1]), ["a_1.jpg", "a_2.jpg"]);
+        let view = StackView::from_groups_in_listing_order(
+            PathBuf::from("c:/dl"),
+            vec![],
+            vec![],
+            vec![],
+            '_',
+            groups,
+            listing,
+        );
+        let (flat, _) = view.materialize_flat();
+        assert_eq!(
+            flat.iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["b_2.jpg", "b_10.jpg", "a_1.jpg", "a_2.jpg"]
+        );
+        let (aggregate, _) = view.materialize_aggregated();
+        assert!(
+            matches!(&aggregate[0], GridItem::Stack { representative, .. } if name_of(representative) == "b_2.jpg")
+        );
+        assert_eq!(view.flat_start_of_group(0), Some(0));
+        assert_eq!(view.flat_start_of_group(1), Some(2));
+        assert_eq!(view.stack_jump_target(0, true), Some(2));
+        assert_eq!(view.stack_jump_target(2, false), Some(0));
+    }
+
     use super::*;
 
     // Model the upstream listing sorter, rather than asking grouping to sort.
     fn sorted_listing_media(mut media: Vec<StackMember>, sort: SortOrder) -> Vec<StackMember> {
         media.sort_by(|a, b| {
             sort.compare_listing_keys(
-                &sort.name_key(name_of(&a.path)),
+                &sort.row_key_without_shuffle(name_of(&a.path)),
                 a.sort_meta,
-                &sort.name_key(name_of(&b.path)),
+                &sort.row_key_without_shuffle(name_of(&b.path)),
                 b.sort_meta,
             )
             .then_with(|| a.path.cmp(&b.path))
@@ -827,6 +892,7 @@ mod tests {
             &mut sort_metas,
             display,
             Some(sort),
+            0,
         );
         let listing_order = StackListingOrder::from_items(&items);
         let listing = items.clone();

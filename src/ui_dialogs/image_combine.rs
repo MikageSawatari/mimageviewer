@@ -1433,6 +1433,9 @@ fn status_text(state: &CombineDialogState) -> String {
     }
 }
 
+/// Height below the presets from which the footer always keeps its error row.
+const FOOTER_ERROR_ROW_MIN_HEIGHT: f32 = 320.0;
+
 fn draw_footer(ui: &mut egui::Ui, state: &mut CombineDialogState, action: &mut Action) {
     enum Row {
         Separator,
@@ -1504,8 +1507,17 @@ fn draw_footer(ui: &mut egui::Ui, state: &mut CombineDialogState, action: &mut A
                 });
             }
             Row::Error => {
-                if let Some(error) = footer_error(state) {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                let error = footer_error(state);
+                // An empty row keeps the buttons in place when an error appears. A short
+                // window (200% on a small screen) needs that space for the settings.
+                if error.is_some() || ui.max_rect().height() >= FOOTER_ERROR_ROW_MIN_HEIGHT {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(error.as_deref().unwrap_or(" "))
+                                .color(ui.visuals().error_fg_color),
+                        )
+                        .wrap(),
+                    );
                 }
             }
         }

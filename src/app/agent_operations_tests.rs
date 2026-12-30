@@ -4,9 +4,7 @@ use super::*;
 use crate::agent_ipc::open::{OpenController, UiOpenOutcome, UiRequestKind};
 use crate::app::tests::phase_c_support::{AppTestEnv, setup_app};
 use crate::keymap::{KeyAction, Keymap};
-use crate::ring_shortcut::{
-    MouseGestureBinding, MouseGestureDirection, RingActionId, VideoNormalWheelActionId,
-};
+use crate::ring_shortcut::{RingActionId, VideoNormalWheelActionId};
 use mimageviewer_agent_ipc::{
     AgentLevel, MAX_MCP_RESPONSE_CHARS, OperationEdits, OperationRow, PageRow,
 };
@@ -200,7 +198,7 @@ fn agent_operations_refuse_permission_startup_all_drafts_modals_and_remote_witho
                 ErrorCode::Busy
             }
             "discard" => {
-                app.show_operation_customize_discard_confirm = true;
+                app.show_operation_customize = true;
                 ErrorCode::Busy
             }
             "preferences" => {
@@ -286,7 +284,7 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
     let result = app
         .agent_set_operations(
             &edits(json!({"inputs":{
-                "option.seekbar_wheel_reverse":true, "option.seekbar_wheel_pixels":37
+                "option.seekbar_wheel_reverse":false, "option.seekbar_wheel_pixels":37
             }})),
             "seekbar-wheel",
         )
@@ -294,13 +292,13 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
     assert_eq!(result.changed.len(), 2);
     assert_eq!(
         app.settings.ring_shortcuts.seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
     assert_eq!(
         crate::settings::Settings::load()
             .ring_shortcuts
             .seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
     let page = app
         .agent_get_operations(
@@ -319,7 +317,7 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
         })
         .collect();
     assert_eq!(values.len(), 2);
-    assert_eq!(values["option.seekbar_wheel_reverse"], json!(true));
+    assert_eq!(values["option.seekbar_wheel_reverse"], json!(false));
     assert_eq!(values["option.seekbar_wheel_pixels"], json!(37));
     app.settings.ai_feature_mode = crate::settings::AiFeatureMode::Light;
     app.agent_set_settings(
@@ -330,14 +328,14 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
     .unwrap();
     assert_eq!(
         app.settings.ring_shortcuts.seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
     let snapshot = app.settings.preferences_snapshot();
     app.install_headless_preferences_state(snapshot);
     app.apply_preferences_dialog(&ctx);
     assert_eq!(
         app.settings.ring_shortcuts.seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
 }
 
@@ -474,32 +472,47 @@ fn agent_operations_unchanged_preferences_ok_preserves_keys_rings_gamepad_and_wh
 fn agent_operations_oversized_before_after_and_conflicts_refuse_before_commit() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);
-    // Valid duplicate gesture registrations are unlimited in the editor.
-    let large = vec![json!({"pattern":"DR", "action":"none"}); MAX_ITEM_CHARS];
+    let rows = crate::ring_shortcut::redesign_1319_tests::large_distinct_gesture_bindings();
+    let large: Vec<_> = rows.iter().map(|row|json!({
+        "pattern":row.pattern.iter().map(|d|d.as_str().chars().next().unwrap().to_ascii_uppercase()).collect::<String>(),
+        "action":row.action.as_str(),
+    })).collect();
+    let request = edits(json!({"keys":{"FsCopyImage":["F13"]},"inputs":{"gesture.image":large}}));
+    assert!(
+        mimageviewer_agent_ipc::mcp_content_chars(&request).unwrap()
+            < mimageviewer_agent_ipc::MAX_FRAME_BYTES
+    );
+    let (_, preview) = crate::operation_customize_agent::prepare_edits(
+        &OperationCustomizeBundle::from_settings(&app.settings),
+        &request,
+    )
+    .unwrap();
+    assert!(
+        preview
+            .changed
+            .iter()
+            .any(|row| mimageviewer_agent_ipc::mcp_content_chars(row).unwrap() > MAX_ITEM_CHARS)
+    );
     let before = OperationCustomizeBundle::from_settings(&app.settings);
     let generation = crate::settings::save_generation();
     let error = app
-        .agent_set_operations(
-            &edits(json!({"keys":{"FsCopyImage":["F13"]}, "inputs":{"gesture.image":large}})),
-            "large-after",
-        )
+        .agent_set_operations(&request, "large-after")
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::BadRequest);
     assert_eq!(generation, crate::settings::save_generation());
     assert!(before.settings_eq(&OperationCustomizeBundle::from_settings(&app.settings)));
-    app.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![
-        MouseGestureBinding::new(
-            vec![MouseGestureDirection::Down, MouseGestureDirection::Right],
-            RingActionId::None
-        );
-        MAX_ITEM_CHARS
-    ];
-    assert!(
-        app.agent_set_operations(
+    assert!(error.message.contains("大きすぎる"));
+    app.settings.ring_shortcuts.mouse_gestures_image.bindings = rows;
+    let before_large_reset = OperationCustomizeBundle::from_settings(&app.settings);
+    let error = app
+        .agent_set_operations(
             &edits(json!({"inputs":{"gesture.image":[]}})),
-            "large-before"
+            "large-before",
         )
-        .is_err()
+        .unwrap_err();
+    assert!(error.message.contains("大きすぎる"));
+    assert!(
+        before_large_reset.settings_eq(&OperationCustomizeBundle::from_settings(&app.settings))
     );
     assert_eq!(generation, crate::settings::save_generation());
     assert_no_publication(&app);

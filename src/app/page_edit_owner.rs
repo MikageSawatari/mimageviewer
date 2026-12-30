@@ -318,6 +318,26 @@ impl App {
         }
         // A continuation within a page retains the existing pointer/key
         // interleaving. A genuinely new input owner closes older history first.
+        if !self
+            .local_adjust_write_pending
+            .contains_key(&owner.target.page_key)
+            && !self.local_adjust_page_layers.contains_key(&idx)
+            && self.local_adjust_page_keys.contains(&owner.target.page_key)
+        {
+            let key = owner.target.page_key.clone();
+            if matches!(
+                self.local_adjust_load_states.get(&key),
+                Some(LocalAdjustLoadState::Unreadable)
+            ) {
+                self.show_feedback_warning("保存済みの補正レイヤーを読み取れないため、編集を開始できません。作り直すときは、右クリックの「編集内容をリセット…」で補正レイヤーを消してください".into());
+            } else {
+                self.local_adjust_load_states
+                    .insert(key, LocalAdjustLoadState::Requested);
+                self.local_adjust_pages.insert(idx);
+                self.show_feedback_toast("この画像の補正レイヤーを読み込んでいます。少し待ってから、もう一度お試しください".into());
+            }
+            return false;
+        }
         self.prepare_page_edit_history_boundary();
         let selected_layer = match &self.local_page_edit_document {
             LocalPageEditDocument::Selection {

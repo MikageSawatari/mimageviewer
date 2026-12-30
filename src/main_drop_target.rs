@@ -12,6 +12,8 @@ pub(crate) type SharedMainDrop = Rc<RefCell<MainDropShared>>;
 pub(crate) struct MainDropShared {
     pub(crate) geometries: VecDeque<(u64, DropGeometry)>,
     pub(crate) admission: Result<(), String>,
+    pub(crate) viewer_admission: Result<(), String>,
+    pub(crate) viewer_drops: Vec<Result<Vec<PathBuf>, String>>,
     pub(crate) internal: Option<InternalDrag>,
     /// Mirrors the current OLE session, including rejected external sources.
     pub(crate) external_drag_active: bool,
@@ -24,6 +26,8 @@ impl Default for MainDropShared {
         Self {
             geometries: VecDeque::new(),
             admission: Err("ドロップの準備ができていません".into()),
+            viewer_admission: Err("ドロップの準備ができていません".into()),
+            viewer_drops: Vec::new(),
             internal: None,
             external_drag_active: false,
             hover: None,
@@ -55,6 +59,9 @@ pub(crate) struct DropRow {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DropGeometry {
+    /// This pass drew the list and did not draw an egui viewer over the main window.
+    pub(crate) list_presented: bool,
+    pub(crate) viewer_presented: bool,
     pub(crate) pane_rect: egui::Rect,
     pub(crate) tree_clip: egui::Rect,
     pub(crate) rows: Vec<DropRow>,
@@ -113,6 +120,8 @@ pub(crate) struct DropHover {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Hit {
+    ViewerOpen,
+    ViewerNonTarget,
     Folder { path: PathBuf, place: DropPlace },
     TreeNonTarget,
     GridNonTarget,
@@ -128,6 +137,13 @@ fn hit_test(
 ) -> Option<Hit> {
     let pass = presented?;
     let geometry = &geometries.iter().find(|(nr, _)| *nr == pass)?.1;
+    if !geometry.list_presented {
+        return Some(if geometry.viewer_presented {
+            Hit::ViewerOpen
+        } else {
+            Hit::ViewerNonTarget
+        });
+    }
     if geometry.client_size_px != metrics.client_size_px
         || geometry.dpi != metrics.dpi
         || !geometry.pixels_per_point.is_finite()
@@ -184,6 +200,8 @@ const ALT: u32 = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Description {
+    ViewerOpen,
+    ViewerBlocked(String),
     Invalid,
     None,
     GridInputBlocked(String),
@@ -192,6 +210,10 @@ enum Description {
 
 #[derive(Clone, Debug)]
 enum Decision {
+    ViewerOpen {
+        link: bool,
+    },
+    ViewerBlocked(String),
     None(Description),
     GridInputBlocked(String),
     Refused(crate::grid_item::FileOperationRefusal),
@@ -208,12 +230,14 @@ impl Decision {
     fn accepted(&self) -> bool {
         !matches!(
             self,
-            Self::None(_) | Self::Refused(_) | Self::GridInputBlocked(_)
+            Self::None(_) | Self::Refused(_) | Self::GridInputBlocked(_) | Self::ViewerBlocked(_)
         )
     }
 
     fn description(&self) -> Description {
         match self {
+            Self::ViewerOpen { .. } => Description::ViewerOpen,
+            Self::ViewerBlocked(reason) => Description::ViewerBlocked(reason.clone()),
             Self::None(description) => description.clone(),
             Self::GridInputBlocked(reason) => Description::GridInputBlocked(reason.clone()),
             Self::Refused(_) => Description::None,
@@ -235,6 +259,41 @@ fn lexical_components(path: &Path) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+fn decide_viewer(
+    admission: &Result<(), String>,
+    internal: bool,
+    has_paths: bool,
+    copy: bool,
+    link: bool,
+) -> Decision {
+    if internal || !has_paths || !(copy || link) {
+        return Decision::None(Description::None);
+    }
+    match admission {
+        Ok(()) => Decision::ViewerOpen { link },
+        Err(reason) => Decision::ViewerBlocked(reason.clone()),
+    }
+}
+
+fn video_window_chain(
+    root: isize,
+    mut current: isize,
+    process: u32,
+    mut query: impl FnMut(isize) -> (u32, String, isize),
+) -> bool {
+    while current != 0 && current != root {
+        let (candidate_process, class, parent) = query(current);
+        if candidate_process != process {
+            return false;
+        }
+        if matches!(class.as_str(), "mIVNativeVideoWindow" | "mIVHudOverlay") {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -265,7 +324,9 @@ fn decide(
     };
     let (destination, place) = match hit {
         Hit::Folder { path, place } => (path, place),
-        Hit::TreeNonTarget | Hit::GridNonTarget => return Decision::None(Description::None),
+        Hit::ViewerOpen | Hit::ViewerNonTarget | Hit::TreeNonTarget | Hit::GridNonTarget => {
+            return Decision::None(Description::None);
+        }
         Hit::GridInputBlocked(reason) => return Decision::GridInputBlocked(reason),
         Hit::ExistingDropArea => {
             return if internal.is_none() && external_has_paths && source_allows_copy {
@@ -359,6 +420,7 @@ struct DragSession {
     data: Rc<dyn DragData>,
     has_paths: bool,
     allows_copy: bool,
+    allows_link: bool,
     external: bool,
     description: RefCell<Option<Description>>,
 }
@@ -370,6 +432,7 @@ impl DragSession {
             data,
             has_paths,
             allows_copy,
+            allows_link: false,
             external: !internal,
             description: RefCell::new(None),
         }
@@ -399,7 +462,9 @@ impl DragSession {
         internal: Option<&InternalDrag>,
     ) -> Result<Option<DropRequest>, String> {
         match decision {
-            Decision::None(_) => Ok(None),
+            Decision::None(_) | Decision::ViewerOpen { .. } | Decision::ViewerBlocked(_) => {
+                Ok(None)
+            }
             Decision::GridInputBlocked(reason) => {
                 Ok(Some(DropRequest::GridInputBlocked(reason.clone())))
             }
@@ -441,7 +506,9 @@ impl DragSession {
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
-pub(crate) use native::{capture_window_metrics, register_root_drop_target};
+pub(crate) use native::{
+    capture_window_metrics, register_root_drop_target, register_viewer_drop_target,
+};
 
 #[cfg(not(windows))]
 pub(crate) fn capture_window_metrics(_hwnd: isize) -> Option<WindowMetrics> {
@@ -453,6 +520,16 @@ pub(crate) fn register_root_drop_target(
     _hwnd: isize,
     _ctx: egui::Context,
     _shared: SharedMainDrop,
+) -> Result<(), String> {
+    Err("ドロップは Windows でのみ利用できます".into())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn register_viewer_drop_target(
+    _hwnd: isize,
+    _ctx: egui::Context,
+    _shared: SharedMainDrop,
+    _witness: eframe::native_window_input::NativeWindowAllocationWitness,
 ) -> Result<(), String> {
     Err("ドロップは Windows でのみ利用できます".into())
 }

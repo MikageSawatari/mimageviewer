@@ -2230,7 +2230,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                         egui::RichText::new(
                             "1 行 1 件、「hh:mm:ss タイトル」または「mm:ss タイトル」形式で\n\
                              貼り付けると一括登録できます (動画コメント等のチャプター記法に対応)。\n\
-                             既存のブックマークと時刻が ±1 秒以内の行は重複として skip します。",
+                             同じ位置にブックマークがある行は、重複として飛ばします。",
                         )
                         .size(11.5)
                         .weak(),
@@ -2405,11 +2405,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
         // 状態ごと破棄して dialog を閉じる。再度開けば textarea も初期化される。
         *dialog = None;
     } else if register {
-        let entry_tuples: Vec<(f64, String)> =
-            entries.into_iter().map(|e| (e.pts_secs, e.title)).collect();
-        commands.push(NativeOverlayCommand::BulkAddBookmarks {
-            entries: entry_tuples,
-        });
+        commands.push(NativeOverlayCommand::BulkAddBookmarks { entries });
         *dialog = None;
     } else if cancel {
         *dialog = None;
@@ -5107,6 +5103,7 @@ pub(super) fn draw_native_top_bar(
     overlay_height_points: f32,
     position_secs: f64,
     duration_secs: f64,
+    show_millis: bool,
     metadata: Option<&NativeOverlayMetadata>,
     panorama_pose: Option<crate::panorama::PanoPose>,
     video_zoom_scale: Option<f32>,
@@ -5192,12 +5189,20 @@ pub(super) fn draw_native_top_bar(
                     m.height,
                     format_fps(m.avg_fps),
                     m.video_codec,
-                    format_overlay_time(position_secs)
+                    crate::video_jump::format_playback_position(
+                        position_secs,
+                        show_millis,
+                        format_overlay_time
+                    )
                 )
             } else {
                 format!(
                     "{} / {}",
-                    format_overlay_time(position_secs),
+                    crate::video_jump::format_playback_position(
+                        position_secs,
+                        show_millis,
+                        format_overlay_time
+                    ),
                     format_overlay_time(duration_secs)
                 )
             };
@@ -7643,8 +7648,10 @@ pub(super) fn draw_timeline_marker(
     let x = bar_rect.min.x + bar_rect.width() * frac;
     let (height, color) = match marker.kind {
         NativeOverlayTimelineMarkerKind::Pin => (30.0, egui::Color32::from_rgb(140, 245, 170)),
-        NativeOverlayTimelineMarkerKind::Bookmark => (28.0, egui::Color32::from_rgb(255, 220, 82)),
-        NativeOverlayTimelineMarkerKind::Chapter => (24.0, egui::Color32::from_rgb(115, 210, 255)),
+        NativeOverlayTimelineMarkerKind::Bookmark => {
+            (28.0, crate::video_jump::BOOKMARK_MARKER_COLOR)
+        }
+        NativeOverlayTimelineMarkerKind::Chapter => (24.0, crate::video_jump::CHAPTER_MARKER_COLOR),
     };
     let top = bar_rect.center().y - height * 0.5;
     let bottom = bar_rect.center().y + height * 0.5;
@@ -9045,6 +9052,7 @@ pub(crate) mod tests {
                         80.0,
                         0.0,
                         100.0,
+                        false,
                         None,
                         None,
                         None,
@@ -9129,6 +9137,7 @@ pub(crate) mod tests {
                 80.0,
                 0.0,
                 100.0,
+                false,
                 None,
                 None,
                 None,
@@ -9454,6 +9463,7 @@ pub(crate) mod tests {
                         80.0,
                         0.0,
                         100.0,
+                        false,
                         metadata,
                         None,
                         None,
@@ -9554,6 +9564,7 @@ pub(crate) mod tests {
                     80.0,
                     0.0,
                     100.0,
+                    false,
                     metadata.as_ref(),
                     None,
                     None,
@@ -9680,6 +9691,7 @@ pub(crate) mod tests {
                     80.0,
                     0.0,
                     metadata.duration_secs,
+                    false,
                     Some(metadata),
                     panorama_pose,
                     video_zoom_scale,
@@ -10124,6 +10136,7 @@ pub(crate) mod tests {
                         64.0,
                         71.0,
                         100.0,
+                        false,
                         None,
                         None,
                         None,
@@ -11029,6 +11042,7 @@ pub(crate) mod tests {
                         330.0,
                         71.0,
                         100.0,
+                        false,
                         Some(&metadata),
                         None,
                         None,

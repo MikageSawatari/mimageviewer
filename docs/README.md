@@ -41,6 +41,7 @@
 | [test-build-memory-plan.md](test-build-memory-plan.md) | 全体テストのビルドのメモリ対策 (§1.908 統合テストを `tests/integration.rs` の 1 crate に、§1.910 test-full の同時数上限 8、§1.909 は採らない)。計測の方法と結果、`--test <name>` から `--test integration <name>::` への読み替え |
 | [development-build-and-test-native.md](development-build-and-test-native.md) | Windows ネイティブ挙動の実機確認用バイナリと、検証起動時の設定データ保護 |
 | [git-workflow.md](git-workflow.md) | 整形・コミット・共有作業ツリー・worktree 撤去の運用 |
+| [forum-reply-policy.md](forum-reply-policy.md) | 利用者報告の調査・返信。5ch の直接取得を禁止する原則と、利用者が新着を確認して明示依頼する特定の Codex 会話だけの例外 |
 | [v5-integration.md](v5-integration.md) | v5 系の統合順、merge 衝突の解消、統合後の検証と引き渡しの記録。master は v4 系に維持 |
 | [public-wording-policies.md](public-wording-policies.md) | 公開文書の表記ポリシー (外部ダウンローダ・モザイク関連) と、コード修正時のドキュメント同時更新 |
 | [tag-storage-and-xmp.md](tag-storage-and-xmp.md) | タグ / レーティングの保存先、ファイルへ XMP を書く経路と ExifTool 検証 |
@@ -68,6 +69,9 @@
 | [display-pipeline.md](display-pipeline.md) | サムネイル表示・フルスクリーン描画を触るとき。**補正/AI/回転の適用順の決定版** |
 | [section403-front-popup-input-investigation.md](section403-front-popup-input-investigation.md) | §1.403 予定の調査。静止画の前面 UI / layer / input gate と raw consumer の到達表、3件の実描画再現テスト、所有単位の所見。未修正 |
 | [audio-output-1114-plan.md](audio-output-1114-plan.md) | §1.1114 音声の出力先 (機器の選択・WASAPI 排他・ASIO)。出力機器の単一所有者 `audio-device` スレッド、開いた stream のレートを運ぶ ticket、起動時に決めるレート (出力も mIV Sound も終了まで同じ、設定の変更は再起動で反映)、失敗の戻り方、ASIO SDK の規約調査と契約の手順。設計 ACCEPT (独立設計レビュー r5、2026-12-16)。実装は統括の指示待ち |
+| [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) | §1.1351 動画を閉じるとき、機器のバッファに残った前の音を無音で流し切ってから止める。原因 (コードと再現テスト)、無音の数え方、待つ場所 (`audio-device` の `Release`)、使い勝手の変化 |
+| [exit-relaunch-1425-plan.md](exit-relaunch-1425-plan.md) | §1.1425 終了の片付け中に起動された時、終わるのを待ってから窓を出す。単一起動の 3 状態 (いない・動いている・片付け中)、起動の 4 つの入口、終了側の順番、版の混在とインストーラ |
+| [audio-standby-1408-plan.md](audio-standby-1408-plan.md) | §1.1408 音声の出力 (共有・WASAPI 排他) を、閉じた後も 3 秒だけ無音で動かして次へ使い回す。物理の出力の持ち主 (`audio-device` の台帳)、書き込み元の差し替え、場面ごとの動き、動き出しの待ちと停止の判定を分ける直し |
 | [audio-album-art-plan.md](audio-album-art-plan.md) | **§1.347 利用者実機確認の成功記録、共有設定を「表示 → サムネイル」へ移設・動画と音声の画像省略一致を確認 (§22)、Remote受付証明/ZIP RAW継続の修正・検証と取消保証の文書訂正 (§21)、bounded Rust gateの受入証拠 (§20)、前実装検証 (§19)、FFmpeg gate失敗履歴 (§15)**。動画と共通の同名 sidecar と MP3 埋め込み画像を本体・Remote の一覧に表示する仕様・実装と検証記録。既存設定・画像行省略・出所と更新、3 択の音声表示マーク、Rust APIC 読取の依存比較・割当前上限と新 gate、再生時割当の別観測、終端状態、catalog、IPC 版、2026-10-08 利用者訂正 (手動 pin は範囲外) |
 | [final-cover-spread-plan.md](final-cover-spread-plan.md) | 末尾に表紙を添える見開きの実装・検証記録。本体・連結読み・Remoteで共有する描画構成、読書位置と表示役割の分離、全体/本別設定 |
 | [one-page-step-plan.md](one-page-step-plan.md) | §1.796 見開きのまま1ページ送り。保存しないcontextごとの起点、構成ありの本の受付、表示単位への反映、受理済み切替での退役、演出中の保留と検証記録 |
@@ -140,6 +144,7 @@
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
 | [ai-idle-release-1308-plan.md](ai-idle-release-1308-plan.md) | **§1.1308 実装済み・実機の計測は合格 (v6.7)**。AI を 5 分使わないとき、またはタスクトレイに入れたときに、AI モデルと TensorRT の worker を GPU メモリから外す仕組み。利用の時刻の持ち主、使用中の保護、Remote の結果の世代の引き継ぎ |
+| [video-gpu-idle-release-1311-plan.md](video-gpu-idle-release-1311-plan.md) | **設計 / 未実装** (§1.1311)。動画を閉じて 5 分、またはトレイに入れた時に、使い回し用の面を手放して `Flush` を呼び、GPU メモリを返す |
 | [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
 | [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 段 T・実装済み (ブランチだけ、未出荷、実機未確認)**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
 | [tray-autostart-1417-plan.md](tray-autostart-1417-plan.md) | **§1.1417 段 A 実装・検証待ち**。Windows の起動時に窓を見せずトレイで始める設定。最初の表示の決定、起動時の一覧を開く時点、登録の正本、試作で測る項目 |
@@ -149,6 +154,7 @@
 | [ai-colorize-1020-plan.md](ai-colorize-1020-plan.md) / [ai-colorize-v6-plan.md](ai-colorize-v6-plan.md) | AI 着色の正本。Sana の基礎設計と、LUT・Sana・V6 色差・V6 RGB の 4 方式、モデル別サービス・受付・出力 lease・共有取得画面。A・B は独立レビュー受入済み、C は文言・文書の実装完了（コンパイル・snapshot 検証は統括待ち） |
 | [spread-adjust-shortcut-959-plan.md](spread-adjust-shortcut-959-plan.md) | §1.959。見開きで補正のショートカット (U・N・T・スロット・Q など) を表示中の 2 ページに同じ変更で適用する規則。対象のページと書き先の層の決め方、トースト、Undo 1 件、パネル・リングピッカー・本のページの例外 |
 | [adjustment-scope-selector-plan.md](adjustment-scope-selector-plan.md) | **設計合意済み・未実装**。補正スコープを「このページの個別設定 > その場所の標準」の 2 段へ再設計する計画。お気に入りごとの `□ お気に入り用標準設定を使う` (既定 OFF、ON/OFF の実体は `favorite_params` 行の有無)、標準（共通）/ 標準（お気に入り「xxx」）の名称、`Ctrl+Alt+数字` の書き込み先統一と `Ctrl+Alt+-` 追加、表示トリムとの語彙・見た目統一。永続データ変更なし・移行不要 |
+| [view-trim-source-book-1396-plan.md](view-trim-source-book-1396-plan.md) | §1.1396 検索・コレクション等の表示トリム。元の本の鍵、App 共通の本別設定表、保存・配布と世代、★固定解除。変換済み外側 ZIP のブックマークの既存のパス問題は別項目 (§8.1)。実機確認は未実施 |
 | [ai-processing-size-threshold-plan.md](ai-processing-size-threshold-plan.md) | AI 処理の入力サイズ閾値、縮小規則、テスト要件を触るとき |
 | [ai-failure-notice-1201-plan.md](ai-failure-notice-1201-plan.md) | §1.1201 AI 補正の明らかな失敗の通知。厳しい出力判定・起動中に 1 回の報告生成・一覧での表示と明示コピー |
 | [web-remote-plan.md](web-remote-plan.md) | **v3.0.0 で出荷**。リモート閲覧の正本。本体 / remote service / Web UI の 3 プロセス構成、IPC protocol と版管理、Tailscale + PIN の認証境界、表示所有権の cutover、閲覧できる範囲と操作できない範囲。リモートを触るときは最初にここを読む |
@@ -207,6 +213,7 @@
 | [fullscreen-locked-chrome-suppression-plan.md](fullscreen-locked-chrome-suppression-plan.md) | §1.344 の決定仕様と実装記録。F11 の正確な表示先から導く実効ロック、native 動画・F12・描画/予約/hit の共通契約。2026-10-08に利用者判断・構造合意済み |
 | [fullscreen-specified-scale-plan.md](fullscreen-specified-scale-plan.md) | §1.342 の決定仕様と実装記録（2026-10-10の利用者改訂まで反映）。初期幅・高さ80％、表示領域％ / logical point相当のpx、AI前原寸の共通最大倍率（既定5倍）・OFF値保持・PDF需要の収束、連結の中央pair基準、favorite保存 / 共通値転送 |
 | [rename-stale-destination-plan.md](rename-stale-destination-plan.md) | **実装済み (v6.6.0)**。§1.1227 名前の変更で、変更先に残っていた別のファイルの★・タグ・編集と入れ替わる件。残った行を別の名前へよけてから移し、`mimageviewer.dat` の行も付け替える |
+| [rename-stale-folder-plan.md](rename-stale-folder-plan.md) | **実装済み・検証待ち (v6.9)**。§1.1246 (1) フォルダと本の名前の変更で、行き先の名前に残っていた前の記録と入れ替わる件。§1.1227 の「よけてから移す」をフォルダへ広げる |
 | [collection-rename-merge-plan.md](collection-rename-merge-plan.md) | **§1.1228、実装済み (実機では未確認)**。名前の変更で、付け替え先と同じ参照がコレクションに残っているとき、1 つにまとめる。重なりで全体を断らず、起動のたびに失敗を繰り返さない |
 | [converted-archive-rename-keys-plan.md](converted-archive-rename-keys-plan.md) | §1.886 RAR・7z など変換して開く書庫を mIV の中で改名・移動したとき、変換キャッシュ ZIP のパスをキーにした行 (読書位置・ページの編集など) も同じ transaction で移す。改名の worker が配下を FS から列挙して journal に記録、移行 job がストアごとに `cache(old)` → `cache(new)` を移す |
 | [edit-content-identity-plan.md](edit-content-identity-plan.md) | **Phase 1 実装済み・実機確認済み (A1〜A6)**。OS 側でファイルを移動・コピーしたときに、内容ハッシュで編集内容 (補正 / 消しゴム / モザイク / 注釈 / トリミング / ★ / タグ) を再結合して復元する機能。size → 先頭 64KB → 全体の 3 段照合、`rename_key_migration::STORES` 駆動の batch copy、変換アーカイブの 4 面キー、モーダル確認ウィンドウ |
@@ -248,9 +255,12 @@
 | [comic-lab-sample-text.md](comic-lab-sample-text.md) | comic ラボの縦書き・約物・IME・装飾を再現確認する標準サンプル文 |
 | [music-lab-validation-checklist.md](music-lab-validation-checklist.md) | `tools/music_lab` / `crates/music-core` の実機検証チェックリスト。長尺ロード、自動再生、timeline 部分描画、spectrum analyzer、音切れ計測、本体統合時の置き換え境界を整理 |
 | [compile-book-plan.md](compile-book-plan.md) | **v1.7.0 初期実装済み / 操作感調整前**。「製本」機能 = 複数の本/フォルダからページだけを集めて任意順に並べた束を作る。NeeView の参照型プレイリストと違いコピー型スナップショット (元削除に強い)。確定事項: 束=番号付き画像だけの純フォルダ (マーカー/サイドカー無し)・ページ順はゼロ埋め4桁連番ファイル名が正本 (Explorer/zip で順序自明)、1冊上限9999ページ、編集中はメモリ順序・専用モード退出時に遅延リネームフラッシュ (1000ページ最悪0.6秒実測)、置き場所は全ビルド `Pictures\mimageviewer\books` 既定・設定可 (portable も Pictures、capture既定は不変)、本の識別=場所ベース (ルート直下フォルダ)、**本フォルダは索引対象外+お気に入り登録対象外+ソート番号順固定** (大量リネーム時の索引チャーン回避、中はCtrl+F/ツールバーでin-memory絞り込み)、**本ページは焼き込み済み画像を正本にしつつ mIV 内部DBのタグ/★/補正/消しゴム/補正レイヤー/隠蔽/注釈/切り取りは後段で許可** (外部サイドカー無し、グローバル/お気に入り補正は継承しない、回転は抑制)、**並べ替えは専用モード** (小サムネ+ホバー拡大、shell ドラッグアウト回避)。複製は無加工コピー最優先 (グリッド追加では無補正なら通常画像/ZIP 内画像を再エンコードしない。PDF/動画/焼き込みのみエンコード)。追加トリガはグリッド(カーソル/選択)・画像・動画フレーム・クリップボード画像を追加先の本へ。既存 export/capture/コピー/グリッド流用。**追補 (2026-06-19, §11, 設計のみ): クイック追加=本のピン留め (`show_shortcut` 流用)・重複 skip+トースト（未実装の旧案。現行は再追加） / 登録済みバッジ (`book_membership_db`, パスベース provenance) / ツールバー本棚の折りたたみ・プルダウン表示。** |
+| [book-page-origin-plan.md](book-page-origin-plan.md) | **記録は実装済み (独立レビュー前)、移動は未実装 (§1.1345)**。本へ追加したページの元の場所を mIV のデータ側へ記録し、本の一覧から元のファイルや ZIP・PDF の中のページへ移動する。入口ごとに何を記録するか、本の並べ替え・移動・削除での扱い、コレクションの「元の場所へ移動」との揃え方 |
 | [book-video-pages-1200-plan.md](book-video-pages-1200-plan.md) | **段階 1 実装済み (実機未確認)、段階 3 はこれから**。§1.1200 本棚の本に動画も置けるようにする。動画を画像と同じ番号付きのページにする案、「ページ = 画像」を前提にした所の一覧、前の版との互換、段階の分け方 |
 | [toolbar-customization-plan.md](toolbar-customization-plan.md) | **実装済み (v2.0.0)**。ツールバーのセクション統一モデル + カスタマイズ refactor。全セクション (お気に入り/タグ/本棚/列/比率/ソート…) を 1 コンポーネントに揃え、**項目 左クリック=副作用なし (開く/ビュー) / 右クリック=副作用あり (追加/付与)**、表示形式 (展開/折りたたみ/プルダウン) を一般化、セクションの表示ON/OFF・順序 (ドラッグ並べ替え)・設定を**右クリック/⚙ に集約**して環境設定のツールバーページを撤去。順序はデータ駆動 (`ToolbarSectionId` の永続 Vec、`details_column_order` と同型)。詳細ヘッダー右クリックの idiom 流用。**①②整理機能より先行**。一度に完成形を目指す |
 | [version-highlights-plan.md](version-highlights-plan.md) | 更新後の「重要な変更点」をオフラインの埋め込みデータから累積表示する仕組み。§1.232では `whats_new_acknowledged_version` から未読を選び、利用者が閉じたときだけ保存する。起動時に欠落項目を移行・保存。3モードのビューア表示中は、初回設定・マウス移行案内・ネットワーク通知とともに描画とモーダル判定を保留する。ヘルプ再表示は現行版以下の最新 entry。選択純関数・状態遷移・実DB・snapshot・`--whatsnew-from` で検証。無効化設定なし |
+| [listing-shuffle-sort-plan.md](listing-shuffle-sort-plan.md) | 一覧の並べ替えの「シャッフル」(ランダム順)。種の持ち方、順位の計算、順が変わる・変わらない場面、対象の一覧 |
+| [viewer-drop-open-plan.md](viewer-drop-open-plan.md) | 閲覧中の画面へファイルを落として開く。受け付けない時、受け口の登録、開けるかを先に調べる理由、動画の窓 |
 | [filename-stack-plan.md](filename-stack-plan.md) | **実装済み (v2.0.0)**。ファイル名 prefix (末尾の区切り文字の前、既定 `_`) でフォルダ内画像を仮想スタックに畳む表示モード。pixiv/danbooru の「1 投稿=複数ファイル」を 1 サムネにまとめる。全グループを仮想スタック化 (単独=1 ページ) し、Ctrl+↑↓=スタック間 / ↑↓=スタック内のフルスクリーン二段ナビ。`ZipDir`/`SearchContainer` 仮想アイテム・Ctrl+G ドリル・`materialize` 見開きリセット・`start_loading_items` を流用、非破壊。②製本のピン本へスタック単位コピーと連携 |
 | [filename-stack-scripting-plan.md](filename-stack-scripting-plan.md) | **実装済み (2026-06-21)**。スタックの分類ルールをユーザー定義 Rhai スクリプトで書ける拡張。契約 = メンバー列→同長キー配列の純関数 `group(files)` (**画像のみ**を渡す。各要素は `name/stem/ext/mtime/size`。動画は常に単独なので渡さず `is_video` も非公開)。`regex_is_match`/`regex_capture`/`regex_replace`/`argsort_int` を公開、操作上限つきサンドボックス。既定は内蔵カスケード (mXD/末尾連番/先頭連番/連写、all-match + 汎用は distinct≥2)。`<data_dir>/stack_rules.rhai` で上書き可、失敗時は組み込み既定へフォールバック。設定 `stack_script_enabled`、UI = 環境設定「フォルダ・ファイル」、ヘルプ = manual/stack.html |
 | [rating-list-view-plan.md](rating-list-view-plan.md) | **Phase 1 実装済み (2026-06-23)、戻る導線追加済み (2026-07-05)**。場所▼ と ファイル メニューに ★1〜★5 を足し、選んだ★の付いたアイテム/コンテナを場所横断でフラット一覧する仮想ビュー。閲覧履歴/タグビューを雛形に `items_are_rating_view` を追加。**時刻ソートのため `rating.db` に `rated_at_ms` + `source_path` + `kind` + 仮想アイテム復元メタを後方互換追加** (リリース済み DB)。★設定時刻ソートはビュー固有 (表示中だけソートに追加、グローバル SortOrder は不変)。キー→GridItem 復元は新規行は kind/meta 直読み・旧行は parse+stat 推定。結果から開いたコンテナは `rating_view_nav_stack` でレーティング一覧へ戻る |
@@ -296,9 +306,11 @@
 | [ui-snapshot-policy.md](ui-snapshot-policy.md) | egui_kittest によるスナップショットテストの運用方針 |
 | [ui-review-checklist.md](ui-review-checklist.md) | UI を変えたブランチのレビューで、画像を初見で読ませる手順と、切り替え・効く範囲・重ね表示のチェックリスト |
 | [dialog-stability-test-plan.md](dialog-stability-test-plan.md) | §1.1249 ダイアログが勝手に伸びる・動くのをまとめて拾う共通の検査。決まり、ケースの書き方、安全の決まり、例外と既知の不具合の扱い |
+| [dialog-stability-fix-1277.md](dialog-stability-fix-1277.md) | §1.1277 中央の窓の配置、部品と操作行の固定、初回サイズと倍率変更時の復元の設計 |
 | [ui-snapshot-gpu-investigation.md](ui-snapshot-gpu-investigation.md) | §1.175 の GPU test executable AV / 停滞調査。WGL 初期化で捕捉した AV、CDB 採取ハーネス、共有 GPU fixture の未確定な修正候補 |
 | [startup-dialog-small-screen.md](startup-dialog-small-screen.md) | §1.241の小画面初回設定対策。起動時通知/復元経路の監査と1093×614 / 1366×728の描画回帰 |
 | [downscale-moire-lod-plan.md](downscale-moire-lod-plan.md) | 静止画縮小時のモアレ原因と、vendored `egui-wgpu` による opt-in GPU mipmap、旧手動縮小フィルタの互換撤去方針 |
+| [reset-view-1391.md](reset-view-1391.md) | §1.1391 画像・動画で共通の表示リセット操作の設計 |
 | [keymap-spec.md](keymap-spec.md) | キー / マウス操作仕様。フルスクリーン横断の詳細は [fullscreen-navigation-consistency.md](fullscreen-navigation-consistency.md) も参照 |
 | [search-test-plan.md](search-test-plan.md) | 検索・notify-rs 監視・キー操作の自動テスト整備計画 |
 | [search-container-item-redesign.md](search-container-item-redesign.md) | 検索を「コンテナ検索 (Ctrl+S) / アイテム検索 (Ctrl+G)」モデルへ整理する再設計案。Ctrl+G 一覧/集約ビュー・動画索引除外・mtime 追加・Ctrl+F の構造アイテム絞り込み |
@@ -311,12 +323,14 @@
 | [sidecar-metadata-ingest.md](sidecar-metadata-ingest.md) | サイドカー経由のメタデータ取り込み。**`tags.db` 移行前の記述が残っており内容更新待ち**。現行のタグ正本は上の tag-catalog-redesign-plan.md |
 | [video-architecture.md](video-architecture.md) | 動画サブシステムの恒久正本。D3D11VA + native presenter、channel/pacing、current module responsibility、ownership 負債を記載。行数 snapshot は監査記録へ分離 |
 | [music-click-1211-plan.md](music-click-1211-plan.md) | §1.1211 音楽画面 (音声ファイル・動画→音声モード) の鍵盤・スペクトラム・余白のクリックを再生 / 一時停止にする。クリックの意味の決め方と、バー・パネル・ポップアップの押下の所有 |
+| [media-window-reuse-1407-plan.md](media-window-reuse-1407-plan.md) | **設計、未実装**。§1.1407 「動画・音声は別ウィンドウで再生」が ON の時、一覧から別の動画・音楽を開いても窓を作り直さず、中身だけ差し替える |
 | [video-click-play-pause-1147-plan.md](video-click-play-pause-1147-plan.md) | 動画の画面のクリックで再生 / 一時停止する設定 (§1.1147)。窓の中の動画で前面に出すクリックが再生・停止になる件 (前面の判定がプロセス単位) の検討と、別の項目に分けた理由 |
 | [activate-click-1149-plan.md](activate-click-1149-plan.md) | 窓の中の動画を前面に出すクリックで再生・停止まで切り替わる件 (§1.1149)。前面の判定を窓単位にし、捨てた前面化クリックを事実として App へ渡して ParkedLive の復帰を App が答える |
 | [video-secondary-monitor-flicker-investigation.md](video-secondary-monitor-flicker-investigation.md) | 5ch >>557〜567のサブモニター点滅調査。回答済み条件、表示面サイズと配置、非表示Win32 probeで確認したHUD前面化の自己通知、次版向け限定修正・診断の対策案と受け入れ条件 |
 | [video-zoom-pan-plan.md](video-zoom-pan-plan.md) | **実装済み・Windows 実機確認待ち**。通常動画を V で拡大・パンするモード。純粋な source 矩形、入力所有、native presenter の表示領域 surface と各 resample shader の契約 |
 | [brief-seek-thumbnail-measurement.md](brief-seek-thumbnail-measurement.md) | シークバーのプレビュー待ち時間の実測。4K AV1 での seek / decode / scale 内訳と、「シーク時のズレ許容 (秒)」の既定値・効果を決めた根拠 |
 | [video-upscale-shader-plan.md](video-upscale-shader-plan.md) | **設計確定 / 未実装**。動画の拡大縮小を DWM/DComp から mIV のシェーダへ移す設計。表示解像度サーフェス、Phase A (Lanczos3/NIS/ニアレスト+縮小) と Phase B (Anime4K)、変種の一般化、実測によるモデル選択、切替で固まらせない不変条件 |
+| [rtx-vsr-1401-plan.md](rtx-vsr-1401-plan.md) | **設計 / 未実装** (§1.1401)。動画の拡大方法に「RTX VSR（NVIDIA）」を足す設計。presenter の中で BGRA のまま VideoProcessor に渡す形、使う条件を 1 か所で決めて外れたら「標準」に落とす形、試験で確かめた前提 |
 | [playback-speed-design.md](playback-speed-design.md) | 動画倍速再生機能の仕様。Signalsmith Stretch、音声 PTS/PDC/queue 秒数、native-only 速度 HUD、検証計画 |
 | [ffmpeg-lgpl-source-distribution.md](ffmpeg-lgpl-source-distribution.md) | FFmpeg LGPLv3-or-later build の配布時チェックリスト、対応ソース、同梱外部ライブラリの確認メモ |
 | [licensing-tensorrt.md](licensing-tensorrt.md) | TensorRT 対応のライセンス、再配布境界、確認事項 |
@@ -333,6 +347,8 @@
 | [audio-normalize-scan-bench.md](audio-normalize-scan-bench.md) | 音量ノーマライズ初回スキャン待ち時間の実測用 CLI (`normalize_scan_bench`) と、HDD 上の動画で逐次 / 並列スキャンを比較するときの読み方 |
 | [effetune-integration-plan.md](effetune-integration-plan.md) | 音響調整 (EffeTune Mixwright) の独立DSP段・GUI・状態保存・Remote共有と配布契約。§10は全bundle同梱・署名・CRT配置とportable非同梱、§17はタスクバー表示設定・native caption・通常矩形配送。§17.10は実機確認後の専用音符icon、ボタン入力の寿命、OFFでも通常captionを維持するShell登録と検証台帳。§17.11は最小化中のplugin allocation禁止とprotocol v7互換性判定、§17.12は利用者決定の表示・前面化専用ボタンと前面判定/Hide経路の撤去 |
 | [effetune-fork-plan.md](effetune-fork-plan.md) | 音響調整の派生版 (Mixwright を mIV 用の別名でビルドして配る) の計画。名前とクレジット、クラス ID、保存先を mIV のデータフォルダへ移す方法と出荷済みデータの移行、ポータブル版での有効化、派生版のソースとビルド・配布の検査、ProcessContext に曲の位置を入れる修正、マニュアルの作り直し、作者への連絡 |
+| [sound-latency-limit-plan.md](sound-latency-limit-plan.md) | 音響調整とユーザー VST の遅れの合計が 2 秒の上限を超えたとき、停止せずに素通しにして構成と窓を残す設計 (§1.1310)。reset の扱い、Remote、知らせの文、テスト |
+| [vst3-auto-bypass-host-plan.md](vst3-auto-bypass-host-plan.md) | 遅れの上限で自動オフにしたユーザー VST3 を VST3 host にも伝える設計 (§1.1316)。送るのは画面のスレッドだけ、入口の一覧、テスト |
 | [miv-sound-build.md](miv-sound-build.md) | mIV Sound の候補ビルド・確認・明示承認の手順、候補 ID と構成・登録テストに結び付く ctest 記録、Cargo の候補指定、配布原本・バックアップ、F2b との境界 |
 | [effetune-lyrics-trial-plan.md](effetune-lyrics-trial-plan.md) | 音響調整の Visualizer 歌詞 (Lyrics) をホストから渡す試作。同期方式の比較 (再生時計の通知 / ProcessContext)、mIV と Mixwright 試作ブランチの変更、確認手順。作者への相談前の検証用で配布しない |
 | [music-integration-plan.md](music-integration-plan.md) | **主要 Inc 実装完了**。`VideoPlayer` 再利用による音声再生、音楽ビュー、ブックマーク、VST3、動画→音声モードの統合契約と継続保守事項 |

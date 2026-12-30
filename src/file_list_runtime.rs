@@ -69,7 +69,7 @@ impl Router {
     }
 
     /// B2b requests a single observation of an existing row from its writer.
-    /// The request is admitted only while the bounded result slot is free.
+    /// Outstanding paths are deduplicated across all places.
     pub(crate) fn request_body_recheck(&self, path: PathBuf) -> bool {
         let key = root_key(&path);
         let commands = self
@@ -85,8 +85,7 @@ impl Router {
         let Some(request) = self.1.begin_recheck(path) else {
             return false;
         };
-        // Even when the place stopped concurrently, dropping the request
-        // produces the cancellation result and releases the slot on take().
+        // If the place stopped concurrently, dropping the request releases its path.
         let _ = commands.send(Command::RecheckBody(request));
         true
     }
@@ -489,6 +488,7 @@ impl Owner {
             selected,
             Some((source, source_failed)),
             plan(config),
+            || false,
         )
     }
     pub(crate) fn prepare_planned(
@@ -499,6 +499,7 @@ impl Owner {
         selected: Option<&HashSet<Uuid>>,
         migration: Option<(Option<&rusqlite::Connection>, bool)>,
         places: Places,
+        shutdown: impl Fn() -> bool,
     ) -> Result<Self, String> {
         for (id, feed) in &feeds {
             if selected.is_some_and(|ids| !ids.contains(id)) {
@@ -563,6 +564,9 @@ impl Owner {
                 continue;
             }
             let (ids, lists) = watch_plan(&places, watch, config, &extensions);
+            if shutdown() {
+                return Ok(owner);
+            }
             let registrations = similar
                 .iter()
                 .filter(|(id, _)| ids.contains(id))
@@ -679,6 +683,9 @@ impl Owner {
                 }
             }
         }
+        if shutdown() {
+            return Ok(owner);
+        }
         if let (Some(db), Some((source, source_failed))) = (db, migration) {
             let migration = if source_failed {
                 db.set_state(crate::file_list_migration::MIGRATED, "1")
@@ -694,6 +701,7 @@ impl Owner {
                     &config.ownership,
                     &extensions,
                     |root| fingerprint(root, config, &extensions),
+                    &shutdown,
                 )
             } else {
                 stores.meta.database_path().and_then(|path| {
@@ -704,6 +712,7 @@ impl Owner {
                         &config.ownership,
                         &extensions,
                         |root| fingerprint(root, config, &extensions),
+                        &shutdown,
                     )
                 })
             };
@@ -714,6 +723,11 @@ impl Owner {
                         result.copied
                     ));
                     owner.handoffs = result.handoffs;
+                }
+                Err(rusqlite::Error::SqliteFailure(code, _))
+                    if code.code == rusqlite::ErrorCode::OperationInterrupted && shutdown() =>
+                {
+                    crate::logger::log("file list migration cancelled by shutdown");
                 }
                 Err(e) => {
                     crate::logger::log(format!("file list migration failed; walking instead: {e}"));
@@ -1343,8 +1357,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_prepare_body_recheck_router_bounds_requests_and_delivers_cancellation() {
-        use crate::idle_prepare::inventory::RecheckOutcome;
+    fn idle_prepare_body_recheck_router_deduplicates_requests_and_releases_on_cancellation() {
         let router = Router::default();
         let (a, rx_a) = crossbeam_channel::unbounded();
         let (b, rx_b) = crossbeam_channel::unbounded();
@@ -1381,21 +1394,118 @@ mod tests {
         ]);
         let path = PathBuf::from("Q:/fiction/inner/one.jpg");
         assert!(router.request_body_recheck(path.clone()));
-        assert!(!router.request_body_recheck(PathBuf::from("Q:/fiction/two.jpg")));
+        assert!(!router.request_body_recheck(path.clone()));
+        let second = PathBuf::from("Q:/fiction/two.jpg");
+        assert!(router.request_body_recheck(second.clone()));
         let Ok(Command::RecheckBody(request)) = rx_a.try_recv() else {
             panic!("missing body recheck")
         };
         assert_eq!(request.path(), path.as_path());
         assert!(rx_b.try_recv().is_err());
         drop(request); // stopped place drops the queued request
-        assert!(!router.request_body_recheck(path.clone()));
-        let completed = router.inventory_changes().take().1.unwrap();
-        assert_eq!(completed.outcome, RecheckOutcome::Cancelled);
-        assert_eq!(completed.path, root_key(&path));
+        let Ok(Command::RecheckBody(request)) = rx_a.try_recv() else {
+            panic!("missing second body recheck")
+        };
+        assert_eq!(request.path(), second.as_path());
+        assert!(!router.request_body_recheck(second));
+        drop(request);
+        assert!(router.inventory_changes().take().is_empty());
         assert!(!router.request_body_recheck(PathBuf::from("Q:/outside/one.jpg")));
         assert!(router.request_body_recheck(path));
         assert!(matches!(rx_a.try_recv(), Ok(Command::RecheckBody(_))));
+
+        for n in 0..5001 {
+            assert!(router.request_body_recheck(PathBuf::from(format!("Q:/fiction/{n}.jpg"))));
+        }
+        let first = PathBuf::from("Q:/fiction/0.jpg");
+        assert!(!router.request_body_recheck(first.clone()));
+        let Ok(Command::RecheckBody(request)) = rx_a.try_recv() else {
+            panic!("missing queued body recheck")
+        };
+        assert_eq!(request.path(), first.as_path());
+        drop(request);
+        assert!(router.request_body_recheck(first));
+        assert_eq!(rx_a.len(), 5001);
     }
+    #[test]
+    fn shutdown_during_place_preparation_skips_remaining_watches_and_migration() {
+        use crate::file_list_migration::MIGRATED;
+        for watch_count in [1, 2] {
+            let temp = tempfile::tempdir().unwrap();
+            let stores = crate::metadata_reconfiguration::tests::stores(temp.path());
+            let mut favorites = Vec::new();
+            for (id, name) in [(1, "first"), (2, "second")].into_iter().take(watch_count) {
+                let root = temp.path().join(name);
+                std::fs::create_dir(&root).unwrap();
+                let mut favorite = crate::settings::FavoriteEntry::new(name.into(), root.clone());
+                favorite.id = Uuid::from_u128(id);
+                favorite.auto_index_metadata = true;
+                stores
+                    .meta
+                    .upsert_meta_ok(
+                        &root_key(&root.join("legacy.png")),
+                        favorite.id,
+                        &root,
+                        crate::fts_index::IndexKind::Image,
+                        1,
+                        1,
+                    )
+                    .unwrap();
+                favorites.push(favorite);
+            }
+            let config = Configuration::new(&favorites, vec![]);
+            assert_eq!(plan(&config).watches.len(), watch_count);
+            let router = Router::default();
+            // Signal shutdown at the boundary immediately after the first registration.
+            let stopped = std::cell::Cell::new(false);
+            let owner = Owner::prepare_planned(
+                &config,
+                HashMap::new(),
+                &stores,
+                router.clone(),
+                None,
+                Some((None, false)),
+                plan(&config),
+                || {
+                    if !router.workers_for_test().is_empty() {
+                        stopped.set(true);
+                    }
+                    stopped.get()
+                },
+            )
+            .unwrap();
+            assert!(stopped.get());
+            assert_eq!(router.workers_for_test().len(), 1);
+            assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+            let list = FileListDb::open_at(&temp.path().join("file_list.db")).unwrap();
+            assert_eq!(list.state(MIGRATED).unwrap(), None);
+            for f in &favorites {
+                assert!(list.directory_images(&f.path).unwrap().is_empty());
+            }
+            drop(list);
+            let owner = Owner::prepare_planned(
+                &config,
+                HashMap::new(),
+                &stores,
+                router,
+                None,
+                Some((None, false)),
+                plan(&config),
+                || false,
+            )
+            .unwrap();
+            let list = FileListDb::open_at(&temp.path().join("file_list.db")).unwrap();
+            assert_eq!(list.state(MIGRATED).unwrap().as_deref(), Some("1"));
+            for f in &favorites {
+                let rows = list.directory_images(&f.path).unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].path, root_key(&f.path.join("legacy.png")));
+                assert!(rows[0].body_mtime_ms.is_none());
+            }
+            assert!(owner.join_until(Instant::now() + std::time::Duration::from_secs(4)));
+        }
+    }
+
     #[test]
     fn idle_list_state_follows_list_writer_not_watch_and_clears_on_stop() {
         let router = Router::default();

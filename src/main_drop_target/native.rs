@@ -14,16 +14,20 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
-    RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget,
+    IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
     CFSTR_DROPDESCRIPTION, CLSID_DragDropHelper, DROPDESCRIPTION, DROPIMAGE_COPY,
-    DROPIMAGE_INVALID, DROPIMAGE_MOVE, DROPIMAGE_NONE, DragQueryFileW, HDROP, IDropTargetHelper,
+    DROPIMAGE_INVALID, DROPIMAGE_LINK, DROPIMAGE_MOVE, DROPIMAGE_NONE, DragQueryFileW, HDROP,
+    IDropTargetHelper,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PostMessageW, WM_USER};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GetClassNameW, GetClientRect,
+    GetParent, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_USER, WindowFromPoint,
+};
 use windows::core::{Ref, Result as WinResult};
 
 pub(crate) fn capture_window_metrics(hwnd: isize) -> Option<WindowMetrics> {
@@ -35,6 +39,40 @@ pub(crate) fn capture_window_metrics(hwnd: isize) -> Option<WindowMetrics> {
         client_size_px: [rect.right - rect.left, rect.bottom - rect.top],
         dpi,
     })
+}
+
+fn visible_child_covers_point(hwnd: HWND, point: POINT) -> bool {
+    // Read USER32 geometry only: no messages, waits, or App access.
+    let child =
+        unsafe { ChildWindowFromPointEx(hwnd, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT) };
+    !child.0.is_null() && child != hwnd
+}
+
+/// OLE may walk from an untargeted owned popup (fullscreen video, HUD) to this root.
+fn another_window_is_at_point(root: HWND, at_point: HWND) -> bool {
+    !at_point.0.is_null() && at_point != root
+}
+
+fn video_window_at_point(root: HWND, current: HWND) -> bool {
+    let mut root_process = 0;
+    unsafe { GetWindowThreadProcessId(root, Some(&mut root_process)) };
+    video_window_chain(
+        root.0 as isize,
+        current.0 as isize,
+        root_process,
+        |handle| {
+            let current = HWND(handle as *mut core::ffi::c_void);
+            let mut process = 0;
+            unsafe { GetWindowThreadProcessId(current, Some(&mut process)) };
+            let mut class = [0u16; 256];
+            let length = unsafe { GetClassNameW(current, &mut class) } as usize;
+            (
+                process,
+                String::from_utf16_lossy(&class[..length]),
+                unsafe { GetParent(current) }.unwrap_or_default().0 as isize,
+            )
+        },
+    )
 }
 
 pub(crate) fn register_root_drop_target(
@@ -49,14 +87,24 @@ pub(crate) fn register_root_drop_target(
     let locate_ctx = ctx.clone();
     let locate_shared = shared.clone();
     let locate = Box::new(move |point: POINTL| {
-        let metrics = capture_window_metrics(hwnd.0 as isize)?;
         let mut point = POINT {
             x: point.x,
             y: point.y,
         };
+        let at_point = unsafe { WindowFromPoint(point) };
+        if video_window_at_point(hwnd, at_point) {
+            return Some(Hit::ViewerOpen);
+        }
+        if another_window_is_at_point(hwnd, at_point) {
+            return Some(Hit::ViewerNonTarget);
+        }
         if !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
             return None;
         }
+        if visible_child_covers_point(hwnd, point) {
+            return Some(Hit::ViewerNonTarget);
+        }
+        let metrics = capture_window_metrics(hwnd.0 as isize)?;
         // Exactly one Context data read; never nest a Context call inside it.
         let presented = egui_wgpu::last_presented_pass(&locate_ctx, egui::ViewportId::ROOT);
         hit_test(
@@ -67,6 +115,7 @@ pub(crate) fn register_root_drop_target(
         )
     });
     let target: IDropTarget = MainDropTarget {
+        root_target: true,
         hwnd,
         ctx,
         shared,
@@ -79,6 +128,45 @@ pub(crate) fn register_root_drop_target(
         .map_err(|error| format!("既存のドロップ登録を解除できません: {error}"))?;
     unsafe { RegisterDragDrop(hwnd, &target) }
         .map_err(|error| format!("ドロップ先を登録できません: {error}"))
+}
+
+/// Child viewports have no winit drop target to revoke. The witness does not own
+/// the window and becomes invalid synchronously when its backend allocation retires.
+pub(crate) fn register_viewer_drop_target(
+    hwnd: isize,
+    ctx: egui::Context,
+    shared: SharedMainDrop,
+    witness: eframe::native_window_input::NativeWindowAllocationWitness,
+) -> std::result::Result<(), String> {
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let helper: IDropTargetHelper =
+        unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|error| format!("ドロップ表示を準備できません: {error}"))?;
+    let target: IDropTarget = MainDropTarget {
+        root_target: false,
+        hwnd,
+        ctx,
+        shared,
+        locate: viewer_locator(witness, move || unsafe { IsWindowVisible(hwnd) }.as_bool()),
+        helper: Rc::new(ShellVisuals(helper)),
+        session: RefCell::new(None),
+    }
+    .into();
+    unsafe { RegisterDragDrop(hwnd, &target) }
+        .map_err(|error| format!("ドロップ先を登録できません: {error}"))
+}
+
+fn viewer_locator(
+    witness: eframe::native_window_input::NativeWindowAllocationWitness,
+    visible: impl Fn() -> bool + 'static,
+) -> Box<dyn Fn(POINTL) -> Option<Hit>> {
+    Box::new(move |_| {
+        Some(if witness.is_alive() && visible() {
+            Hit::ViewerOpen
+        } else {
+            Hit::ViewerNonTarget
+        })
+    })
 }
 
 trait Visuals {
@@ -115,6 +203,7 @@ impl Visuals for ShellVisuals {
 
 #[windows::core::implement(IDropTarget, Agile = false)]
 struct MainDropTarget {
+    root_target: bool,
     hwnd: HWND,
     ctx: egui::Context,
     shared: SharedMainDrop,
@@ -133,14 +222,24 @@ impl MainDropTarget_Impl {
     ) -> (Decision, Option<InternalDrag>) {
         let hit = (self.locate)(point);
         let shared = self.shared.borrow();
-        let decision = decide(
-            hit.clone(),
-            shared.admission.is_ok(),
-            shared.internal.as_ref(),
-            session.has_paths,
-            session.allows_copy,
-            modifiers,
-        );
+        let decision = if hit == Some(Hit::ViewerOpen) {
+            decide_viewer(
+                &shared.viewer_admission,
+                shared.internal.is_some(),
+                session.has_paths,
+                session.allows_copy,
+                session.allows_link,
+            )
+        } else {
+            decide(
+                hit.clone(),
+                shared.admission.is_ok(),
+                shared.internal.as_ref(),
+                session.has_paths,
+                session.allows_copy,
+                modifiers,
+            )
+        };
         // Hover needs no path snapshot; clone the complete payload only for Drop.
         let internal = if dropping {
             shared.internal.clone()
@@ -161,6 +260,9 @@ impl MainDropTarget_Impl {
     }
 
     fn set_hover(&self, hover: Option<DropHover>) {
+        if !self.root_target {
+            return;
+        }
         let changed = {
             let mut shared = self.shared.borrow_mut();
             if shared.hover == hover {
@@ -199,8 +301,10 @@ impl MainDropTarget_Impl {
         let old = self.session.replace(next);
         let changed = {
             let mut shared = self.shared.borrow_mut();
-            let changed = shared.external_drag_active != external;
-            shared.external_drag_active = external;
+            let changed = self.root_target && shared.external_drag_active != external;
+            if self.root_target {
+                shared.external_drag_active = external;
+            }
             changed
         };
         if changed {
@@ -218,7 +322,9 @@ impl MainDropTarget_Impl {
 }
 
 fn effect(decision: &Decision) -> DROPEFFECT {
-    if decision.accepted() {
+    if matches!(decision, Decision::ViewerOpen { link: true }) {
+        DROPEFFECT_LINK
+    } else if decision.accepted() {
         DROPEFFECT_COPY
     } else {
         DROPEFFECT_NONE
@@ -235,6 +341,7 @@ impl IDropTarget_Impl for MainDropTarget_Impl {
     ) -> WinResult<()> {
         let output = unsafe { output.as_mut() }.ok_or(E_INVALIDARG)?;
         let allows_copy = output.0 & DROPEFFECT_COPY.0 != 0;
+        let allows_link = output.0 & DROPEFFECT_LINK.0 != 0;
         *output = DROPEFFECT_NONE;
         let Some(data) = data.as_ref() else {
             self.finish_session();
@@ -242,11 +349,9 @@ impl IDropTarget_Impl for MainDropTarget_Impl {
             return Err(E_INVALIDARG.into());
         };
         let internal = self.shared.borrow().internal.is_some();
-        let session = Rc::new(DragSession::new(
-            Rc::new(OleData(data.clone())),
-            allows_copy,
-            internal,
-        ));
+        let mut session = DragSession::new(Rc::new(OleData(data.clone())), allows_copy, internal);
+        session.allows_link = allows_link;
+        let session = Rc::new(session);
         self.replace_session(Some(session.clone()));
         let (decision, _) = self.evaluate(&session, *point, keys.0, false);
         *output = effect(&decision);
@@ -308,7 +413,20 @@ impl IDropTarget_Impl for MainDropTarget_Impl {
         if let Some(session) = self.session() {
             let (decision, internal) = self.evaluate(&session, *point, keys.0, true);
             self.describe_decision(&session, &decision);
-            let request = if matches!(decision, Decision::GridInputBlocked(_)) {
+            let request = if matches!(
+                decision,
+                Decision::ViewerOpen { .. } | Decision::ViewerBlocked(_)
+            ) {
+                let result = match &decision {
+                    Decision::ViewerOpen { .. } => session.data.paths(),
+                    Decision::ViewerBlocked(reason) => Err(reason.clone()),
+                    _ => unreachable!(),
+                };
+                self.shared.borrow_mut().viewer_drops.push(result);
+                *output = effect(&decision);
+                self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+                Ok(None)
+            } else if matches!(decision, Decision::GridInputBlocked(_)) {
                 Ok(None)
             } else {
                 session.drop_request(&decision, internal.as_ref())
@@ -400,6 +518,14 @@ impl DragData for OleData {
         let mut message = [0u16; 260];
         let mut insert = [0u16; 260];
         value.r#type = match description {
+            Description::ViewerOpen => {
+                write_wide(&mut message, "開く");
+                DROPIMAGE_LINK
+            }
+            Description::ViewerBlocked(reason) => {
+                write_wide(&mut message, reason);
+                DROPIMAGE_NONE
+            }
             Description::Invalid => DROPIMAGE_INVALID,
             Description::None | Description::GridInputBlocked(_) => DROPIMAGE_NONE,
             Description::Transfer(operation, path) => {

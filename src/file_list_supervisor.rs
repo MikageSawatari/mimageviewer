@@ -535,7 +535,6 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
     }
 
     fn recheck_body(&mut self, request: crate::idle_prepare::inventory::BodyRecheck) {
-        use crate::idle_prepare::inventory::RecheckOutcome;
         if !matches!(self.phase, Phase::Running) || self.cancel.load(Ordering::SeqCst) {
             return;
         }
@@ -563,35 +562,24 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
                 self.casing = ExistingPathCasingCache::default();
             }
             Ok(false) => {
-                request.finish(RecheckOutcome::Checked);
                 return;
             }
             Err(error) => {
                 self.failure(&plan, error);
-                request.finish(RecheckOutcome::Failed);
                 return;
             }
         }
-        let outcome = if self.cancel.load(Ordering::SeqCst) {
-            RecheckOutcome::Cancelled
-        } else if self.failed.contains(&plan.root) {
-            RecheckOutcome::Failed
-        } else {
-            // A failed observation can leave an unknown row even without a
-            // SQLite error. Report it as failed rather than requesting it again.
+        if !self.cancel.load(Ordering::SeqCst) && !self.failed.contains(&plan.root) {
+            // A failed observation can leave an unknown row even without a SQLite error.
             match db.needs_body_recheck(&key) {
-                Ok(false) => RecheckOutcome::Checked,
+                Ok(false) => {}
                 Ok(true) => {
                     crate::logger::log(format!("file_list: body recheck could not observe {key}"));
-                    RecheckOutcome::Failed
                 }
-                Err(error) => {
-                    self.failure(&plan, error);
-                    RecheckOutcome::Failed
-                }
+                Err(error) => self.failure(&plan, error),
             }
-        };
-        request.finish(outcome);
+        }
+        // Dropping the request releases its path, including on early returns.
     }
     /// Inspect OS watch loss only for explicit confirmation requests. Periodic
     /// health checks intentionally retain the released reconnect policy.
@@ -1514,6 +1502,67 @@ pub(crate) mod tests {
         panic!("walk did not finish");
     }
 
+    /// Deliver watcher changes through the real place writer and its committed sink,
+    /// starting from an already populated list without a startup traversal.
+    pub(crate) fn deliver_changes_for_test(
+        db: &FileListDb,
+        root: &Path,
+        paths: &[PathBuf],
+        sink: impl PlaceSink,
+    ) {
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            db,
+            config(root, true),
+            sink,
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.phase = Phase::Running;
+        for path in paths {
+            let exists = path.exists();
+            let kind = if exists {
+                ChangeKind::Upsert
+            } else {
+                ChangeKind::Remove
+            };
+            runtime.change(path.clone(), kind, exists, true);
+        }
+        drain(&mut runtime);
+    }
+
+    pub(crate) fn deliver_body_rechecks_for_test(
+        db: &FileListDb,
+        root: &Path,
+        requests: Vec<crate::idle_prepare::inventory::BodyRecheck>,
+        sink: impl PlaceSink,
+    ) {
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut runtime = Runtime::new(
+            db,
+            config(root, true),
+            sink,
+            Factory::default(),
+            TestClock::default(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.phase = Phase::Running;
+        for request in requests {
+            runtime.command(Command::RecheckBody(request));
+        }
+    }
+
     #[test]
     fn idle_list_state_initial_walk_restart_failure_and_matching_mark() {
         use crate::idle_prepare::inventory::{Changes, InventoryChanges, ListState};
@@ -1588,7 +1637,7 @@ pub(crate) mod tests {
             }
             drain(&mut runtime);
             assert_eq!(inbox.list_state(&key), ListState::Ready);
-            assert_eq!(inbox.take().0, Changes::Full);
+            assert_eq!(inbox.take(), Changes::Full);
             assert_eq!(db.walked(&root).unwrap().is_some(), !fail);
             runtime.command(Command::Stop);
             assert_eq!(inbox.list_state(&key), ListState::Missing);
@@ -1597,7 +1646,7 @@ pub(crate) mod tests {
 
     #[test]
     fn idle_prepare_committed_notifications_and_body_recheck() {
-        use crate::idle_prepare::inventory::{Changes, InventoryChanges, RecheckOutcome, Scope};
+        use crate::idle_prepare::inventory::{Changes, InventoryChanges, Scope};
         struct InventorySink {
             db_path: PathBuf,
             expected: Arc<Mutex<Option<(String, bool)>>>,
@@ -1654,16 +1703,16 @@ pub(crate) mod tests {
         r.command(Command::Start(vec![]));
         drain(&mut r);
         assert!(
-            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+            matches!(inbox.take(), Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
         );
         // Identical watcher result still reaches the original sink, but not idle.
         let original_events = events.0.lock().unwrap().len();
         r.change(image.clone(), ChangeKind::Upsert, false, true);
         assert_eq!(events.0.lock().unwrap().len(), original_events + 1);
-        assert!(inbox.take().0.is_empty());
+        assert!(inbox.take().is_empty());
         r.command(Command::Full);
         drain(&mut r);
-        assert!(inbox.take().0.is_empty());
+        assert!(inbox.take().is_empty());
 
         let unknown = |db: &FileListDb| {
             let mut f = db.directory_images(&root).unwrap().remove(0);
@@ -1676,9 +1725,9 @@ pub(crate) mod tests {
         r.command(Command::RecheckBody(
             inbox.begin_recheck(image.clone()).unwrap(),
         ));
-        let (changes, completed) = inbox.take();
+        let changes = inbox.take();
         assert!(matches!(changes, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File)));
-        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(inbox.begin_recheck(image.clone()).is_some());
         let known = db.directory_images(&root).unwrap().remove(0);
         assert!(known.body_mtime_ms.is_some());
         assert!(known.body_size.is_some());
@@ -1691,32 +1740,32 @@ pub(crate) mod tests {
         r.command(Command::RecheckBody(
             inbox.begin_recheck(image.clone()).unwrap(),
         ));
-        let (changes, completed) = inbox.take();
+        let changes = inbox.take();
         assert!(matches!(changes, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File)));
-        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(inbox.begin_recheck(image.clone()).is_some());
         assert_ne!(db.directory_images(&root).unwrap(), vec![known]);
         let updated = db.directory_images(&root).unwrap();
         let expected_events = events.0.lock().unwrap().len();
         r.command(Command::RecheckBody(
             inbox.begin_recheck(image.clone()).unwrap(),
         ));
-        let (changes, completed) = inbox.take();
+        let changes = inbox.take();
         assert!(changes.is_empty());
-        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(inbox.begin_recheck(image.clone()).is_some());
         assert_eq!(db.directory_images(&root).unwrap(), updated);
         let recheck_events = events.0.lock().unwrap()[expected_events..].to_vec();
         let expected_events = events.0.lock().unwrap().len();
         r.change(image.clone(), ChangeKind::Upsert, false, true);
         assert_eq!(events.0.lock().unwrap()[expected_events..], recheck_events);
         assert_eq!(recheck_events.len(), 1);
-        assert!(inbox.take().0.is_empty());
+        assert!(inbox.take().is_empty());
 
         // A full walk discovers the changed signature even without a watcher.
         std::fs::write(&image, b"another fictional image modification").unwrap();
         r.command(Command::Full);
         drain(&mut r);
         assert!(
-            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+            matches!(inbox.take(), Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
         );
 
         // Sidecar notices keep their original index routing, but the inventory
@@ -1725,12 +1774,12 @@ pub(crate) mod tests {
         std::fs::write(&side, b"fictional sidecar").unwrap();
         r.change(side.clone(), ChangeKind::Upsert, true, true);
         assert!(
-            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+            matches!(inbox.take(), Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
         );
         std::fs::remove_file(&side).unwrap();
         r.change(side, ChangeKind::Remove, false, true);
         assert!(
-            matches!(inbox.take().0, Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+            matches!(inbox.take(), Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
         );
 
         // A normal watcher update interleaved before the pending recheck wins.
@@ -1742,7 +1791,10 @@ pub(crate) mod tests {
         assert!(newer[0].body_size.is_some());
         r.command(Command::RecheckBody(request));
         assert_eq!(db.directory_images(&root).unwrap(), newer);
-        assert_eq!(inbox.take().1.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(
+            matches!(inbox.take(), Changes::Paths(paths) if paths.get(&key) == Some(&Scope::File))
+        );
+        assert!(inbox.begin_recheck(image.clone()).is_some());
 
         // A known row whose image disappeared is removed and completes too.
         *expected.lock().unwrap() = Some((key.clone(), false));
@@ -1751,9 +1803,9 @@ pub(crate) mod tests {
         r.command(Command::RecheckBody(
             inbox.begin_recheck(image.clone()).unwrap(),
         ));
-        let (changes, completed) = inbox.take();
+        let changes = inbox.take();
         assert!(matches!(changes, Changes::Paths(paths) if paths.contains_key(&key)));
-        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(inbox.begin_recheck(image.clone()).is_some());
         assert!(!db.contains_file(&key).unwrap());
         assert!(
             matches!(&events.0.lock().unwrap()[previous_events..], [PlaceEvent::FolderChange { path, kind: ChangeKind::Remove, from_watch: true, .. }] if path == &image)
@@ -1764,9 +1816,9 @@ pub(crate) mod tests {
         r.command(Command::RecheckBody(
             inbox.begin_recheck(image.clone()).unwrap(),
         ));
-        let (changes, completed) = inbox.take();
+        let changes = inbox.take();
         assert!(changes.is_empty());
-        assert_eq!(completed.unwrap().outcome, RecheckOutcome::Checked);
+        assert!(inbox.begin_recheck(image.clone()).is_some());
         assert!(!db.contains_file(&key).unwrap());
         assert_eq!(events.0.lock().unwrap().len(), previous_events);
         std::fs::remove_file(&image).unwrap();
@@ -1778,13 +1830,13 @@ pub(crate) mod tests {
             true,
         );
         drain(&mut r);
-        assert_eq!(inbox.take().0, Changes::Full);
+        assert_eq!(inbox.take(), Changes::Full);
     }
 
     #[test]
     #[cfg(windows)]
     fn idle_prepare_recheck_updates_observed_filename_casing() {
-        use crate::idle_prepare::inventory::{InventoryChanges, RecheckOutcome};
+        use crate::idle_prepare::inventory::InventoryChanges;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("fiction");
         std::fs::create_dir(&root).unwrap();
@@ -1817,8 +1869,10 @@ pub(crate) mod tests {
         );
         std::fs::rename(&before, &after).unwrap();
         let inbox = InventoryChanges::default();
-        runtime.command(Command::RecheckBody(inbox.begin_recheck(after).unwrap()));
-        assert_eq!(inbox.take().1.unwrap().outcome, RecheckOutcome::Checked);
+        runtime.command(Command::RecheckBody(
+            inbox.begin_recheck(after.clone()).unwrap(),
+        ));
+        assert!(inbox.begin_recheck(after).is_some());
         let row = db.directory_images(&root).unwrap().remove(0);
         assert_eq!(row.path, root_key(&before));
         assert!(row.real_path.unwrap().ends_with("/MIXEDPHOTO.jpg"));

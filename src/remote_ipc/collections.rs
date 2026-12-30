@@ -739,7 +739,11 @@ impl CollectionEngine {
         } else {
             Vec::new()
         };
-        crate::rating_view::sort_rows(&mut rows, crate::rating_view::RatingViewSort::RatedAtDesc);
+        crate::rating_view::sort_rows(
+            &mut rows,
+            crate::rating_view::RatingViewSort::RatedAtDesc,
+            0,
+        );
         let candidates = rows
             .into_iter()
             .filter_map(|row| candidate_from_grid_item(row.item, None, Some(stars)))

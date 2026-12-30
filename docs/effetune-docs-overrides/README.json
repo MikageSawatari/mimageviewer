@@ -7,7 +7,7 @@
   },
   {
     "operation": "replace_paragraph",
-    "anchor": "PCではヘッダー、モバイルでは **プレーヤー** タブ、デスクトップアプリでは **表示** メニューから **Visualizer** を開きます。組み込みのレイアウトを選ぶか、**Edit** で音声グラフ、ジャケット画像、曲情報を配置できます。変更はすぐに反映され、次回起動時にも復元されます。名前を付けて残すにはプリセットダイアログで保存します。表示の上にマウスを置くかタップして **⛶** を選ぶと、アプリのウィンドウいっぱいに表示されます。編集、エフェクト、表示オプションについては[Visualizerガイド](visualizer.md)をご覧ください。",
+    "anchor": "PCではヘッダー、モバイルでは **Visualizer** タブ、デスクトップアプリでは **表示** メニューから **Visualizer** を開きます。組み込みのレイアウトを選ぶか、**Edit** で音声グラフ、ジャケット画像、曲情報を配置できます。変更はすぐに反映され、次回起動時にも復元されます。名前を付けて残すにはプリセットダイアログで保存します。表示の上にマウスを置くかタップして **⛶** を選ぶと、アプリのウィンドウいっぱいに表示されます。編集、エフェクト、表示オプションについては[Visualizerガイド](visualizer.md)をご覧ください。",
     "replacement": "EffeTune 画面のヘッダーにある **Visualizer** ボタンで開きます。組み込みプリセットを選ぶか **Edit** で音声グラフ、代表画像、曲情報、歌詞を配置できます。音響調整を使用中はmImageViewerが再生中の情報を自動で渡します。変更はすぐに反映され、次回起動時にも復元されます。名前を付けて残すにはプリセットダイアログで保存します。詳しくは[Visualizerガイド](visualizer.md)をご覧ください。",
     "reason": "Bundled visualizerButton and mIV Now Playing metadata; standalone menus/player absent."
   },
@@ -88,5 +88,23 @@
     "anchor": "選び方、入力レベルの調整、処理済みファイルの書き出しは[マスタリングプリセット](mastering-presets.md)をご覧ください。",
     "replacement": "選び方や入力レベルの調整は[マスタリングプリセット](mastering-presets.md)をご覧ください。",
     "reason": "Retain the new mastering guide link without advertising standalone offline export."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p>モバイルでは、エフェクトタブで「その他」から <strong>すべて折りたたむ</strong> または <strong>すべて展開する</strong> を選択</p></li>",
+    "replacement": "",
+    "reason": "The mobile effects tab is unavailable in the bundled UI."
+  },
+  {
+    "operation": "insert_note",
+    "heading_id": "プリセットの使用",
+    "note": "プリセット一覧では、検索欄などに入力していないときに **↑**・**↓** で前後のプリセットへ切り替えられます。**Esc** で一覧を閉じます。",
+    "reason": "plugin-preset-dialog.js:531 setupKeyboardNavigation is retained by the fork."
+  },
+  {
+    "operation": "insert_before_heading",
+    "heading_id": "セクション機能の使用方法",
+    "content": "## 診断情報の保存 {#save-diagnostics}\n\n**設定 > 診断情報…** を開くと、音響調整の版、処理中のサンプルレートとチャンネル数、遅延、CPU 使用率、直近の処理エラーを確かめて、選んだ場所へファイルとして保存できます。曲名やファイルの場所は含まれません。自動では送信しません。",
+    "reason": "vst-bootstrap.js showDiagnostics lists every line and calls diagnostics/export only on Save."
   }
 ]

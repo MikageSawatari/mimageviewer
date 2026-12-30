@@ -53,6 +53,7 @@ impl App {
                 .resizable(false)
                 .collapsible(false)
                 .default_pos(dialog_pos)
+                .default_height(ctx.content_rect().height())
                 .show(ctx, |ui| {
                     ui.set_min_width(520.0);
                     egui::ScrollArea::vertical()

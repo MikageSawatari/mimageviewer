@@ -1,3 +1,4 @@
+use crate::ui_dialogs::steady_modal;
 use mimageviewer_ipc::{
     RemoteAdjustmentReadOnlyState, RemoteAdjustmentScope, RemoteAdjustmentState,
     RemoteAiModelCatalog, RemoteAiModelOption, RemoteFinalCoverSpreadPreference, RemoteItemState,
@@ -795,6 +796,7 @@ enum PendingRemoteReadingWrite {
     },
     ViewTrim {
         pending: ClaimedRemoteWrite,
+        key: crate::spread_db::SpreadContainerKey,
         receiver: std::sync::mpsc::Receiver<Result<crate::view_trim::ViewTrimBookState, String>>,
     },
 }
@@ -2196,7 +2198,11 @@ impl crate::app::App {
                     };
                     pending.complete(UiWriteOutcome::Write(response));
                 }
-                PendingRemoteReadingWrite::ViewTrim { pending, receiver } => {
+                PendingRemoteReadingWrite::ViewTrim {
+                    pending,
+                    key,
+                    receiver,
+                } => {
                     let ownership = pending.ownership_response();
                     if ownership.status != SessionStatus::Active {
                         pending.complete(UiWriteOutcome::Session(ownership));
@@ -2205,7 +2211,11 @@ impl crate::app::App {
                     let result = match receiver.try_recv() {
                         Ok(result) => result,
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            waiting.push(PendingRemoteReadingWrite::ViewTrim { pending, receiver });
+                            waiting.push(PendingRemoteReadingWrite::ViewTrim {
+                                pending,
+                                key,
+                                receiver,
+                            });
                             continue;
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -2213,7 +2223,7 @@ impl crate::app::App {
                         }
                     };
                     let response = match result {
-                        Ok(state) => self.complete_remote_view_trim_write(state),
+                        Ok(state) => self.complete_remote_view_trim_write(&key, state),
                         Err(error) => write_error(RemoteWriteErrorCode::PersistenceFailed, error),
                     };
                     pending.complete(UiWriteOutcome::Write(response));
@@ -2729,13 +2739,20 @@ impl crate::app::App {
                         "本への追加を取り消しています",
                     ));
                 }
-                Ok(service.set_view_trim_book(key, state, pending.composition_admission().clone()))
+                let published = key.clone();
+                Ok((
+                    published,
+                    service.set_view_trim_book(key, state, pending.composition_admission().clone()),
+                ))
             })();
             match result {
-                Ok(receiver) => self
-                    .remote_session_ui
-                    .pending_reading_writes
-                    .push(PendingRemoteReadingWrite::ViewTrim { pending, receiver }),
+                Ok((key, receiver)) => self.remote_session_ui.pending_reading_writes.push(
+                    PendingRemoteReadingWrite::ViewTrim {
+                        pending,
+                        key,
+                        receiver,
+                    },
+                ),
                 Err(error) => {
                     pending.complete(UiWriteOutcome::Write(RemoteWriteResponse::Error(error)))
                 }
@@ -3784,13 +3801,19 @@ impl crate::app::App {
                 "view_trim.db への保存に失敗しました",
             );
         }
-        self.complete_remote_view_trim_write(state)
+        self.complete_remote_view_trim_write(&key, state)
     }
 
     fn complete_remote_view_trim_write(
         &mut self,
+        key: &crate::spread_db::SpreadContainerKey,
         state: crate::view_trim::ViewTrimBookState,
     ) -> RemoteWriteResponse {
+        self.publish_saved_view_trim(
+            Some((&key.exact, key.fallback.as_deref(), state)),
+            std::iter::empty(),
+            true,
+        );
         if matches!(
             self.settings.fullscreen_fit_mode,
             crate::settings::FullscreenFitMode::MarginFit
@@ -3820,12 +3843,16 @@ impl crate::app::App {
             Err(message) => return write_error(RemoteWriteErrorCode::BadRequest, message),
         };
         let previous = self.settings.sort_order;
-        if previous != sort_order && !self.admit_book_append_followup_mutation() {
+        let previous_seed = self.settings.listing_shuffle_seed;
+        if (previous != sort_order || sort_order == crate::settings::SortOrder::Shuffle)
+            && !self.admit_book_append_followup_mutation()
+        {
             return write_error(RemoteWriteErrorCode::Busy, "本への追加を取り消しています");
         }
-        self.settings.sort_order = sort_order;
+        self.settings.choose_sort_order(sort_order);
         if !self.settings.save_checked() {
             self.settings.sort_order = previous;
+            self.settings.listing_shuffle_seed = previous_seed;
             return write_error(
                 RemoteWriteErrorCode::PersistenceFailed,
                 "並べ替え設定を保存できませんでした",
@@ -3995,7 +4022,7 @@ impl crate::app::App {
                     }
                 });
         let mut disconnect = false;
-        egui::Modal::new(egui::Id::unique("remote_session_modal")).show(ctx, |ui| {
+        steady_modal(ctx, egui::Id::unique("remote_session_modal")).show(ctx, |ui| {
             ui.heading(match phase {
                 super::session::RemoteControlPhase::AcquiringRemote => "リモート接続の準備中",
                 super::session::RemoteControlPhase::DrainingRemote => {
@@ -4613,7 +4640,7 @@ impl crate::app::App {
         if logout_confirmation_open {
             let mut confirm = false;
             let mut cancel = escape_pressed;
-            let response = egui::Modal::new(egui::Id::unique("remote_logout_all_confirm")).show(
+            let response = steady_modal(ctx, egui::Id::unique("remote_logout_all_confirm")).show(
                 ctx,
                 |ui| {
                     ui.set_min_width(420.0);
@@ -5523,6 +5550,22 @@ fn format_elapsed(elapsed: std::time::Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shuffle_remote_save_failure_restores_order_and_seed() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.sort_order = crate::settings::SortOrder::FileName;
+        app.settings.listing_shuffle_seed = 17;
+        crate::settings_db::set_save_suppressed(true);
+        let response = app.persist_remote_sort_order("Shuffle");
+        crate::settings_db::set_save_suppressed(false);
+        assert!(matches!(response, super::RemoteWriteResponse::Error(_)));
+        assert_eq!(
+            app.settings.sort_order,
+            crate::settings::SortOrder::FileName
+        );
+        assert_eq!(app.settings.listing_shuffle_seed, 17);
+    }
+
     #[test]
     fn mangajanai_remote_value_save_preview_reload_and_standard_scope() {
         use crate::adjustment::AdjustParams;

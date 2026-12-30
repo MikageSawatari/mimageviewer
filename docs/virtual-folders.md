@@ -557,6 +557,22 @@ ZIP 階層のカテゴリ配置は本体・Remote とも `materialize_archive_le
   テキスト/切り取りは mIV 内部 DB の後段編集として許可し、並べ替え・本名変更・別本コピー/
   移動時にキーを追従する。回転はページ順/見開きとの意味がぶれやすいため抑制する。
 
+### 製本ページの元の場所 (§1.1345 段階 1、実装済み・検証待ち)
+
+追加時の `BookAppendPage` が元の場所を明示し、追加 worker がページの作成前に
+`book_page_origin.db` へ記録する。本のページ自身のキーは `adjustment_db::normalize_path`。
+値は通常ファイルの絶対パス、書庫の絶対パスと内部名、PDF/EPUB の絶対パスと 0-origin ページ番号で、
+文書のパスワードは含めない。変換閲覧では cache ZIP でなく元の書庫を記録する。
+現在開いている変換書庫は UI の `archive_source_override`、集約一覧などの cache ZIP は worker の
+`ArchiveCacheDb::snapshot_for_cached_zip` で読み替え、有効な元へ戻せない cache は記録しない。
+本から本への追加は元のページの記録を写し、クリップボードと書き出しには記録しない。
+本のページの改名・並べ替え・コピー/移動・削除は `STORES` のページキー追従に乗せるが、
+内容一致による復元と設定/メタ情報の持ち運びには含めない。元のファイルの改名・移動は追わない。
+Shell の改名直前に移行先が無かった時だけ、未着手の job が移行時にこの表を移行元優先で置き換える。
+未着手のまま通常終了した時は印を保存して次回へ運び、generic の worker を始める時に外す。
+開始後に持ち越した job や変換キャッシュの組は従来どおり。移動操作は未実装。記録の寿命と実装済みの改名・追加の競合拒否 (§3.2 (b)) は
+[設計書](book-page-origin-plan.md) を参照。
+
 ### 本ブックマークの identity (v2.7.0)
 
 本ブックマークは表示 index ではなく、コンテナとページの安定 identity を
@@ -1555,11 +1571,11 @@ PDF/EPUBの論理ページキー、変換元と読取先の区別、画像フォ
   preview を表示する（代表専用の範囲がある場合は元画像の切り出しと個別色調補正）。子側に pin がなければ従来どおり ZIP / 変換済み archive の先頭画像、
   PDF のページ 0 へフォールバックする。ZIP 内でも、外側 root + ZipDir prefix を合成した仮想 container
   key で lookup し、子の `ZipEntry` / `ZipDir` pin を同じ規則で辿る。
-  cascade の段数上限は `Settings.folder_thumb_depth` (規定 3、範囲 0〜10) に揃える
-  (= `resolve_folder_thumb_image` のサブフォルダ探索深度と同じ仕様)。
+  cascade の追加段数上限は `PIN_CHAIN_LIMIT = 64` とし、`Settings.folder_thumb_depth` による
+  `resolve_folder_thumb_image` のサブフォルダ探索深度とは独立させる。
   - サイクル検出: `visited` HashSet で normalize_keep_drive 済みパスを記録。A↔B 循環は
     2 周目で検知して停止し、その時点の Folder を `FolderRepresentative` で auto-pick する。
-  - 0 を指定すると cascade は無効化される (= 旧 Phase B 互換挙動)。
+  - `Settings.folder_thumb_depth` が 0 のときは cascade を無効化する (リリース済みの動作を維持)。
   - `pinned_key` は **cascade 経路 hash + leaf source_id** を埋める。連鎖途中のコンテナや
     pin が書き換わっても cache key が変わるので、stale cache を catch しない。
   - `folder_thumb_existing_keys_for` も同じ cascade を実行して existing_keys に leaf
@@ -1761,3 +1777,19 @@ materialization経路を使い、ZIP/PDF本体の親を「先頭の画像のフ�
 やり直しの構成は ZIP の本体パスとエントリ名、PDF の本体パスとページ番号を `combine.db` に保存する。
 一覧にない元画像も書庫本体を基準に一覧と同じ補正・回転・編集を解く。PDF のパスワードは構成へ保存せず、
 保存済み・セッション中に入力済みの値を使う。未入力で必要な場合は一度 PDF を開いて入力する案内を出す。
+
+## フォルダ改名の退避と変換書庫 (§1.1246、検証待ち)
+
+[設計](rename-stale-folder-plan.md) のとおり、前のフォルダのZIP/PDFページと通常の子項目をShell前に同じ範囲で退避する。RAR等のページは別のcache rootなので、edit_originのdrive付きfile_keyとconverted_archivesのsrc_path_keyから組を作り、後者はsrc_pathのdriveも確認する。フォルダ自身が以前書庫だった時の1組も含める。cache側の控えでbasenameが変わらない場合は、控えの中だけでbasenameへ退避印を付ける。
+
+後で親を改名する際は、ディスクに無い退避済み書庫だけをkind=convertibleと途中/末尾の退避印で選び、予測cache rootの組を補う。別driveの台帳と新たに開かれた印のない書庫は補わない。復元の候補/コピー元は退避キーのまま、確認画面だけ途中のフォルダ名の印も読み替える。
+
+### 本のページから元の書庫・文書へ移動 (§1.1345)
+
+記録は変換キャッシュでなく元の書庫のパスと内部名、文書のパスとページ番号を持つ。
+移動は既存の変換確認・パスワード入力に従う。選ぶページは `StartupListIntent::RestoreList` の
+一時的な値で運び、`StartupListRestore` の保存形式は変えない。
+ZIP 系は絞り込み前の木で完全一致を優先し、無ければ大文字小文字を無視した一意の一致だけを使う。
+見つけた階層を `restore_prefix` で開く。書庫自体が無ければ移動せず、開いたがページが無い場合は
+書庫の一覧を残して共通ダイアログでパスと内部名を見せる。
+詳細は [元の場所の設計 §4](book-page-origin-plan.md#4-移動の操作)。検証状況は同 §11。

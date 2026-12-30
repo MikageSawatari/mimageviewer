@@ -144,6 +144,43 @@ fn clock() -> Arc<AvClock> {
 }
 
 #[test]
+fn frame_jump_1354_counted_target_reaches_production_decode_picture() {
+    for name in ["control.mp4", "h264-small.ts"] {
+        let fixture = Fixture::load(name);
+        let base_index = fixture.frames.len() / 2;
+        for direction in [-1, 1] {
+            for count in [2, 5, 30] {
+                let base = fixture.frames[base_index].media_secs;
+                let expected =
+                    &fixture.frames[(base_index as i32 + direction * count as i32) as usize];
+                let target = crate::video::frame_jump::resolve(
+                    &fixture.path,
+                    base,
+                    direction,
+                    count,
+                    1.0 / 30.0,
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+                let player = crate::video::VideoPlayer::video_only_disconnected_for_test(
+                    fixture.path.clone(),
+                );
+                player.set_position_for_test(base);
+                player.set_last_displayed_pts_for_test(base);
+                player.complete_frame_jump_for_test(direction, count, target);
+                let serial = player.current_seek_serial();
+                assert_eq!(player.user_seek_base_secs_for_test(), target);
+                let session = Session::open(fixture.path.clone(), Arc::clone(&player.clock));
+                let (video, _) = session.drain(serial);
+                assert!(!video.is_empty());
+                assert_video(&video[0], expected, name);
+                assert!((video[0].pts_secs - expected.media_secs).abs() < 0.0005);
+            }
+        }
+    }
+}
+
+#[test]
 fn mpeg_keyframe_seek_held_target_video_passes_a_full_audio_lane_with_no_old_pending() {
     // Synthetic packet routing, no windows/device: held audio precedes every
     // target video packet and the audio queue cannot drain until video arrives.

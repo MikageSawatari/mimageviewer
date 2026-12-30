@@ -4,6 +4,27 @@
 
 App の所有者は共通のファイル一覧を使い、サムネイルキャッシュ・AI タグ・AI 説明文の保存先へ種類ごとの処理を行う。画面は種類ごとの Remaining と最新の計数を参照し、一覧を持つ場所の状態は書き手が管理する。容量見積もりと削除案内のための一覧の読み取りは worker で行う。AI タグ・AI 説明文の削除案内は削除件数を数える既存 worker が作成済みの確定キーで調べる。モデルの有無は画面を開いた時と取得・削除の通知後の裏の照会で active.json の有無を確認し、照合結果は所有者から読む。
 
+## 製本ページの元の場所 (§1.1345 段階 1〜3、実装済み・検証待ち)
+
+`book_page_origin` がデータフォルダの `book_page_origin.db` と `PageOrigin` を所有する。
+`BookAppendPage` は追加素材と `BookPageOrigin` を組にし、すべての追加入口が記録・本ページからのコピー・
+記録なしを明示する。追加 worker は各ページの作成前に古い行の削除と記録を同一 transaction で行い、
+変換 cache ZIP の元書庫への解決も worker 内で行う。DB は最初の記録まで作らない。
+記録の失敗は追加を止めず、専用の集計で完了通知に一度だけ添える。
+
+`rename_key_migration::STORES` の 1 行で本ページの改名・並べ替え・コピー/移動・削除・追加取り消しと
+孤児整理へ参加する。`KeepDrive`・`Follow`・`OptionalInLegacySchema` とし、本ページのコピーは行うが、
+内容一致の復元は行わない。設定・メタ情報の持ち運びにも含めない。
+Shell の改名直前に移行先が無かった時だけ、未着手の job が元の場所の表を移行元優先で置き換える。
+この印は未着手のまま通常終了した時は保存して次回へ運び、generic の worker を始める時に外す。
+ほかの表・既存の移行先・開始後に持ち越した job・変換キャッシュの組は従来の移行先優先を保つ。
+本のページからの移動は `DriveJump` が worker で記録の1行と元の有無を解決し、受付済みの移動の continuation として開く。
+書庫の選択は `StartupListIntent::RestoreList` が運び、保存する設定の型は変えない。
+元のファイルの不在はコレクションと共通の `ui_dialogs::origin_missing` へ渡し、一覧を維持する。
+書庫・文書を開けたがページが無い場合は、開いた一覧の上に同じダイアログを出す。
+段階 2・3 のテストとレビューの結果は対象のコミットと一緒に §11・§9.5 に書く。実機確認は未実施。名前の変更と追加の競合を断る §3.2 (b) は利用者決定の範囲で実装済み。
+段階 1 のテストとレビューは [設計書 §10](book-page-origin-plan.md#10-段階-1-の実装の記録)、段階 2・3 は [§11](book-page-origin-plan.md#11-段階-23-の実装の記録) を参照。
+
 ## マニュアルの場所を探す窓 (§1.1124 段 A、検証待ち)
 
 `crates/help-index` が HTML の切り出し・別名照合・静的型・BM25 を共有する。
@@ -92,6 +113,9 @@ EPUB の選択は変換 worker の `cover`、JPEG/PNG の上限付きデコー�
 ## AI 連携の動画・音声・画像メタ情報 (§1.957、実装済み・検証待ち)
 
 コンテナ辞書の読み取りを `media_tags` へ集約し、再生の右パネルと AI 連携が共有する。
+`media_tag_text::FileTagText` はファイル由来の FFmpeg 辞書を生バイトで読む入口で、format・全 stream・全 chapter の値から CP932 の根拠を調べ、歌詞を含む全読み手で同じ判定を使う。
+UTF-8 の Latin-1 誤指定の復元と、根拠のあるファイルでの弱い CP932 項目の復元を行い、開いた Input ごとに作って保持・キャッシュしない。
+wrapper の未検証 UTF-8 変換を避け、呼び出し元のキー優先順・空白規則は保つ。
 全文索引はキー定数だけを共有して文字列の組み立てを維持し、検索の対象は広げない。
 `agent_ipc/media.rs::MediaRequest` が要求開始時の cache dir / admission と単一の `CatalogState` を所有し、
 既存 agent worker 内で最大 1 接続の catalog 照会・保存を行う。行の鍵はドライブを残した絶対パス。
@@ -140,7 +164,7 @@ Remote は同じ枠を選べ、結果の拡大なしも完了として返す。M
 設定の書き出し・取り込みでは枠を移せる。コンパイル・テスト・実機確認は未実施。
 
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
-App に 1 つの `AiUseTracker` (`src/ai/idle_release.rs`) が AI の利用の有無と最後の利用の終わりを持ち、5 分使わないかトレイに入れると、
+App に 1 つの `AiUseTracker` (`src/idle_release.rs` の `UseTracker` の別名) が AI の利用の有無と最後の利用の終わりを持ち、5 分使わないかトレイに入れると、
 使っていないモデルと TensorRT worker を専用の thread が外す ([設計](ai-idle-release-1308-plan.md))。
 §1.1073 段1では `ai::model_catalog` に通常の拡大5種とDeJPGの性質を集約し、保存文字列を
 `UpscaleRequest::{None, Auto, Model, Unknown}` として解釈する。`PreparedModel` が倍率・タイル・
@@ -385,6 +409,20 @@ channel/queue/cancelとpool catalogの型は同じviewer contextで移譲・退�
 ## 前回 GUI 終了の診断と現役AI失敗の通知（§1.482 段A〜D）
 
 `previous_run_diagnostics` は main 所有の終了状態と専用 writer を持ち、通常 GUI の first admission 後だけ開始する。`GuiRunSession` は single-instance guard を最終保存まで保持する。前回資料の読取り・活動中のAI/GPU checkpoint・置換保存・保持整理はworker、UIは不変な許可項目本文を非blockingで受け取る。panicの小sinkは今回参照の保存後に公開し、nativeはrun相関、device-lostは専用atomic latchからworkerで記録する。`ui_previous_run_notice`は本文の表示と明示コピーを担当する。現役DisplayのORT Failedは既存の結果採用/失敗key寿命で一度だけ所有contextへError feedbackを出し、固定分類と数値だけの詳細をhover・明示コピーへ渡す。通常/startupログと終了状態の保存後に、必要な制御エラーのnative通知を行う。設定DBへの項目追加・回復処理はない。採取・保存範囲と制約は [設計](ai-crash-655-investigation.md#確定設計-2026-10-30) を参照。
+
+## 単一起動と終了中の再起動 (§1.1425)
+
+launcher と core は `crates/browser-view-ipc` の `instance` module を共有する。
+mutex と activate event の有無で Absent / Running / Exiting を区別し、
+終了処理中は 50 ms ごとに再判定する (期限 10 秒)。
+launcher は Absent なら元の引数で core を起動し、Running なら既存の転送経路を使う。
+`--data-dir` 指定時は core が判定する。core は二重起動の mutex handle を即座に閉じ、
+Absent なら同じ期限の中で取り直す。core の probe 失敗は既存 mutex を検出済みなので Running として
+既存の転送経路を使い、理由を起動診断に記録する。launcher・core とも待機した場合は、期限切れも含め
+待機時間を `instance_wait_ms` に一度記録する。
+`App::on_exit` の最初で activate / shutdown の待ち受けに停止を知らせ、待ち受けスレッドが event を閉じる。
+mutex は `GuiRunSession` が main の最後まで保持する。
+[終了中の再起動計画](exit-relaunch-1425-plan.md)。
 
 ## 通常フォルダ・Everything・タグ結果一覧の表示順ナビゲーション (§1.444、§1.682、§1.802)
 
@@ -853,8 +891,10 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 
 | モジュール | 役割 |
 | --- | --- |
+| `https_client.rs` | HTTPS の共有 TLS 設定と証明書エラーの分類。証明書の信頼と失効の判定を Windows に委ね、各取得 worker の通信設定を保つ |
 | `main.rs` | `windows_subsystem` 属性と `mimageviewer::run()` 呼び出しだけを持つ薄い実行ファイル入口 |
 | `lib.rs` | アプリの単一 crate root。全モジュール宣言、logger / eframe 起動、worker サブコマンド分岐を所有し、unit test・integration test・実行ファイルで同じコンパイル結果を共有する |
+| `idle_release.rs` | `UseTracker` / `UseLease` / `JobHold`、最後の利用から 5 分の判定と解放 thread を共通化する。AI と共有動画 GPU は別の tracker を持つ |
 | `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行のErrは通知を抑止し、main境界で診断保存後に終了記録とexit 2（確定済みの1 / 2は維持）へ接続する。scriptの結果は保持し、成功後のErrも終了コードでは失敗とする。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
 | `app.rs` | `App` 構造体と `eframe::App` 実装。非描画の`logic`と、root Uiを受ける`ui`へ状態遷移を接続する |
 | `folder_order.rs` / `folder_order/listing.rs` | `folder_order.db` の単一 FIFO actor、読込前の索引準備と追記専用の記録索引、全順と inventory の合成、移行元優先の改名、物理一覧の共通 eligibility / resolver / context 所有状態を持つ。Remote と Agent IPC の worker も共有 handle を使う |
@@ -997,7 +1037,7 @@ ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類か�
 | `wic_decoder.rs` | HEIC/AVIF/JXL/TIFF のデコード (Windows Imaging Component)。RAW 拡張子は path / bytes の入口で拒否する |
 | `save_with_metadata.rs` | JPEG/PNG/WebP のエンコードと EXIF/XMP/PNG text/WebP metadata の転記。Ctrl+E エクスポートから呼ばれ、出力は `create_new` で上書きしない |
 | `susie_loader.rs` | Susie 画像プラグイン (`.spi`) のワーカープロセスプール。PI/MAG/Q0/PIC/MAKI 等レトロ画像のデコードをルーティング。32bit ワーカー exe は本体に `include_bytes!` で埋め込み、初回起動時に `%APPDATA%\mimageviewer\mimageviewer-susie32.exe` へ自動展開。`PoolState` はソート済み拡張子と revision も同じロックで公開し、ページ数の認識 snapshot は `Arc<[String]>` のみを保持する。UI の identity 照合は pool 本体の所有権や終了待ちを引き受けない |
-| `archive_converter.rs` | RAR / 7z / LZH / (非 ZIP 入れ子入り) ZIP → 無圧縮 ZIP 変換 (unrar / sevenz-rust2 / delharc / zip)。入れ子アーカイブは一時ファイル経由で再帰展開し (深さ上限 8)、`"inner.rar/p01.jpg"` 形式のフラットなエントリ名で出力する (v1.3.0)。RAR はパスワード付きにも対応するが、入力パスワード自体は保存しない。画像判定は `is_recognized_image_ext` 経由 (Susie 対応拡張子も含む) |
+| `archive_converter.rs` | RAR / 7z / LZH / (非 ZIP 入れ子入り) ZIP → 無圧縮 ZIP 変換 (unrar / sevenz-rust2 / delharc / zip)。入れ子アーカイブは一時ファイル経由で再帰展開し (深さ上限 8)、`"inner.rar/p01.jpg"` 形式のフラットなエントリ名で出力する (v1.3.0)。RAR はパスワード付きにも対応するが、入力パスワード自体は保存しない。画像判定は `is_recognized_image_ext` 経由 (Susie 対応拡張子も含む)。閲覧用キャッシュの ZIP の更新日時は元書庫の更新日時に合わせる (§1.1397) |
 | `archive_cache.rs` | 変換済み ZIP のマッピング DB (`%APPDATA%/mimageviewer/archive_cache.db`)。元ファイルパス + mtime + size で lookup、変換後 ZIP は `archive_cache/<hash[..2]>/<hash>/*.zip`。設定された容量上限がある場合は変換完了後に `last_access_at` の古い順で削除する。パスワード付き RAR 由来でもキャッシュ ZIP は暗号化されないため、管理 UI で `PW` と表示し削除可能にする。将来版/旧版由来の未知 `format` 行も `旧形式 / 不明` と raw format 値で表示し、同じ管理 UI から削除できる |
 | `epub_cache.rs` | EPUB 専用ストア。`<data_dir>/epub_cache.db` の予約 ID・不変世代・現在・内部廃止世代の 4 表を持ち、PDF は `epub_cache/<hash[..2]>/<hash>/<stem>.g<ID>.pdf` に置く。管理画面の削除は背景 worker が PDF 文書を解放してその場で実行し、使用中の対象は残す。内部廃止世代と未完了予約の回収には起動時の `.alive` 削除ゲートを維持する。削除対象の root と各親ディレクトリをハンドルで検査して再解析ポイントを拒む。ZIP 変換キャッシュとは独立する |
 | `epub_convert.rs` / `crates/epub-pdf-worker` | 背景スレッド専用 EPUB → PDF 変換ランナーと WebView2 子プロセス。core は自分の exe の隣から `mimageviewer-epub-pdf.exe` を探す (`MIV_EPUB_PDF_WORKER` で上書き可能)。書き込み共有を拒むハンドルから一時コピーと内容同定ハッシュを作り、子を suspended で起動して `KILL_ON_JOB_CLOSE` の Job Object に割り当てる。取消・異常終了で子プロセス群を止め、PDF 検証後に世代ファイルを上書きなしで公開して `epub_cache` に記録する。内部廃止世代は読込中に固定され、管理画面で物理削除に成功した世代は固定表から外す |
@@ -1322,6 +1362,7 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `ui_crop.rs` | 切り取り (crop) モードの独立左パネル。比率選択 / 有効化・解除 / 自動クロップ / X・Y・W・H 数値入力、crop 外暗転 overlay、ハンドルドラッグ、見開きから Single への pivot を扱う。実際の切り出しは capture / export の最終段 (`export_crop.rs`) |
 | `ui_view_trim.rs` / `view_trim.rs` / `view_trim_db.rs` | 表示トリム (読みながら使う表示専用の余白カット)。フルスクリーン左ホバーパネルの `画像補正 / 表示トリム / ブックマーク` タブから、`トリムなし / 自動余白カット（本全体） / 手動設定` をラジオで選ぶ。`手動設定` のときだけスライダーの直上に `適用範囲：[本全体][このページ]` を出し、enabled なページ個別行の有無から選択を導出する。手動設定では単ページ / 見開き連動 / 見開き左右別の 0〜20% トリムを調整する。`draw_fs_image` / `draw_fs_spread` の fit 基準 bbox と描画 UV を変え、bbox 外は背景に落とす。見開き中央側のトリムは左右の見える端を gap に合わせて再配置し、操作判定は見える rect を使う。モード / 本全体設定は本キー、ページ個別設定は `page_path_key` で `view_trim.db` に保存する。表示解決は `idx` ごとにページ個別設定を優先し、無ければ本全体へ戻す。トリムなし / 自動余白カットはページ個別設定を参照しない。mIV Remote の Page worker は DB を read-only で開き、container address・物理表示 slot・見開き相手から同じキーと `None` / `Book` / `Page` / `Auto` の bbox を解決して、端末用 JPEG の resize 前だけ crop する。Remote の変更要求は既存要求ownerがreceiptを待ち、composition serviceのFIFO workerから既存 `ViewTrimDb` へ正規の `ViewTrimBookState` のまま保存し、core の clamp と共通 generation 無効化を通す。Remote からページ個別設定は作らない。Auto の見開き相手は待たず raw decode し、上下を本体と同じ規則で調停する。保存 / エクスポート / crop DB には影響しない |
 | `book_bookmarks.rs` / `bookmark_browser.rs` | 本ページの安定 identity を `book_bookmarks.db` へ非同期保存し、既存 `video_bookmarks.db` と合わせた全メディア横断 read model を構築する。アプリ内の本 / ページのリネーム、製本ページの並べ替え・別本移動は旧 path → 新 path mapping を専用 transaction で identity へ反映する（missing 行保持のため共通 hard-purge store には含めない）。横断一覧は専用ダイアログを持たず `TopLevelGridSurface::Bookmarks` として通常の `App.items` / facet / details 表示へ載せ、ID・位置・登録日時・欠落状態を sidecar row に保持する。SQLite、存在確認、動画 WebP decode、ZIP / PDF 列挙、削除は worker 側で、ZIP / PDF の missing inventory は一覧構築中にコンテナ単位で共有する。削除は DB 行だけを対象にし、元メディアへ filesystem 操作を行わない。横断一覧から開く要求は単調増加 request ID と target identity を path resolver、RAR / 7z / LZH の `ArchiveConvertState`、viewer 待機まで運ぶ。元アーカイブ → 直接 RAR / 変換キャッシュ ZIP は owner 付き内部遷移とし、navigation / activation / cancel / disconnect / timeout は一致する owner と変換 receiver だけを終了して stale completion を表示へ適用しない |
+| `app/view_trim_books.rs` | §1.1396 表示トリムの本別設定表を App が共有所有する。抜き出した一覧、ブックマーク、閲覧履歴はページ番号から元の本の exact / fallback キーを導出し、表・個別行・窓の保存待ちで描画と保存を解決する。画像の親フォルダ・PDF/EPUB の文書パスから正規化済みキーへの変換も表内で再利用する。通常の本の context 内設定は従来の経路を使う。構成 service の同じ FIFO で表を読み、専用書き込み世代を照合して採用する。`PendingViewTrimSave` は context bundle 内の保存待ちを保持する。変換済み外側 ZIP のブックマークの既存のパス問題は別項目 (§8.1)。実機確認は未実施 |
 | `ui_analysis_panel.rs` | 画像分析パネル (右端オーバーレイ)。色情報・ヒストグラム |
 | `ui_metadata_panel.rs` | 右情報パネル (AI メタデータ + EXIF + XMP ツイート情報 + 類似画像)。類似タブ・照会表示・サムネイル要求と完了channelは `ViewerContextBundle` が所有する。可視カードとhoverページ帯の需要だけを描画後に処理し、workerは4枠、GPU uploadは1フレーム1件、派生キャッシュは512件以内に保つ。要求IDと内容stampを照合して退避・取消後の古い完了を拒否する |
 | `ui_erase.rs` | 消しゴムモード (筆 / 囲み / 直線 / 縦線 / 横線 / 矩形 / 楕円 → MI-GAN で inpaint) |
@@ -1375,7 +1416,7 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `similar_search_array.rs` | SQLiteから派生する不変base/deltaとsuperseded mask。BaseArrayのメモリは署名32byte配列とmetadata16byte配列に分離し、合計48byte/行を保つ。MIHは同じbaseの署名だけを走査し、hit時だけidentityを読む。similar.baseは1行48byteのitem ID・PDQ・品質・revisionとheaderの適用済みseqを保存する。ロード時にstore ID、hash/proxy/形式version、行数・ファイル長・item ID順序、本文SHA-256を検証する。DBの最新状態への追随は、その後の変更履歴適用が担う。変更履歴をdeltaへ適用し、更新/削除されたbase行をmaskする。compactionは新baseを非同期構築してcutoff後のdeltaを保ち、利用中snapshotを変更しない。旧rowid/key hash方式のsimilar.compactは移行前の形式で、現行検索には使わない |
 | `similar_db.rs` | 別バージョン検索の正本similar.db（schema 3）。明示AUTOINCREMENTのitem_id、revision、PDQ-256/品質、寸法・形式・保存場所を保持する。公開行の追加・署名更新・削除と同じtransactionでitem_changeへ変更連番を記録する。本のstaging/Complete公開、favorite OFFのpurge、prefill、ページ順修復を所有する。ページ順versionは変更履歴と別に管理される。base射影はCOUNTで確保したSoA BuilderへSQL行を直接詰め、BaseSearchRows（BaseArrayの公開名）を全件コピーなしで渡す |
 | `io_semaphore.rs` | `GlobalIoSemaphore` — UI / PDF / サムネ / インデクサ横断の I/O 同時実行制御 (Low/Normal/High) |
-| `tags_db.rs` | `%APPDATA%/mimageviewer/tags.db`。手のタグの `item_tags(item_key, tag, tag_key, applied_at)` / `tag_item_state` / `tag_meta` と、AI タグの `auto_tag_items` / `auto_tag_terms` / `auto_tag_hidden` を保存する mIV タグの正本。最初のタグ書き込み前に `tags.db.bak1..bak10` の世代バックアップをローテート。設定 ON 時だけ `mimageviewer.dat` に実ファイルの手のタグをバックアップし、import 同期状態はタグ用に独立管理する |
+| `tags_db.rs` | `%APPDATA%/mimageviewer/tags.db`。手のタグの `item_tags(item_key, tag, tag_key, applied_at)` / `tag_item_state` / `tag_meta` と、AI タグの `auto_tag_items` / `auto_tag_terms` / `auto_tag_hidden` を保存する mIV タグの正本。最初のタグ書き込み前に `tags.db.bak1`・`bak2` の 2 世代でローテート (`bak1` が 24 時間以内なら作らない。作れた後に旧版の `bak3..bak10` を消す)。設定 ON 時だけ `mimageviewer.dat` に実ファイルの手のタグをバックアップし、import 同期状態はタグ用に独立管理する |
 | `auto_tags.rs` / `auto_tag_store.rs` / `tag_dictionary.rs` / `auto_tag_job.rs` | §1.946 AT1a/AT1b・§1.1028。`auto_tag_items.terms` に 1 ファイル 1 行で語の番号と f64 の点数を保存し、`auto_tag_terms` で英語名・区分を共有する。`auto_tag_hidden` と手のタグは独立し、唯一の読み取り層で許可・除外・しきい値・上限を適用する。日本語名は辞書だけで持つ。型付き活動がモデル取得待ち・作成・停止・完了・消去を所有。Grid/ツールメニュー、設定の AI タグ付け、進捗窓へ接続する。表示設定と辞書は共通の版を進める。詳細は [保存形式の設計](ai-tag-store-1028-plan.md)・[AT1b 引き継ぎ](autotag-946-at1b-handoff.md) |
 | `auto_tag_display_cache.rs` / `auto_tag_panel.rs` / `app/auto_tag_display.rs` | メタ情報パネルの自動タグは App 共通の worker キャッシュで読む。本は元の本のキーで読み、表紙は署名・回転との比較にだけ使う。設定版・項目の読み取り世代が一致する結果だけ採用し、変更通知のキーだけを失効する。外す・戻す・消去はタグ writer の FIFO に入り自動専用の結果を返し、コピーだけ手のタグの受付・Undo・完了処理を使う |
 | `tag_ops.rs` | UI からのタグ操作ファサード。6 種の実パス item を対象に all-or-nothing 付与/削除を決め、worker へ投入 |
@@ -1844,7 +1885,8 @@ UI は利用不可／準備中／利用可能／処理中の snapshot と、解�
 BrowserView のうち位置の指定があるブラウザ連携の窓は位置を保存しない。指定の無い `--view` は Normal と同じ保存先へ大きさ・位置・最大化の状態を保存する (§1.1168)。生成時の `DetachedPlacementOrigin` を seed → runtime → close owner へ運び、host の再生成・park・F11・媒体交換でも保持する。BrowserView は利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
 
 `crates/browser-view-ipc` は GUI・設定・デコードに依存しない CLI / framing / Windows transport の共有部品。
-launcher と core の二重起動競合の両方で専用経路を使い、`single_instance/browser_view.rs` が
+同 crate の `instance` module で Running と判定した場合、launcher と core の二重起動競合の両方で専用経路を使い、
+`single_instance/browser_view.rs` が
 既存 activation channel へ要求を渡す。pipe の応答は版照合と channel 配送までで、App の受理結果ではない。
 通常の activation event は立てず、版不一致等で通常経路へ fallback しない。
 
@@ -1856,3 +1898,13 @@ launcher へ `--browser-view <left,top,right,bottom,maximized> -- <path>` を渡
 [実装・検証状況](browser-to-miv-impl-plan.md) を参照。
 
 §1.1212 D3: 既存リング8種類の11 KeyActionは `execute_ring_command_key_action` から canonical な既存 ID へ揃え、`apply_ring_action` の既存本体を呼ぶ。終了・閉じる・★固定・最小化を複製しない。お気に入り選択の固定キーは同じ PadAction consumer に配送し、新しい永続状態は持たない。native の選択キーも App の割り当て解決前に同じ consumer へ渡し、決定の移動は mouse_ring_nav へ返す。egui backdrop では native 転送・固定 Esc より先に消費する。presenter の Esc の先取りは維持する。
+
+一覧のシャッフルは `Settings.listing_shuffle_seed` をアプリ全体で保持し、利用者の選択入口だけが
+`choose_sort_order` で更新する。`ListingOrderRequest::Shuffle` が種を捕捉し、正規化したパスの順位を
+`ListingRowKey` に入れて比較する。ページ順・コレクション独自のシャッフルは独立している。
+
+## フォルダ改名先の残存記録 (§1.1246、検証待ち)
+
+[フォルダ版設計](rename-stale-folder-plan.md) に従い、rename_key_migrationの退避範囲をStaleDestinationRange::{File,Folder}で共有する。退避中かどうかと範囲は別に扱い、Fileの区切りは::、Folderは/と::。通常のDestinationWinsと、本の管理の専用移行は保持する。別固定driveとの共有で全体を見送る場合も、drive付きのbook_page_originsだけはOriginsOnlyで退避する。
+
+変換書庫の組はworkerがedit_originとconverted_archivesの範囲検索から作る。通常の親改名にはkind=convertibleかつ退避印のあるedit_originだけを補う。UIの失効は主rootの範囲とcache rootの集合で行い、控えの所有者は正規化した親mapで引く。Undo履歴の退避名への移し替えは行わない。

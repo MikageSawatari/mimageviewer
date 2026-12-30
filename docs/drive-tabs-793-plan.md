@@ -2,7 +2,7 @@
 
 - 状態: **実装済み (2026-11-23)。独立設計レビュー ACCEPT、利用者判断済み (すべて推奨案)、独立コードレビュー ACCEPT (GPT-6.1 Sol / xhigh、3 回目)、関連テスト 330 件・ui_snapshot 270 件成功、build-dev 済み。実機確認待ち・master 未取り込み**。v5.7.0 候補。
 - ブランチ: `drive-tabs-793` (worktree `G:\home\mimageviewer-drivetabs793`)。
-- 出どころ: 5ch [>>785](https://egg.5ch.io/test/read.cgi/software/1782419551/785)・[>>787](https://egg.5ch.io/test/read.cgi/software/1782419551/787)。
+- 出どころ: 5ch >>785・>>787。
   >>786 で「C: や D: をツールバーに常設し、クリックでそのドライブの最後のフォルダへ戻る」と確認し、
   >>787 でそのイメージだと返答があった ([backlog-on-hold.md §1.793](backlog-on-hold.md))。場所▼やツリーのドライブ選択の話ではない。
   一覧カーソルを前回位置へ戻す件は別要望 (本体 §1.795) で、本書の範囲外。

@@ -3,6 +3,7 @@
 //! 描画、サムネイル復号、設定、presenter との接続は後続の増分で扱う。本モジュールは
 //! コンテナ索引を読む短い FFI 境界を除き、副作用を持たない値変換だけを所有する。
 
+use crate::settings::VideoSeekStripMode;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
@@ -303,7 +304,7 @@ pub(crate) enum StripAxisDecision {
     Unavailable(StripAxisUnavailableReason),
 }
 
-/// Material-level reasons why neither seek-strip axis is useful enough to expose.
+/// Material-level reasons why a thumbnail strip cannot be exposed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StripAxisUnavailableReason {
     KeyframesTooSparse,
@@ -312,18 +313,20 @@ pub(crate) enum StripAxisUnavailableReason {
 impl StripAxisUnavailableReason {
     pub(crate) const fn user_notice(self) -> &'static str {
         match self {
-            Self::KeyframesTooSparse => "キーフレームが少ないためストリップを表示できません",
+            Self::KeyframesTooSparse => {
+                "キーフレームが少ないため、場面のストリップは表示できません"
+            }
         }
     }
 
     pub(crate) const fn tooltip(self) -> &'static str {
         match self {
-            Self::KeyframesTooSparse => "キーフレームが少ない動画では使えません",
+            Self::KeyframesTooSparse => "キーフレームが少ない動画では、場面は使えません",
         }
     }
 }
 
-/// Per-video material preflight state shared by every strip entry point.
+/// Per-video thumbnail material availability. Waveforms do not depend on this preflight.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SeekStripMaterialAvailability {
     #[default]
@@ -333,8 +336,8 @@ pub(crate) enum SeekStripMaterialAvailability {
 }
 
 impl SeekStripMaterialAvailability {
-    pub(crate) const fn allows_open(self) -> bool {
-        !matches!(self, Self::Unavailable(_))
+    pub(crate) const fn allows(self, mode: VideoSeekStripMode) -> bool {
+        matches!(mode, VideoSeekStripMode::Waveform) || !matches!(self, Self::Unavailable(_))
     }
 
     pub(crate) const fn encode(self) -> u8 {
@@ -354,13 +357,29 @@ impl SeekStripMaterialAvailability {
     }
 }
 
+/// Atomic presenter policy: retained choice must survive a temporary absence of payload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SeekStripMaterialState {
+    pub(crate) availability: SeekStripMaterialAvailability,
+    pub(crate) selected_mode: Option<VideoSeekStripMode>,
+}
+
+impl From<SeekStripMaterialAvailability> for SeekStripMaterialState {
+    fn from(availability: SeekStripMaterialAvailability) -> Self {
+        Self {
+            availability,
+            selected_mode: None,
+        }
+    }
+}
+
 /// A cell must never require more than one reasonably sized GOP to reconstruct.
 ///
 /// The 2026-08-25 stage-1 rerun had 1,164 unique healthy keyframe-index files. Their raw
 /// maximum GOP was p99/max 10.43 s (adopted p99 12.10 s, max 12.39 s); the only declined
 /// file had a raw maximum GOP of 833.43 s and previously timed out while decoding. A 15 s
 /// raw-GOP ceiling therefore leaves 44% headroom over the measured healthy raw maximum
-/// while declining the material before any thumbnail or waveform decode starts. This is
+/// while declining the material before any thumbnail decode starts. This is
 /// intentionally based on raw index gaps, not the user-configurable adopted spacing.
 pub(crate) const SEEK_STRIP_MAX_RAW_KEYFRAME_GAP_SECS: f64 = 15.0;
 

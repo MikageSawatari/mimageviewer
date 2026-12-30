@@ -322,7 +322,7 @@ mod tests {
     fn unsupported_duration_requests_preserve_existing_rating_policy() {
         use crate::rating_sort::ListingOrderRequest;
         for order in SortOrder::all() {
-            let request = ListingOrderRequest::from_sort(*order, Default::default());
+            let request = ListingOrderRequest::from_sort(*order, Default::default(), 17);
             let effective = without_lazy_metric_request(request);
             if order.lazy_metric().is_some() {
                 assert_eq!(

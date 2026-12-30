@@ -16,7 +16,7 @@ pub(crate) struct FavoritesEditorState {
     pub(super) estimate: super::idle_tab::Estimate,
     pub(super) model_presence: ModelPresence,
     pub(super) caption_model_presence: ModelPresence,
-    selected: HashSet<Uuid>,
+    selected_ids: HashSet<Uuid>,
     last: Option<Uuid>,
     anchor: Option<Uuid>,
     // Only UUIDs are retained between frames. The old order locates the neighbor of a removed row.
@@ -85,15 +85,15 @@ impl FavoritesEditorState {
     pub(super) fn reconcile(&mut self, order: &[Uuid]) {
         let old_position = self
             .last
-            .filter(|id| self.selected.contains(id))
+            .filter(|id| self.selected_ids.contains(id))
             .and_then(|id| self.previous_order.iter().position(|old| *old == id))
             .or_else(|| {
                 self.previous_order
                     .iter()
-                    .position(|id| self.selected.contains(id))
+                    .position(|id| self.selected_ids.contains(id))
             });
-        self.selected.retain(|id| order.contains(id));
-        if self.selected.is_empty() {
+        self.selected_ids.retain(|id| order.contains(id));
+        if self.selected_ids.is_empty() {
             // Find the next surviving UUID in the previous order. A numeric position
             // in the new list would skip neighbors when several preceding rows vanished.
             let neighbor = if let Some(position) = old_position {
@@ -109,7 +109,10 @@ impl FavoritesEditorState {
             }
         }
         if self.last.is_none_or(|id| !order.contains(&id)) {
-            self.last = order.iter().copied().find(|id| self.selected.contains(id));
+            self.last = order
+                .iter()
+                .copied()
+                .find(|id| self.selected_ids.contains(id));
         }
         if self.anchor.is_none_or(|id| !order.contains(&id)) {
             self.anchor = self.last;
@@ -118,20 +121,20 @@ impl FavoritesEditorState {
     }
 
     pub(super) fn contains(&self, id: Uuid) -> bool {
-        self.selected.contains(&id)
+        self.selected_ids.contains(&id)
     }
 
     pub(super) fn targets(&self, order: &[Uuid]) -> Vec<Uuid> {
         order
             .iter()
             .copied()
-            .filter(|id| self.selected.contains(id))
+            .filter(|id| self.selected_ids.contains(id))
             .collect()
     }
 
     pub(super) fn select_single(&mut self, id: Uuid) {
-        self.selected.clear();
-        self.selected.insert(id);
+        self.selected_ids.clear();
+        self.selected_ids.insert(id);
         self.last = Some(id);
         self.anchor = Some(id);
     }
@@ -146,14 +149,14 @@ impl FavoritesEditorState {
                 .or(self.last)
                 .and_then(|id| order.iter().position(|&candidate| candidate == id))
                 .unwrap_or(end);
-            self.selected = order[start.min(end)..=start.max(end)]
+            self.selected_ids = order[start.min(end)..=start.max(end)]
                 .iter()
                 .copied()
                 .collect();
             self.last = Some(id);
         } else if ctrl {
-            if !self.selected.remove(&id) || self.selected.is_empty() {
-                self.selected.insert(id);
+            if !self.selected_ids.remove(&id) || self.selected_ids.is_empty() {
+                self.selected_ids.insert(id);
             }
             self.last = Some(id);
             self.anchor = Some(id);
@@ -163,7 +166,7 @@ impl FavoritesEditorState {
     }
 
     pub(super) fn select_all(&mut self, order: &[Uuid]) {
-        self.selected = order.iter().copied().collect();
+        self.selected_ids = order.iter().copied().collect();
         if self.last.is_none() {
             self.last = order.first().copied();
         }

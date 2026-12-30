@@ -4,8 +4,8 @@
 actual Image `canonical` result. Existing aliases are excluded only when that
 alias executes on Image; the presence of a canonical match arm is insufficient.
 `assigned_image_inventory_uses_actual_screen_canonical_results` checks this document.
-The source-derived inventory contains 186 operations: 148 use existing bodies;
-38 use extracted bodies (21 extracted families, with shared geometry/admission helpers).
+The source-derived inventory contains 194 operations: 155 use existing bodies;
+39 use extracted bodies (22 extracted families, with shared geometry/admission helpers).
 The authoritative Rust enumeration and tests have been written, not executed.
 
 `run_assigned_action` receives Image inputs. BeforeRender uses the existing
@@ -27,6 +27,7 @@ rejected for stills. Video is connected by A4; overview and inherited edit Key i
 | `FsCopyEditBundle` | `execute_d2_key_action` | existing menu dispatcher (D2) |
 | `FsPasteEditBundle` | `execute_d2_key_action` | existing menu dispatcher (D2) |
 | `ToggleAlwaysOnTop` | `toggle_always_on_top` | existing |
+| `ToggleOtherMediaPlayback` | `toggle_other_media_playback` | existing |
 | `ViewCvdSimToggle` | `execute_cvd_sim_action` | existing |
 | `ViewCvdSimCycle` | `execute_cvd_sim_action` | existing |
 | `ViewCvdSimProtan` | `execute_cvd_sim_action` | existing |
@@ -69,6 +70,12 @@ rejected for stills. Video is connected by A4; overview and inherited edit Key i
 | `FsFixedJumpNext` | `apply_image_fixed_jump_no_rtl_key` | extracted |
 | `FsFixedJumpPrevNoRtl` | `apply_image_fixed_jump_no_rtl_key` | extracted |
 | `FsFixedJumpNextNoRtl` | `apply_image_fixed_jump_no_rtl_key` | extracted |
+| `FsPageJumpBackSmall` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpForwardSmall` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpBackMedium` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpForwardMedium` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpBackLarge` | `apply_fullscreen_shared_key_action` | shared page jump |
+| `FsPageJumpForwardLarge` | `apply_fullscreen_shared_key_action` | shared page jump |
 | `FsStackJumpPrev` | `apply_image_stack_jump_with` | extracted |
 | `FsStackJumpNext` | `apply_image_stack_jump_with` | extracted |
 | `FsContinuousScrollForward` | `scroll_vertical_reading_by / image_continuous_page_step` | existing |
@@ -208,6 +215,7 @@ rejected for stills. Video is connected by A4; overview and inherited edit Key i
 | `FsListOrderNext` | `apply_fullscreen_shared_key_action (existing branch)` | existing |
 | `FsPanorama` | `toggle_panorama_mode` | existing |
 | `FsPanoramaProjection` | `apply_image_projection_key` | extracted |
+| `FsResetView` | `reset_fs_view_for_input` | extracted |
 | `VideoPlayPause` | `FsCacheEntry::toggle_animation` | existing |
 | `FsExport` | `open_export_dialog_for_current` | existing |
 
@@ -279,4 +287,4 @@ A3 second-review regressions (written, not executed):
 The scroll fixtures share `in_page_scroll::handler_tests::paint/seed` and assert
 `fs_scroll_layout_matches(ctx)` immediately before their input.
 
-D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は706。
+D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は712。

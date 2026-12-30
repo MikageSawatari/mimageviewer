@@ -735,6 +735,10 @@ guard で、動画処理開始後の timeout 9 個には数えない。
 - 元動画より大きい解像度へは拡大しない
 - アスペクト比は保持し、縦動画は縦を長辺として扱う
 - 画質変更はシークと同じく generation を切り替える (エンコーダ再初期化が要るため)
+- 画面側の再生位置 (`currentPosition()`) は、`<video>` に付いている配信の session・generation が、位置の基準の
+  session・generation と一致する時だけ `video.currentTime` から計算する。一致しない間 (切り替え中) は、基準が持つ
+  「付くまで見せる位置」を返す。別に「切り替え中」の印は持たない。今の generation より古いシークの返事は
+  `adoptSeekResponse()` で捨てる (`seekTo` と `start` の内部シークの両方) (§1.1356)
 - 通信量の目安を Web の画質選択 UI に表示する
   ([web-remote-plan.md](web-remote-plan.md) §6.5.6 の「従量課金回線への配慮」)
 

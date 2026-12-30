@@ -870,7 +870,7 @@ impl App {
                 .collect(),
             portals,
             favorite_pairs,
-            trims: trims.iter().map(|(_, p)| p.batch.clone()).collect(),
+            trims: trims.iter().map(|(_, p)| p.detached_write()).collect(),
             observer: self
                 .content_identity_recorder
                 .as_ref()

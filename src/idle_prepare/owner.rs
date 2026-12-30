@@ -150,6 +150,12 @@ pub(crate) trait Work: Send + 'static {
 
     fn interrupt_gpu(&mut self) {}
 
+    /// Pending inventory recounts must finish even if creation is unavailable.
+    /// This queries worker-owned memory only.
+    fn has_uncounted_changes(&self, _kind: Kind) -> bool {
+        false
+    }
+
     /// Pure cached preparation result; None requires an admitted preparation unit.
     fn preparation(&self, _kind: Kind) -> Option<Preparation> {
         Some(Preparation::Ready)
@@ -1071,6 +1077,15 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             .keys()
             .map(|&kind| (kind, work.preparation(kind)))
             .collect();
+        let uncounted = preparations
+            .iter()
+            .filter(|(kind, preparation)| {
+                matches!(preparation, Some(Preparation::Unavailable(_)))
+                    && work.has_uncounted_changes(**kind)
+            })
+            .fold(KindSet::empty(), |set, (&kind, _)| {
+                set.union(KindSet::one(kind))
+            });
         let ready = preparations
             .iter()
             .filter(|(_, preparation)| **preparation == Some(Preparation::Ready))
@@ -1091,7 +1106,13 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             let mut unavailable = false;
             for (&kind, preparation) in &preparations {
                 if let Some(Preparation::Unavailable(reason)) = preparation {
-                    *state.remaining(kind) = Remaining::Unavailable(*reason);
+                    if uncounted.contains(kind) {
+                        // Found retains its review position. Search can recount
+                        // the next batch and offer the same candidate again.
+                        candidates.remove(&kind);
+                    } else {
+                        *state.remaining(kind) = Remaining::Unavailable(*reason);
+                    }
                     unavailable = true;
                 }
             }
@@ -1361,6 +1382,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         if let Err(failure) = &result {
             crate::logger::log(format!("idle_prepare: {kind:?} stopped: {failure:?}"));
         }
+        let uncounted = unavailable.is_some() && work.has_uncounted_changes(kind);
         let mut state = shared.state.lock().unwrap();
         state.cancel = None;
         match result {
@@ -1373,7 +1395,11 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 }
             }
             Ok(None) if unavailable.is_some() && state.pending.is_empty() => {
-                *state.remaining(kind) = Remaining::Unavailable(unavailable.unwrap());
+                if uncounted {
+                    candidates.remove(&kind);
+                } else {
+                    *state.remaining(kind) = Remaining::Unavailable(unavailable.unwrap());
+                }
             }
             Ok(Some(Search::Found(item))) => {
                 candidates.insert(kind, item);

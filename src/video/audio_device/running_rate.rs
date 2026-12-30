@@ -353,9 +353,7 @@ mod tests {
     }
 
     struct Stream;
-    impl PhysicalOutput for Stream {
-        fn pause(&self) {}
-    }
+    impl PhysicalOutput for Stream {}
     #[test]
     fn device_thread_running_output_before_resolution_never_waits_on_fifo() {
         let service = AudioDeviceService::spawn();
@@ -363,14 +361,14 @@ mod tests {
         service
             .tx
             .send(Command::WarmUp(
-                Box::new(SharedCpal(move || {
+                Box::new(move |_| {
                     let output = running_output();
                     tx.send(output.sample_rate).unwrap();
                     Ok((
                         Box::new(Stream) as PhysicalStream,
                         OpenedFormat::shared(output.sample_rate, "fake".into(), "fake".into()),
                     ))
-                })),
+                }),
                 Duration::ZERO,
             ))
             .unwrap();
@@ -443,7 +441,7 @@ mod tests {
         service
             .tx
             .send(Command::WarmUp(
-                Box::new(SharedCpal(move || {
+                Box::new(move |_| {
                     let output = rate.wait();
                     warmed.send((output.sample_rate, output.endpoint)).unwrap();
                     Ok((
@@ -454,7 +452,7 @@ mod tests {
                             "startup".into(),
                         ),
                     ))
-                })),
+                }),
                 Duration::ZERO,
             ))
             .unwrap();

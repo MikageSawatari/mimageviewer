@@ -28,6 +28,7 @@ fn inventory_open_failure_notifies_without_reserving_an_index_rebuild() {
         None,
         None,
         plan(&config),
+        || false,
     )
     .unwrap();
     owner.start();

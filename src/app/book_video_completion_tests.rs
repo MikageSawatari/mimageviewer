@@ -201,6 +201,7 @@ fn book_video_completion_rename_uses_worker_video_children() {
     complete(
         &mut app,
         BookOpResult::Renamed {
+            parking: None,
             old_name: "old-book".into(),
             new_name: "new-book".into(),
             source_folder: old_root.clone(),
@@ -483,6 +484,7 @@ fn book_video_completion_case_only_book_rename_retains_playback_memory() {
     complete(
         &mut app,
         BookOpResult::Renamed {
+            parking: None,
             old_name: "case-book".into(),
             new_name: "CASE-BOOK".into(),
             source_folder: old_root.clone(),

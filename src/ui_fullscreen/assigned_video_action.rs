@@ -69,10 +69,12 @@ impl App {
                 | ViewCvdSimDeutan
                 | ViewCvdSimTritan
                 | ViewCvdSimAchromat
+                | ToggleOtherMediaPlayback
                 | ClearVideoMediaMemory
                 | ClearBookResumePositions
                 | HelpShowContextShortcuts
                 | FsPanorama
+                | FsResetView
                 | FsToggleWindowMode
                 | FsToggleMetadata
                 | FsOpenFolderInExplorer
@@ -94,6 +96,8 @@ impl App {
                 | VideoSpeedDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
+                | VideoTimelineRangeNarrower
+                | VideoTimelineRangeWider
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
     }
     #[cfg(windows)]
@@ -119,6 +123,12 @@ impl App {
                 | VideoRotateCcw
                 | VideoFrameStepBack
                 | VideoFrameStepForward
+                | VideoFrameJumpBackSmall
+                | VideoFrameJumpForwardSmall
+                | VideoFrameJumpBackMedium
+                | VideoFrameJumpForwardMedium
+                | VideoFrameJumpBackLarge
+                | VideoFrameJumpForwardLarge
                 | VideoPerfOverlay
                 | VideoSeekStripCycle
                 | VideoSeekStripToggle
@@ -133,6 +143,7 @@ impl App {
                 | VideoCompareDiff
                 | FsDisplayMirrorToggle
                 | FsPanorama
+                | FsResetView
                 | FsPanoramaProjection
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
     }
@@ -145,6 +156,13 @@ impl App {
     ) -> bool {
         use KeyAction::*;
         let music = self.fs_music_view_active(idx);
+        if music
+            && matches!(key, VideoTimelineRangeNarrower | VideoTimelineRangeWider)
+            && (self.any_modal_dialog_open_for_fullscreen_keys()
+                || fs_still_seek_strip_popup_open(ctx))
+        {
+            return false;
+        }
         if key == UndoLastAction && !music {
             return false;
         }
@@ -192,7 +210,8 @@ impl App {
         if music && Self::egui_video_only_key(key) {
             return false;
         }
-        if (key.context() == crate::keymap::KeyContext::FsVideo || key == FsPanorama)
+        if (key.context() == crate::keymap::KeyContext::FsVideo
+            || matches!(key, FsPanorama | FsResetView))
             && (self.fs_context_menu_idx.is_some()
                 || (music && (!remote_target && ctx.egui_wants_keyboard_input())))
         {
@@ -209,7 +228,10 @@ impl App {
                 | VideoSpeedDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
+                | VideoTimelineRangeNarrower
+                | VideoTimelineRangeWider
                 | FsPanorama
+                | FsResetView
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
             if self.normalize_scan_is_modal_for_current_player(idx)
@@ -221,7 +243,12 @@ impl App {
                 && (self.music_vst_shell.is_some() || self.video_audio_vst_active_for(idx))
                 && matches!(
                     key,
-                    VideoSpeedUp | VideoSpeedDown | VideoSpeedReset | VideoSpeedCycle
+                    VideoSpeedUp
+                        | VideoSpeedDown
+                        | VideoSpeedReset
+                        | VideoSpeedCycle
+                        | VideoTimelineRangeNarrower
+                        | VideoTimelineRangeWider
                 )
             {
                 return false;
@@ -236,6 +263,8 @@ impl App {
                         | VideoSpeedDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
+                        | VideoTimelineRangeNarrower
+                        | VideoTimelineRangeWider
                 ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key))
             {
                 return false;
@@ -270,6 +299,9 @@ impl App {
         {
             return ImageActionResult::Unknown;
         }
+        if key == FsResetView {
+            return self.reset_fs_view_for_input(ctx, idx, false).into();
+        }
         match self.apply_fullscreen_shared_key_action(ctx, idx, key, out) {
             ImageActionResult::Unknown => {}
             result => return result,
@@ -284,6 +316,7 @@ impl App {
                     | ViewCvdSimDeutan
                     | ViewCvdSimTritan
                     | ViewCvdSimAchromat
+                    | ToggleOtherMediaPlayback
                     | ClearVideoMediaMemory
                     | ClearBookResumePositions
                     | UndoLastAction
@@ -316,6 +349,19 @@ impl App {
                     self.apply_egui_video_extra_key(ctx, idx, key);
                     return ImageActionResult::Executed;
                 }
+                VideoFrameJumpBackSmall
+                | VideoFrameJumpForwardSmall
+                | VideoFrameJumpBackMedium
+                | VideoFrameJumpForwardMedium
+                | VideoFrameJumpBackLarge
+                | VideoFrameJumpForwardLarge => {
+                    if !matches!(self.fs_cache.get(&idx), Some(FsCacheEntry::Video { .. })) {
+                        return ImageActionResult::Rejected;
+                    }
+                    let (direction, step) = key.video_frame_jump().expect("frame jump action");
+                    self.step_video_frames(ctx, idx, direction, step);
+                    return ImageActionResult::Executed;
+                }
                 VideoFrameStepBack | VideoFrameStepForward => {
                     if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
                         player.step_frame(if key == VideoFrameStepBack { -1 } else { 1 });
@@ -325,6 +371,17 @@ impl App {
                 }
                 VideoCompareToggle | VideoCompareCycle | VideoCompareWipe | VideoCompareDiff => {
                     return ImageActionResult::Executed;
+                }
+                VideoTimelineRangeNarrower | VideoTimelineRangeWider => {
+                    if self.fs_music_view_active(idx) {
+                        self.step_music_timeline_row_secs(if key == VideoTimelineRangeNarrower {
+                            -1
+                        } else {
+                            1
+                        });
+                        return ImageActionResult::Executed;
+                    }
+                    return self.apply_video_timeline_range_action(ctx, idx, key).into();
                 }
                 VideoSeekStripCycle
                 | VideoSeekStripNone

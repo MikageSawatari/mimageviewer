@@ -30,7 +30,7 @@
   {
     "operation": "replace_inline",
     "scope_heading_id": "rhythm-analyzer",
-    "anchor": "**拍の位置を耳で確かめる**：**Metronome Click** をオンにすると、検出した拍ごとにクリック音が鳴ります。クリックを聴くときは Rhythm Analyzer をエフェクトチェーンの最後に置き、処理した音声ファイルを書き出す前には **Metronome Click** をオフにしてください。",
+    "anchor": "**拍の位置を耳で確かめる**：**Metronome Click** をオンにすると、検出した拍ごとにクリック音が鳴ります。直近の拍の推定が修正されると、クリック音や拍のランプと拍線の位置がずれることがあります。クリックを聴くときは Rhythm Analyzer をエフェクトチェーンの最後に置き、処理した音声ファイルを書き出す前には **Metronome Click** をオフにしてください。",
     "replacement": "**クリック音も再生・配信される**：**Metronome Click** がオンのときはクリック音が mImageViewer の再生音とリモート配信にも加わります。解析結果を見るだけならオフにしてください。",
     "reason": "mIV has no EffeTune offline file processor; generated clicks enter its playback/Remote DSP path."
   },
@@ -46,5 +46,33 @@
     "heading_id": "これらのツールの楽しい使い方",
     "before_heading_id": "プラグイン一覧",
     "reason": "New upstream category-wide examples belong to the category introduction; preserve the complete section and its anchor rather than attaching it to Stereo Meter or dropping it."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**MIDI の曲**：EffeTune のプレーヤーで MIDI ファイルを再生しているときは、テンポ、拍のランプ、横方向の拍グリッドがファイル内の拍の情報に従い、再生速度も反映します。発音の点、早い・遅いのずれ、タイミングの統計値、**Metronome Click** には音声解析を使います。",
+    "replacement": "**拍の検出**：テンポや拍の位置は、再生中の音から検出します。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "rhythm-analyzer"
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "tuning-meter",
+    "anchor": "<h3 id=\"活用ガイド-5\">活用ガイド</h3>",
+    "replacement": "<h3 id=\"tuning-meter-活用ガイド-5\">活用ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "tuning-meter",
+    "anchor": "<h3 id=\"パラメータ-5\">パラメータ</h3>",
+    "replacement": "<h3 id=\"tuning-meter-パラメータ-5\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "tuning-meter",
+    "anchor": "<h3 id=\"表示ガイド-10\">表示ガイド</h3>",
+    "replacement": "<h3 id=\"tuning-meter-表示ガイド-10\">表示ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
   }
 ]
