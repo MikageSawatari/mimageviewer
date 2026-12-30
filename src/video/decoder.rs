@@ -5596,10 +5596,7 @@ fn run_video_decode(
                             nonref_skip_requested_packets,
                         );
                     }
-                    FrameStepSelection::Skip => {
-                        frame = Video::empty();
-                        continue;
-                    }
+                    FrameStepSelection::Skip => continue,
                 }
             }
             // post-seek preroll: target 前のフレームは描画しない
