@@ -184,7 +184,7 @@ pub(super) struct Labels {
     pub(super) norm: Arc<Galley>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub(super) enum Item {
     Replay,

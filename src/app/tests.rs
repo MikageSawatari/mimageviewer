@@ -73140,7 +73140,8 @@ mod still_window_mode_key_tests {
         );
 
         let mut tx = None;
-        app.poll_range_fill_with(app.normalize_boost_level.get(), |_, _, sender, _| {
+        let level = app.normalize_boost_level.get();
+        app.poll_range_fill_with(level, |_, _, sender, _| {
             tx = Some(sender);
             Ok(())
         });

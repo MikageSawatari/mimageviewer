@@ -20347,13 +20347,13 @@ fn draw_native_falling_controls(
         && let Some(press) = ctx.input(crate::ui_helpers::any_button_press_origin)
     {
         let inside = more.is_some_and(|r| r.contains(press))
+            // Every child button can directly replace the open popup, so its
+            // press/release pair stays together through that transition.
             || PlaybackChildKind::ALL.into_iter().any(|kind| {
-                popup.protects_child_button(kind)
-                    && (layout
-                        .get(native_child_item(kind))
-                        .is_some_and(|r| r.contains(press))
-                        || placements.child_buttons[kind as usize]
-                            .is_some_and(|r| r.contains(press)))
+                layout
+                    .get(native_child_item(kind))
+                    .is_some_and(|r| r.contains(press))
+                    || placements.child_buttons[kind as usize].is_some_and(|r| r.contains(press))
             })
             || popup.overflow_open() && panel_rect.is_some_and(|r| r.contains(press))
             || popup.child_kind().is_some() && child_rect.is_some_and(|r| r.contains(press));

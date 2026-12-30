@@ -125,7 +125,7 @@ impl NormPopupState {
                 value.replace('-', "−")
             )
         };
-        if video {
+        if video && self.enabled {
             text.push_str("。右クリックでオフ");
         }
         text
@@ -158,8 +158,12 @@ mod tests {
             "音量ノーマライズ オン (仮の値 −1.9 dB)。クリックで設定"
         );
         assert_eq!(
+            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: 0.5 }, true),
+            "音量ノーマライズ オン (+0.5 dB)。クリックで設定。右クリックでオフ"
+        );
+        assert_eq!(
             NormPopupState::default().button_tooltip(NormalizeUiState::Off, true),
-            "音量ノーマライズ オフ。クリックでオンにして設定。右クリックでオフ"
+            "音量ノーマライズ オフ。クリックでオンにして設定"
         );
     }
 }

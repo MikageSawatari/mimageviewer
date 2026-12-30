@@ -63,12 +63,6 @@ impl PlaybackPopup {
         self.child_kind() == Some(kind)
     }
 
-    /// Every child button can directly replace the open playback popup.
-    /// Keep the press/release pair together through that transition.
-    pub(crate) fn protects_child_button(self, _kind: PlaybackChildKind) -> bool {
-        self.is_open()
-    }
-
     pub(crate) fn visible(self, modal: bool) -> Self {
         if modal { Self::Closed } else { self }
     }
@@ -456,7 +450,6 @@ mod tests {
             for initial_kind in PlaybackChildKind::ALL {
                 let mut popup = PlaybackPopup::child(initial_kind, place);
                 let other = if initial_kind == Speed { Norm } else { Speed };
-                assert!(popup.protects_child_button(other));
                 popup.write_child(other, false, true, place);
                 assert_eq!(popup, PlaybackPopup::child(other, place));
                 popup.child_moved(initial_kind, true);

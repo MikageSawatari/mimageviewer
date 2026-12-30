@@ -3091,10 +3091,8 @@ fn draw_music_overflow_controls(
     {
         let inside = more.is_some_and(|r| r.contains(pos))
             || PlaybackChildKind::ALL.into_iter().any(|kind| {
-                popup.protects_child_button(kind)
-                    && (layout.rects[music_child_item(kind) as usize]
-                        .is_some_and(|r| r.contains(pos))
-                        || runtime.child_buttons[kind as usize].is_some_and(|r| r.contains(pos)))
+                layout.rects[music_child_item(kind) as usize].is_some_and(|r| r.contains(pos))
+                    || runtime.child_buttons[kind as usize].is_some_and(|r| r.contains(pos))
             })
             || popup.overflow_open() && runtime.panel_rect.is_some_and(|r| r.contains(pos))
             || popup.child_kind().is_some()

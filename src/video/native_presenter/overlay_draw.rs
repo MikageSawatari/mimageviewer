@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui_helpers::HoverTipExt;
+use crate::video::normalize_types::{NormPopupAction, NormPopupState, NormTrackState};
 
 use super::{
     NativeBookmarkTitleEdit, NativeBulkBookmarkDialog, NativeFrameStepHold, NativeOverlayCommand,
@@ -8465,8 +8466,6 @@ const SPEED_FINE_VALUE_HEIGHT: f32 = 32.0;
 const SPEED_FINE_CONTROL_HEIGHT: f32 = 28.0;
 const SPEED_FINE_HINT_HEIGHT: f32 = 14.0;
 const SPEED_FINE_HINT: &str = "0.05 刻み。音の高さは変わりません";
-
-use crate::video::normalize_types::{NormPopupAction, NormPopupState, NormTrackState};
 
 struct NormPopupLine {
     text: String,
