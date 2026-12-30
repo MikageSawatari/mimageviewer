@@ -32,3 +32,5 @@ venv の Python で実行する。GPU を使うもの (`run_upstream.py`、`--de
 | `pitch-note-models.csv` | 比べる候補の学習済みモデルの一覧 (URL・大きさ・コードと重みの許諾)。取得は中止 |
 | `note-probe/` | EffeTune の検出部 (Classic / Event) と mIV の HarmNet から音符と確率を書き出す道具。`ROOT/notes/cpp` と `ROOT/notes/harmnet` に置いてビルドする。EffeTune のコードはコミットせず、`prepare.py` が手元の写しから作る |
 | `instrument-downloads.csv` | 取得の了承を受けた楽器の音の一覧 (§1.1412、URL・大きさ・ハッシュ・許諾) |
+| `compare-tool/` | 利用者が自分の曲で A と B を聴き比べる窓。`build.ps1` が `G:\home\miv-stem-compare\` に組み立てる。使い方は同じ場所の `readme.txt` |
+| `compare-tool/check_sound.py` / `check_window.py` / `check_gpu.py` | その確認。読み込み・つなぎ目・切り替えを数値で、窓の操作を画面に出ない別のデスクトップで、モデルの結果を PyTorch の参照と比べて。音は鳴らさない |
