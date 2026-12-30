@@ -1053,6 +1053,104 @@ fn migrated_sidecar_stamps_recheck_all_cached_images_in_one_folder() {
 }
 
 #[test]
+fn migrated_incremental_and_review_creation_reconcile_counts_after_body_recheck() {
+    let mut f = Fixture::new();
+    let a = f.image("a.png", true);
+    let b = f.image("b.png", false);
+    let (stamp, mtime) = metadata_stamp(&a).unwrap();
+    let sidecar = f.root.join("a.png.txt");
+    std::fs::write(&sidecar, b"notes").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(sidecar)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs((mtime + 10) as u64))
+        .unwrap();
+    f.put(&a, mtime + 10, stamp.body_size + 5, false);
+    let (broken_stamp, _) = metadata_stamp(&b).unwrap();
+    f.db.skip(KIND, &broken_stamp, SkipReason::UnreadableImage)
+        .unwrap();
+
+    let inbox = f.work.context.inventory.clone();
+    // The old single-request slot would refuse a's request while b is pending.
+    let pending = Arc::new(Mutex::new(vec![inbox.begin_recheck(b.clone()).unwrap()]));
+    let requests = pending.clone();
+    let attempts = f.requests.clone();
+    f.work.review.backend.request_recheck = Arc::new(move |path| {
+        attempts.lock().unwrap().push(path.clone());
+        if let Some(request) = inbox.begin_recheck(path) {
+            requests.lock().unwrap().push(request);
+            true
+        } else {
+            false
+        }
+    });
+
+    f.reset();
+    for _ in 0..10 {
+        if !matches!(f.work.review.stage, Stage::Counting(_)) {
+            break;
+        }
+        assert!(matches!(f.step(), Search::More));
+    }
+    assert!(matches!(
+        &f.work.review.stage,
+        Stage::Building(plan) if plan.cursor.is_none() && plan.page.is_empty()
+    ));
+    assert_counts(&f, 1, (2, 0));
+
+    // Deliver a's notice before the review reads its first creation page.
+    f.notice(&a, Scope::File);
+    let candidate = f.candidate();
+    assert_eq!(candidate.source, Source::Incremental);
+    assert_eq!(candidate.row.key, root_key(&a));
+    assert!(candidate.row.body_stamp().is_none());
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::Created
+    ));
+    assert_counts(&f, 1, (2, 1));
+    assert_eq!(pending.lock().unwrap().len(), 2);
+
+    // No recheck has finished, so the review reads the old migrated signature
+    // and encounters the same image again, even though the thumbnail exists.
+    let candidate = f.candidate();
+    assert_eq!(candidate.source, Source::Review);
+    assert_eq!(candidate.row.key, root_key(&a));
+    assert!(candidate.row.body_stamp().is_none());
+    assert_eq!(candidate.row.sig_mtime, mtime + 10);
+    assert!(matches!(
+        f.create(candidate).unwrap(),
+        CreateOutcome::AlreadyExists
+    ));
+    assert_eq!(f.requests.lock().unwrap().len(), 2);
+
+    let requests = std::mem::take(&mut *pending.lock().unwrap());
+    assert_eq!(requests.len(), 2); // b and a, with a's duplicate coalesced
+    assert_eq!(root_key(requests[0].path()), root_key(&b));
+    assert_eq!(root_key(requests[1].path()), root_key(&a));
+    crate::file_list_supervisor::tests::deliver_body_rechecks_for_test(
+        &f.list,
+        &f.root,
+        requests,
+        ReviewInventorySink(f.work.context.inventory.clone()),
+    );
+    let row = f
+        .list
+        .directory_images(&f.root)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.path == root_key(&a))
+        .unwrap();
+    assert_eq!(row.body_mtime_ms, Some(stamp.body_mtime_ms));
+    assert_eq!(row.body_size, Some(stamp.body_size));
+    assert!(f.db.is_skipped(KIND, &broken_stamp).unwrap());
+
+    assert!(matches!(f.next(), Search::Exhausted));
+    assert_counts(&f, 1, (2, 1));
+}
+
+#[test]
 fn decode_change_does_not_skip_and_save_failure_stops_but_clear_cancels() {
     let mut f = Fixture::new();
     let path = f.image("changing.png", true);
