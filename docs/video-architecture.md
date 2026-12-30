@@ -2143,8 +2143,8 @@ fast-swap 連発時 (= 解像度違い動画をホイールで連射) に `wgpu 
 | `MAX_NATIVE_SOURCE_QUEUE` (presenter 内) | 無制限 | **8** | (pool slot 占有) |
 
 加えて `SwitchSource` ハンドラで `presenter.clear_shared_texture_cache()` を呼び、
-動画切替時に前動画の共有 texture キャッシュを即時破棄する (4K で 1 動画 ~256 MB を
-解放)。
+動画切替時に前動画の共有 texture キャッシュを即時破棄する。1 件以上破棄したときは表示側の context で
+`Flush` を 1 回呼ぶ。音声モードのまま切り替えて `Present` が無い場合にも GPU メモリを返すため (§1.1311)。
 
 **`source.queue` の back-pressure**: 旧コードは `video_rx.try_recv()` を空になるまで
 drain して queue に積み込んでいたため queue が 23 frame まで肥大化。`MAX_NATIVE_SOURCE_QUEUE`
@@ -2686,9 +2686,9 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 旧容量 8 は全 miss で PDH +2,408 MiB、製品容量 16 は miss 12 回で +112 MiB だった。
 新 decoder の spawn → `SwitchSource` → render thread の clear の間に旧 cache が pool から退去した割り当てを
 保持すると、保持の上限は 4K BGRA 換算で最大 約 256 MiB/core 増える。タスクトレイへの格納時も同じで、
-`release_idle_pools` は pool の未使用 slot を退去するが、presenter の cache は消さないので、非表示・一時停止の間も
-最大 16 枚分 (旧容量より 8 枚多い) の参照が残る。これらの有限の増加を設計担当は許容している。
-`SwitchSource` の clear、pool の大きさ、中間 RT の作成方法は維持する。
+`release_unused(Tray)` は worker で pool の未使用 slot を退去して `Flush` するが、presenter の cache は消さないので、
+非表示・一時停止の間も最大 16 枚分 (旧容量より 8 枚多い) の参照が残る。これらの有限の増加を設計担当は許容している。
+`SwitchSource` の clear の直後にも、1 件以上破棄した場合に `Flush` を 1 回呼ぶ (§1.1311)。pool の大きさ、中間 RT の作成方法は維持する。
 動画をまたいだ開き直しを減らすために cache を slot の寿命へ対応させる構造は、別件として残る。
 
 #### `gpu_renderer/ffmpeg_d3d11.rs`
@@ -3456,11 +3456,14 @@ UI に出す解像度表記 (動画情報パネル等) は MediaInfo / VLC / FFm
 - **VideoPlayer の Drop**: `cancel.store(true)` → decoder thread が exit、`audio.take()` で cpal stream 停止
 - **VideoPlayer.shutdown() の用途**: 動画切替時に Drop より早く audio を切るため (= 残音を防ぐ)
 - **GpuVideoDevice の Drop**: D3D11 リソース全解放、fence の NT shared handle を `CloseHandle`
-- **GpuVideoDevice::release_idle_pools()**: タスクトレイ格納時の residency 削減用。process-wide
-  D3D11 device 自体は残しつつ、cache 所有の `hw_frames_pool` ref、`in_use=false` の
-  `shared_output_pool` slot、`processor_cache` を解放する。稼働中 decoder / presenter が持つ lease と
-  frame は解放せず、必要な cache は通常の acquire 経路で lazy に再作成される。VST3 bridge /
-  plugin chain は停止しない。
+- **GpuVideoDevice::release_unused(reason)** (§1.1311): 共有 D3D11 device を使う `HwDevice` が `UseLease` を持つ。
+  最後の返却から 5 分で `video-idle-release` が解放する。判定後に新しい利用が始まった場合は、各 cache の lock 内で
+  `still_idle()` を見て残りの解放を中止する。トレイ格納時は `video-tray-release` が再生中でも解放する。
+  device 自体は残しつつ、cache 所有の `hw_frames_pool` ref、`processor_cache`、`in_use=false` の
+  `shared_output_pool` slot の順に解放する。各 cache の lock を放してから D3D11 context を lock し、`Flush` を 1 回呼ぶ。
+  5 分の解放で使用中の面が残れば、さらに 5 分後に外す。稼働中 decoder / presenter の参照は保護され、必要な cache は
+  通常の acquire 経路で lazy に再作成される。VST3 bridge / plugin chain は停止しない。
+  詳細は [設計](video-gpu-idle-release-1311-plan.md)。
 - **タスクトレイ格納時の hidden lifecycle**: `hide_to_tray()` は transport を変更しない。mounted
   context、active detached context、全 ParkedLive bundle と source-swap pending が所有する native output へ
   `SetWindowVisible(false)` を FIFO で送り、既存 `WindowHostState::Hidden` へ遷移させる。動画→音声モードと
@@ -3928,6 +3931,8 @@ hidden 中の選択には適用しない。止めているフレームも decode
 動画の時計補正の `decoder_ahead` 判定では従来どおり queue の残りを数える。
 境界判定の 20 ms、次の tick の予約、seek、音声は従来の処理を使う。UI が長く止まれば最後の絵を
 保持したまま音が進む。Remote headless・一覧プレビュー・非 native の egui 経路は対象外。
+区間の先頭へ戻る間は、最後の絵を保持したまま音も止まる。戻りは通常の seek と同じで、手前の
+キーフレームから戻り先までを復号して捨てるため、その間隔が長い動画ほど止まる時間が延びる。
 
 `poll_video` (`app.rs`) は 4 段階構成: Phase 0 で `ensure_fullscreen_video_marker_cache`
 (= 毎 tick の DB クエリを避ける)、Phase 1 で `iter_mut` 中に `set_loop_enabled` / `set_native_loop_mode`
@@ -4624,7 +4629,7 @@ WDDM `GPU Process Memory` performance counter の current process dedicated/shar
 | `video_surface_swap` | `NativeRenderCore::present_with_surface_swap` | 動画解像度変更で swap chain を差し替えた直後 | `surface_width`, `surface_height`, `retired_video_surfaces_len` |
 | `native_output_drop` / `native_output_drop_join` | `NativeVideoOutput::drop` | detached join 型 shutdown が完了しているかの確認 | `join_ok` (join 後のみ), `pdh_skipped` |
 | `idxgi_trim_invoked` | D3D11VA decoder teardown | `--perf-log` 測定時だけ `IDXGIDevice3::Trim()` を呼んだ直後 | `trim_ok`, `trim_error`, `tracking_ref_released`, `estimated_pool_mib`, `pdh_skipped=true` |
-| `gpu_idle_pools_release` | タスクトレイ格納時 | `GpuVideoDevice::release_idle_pools()` で idle shared output slot / processor cache を解放した結果 | `shared_before_len`, `shared_after_len`, `shared_released_slots`, `shared_released_mib`, `processor_cache_cleared` |
+| `gpu_idle_pools_release` | 共有 GPU の利用終了から 5 分 / タスクトレイ格納時 | `GpuVideoDevice::release_unused(reason)` で未使用の面と processor cache を解放し `Flush` した結果 | `reason=idle_5min/tray`, `shared_before_len`, `shared_after_len`, `shared_released_slots`, `shared_released_mib`, `processor_cache_cleared`, `remaining_in_use` |
 
 `video.shared_output_pool_grow` / `video.shared_output_pool_evict` には
 `pool_in_use`, `pool_estimated_bytes`, `pool_estimated_mib` も載せる。これは
@@ -4690,7 +4695,7 @@ SW decode の経路はこの pool 調整の対象外。
 | kind | 発火元 | 説明 | 主な extras |
 |---|---|---|---|
 | `acquire` | FFmpeg `get_format` callback | D3D11VA hwframes context の cache hit/miss | `result=hit/miss/...`, `coded_w`, `coded_h`, `format`, `sw_format`, `initial_pool_size`, `bind_flags`, `misc_flags`, `estimated_pool_mib`, `pool_entries_before/after`, `pool_total_mib_before/after`, `cache_ref_count` |
-| `evict` | cache capacity / device drop / tray hide | LRU eviction または明示 clear | `reason=capacity/stale_ref/gpu_video_device_drop/tray_hide`, key fields, `pool_entries_before`, `pool_total_mib_before` |
+| `evict` | cache capacity / device drop / 5 分の解放 / tray hide | LRU eviction または明示 clear | `reason=capacity/stale_ref/gpu_video_device_drop/idle_5min/tray`, key fields, `pool_entries_before`, `pool_total_mib_before` |
 | `attach_fallback` | FFmpeg `get_format` callback | cache 経路で ctx を渡せず FFmpeg 自動生成へ戻した | `error` |
 | `pool_size_adjusted` | FFmpeg `get_format` callback | shared hwframes pool を `max(initial*2,32)` へ拡張 | `before`, `after` |
 

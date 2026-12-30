@@ -70,6 +70,7 @@
 | [section403-front-popup-input-investigation.md](section403-front-popup-input-investigation.md) | §1.403 予定の調査。静止画の前面 UI / layer / input gate と raw consumer の到達表、3件の実描画再現テスト、所有単位の所見。未修正 |
 | [audio-output-1114-plan.md](audio-output-1114-plan.md) | §1.1114 音声の出力先 (機器の選択・WASAPI 排他・ASIO)。出力機器の単一所有者 `audio-device` スレッド、開いた stream のレートを運ぶ ticket、起動時に決めるレート (出力も mIV Sound も終了まで同じ、設定の変更は再起動で反映)、失敗の戻り方、ASIO SDK の規約調査と契約の手順。設計 ACCEPT (独立設計レビュー r5、2026-12-16)。実装は統括の指示待ち |
 | [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) | §1.1351 動画を閉じるとき、機器のバッファに残った前の音を無音で流し切ってから止める。原因 (コードと再現テスト)、無音の数え方、待つ場所 (`audio-device` の `Release`)、使い勝手の変化 |
+| [exit-relaunch-1425-plan.md](exit-relaunch-1425-plan.md) | §1.1425 終了の片付け中に起動された時、終わるのを待ってから窓を出す。単一起動の 3 状態 (いない・動いている・片付け中)、起動の 4 つの入口、終了側の順番、版の混在とインストーラ |
 | [audio-standby-1408-plan.md](audio-standby-1408-plan.md) | §1.1408 音声の出力 (共有・WASAPI 排他) を、閉じた後も 3 秒だけ無音で動かして次へ使い回す。物理の出力の持ち主 (`audio-device` の台帳)、書き込み元の差し替え、場面ごとの動き、動き出しの待ちと停止の判定を分ける直し |
 | [audio-album-art-plan.md](audio-album-art-plan.md) | **§1.347 利用者実機確認の成功記録、共有設定を「表示 → サムネイル」へ移設・動画と音声の画像省略一致を確認 (§22)、Remote受付証明/ZIP RAW継続の修正・検証と取消保証の文書訂正 (§21)、bounded Rust gateの受入証拠 (§20)、前実装検証 (§19)、FFmpeg gate失敗履歴 (§15)**。動画と共通の同名 sidecar と MP3 埋め込み画像を本体・Remote の一覧に表示する仕様・実装と検証記録。既存設定・画像行省略・出所と更新、3 択の音声表示マーク、Rust APIC 読取の依存比較・割当前上限と新 gate、再生時割当の別観測、終端状態、catalog、IPC 版、2026-10-08 利用者訂正 (手動 pin は範囲外) |
 | [final-cover-spread-plan.md](final-cover-spread-plan.md) | 末尾に表紙を添える見開きの実装・検証記録。本体・連結読み・Remoteで共有する描画構成、読書位置と表示役割の分離、全体/本別設定 |
@@ -143,6 +144,7 @@
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
 | [ai-idle-release-1308-plan.md](ai-idle-release-1308-plan.md) | **§1.1308 実装済み・実機の計測は合格 (v6.7)**。AI を 5 分使わないとき、またはタスクトレイに入れたときに、AI モデルと TensorRT の worker を GPU メモリから外す仕組み。利用の時刻の持ち主、使用中の保護、Remote の結果の世代の引き継ぎ |
+| [video-gpu-idle-release-1311-plan.md](video-gpu-idle-release-1311-plan.md) | **設計 / 未実装** (§1.1311)。動画を閉じて 5 分、またはトレイに入れた時に、使い回し用の面を手放して `Flush` を呼び、GPU メモリを返す |
 | [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
 | [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 設計・未実装**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
@@ -327,6 +329,7 @@
 | [video-zoom-pan-plan.md](video-zoom-pan-plan.md) | **実装済み・Windows 実機確認待ち**。通常動画を V で拡大・パンするモード。純粋な source 矩形、入力所有、native presenter の表示領域 surface と各 resample shader の契約 |
 | [brief-seek-thumbnail-measurement.md](brief-seek-thumbnail-measurement.md) | シークバーのプレビュー待ち時間の実測。4K AV1 での seek / decode / scale 内訳と、「シーク時のズレ許容 (秒)」の既定値・効果を決めた根拠 |
 | [video-upscale-shader-plan.md](video-upscale-shader-plan.md) | **設計確定 / 未実装**。動画の拡大縮小を DWM/DComp から mIV のシェーダへ移す設計。表示解像度サーフェス、Phase A (Lanczos3/NIS/ニアレスト+縮小) と Phase B (Anime4K)、変種の一般化、実測によるモデル選択、切替で固まらせない不変条件 |
+| [rtx-vsr-1401-plan.md](rtx-vsr-1401-plan.md) | **設計 / 未実装** (§1.1401)。動画の拡大方法に「RTX VSR（NVIDIA）」を足す設計。presenter の中で BGRA のまま VideoProcessor に渡す形、使う条件を 1 か所で決めて外れたら「標準」に落とす形、試験で確かめた前提 |
 | [playback-speed-design.md](playback-speed-design.md) | 動画倍速再生機能の仕様。Signalsmith Stretch、音声 PTS/PDC/queue 秒数、native-only 速度 HUD、検証計画 |
 | [ffmpeg-lgpl-source-distribution.md](ffmpeg-lgpl-source-distribution.md) | FFmpeg LGPLv3-or-later build の配布時チェックリスト、対応ソース、同梱外部ライブラリの確認メモ |
 | [licensing-tensorrt.md](licensing-tensorrt.md) | TensorRT 対応のライセンス、再配布境界、確認事項 |

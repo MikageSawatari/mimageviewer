@@ -1648,7 +1648,9 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | Susie ワーカー | **別プロセス** (`mimageviewer-susie32.exe`、32bit ビルド) + ディスパッチャースレッド | 3 (設定で 1 に落とせる) | 32bit の Susie 画像プラグイン (`.spi`) をロードし IsSupported/GetPicture を呼び出す。プラグインクラッシュの隔離も兼ねる。`get_pool` の初期化待ちは待機開始から絶対期限 5 秒 (lib unit test は 100 ms)。早期 wake でも期限を延ばさず、init / reload / timeout fallback は pool 公開後に全 waiter へ通知する |
 | AI runtime 初期化 | `std::thread` (`ai-runtime-init`) + `AiRuntimeInitOwner` の Mutex / Condvar | GUI process 全体で constructor 1 回 | App 構築後に worker を開始し、DLL 展開と `ort::init_from` を UI thread 外で行う。App / Remote / materializer は同じ `Arc` owner の `Ready` / `Failed` terminal だけを消費する。background consumer は request cancel / generation を見ながら Condvar を待ち、App の UI producer は毎 frame snapshot を poll する。初期化中の final AI は provisional composite を保持し、terminal repaint 後に job が無ければ Ready へ投入または Failed 完了へ再評価する。spawn failure / panic も Failed を publish し、owner 外 constructor と process 内 retry は行わない |
 | AI 推論 (final pipeline) | `std::thread` (`final-ai-worker`, 常駐) + 優先度キュー (`AiJobQueue`) + 共有 mpsc | 1 | final AI (upscale/denoise) を `AiJob` キューから逐次処理。`AiRuntime` の sessions Mutex が全推論を直列化するため worker は 1 本で十分。**モデルロード (`acquire_model`) / 推論を worker スレッド上で実行し、UI スレッドは sessions ロックに触らない** (= per-job spawn だった旧設計の「UI THREAD HANG: 推論ロック飢餓」を解消、§3.2.1)。優先度は Display(表示中ページ, LIFO) → Prefetch(先読み, FIFO) |
-| AI モデルの自動解放 | `std::thread` (`ai-idle-release`) + `AiUseTracker` (`Mutex` + `Condvar`) | 0 or 1 (AI runtime の初期化を始めた時に 1 回) | AI を 5 分使わないか、トレイ格納の要求で、使っていない本体・外部モデルと TensorRT worker を外す。眠っている間は runtime の強い参照を持たず、owner の drop で終わる。詳細は 3.2.1 |
+| AI モデルの自動解放 | `std::thread` (`ai-idle-release`) + `AiUseTracker` (`UseTracker` の別名、`Mutex` + `Condvar`) | 0 or 1 (AI runtime の初期化を始めた時に 1 回) | AI を 5 分使わないか、トレイ格納の要求で、使っていない本体・外部モデルと TensorRT worker を外す。眠っている間は runtime の強い参照を持たず、owner の drop で終わる。詳細は 3.2.1 |
+| 動画 GPU の自動解放 | `std::thread` (`video-idle-release`) + `UseTracker` (`Mutex` + `Condvar`) | 0 or 1 (共有 D3D11 device の作成時) | AI とは別の tracker。共有 GPU の最後の利用から 5 分で未使用の面を外して `Flush` する。使用中の面が残れば 5 分後に再度外す。眠っている間は device の強い参照を持たず、device の drop で起きて終わる |
+| 動画 GPU のトレイ格納時解放 | `std::thread` (`video-tray-release`) | トレイ格納ごとに 1 本 | 再生中も未使用の面を外して `Flush` する。5 分の解放とは独立し、UI は D3D11 context の lock を待たない |
 | パラパラ再生の AI 拡大 (§1.995 §23) | 専用の準備 / 書き出し worker から `BookAiSnapshot` runner を直接呼ぶ | AI の読み込みは 1 本 | UI は材料・共通 runtime owner・`LocalAiActivityLease` の写しを渡すだけ。lease は初期化待ちから worker の実終了まで保持する。auto の拡大だけを使い、既存の sessions Mutex で他の推論と直列化する。準備は止めたコマから一周し、AI 出力を表示面・予算に縮めて容量 8 の channel へ送る。取消は同じフラグを runtime 待ち・タイル境界で確認する。AI の失敗は `AiFailed` で準備を終了し、UI が元の画像の準備へ戻す。書き出しも原画像から拡大し直し、失敗は書き出し全体の失敗とする |
 | 深度推論 (3D 写真・段 A) | `std::thread` (`depth-estimation`, 常駐) + `Mutex + Condvar` 最新 slot + 要求ごとの mpsc | 1 (process 共通) | 共通 runtime owner の取消可能な初期化待ち、固定 504² DA3 推論、guided 前処理・f16 化。pending Drop / 同 context の新要求で取消、別 context の active は保持。lease は実終了まで、結果は要求元 viewport へ repaint。viewer 接続は段 B |
 | カラー化 / 最終エフェクト | `std::thread` (`miv-final-effect-{idx}` / `miv-final-effect-prefetch-{idx}`、要求ごとの短命 worker) + 個別 mpsc | 表示要求 + 背景先読み最大 1 本 | final AI / sharpen 後の `ColorImage` に、モノクロ系判定、スクリーントーン濃淡変換、階調カラー LUT、ポストフィルタを順に適用する。AI と共通の前後枚数を候補にし、ページ送りでは従来どおり、連結読みでは `fs_vertical_cache_keep_set` との積に絞り、実テクスチャ会計が共有 pool 由来の LOW 未満のときだけ遠方ページを先読みする。厳密可視の前後 1 ユニットの準備帯は LOW をバイパスして非表示ページを 1 枚ずつ先行処理し、色調補正・smart sharpen も worker 上で行う。可視ページの表示要求は水位をバイパスする。先読み／表示開始時とも無着色の provisional texture を upload せず、完成結果だけを `final_composite_cache` へ upload する。表示要求が先読み中の同じ key に来た場合は job を昇格して再利用し、同一 viewer のページ送りでは完成まで直前ページを holdover する。連結読みでは keep-set 内の各表示済みページがページ別 transition texture を持ち、raw source 差し替えや incomplete → complete 再合成で live final が一時的に消えても黒い読込表示へ戻さない。complete final の GPU 登録後に差し替え、keep-set 離脱時は旧 texture も破棄する。ページ入場だけでは完成 cache / pending を破棄しない。別 key の表示要求、設定変更、keep-set 除外、context close / drop では `Arc<AtomicBool>` を立て、`items_generation` と composite key が一致する結果だけを採用する。pending map とページ別 transition は viewer context の swap / park と一緒に所有権移動するため、別ウィンドウの要求や表示を誤って共有しない |
@@ -2279,7 +2281,7 @@ App は起動時と環境設定の受理時に `AiRuntimeInitOwner::set_upscale_
 各組の未使用を LRU 順に上限−1 個まで drop してから作成し、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
 ノイズ除去・消しゴム・深度は上限の無い組 `Retained` に属し、上限では外さないが、lease と使用中の印は同じように持つ。
 
-§1.1308: 使っていないモデルは自動で外す。`AiUseTracker` (`src/ai/idle_release.rs`) が App に 1 つあり、進行中の利用の数と
+§1.1308: 使っていないモデルは自動で外す。`AiUseTracker` (`src/idle_release.rs` の `UseTracker` の別名) が App に 1 つあり、進行中の利用の数と
 最後の利用が終わった時刻と、連続する作業の数を持つ。`ModelLease`・外部モデルの呼び出し・一時セッション・`TrtWorkerLease`・TensorRT の起動の作業が
 `AiUse` を持つので、入口での呼び忘れは起きない。最後の利用から 5 分、または `hide_to_tray` の要求 (1 回だけの前倒し) で、
 `ai-idle-release` thread が本体 → 外部 → TensorRT worker の順に外す。UI スレッドは要求を出すだけで、sessions のロックを取らない。
@@ -3345,8 +3347,17 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 
 - **エントリポイント**: `src/tray.rs` (常駐スレッド) + `src/tray_integration.rs` (App メソッド)
 - **単一インスタンス保証**: `src/single_instance.rs` の `Global\mImageViewerInstance_v1`。
-  `installer/mimageviewer.iss` の `AppMutex` と一致させることで、インストーラが自動で
-  「閉じてください」ダイアログを出してくれる (常駐中に DLL 上書きが失敗するのを防ぐ)。
+  `installer/launcher_swap.iss` の `SignalAppShutdown` は shutdown event があれば立て、
+  mutex が消えるまで最大 5 秒待つ。
+  §1.1425 では launcher と core が `crates/browser-view-ipc/src/instance.rs` の共通判定を使う。
+  mutex が無ければ Absent、mutex と activate event があれば Running、mutex だけなら Exiting。
+  Exiting は 50 ms ごとに再判定し、10 秒で知らせて終了する。core は二重起動の guard を即座に
+  破棄し、Absent になれば mutex を取り直す。競合に負けた場合も同じ期限内で再判定する。
+  core は既存 mutex を検出済みなので probe 失敗を Running とし、理由を起動診断に記録して既存の転送経路へ進む。
+  launcher・core とも待機した場合は、期限切れも含め待機時間を `instance_wait_ms` に一度記録する。
+  `App::on_exit` の最初で stop event を立て、待ち受けは stop を最優先 (次に activate、shutdown)
+  として activate / shutdown event を閉じる。join と stop handle の解放は従来どおり App の破棄時、
+  mutex の解放は main の最後。詳細は [終了中の再起動計画](exit-relaunch-1425-plan.md)。
 - **ウィンドウ hide/show**: `App::maybe_intercept_close` が `viewport().close_requested()`
   を検出して `ViewportCommand::CancelClose` に差し替え、Win32 `ShowWindow(SW_HIDE)`
   で隠す。`ViewportCommand::Visible(false)` は eframe/winit の `App::update` を止め、
