@@ -232,3 +232,31 @@ Windows の候補窓位置を保つかは未検証で、実機確認の対象。
 
 ???????? `disabled_ime_tests::ime_cursor_area_reset_is_owned_by_the_focused_or_enabled_state`?
 focus ???? Enabled ??? State ??????????????????? Enabled / Disabled ??????????????
+
+
+## §1.1430: ウィンドウごとのタッチポインタ所有 (2026-12-30)
+
+指の押下とマウスの位置通知が同じ egui ポインタを動かし、一覧のタップ・長押しが
+ファイルドラッグへ変わる、または詳細表示の列の幅が別の位置に設定される問題への対応。
+設計は [touch-pointer-owner-1430-plan.md](../../docs/touch-pointer-owner-1430-plan.md)。
+
+- `pointer_touch` は既存の `pointer_touch_id` を最新の `Touch` に置き換えた窓単位の所有値。
+  所有中は `CursorMoved` の物理位置履歴だけ更新し、`CursorEntered` / `CursorLeft` と
+  マウスの `Released` を egui に流さない。同じ接点の `Moved` で所有値の位置を更新する。
+- マウスの `Pressed` は観測範囲と `PointerButtonTime` より先に共通の準備を通す。
+  所有中の指は通常の `Touch(Cancelled)` の変換・観測で終え、位置なしの primary release を続ける。
+  位置が無い場合、準備前の列に指の終端が無ければ、同じ native 押下から得た窓内座標で位置を補う。
+  `native_pointer_time::take` は既存の wndproc invocation の証跡から時刻と符号付き client pixels を一緒に返す。
+  位置補完で物理位置履歴は更新しない。通常の `on_window_event`、`on_pointer_event`、座標付きの入口は
+  同じ準備・変換・観測の経路を使う。通常経路は AccessKit の処理後にこの経路を呼び、IME trace は従来の入口で扱う。
+- 指の `Start` が新しい所有者を得る時は、マウスの保持記録を空にする。そのうち egui の当該
+  viewport のボタン状態と未配送列から押下中と分かるボタンだけを位置なしで離す。
+  native file D&D 後に記録だけが残っている場合の余分な release を防ぐ。
+- 未配送列の判定は `State` の持つ列に限る。描画停止中に eframe が保持した `pending_raw_input` の分は
+  判定に含めない。まれな失敗として割り切る (設計書 §5)。
+
+上流へ戻す時は、winit の押下座標・時刻の呼出単位の証跡、egui の位置なし release による
+押下候補の終端、mIV の raw Touch と合成 pointer の隣接・観測順序を確認対象とする。
+物理履歴から押下位置を推測すると別の部品を押す可能性がある。同じ列の指の終端を見ずに位置を
+補完すると mIV のタップ命令・抑制が取り消され得る。両方向の交代、窓間の独立性、既存の
+同座標再入、native drag 後の保持記録の扱いを移植時に保つ。

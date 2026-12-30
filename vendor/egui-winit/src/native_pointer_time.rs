@@ -1,4 +1,4 @@
-//! A queue timestamp belongs to one exact wndproc invocation, never merely to
+//! A queue timestamp and client position belong to one exact wndproc invocation, never merely to
 //! matching button attributes. No RefCell borrow crosses DefSubclassProc.
 #![expect(unsafe_code)]
 
@@ -11,6 +11,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{MSG, WM_NCDESTROY},
     },
 };
+use winit::dpi::PhysicalPosition;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Message {
@@ -106,14 +107,22 @@ impl Dispatch {
             .expect("balanced native pointer invocation");
     }
 
-    fn take(&mut self, hwnd: isize, button: egui::PointerButton, pressed: bool) -> Option<f64> {
+    fn take(
+        &mut self,
+        hwnd: isize,
+        button: egui::PointerButton,
+        pressed: bool,
+    ) -> Option<(f64, PhysicalPosition<i32>)> {
         let call = self.calls.last_mut()?;
         if call.message.hwnd != hwnd || call.message.button() != Some((button, pressed)) {
             return None;
         }
         if let CallTime::Available(time) = call.time {
             call.time = CallTime::Used;
-            Some(time)
+            let lparam = call.message.lparam;
+            let position =
+                PhysicalPosition::new(i32::from(lparam as i16), i32::from((lparam >> 16) as i16));
+            Some((time, position))
         } else {
             None
         }
@@ -171,7 +180,7 @@ pub(crate) fn take(
     window: &winit::window::Window,
     button: egui::PointerButton,
     pressed: bool,
-) -> Option<f64> {
+) -> Option<(f64, PhysicalPosition<i32>)> {
     use raw_window_handle::HasWindowHandle as _;
     let raw_window_handle::RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw()
     else {
@@ -329,7 +338,11 @@ mod tests {
         times: &mut Vec<Option<f64>>,
     ) {
         match chain[index] {
-            Layer::Winit => times.push(state.take(message.hwnd, Primary, true)),
+            Layer::Winit => times.push(
+                state
+                    .take(message.hwnd, Primary, true)
+                    .map(|(time, _)| time),
+            ),
             Layer::Timestamp => {
                 state.enter(message);
                 deliver_chain(chain, index - 1, state, message, reenter, times);
@@ -392,6 +405,130 @@ mod tests {
     }
 
     #[test]
+    fn touch_owner_1430_claims_signed_client_coordinates_once_with_time() {
+        for (x, y) in [(-30_i16, 50_i16), (30, -50), (-32768, 32767), (0, 0)] {
+            let message = Message {
+                lparam: ((u32::from(y as u16) << 16) | u32::from(x as u16)) as isize,
+                ..button(1)
+            };
+            let mut dispatch = Dispatch::default();
+            dispatch.receive(message, Some(1.0));
+            dispatch.enter(message);
+            assert_eq!(
+                dispatch.take(1, Primary, true),
+                Some((1.0, PhysicalPosition::new(i32::from(x), i32::from(y)))),
+                "{x}, {y}"
+            );
+            assert_eq!(
+                dispatch.take(1, Primary, true),
+                None,
+                "claim must be single-use: {x}, {y}"
+            );
+            dispatch.leave();
+            assert_eq!(dispatch.take(1, Primary, true), None, "deferred: {x}, {y}");
+            dispatch.receive(message, Some(2.0));
+            dispatch.enter(message);
+            dispatch.enter(message);
+            assert_eq!(dispatch.take(1, Primary, true), None, "nested: {x}, {y}");
+            dispatch.leave();
+            assert_eq!(
+                dispatch.take(1, Primary, true),
+                None,
+                "ambiguous outer: {x}, {y}"
+            );
+            dispatch.leave();
+            dispatch.receive(message, None);
+            dispatch.enter(message);
+            assert_eq!(
+                dispatch.take(1, Primary, true),
+                None,
+                "unavailable time: {x}, {y}"
+            );
+            dispatch.leave();
+        }
+    }
+
+    #[test]
+    fn touch_owner_1430_native_claim_preparation_timestamp_and_observation() {
+        use crate::pointer_input_observer::{
+            NormalizedPointerInput as Phase, PointerInputSource as Source,
+        };
+        use std::sync::{Arc, Mutex};
+        use winit::event::{DeviceId, ElementState, MouseButton, Touch, TouchPhase, WindowEvent};
+        struct NoDisplay;
+        impl raw_window_handle::HasDisplayHandle for NoDisplay {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
+                Err(raw_window_handle::HandleError::Unavailable)
+            }
+        }
+        let ctx = egui::Context::default();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let sink = observed.clone();
+        let marker = egui::Id::unique("touch_owner_1430_native_claim");
+        crate::pointer_input_observer::set_observer(
+            &ctx,
+            Some(Arc::new(move |_, _, phase| {
+                sink.lock().unwrap().push(phase);
+                Some(marker)
+            })),
+        );
+        let mut state =
+            crate::State::new(ctx, egui::ViewportId::ROOT, &NoDisplay, None, None, None);
+        let _ = state
+            .on_pointer_event(
+                &WindowEvent::Touch(Touch {
+                    device_id: DeviceId::dummy(),
+                    phase: TouchPhase::Started,
+                    location: PhysicalPosition::new(20.0, 40.0),
+                    force: None,
+                    id: 1,
+                }),
+                2.0,
+            )
+            .unwrap();
+        let _ = state.egui_input_mut().take();
+        let message = Message {
+            lparam: (200 << 16) | 120,
+            ..button(1)
+        };
+        let mut dispatch = Dispatch::default();
+        dispatch.receive(message, Some(0.5));
+        dispatch.enter(message);
+        // Claim before the preparation's synthetic cancellation can call the observer.
+        let (time, position) = dispatch.take(1, Primary, true).unwrap();
+        let _ = state
+            .on_pointer_event_with_button_data(
+                &WindowEvent::MouseInput {
+                    device_id: DeviceId::dummy(),
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                },
+                4.0,
+                Some((position, winit::dpi::PhysicalSize::new(400, 300))),
+                Some(time),
+            )
+            .unwrap();
+        assert_eq!(dispatch.take(1, Primary, true), None);
+        dispatch.leave();
+        let events = state.egui_input_mut().take().events;
+        assert!(
+            matches!(events.as_slice(), [egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }, egui::Event::PointerGone, egui::Event::PointerButtonReleased { button: Primary, .. }, egui::Event::PointerMoved(pos), egui::Event::PointerButtonTime { time, .. }, egui::Event::PointerInputProvenance(id), egui::Event::PointerButton { pos: pressed, button: Primary, pressed: true, .. }] if *pos == egui::pos2(30.0, 50.0) && *pressed == *pos && *time == 0.5 && *id == marker),
+            "{events:?}"
+        );
+        assert_eq!(
+            *observed.lock().unwrap(),
+            [
+                Phase::Pressed(Source::Touch(1)),
+                Phase::Cancelled(Source::Touch(1)),
+                Phase::Pressed(Source::Mouse)
+            ]
+        );
+    }
+
+    #[test]
     fn timestamp_919_tick_age_range_and_wrap() {
         assert_eq!(from_ticks(10.0, 100, 100), Some(10.0));
         assert_eq!(from_ticks(10.0, 5_100, 100), Some(5.0));
@@ -408,7 +545,10 @@ mod tests {
         state.enter(message);
         assert_eq!(state.take(2, Primary, true), None);
         assert_eq!(state.take(1, Primary, false), None);
-        assert_eq!(state.take(1, Primary, true), Some(1.0));
+        assert_eq!(
+            state.take(1, Primary, true),
+            Some((1.0, PhysicalPosition::new(20, 0)))
+        );
         assert_eq!(state.take(1, Primary, true), None);
         state.leave();
         assert_eq!(state.take(1, Primary, true), None);
@@ -448,7 +588,10 @@ mod tests {
             );
             state.leave();
             state.enter(original);
-            assert_eq!(state.take(1, Primary, true), Some(1.0));
+            assert_eq!(
+                state.take(1, Primary, true),
+                Some((1.0, PhysicalPosition::new(20, 0)))
+            );
             state.leave();
         }
     }
@@ -479,7 +622,10 @@ mod tests {
         }); // WM_CAPTURECHANGED
         assert_eq!(state.take(1, Primary, true), None);
         state.leave();
-        assert_eq!(state.take(1, Primary, true), Some(1.0));
+        assert_eq!(
+            state.take(1, Primary, true),
+            Some((1.0, PhysicalPosition::new(20, 0)))
+        );
         state.leave();
     }
 
@@ -514,12 +660,18 @@ mod tests {
         state.receive(b, Some(2.0));
         state.enter(b);
         state.retire(1);
-        assert_eq!(state.take(2, Primary, true), Some(2.0));
+        assert_eq!(
+            state.take(2, Primary, true),
+            Some((2.0, PhysicalPosition::new(20, 0)))
+        );
         state.leave();
         state.receive(b, Some(3.0));
         state.retire(1);
         state.enter(b);
-        assert_eq!(state.take(2, Primary, true), Some(3.0));
+        assert_eq!(
+            state.take(2, Primary, true),
+            Some((3.0, PhysicalPosition::new(20, 0)))
+        );
         state.leave();
         let a = button(1);
         state.receive(a, Some(4.0));

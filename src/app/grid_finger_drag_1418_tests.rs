@@ -1052,3 +1052,346 @@ fn finger_1418_details_touch_cancel_settles_drag_and_glide() {
         assert_eq!(f.witness().state.velocity().y, 0.0);
     }
 }
+
+struct TouchOwner1430Display;
+impl winit::raw_window_handle::HasDisplayHandle for TouchOwner1430Display {
+    fn display_handle(
+        &self,
+    ) -> Result<winit::raw_window_handle::DisplayHandle<'_>, winit::raw_window_handle::HandleError>
+    {
+        Err(winit::raw_window_handle::HandleError::Unavailable)
+    }
+}
+
+fn touch_owner_1430_state(ctx: &egui::Context) -> egui_winit::State {
+    egui_winit::State::new(
+        ctx.clone(),
+        egui::ViewportId::ROOT,
+        &TouchOwner1430Display,
+        Some(1.0),
+        None,
+        None,
+    )
+}
+
+fn touch_owner_1430_position(p: egui::Pos2) -> winit::dpi::PhysicalPosition<f64> {
+    winit::dpi::PhysicalPosition::new(f64::from(p.x), f64::from(p.y))
+}
+
+fn touch_owner_1430_finger(
+    id: u64,
+    phase: winit::event::TouchPhase,
+    p: egui::Pos2,
+) -> winit::event::WindowEvent {
+    winit::event::WindowEvent::Touch(winit::event::Touch {
+        device_id: winit::event::DeviceId::dummy(),
+        phase,
+        location: touch_owner_1430_position(p),
+        force: None,
+        id,
+    })
+}
+
+fn touch_owner_1430_moved(p: egui::Pos2) -> winit::event::WindowEvent {
+    winit::event::WindowEvent::CursorMoved {
+        device_id: winit::event::DeviceId::dummy(),
+        position: touch_owner_1430_position(p),
+    }
+}
+
+fn touch_owner_1430_draw(
+    f: &mut Fixture,
+    state: &mut egui_winit::State,
+    batch: impl IntoIterator<Item = winit::event::WindowEvent>,
+) -> Frame {
+    for event in batch {
+        let _ = state.on_pointer_event(&event, 1.0).expect("pointer event");
+    }
+    f.draw(state.egui_input_mut().take().events)
+}
+
+const TOUCH_OWNER_1430_STRAYS: [&str; 8] = [
+    "none",
+    "before",
+    "entered_same",
+    "entered_next",
+    "moved_same",
+    "moved_next",
+    "left_same",
+    "left_next",
+];
+
+fn touch_owner_1430_start(
+    f: &mut Fixture,
+    state: &mut egui_winit::State,
+    id: u64,
+    tap: egui::Pos2,
+    mouse: egui::Pos2,
+    when: &str,
+) -> Vec<Frame> {
+    use winit::event::{DeviceId, TouchPhase as P, WindowEvent as W};
+    let entered = || W::CursorEntered {
+        device_id: DeviceId::dummy(),
+    };
+    let left = || W::CursorLeft {
+        device_id: DeviceId::dummy(),
+    };
+    let down = touch_owner_1430_finger(id, P::Started, tap);
+    let mut frames = Vec::new();
+    if when == "before" {
+        frames.push(touch_owner_1430_draw(f, state, [entered()]));
+    }
+    let (first, second) = match when {
+        "entered_same" => (vec![down, entered()], vec![]),
+        "entered_next" => (vec![down], vec![entered()]),
+        "moved_same" => (vec![down, touch_owner_1430_moved(mouse)], vec![]),
+        "moved_next" => (vec![down], vec![touch_owner_1430_moved(mouse)]),
+        "left_same" => (vec![down, left()], vec![]),
+        "left_next" => (vec![down], vec![left()]),
+        "none" | "before" => (vec![down], vec![]),
+        _ => unreachable!("{when}"),
+    };
+    frames.push(touch_owner_1430_draw(f, state, first));
+    assert!(
+        !f.app.folder_order_drag_active(&f.ctx),
+        "{:?} {when}: reorder after first frame",
+        f.app.settings.grid_view_mode
+    );
+    frames.push(touch_owner_1430_draw(f, state, second));
+    assert!(
+        !f.app.folder_order_drag_active(&f.ctx),
+        "{:?} {when}: reorder after second frame",
+        f.app.settings.grid_view_mode
+    );
+    frames
+}
+
+#[test]
+fn touch_owner_1430_list_tap_survives_mouse_notifications_with_or_without_previous_menu() {
+    use winit::event::{DeviceId, TouchPhase as P, WindowEvent as W};
+    for mode in MODES {
+        for long in [true, false] {
+            for stray in TOUCH_OWNER_1430_STRAYS {
+                let case = format!("{mode:?} previous_long_press={long} stray={stray}");
+                let mut f = Fixture::new(mode);
+                let mut state = touch_owner_1430_state(&f.ctx);
+                let held = f.row_point(1);
+                let tap = f.row_point(8);
+                let mouse = f.row_point(3);
+                touch_owner_1430_draw(&mut f, &mut state, [touch_owner_1430_moved(mouse)]);
+                if long {
+                    let first = touch_owner_1430_draw(
+                        &mut f,
+                        &mut state,
+                        [touch_owner_1430_finger(1, P::Started, held)],
+                    );
+                    assert!(!first.drag, "{case}: long press start");
+                    for _ in 0..100 {
+                        assert!(!f.draw(vec![]).drag, "{case}: long press hold");
+                        if f.app.context_menu_idx.is_some() {
+                            break;
+                        }
+                    }
+                    assert_eq!(
+                        f.app.context_menu_idx.as_ref().map(|owner| owner.index),
+                        Some(1),
+                        "{case}"
+                    );
+                    // Model the native modal menu returning after a delayed finger End.
+                    f.app.context_menu_idx = None;
+                    f.time += 2.945;
+                    let end = touch_owner_1430_draw(
+                        &mut f,
+                        &mut state,
+                        [
+                            W::CursorLeft {
+                                device_id: DeviceId::dummy(),
+                            },
+                            touch_owner_1430_finger(1, P::Ended, held),
+                        ],
+                    );
+                    assert!(!end.drag, "{case}: long press terminal");
+                    f.draw(vec![]);
+                }
+                f.time += 0.449;
+                let mut frames = touch_owner_1430_start(&mut f, &mut state, 2, tap, mouse, stray);
+                for batch in [
+                    vec![],
+                    vec![touch_owner_1430_finger(2, P::Ended, tap)],
+                    vec![],
+                ] {
+                    frames.push(touch_owner_1430_draw(&mut f, &mut state, batch));
+                }
+                assert_eq!(drag_frames(&frames), [], "{case}");
+                assert_eq!(f.app.selected, Some(8), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn touch_owner_1430_list_long_press_survives_mouse_notifications() {
+    use winit::event::TouchPhase as P;
+    for mode in MODES {
+        for stray in TOUCH_OWNER_1430_STRAYS {
+            let case = format!("{mode:?} stray={stray}");
+            let mut f = Fixture::new(mode);
+            let mut state = touch_owner_1430_state(&f.ctx);
+            let tap = f.row_point(8);
+            let mouse = f.row_point(3);
+            touch_owner_1430_draw(&mut f, &mut state, [touch_owner_1430_moved(mouse)]);
+            let frames = touch_owner_1430_start(&mut f, &mut state, 1, tap, mouse, stray);
+            assert_eq!(drag_frames(&frames), [], "{case}");
+            for _ in 0..100 {
+                assert!(!f.draw(vec![]).drag, "{case}: held");
+                if f.app.context_menu_idx.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(
+                f.app.context_menu_idx.as_ref().map(|owner| owner.index),
+                Some(8),
+                "{case}"
+            );
+            f.app.context_menu_idx = None;
+            assert!(
+                !touch_owner_1430_draw(
+                    &mut f,
+                    &mut state,
+                    [touch_owner_1430_finger(1, P::Ended, tap)]
+                )
+                .drag,
+                "{case}: terminal"
+            );
+        }
+    }
+}
+
+fn touch_owner_1430_manual_order_fixture() -> Fixture {
+    let mut f = Fixture::new(GridViewMode::Thumbnail);
+    // Fixture already draws direct children of this folder. Give it the owner that a
+    // completed listing without a stored order gives, then switch to the manual order.
+    f.app.settings.sort_order = crate::settings::SortOrder::FileName;
+    *f.app.folder_order = crate::folder_order::FolderOrderState::from_listing(
+        &folder,
+        crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        Default::default(),
+    );
+    f.app.current_folder = Some(folder);
+    let _ = f.app.folder_order.enter_manual();
+    assert!(f.app.folder_manual_order_drag_enabled());
+    f
+}
+
+#[test]
+fn touch_owner_1430_manual_order_list_does_not_start_reorder() {
+    use winit::event::{DeviceId, ElementState, MouseButton, TouchPhase as P, WindowEvent as W};
+    {
+        // Control: the same movement by a pressed mouse does start the reorder here.
+        let mut f = touch_owner_1430_manual_order_fixture();
+        let from = f.row_point(8);
+        let to = f.row_point(3);
+        let mut state = touch_owner_1430_state(&f.ctx);
+        touch_owner_1430_draw(&mut f, &mut state, [touch_owner_1430_moved(from)]);
+        touch_owner_1430_draw(
+            &mut f,
+            &mut state,
+            [W::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+            }],
+        );
+        touch_owner_1430_draw(&mut f, &mut state, [touch_owner_1430_moved(to)]);
+        assert!(f.app.folder_order_drag_active(&f.ctx), "mouse control");
+    }
+    for stray in TOUCH_OWNER_1430_STRAYS {
+        let mut f = touch_owner_1430_manual_order_fixture();
+        let original = f.app.items.clone();
+        let revision = f.app.folder_order.order_revision;
+        let tap = f.row_point(8);
+        let mouse = f.row_point(3);
+        let mut state = touch_owner_1430_state(&f.ctx);
+        touch_owner_1430_draw(&mut f, &mut state, [touch_owner_1430_moved(mouse)]);
+        // The shared start helper rejects a reorder after each of its frames.
+        let frames = touch_owner_1430_start(&mut f, &mut state, 1, tap, mouse, stray);
+        assert_eq!(drag_frames(&frames), [], "{stray}");
+        let end = touch_owner_1430_draw(
+            &mut f,
+            &mut state,
+            [touch_owner_1430_finger(1, P::Ended, tap)],
+        );
+        assert!(!end.drag, "{stray}");
+        assert_eq!(f.app.selected, Some(8), "{stray}");
+        assert_eq!(f.app.items, original, "{stray}");
+        assert_eq!(f.app.folder_order.order_revision, revision, "{stray}");
+    }
+}
+
+#[test]
+fn touch_owner_1430_list_tap_after_native_drag_cleanup_ignores_stale_mouse_hold() {
+    use winit::event::{DeviceId, ElementState, MouseButton, TouchPhase as P, WindowEvent as W};
+    for mode in MODES {
+        for same_batch in [false, true] {
+            let case = format!("{mode:?} same_batch={same_batch}");
+            let mut f = Fixture::new(mode);
+            let mut state = touch_owner_1430_state(&f.ctx);
+            let from = f.row_point(1);
+            let tap = f.row_point(8);
+            let mouse = f.row_point(3);
+            touch_owner_1430_draw(&mut f, &mut state, [touch_owner_1430_moved(from)]);
+            touch_owner_1430_draw(
+                &mut f,
+                &mut state,
+                [W::MouseInput {
+                    device_id: DeviceId::dummy(),
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                }],
+            );
+            let drag = touch_owner_1430_draw(&mut f, &mut state, [touch_owner_1430_moved(mouse)]);
+            assert!(drag.drag, "{case}: physical file drag must start");
+            assert!(f.ctx.input(|i| i.pointer.primary_down()), "{case}");
+            // SHDoDragDrop consumed Up. Run the existing next-frame cleanup and flag consumption.
+            f.app.native_drag_just_finished = true;
+            f.time += 1.0 / 60.0;
+            f.ctx
+                .run_pass(
+                    egui::RawInput {
+                        time: Some(f.time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(640.0, f.screen_height),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        f.app.input_pointer_and_ime(ctx);
+                        assert!(!ctx.input(|i| i.pointer.primary_down()), "{case}: cleanup");
+                        f.app.post_render_native_drag(ctx);
+                    },
+                )
+                .drop_without_applying_deltas();
+            assert!(!f.app.native_drag_just_finished, "{case}");
+            f.app.selected = None;
+            f.draw(vec![]);
+            let start = touch_owner_1430_finger(1, P::Started, tap);
+            let moved = touch_owner_1430_moved(mouse);
+            let end = touch_owner_1430_finger(1, P::Ended, tap);
+            let frames = if same_batch {
+                vec![touch_owner_1430_draw(
+                    &mut f,
+                    &mut state,
+                    [start, moved, end],
+                )]
+            } else {
+                vec![
+                    touch_owner_1430_draw(&mut f, &mut state, [start, moved]),
+                    touch_owner_1430_draw(&mut f, &mut state, [end]),
+                ]
+            };
+            assert_eq!(drag_frames(&frames), [], "{case}");
+            assert_eq!(f.app.selected, Some(8), "{case}");
+        }
+    }
+}
