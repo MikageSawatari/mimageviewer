@@ -503,11 +503,15 @@ pub enum AddonKind {
     LightV6Colorize,
     Tagger,
     HqModels,
+    StemVocal,
+    StemFour,
 }
 
 impl AddonKind {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::StemVocal => "Stem Vocal",
+            Self::StemFour => "Stem Four",
             Self::Vlm => "VLM",
             Self::Depth => "Depth",
             Self::Asr => "ASR",
@@ -521,6 +525,8 @@ impl AddonKind {
     }
     pub(crate) fn cancelled(self) -> &'static str {
         match self {
+            Self::StemVocal => "Stem Vocal installation cancelled",
+            Self::StemFour => "Stem Four installation cancelled",
             Self::Vlm => http::CANCELLED,
             Self::Depth => "Depth installation cancelled",
             Self::Asr => "ASR installation cancelled",
@@ -534,6 +540,8 @@ impl AddonKind {
     }
     fn scan_thread_name(self) -> &'static str {
         match self {
+            Self::StemVocal => "stem-vocal-model-scan",
+            Self::StemFour => "stem-four-model-scan",
             Self::Vlm => "vlm-model-scan",
             Self::Depth => "depth-model-scan",
             Self::Asr => "asr-model-scan",
@@ -547,6 +555,8 @@ impl AddonKind {
     }
     fn install_thread_name(self) -> &'static str {
         match self {
+            Self::StemVocal => "stem-vocal-model-install",
+            Self::StemFour => "stem-four-model-install",
             Self::Vlm => "vlm-model-install",
             Self::Depth => "depth-model-install",
             Self::Asr => "asr-model-install",
@@ -560,6 +570,8 @@ impl AddonKind {
     }
     fn remove_thread_name(self) -> &'static str {
         match self {
+            Self::StemVocal => "stem-vocal-model-remove",
+            Self::StemFour => "stem-four-model-remove",
             Self::Vlm => "vlm-model-remove",
             Self::Depth => "depth-model-remove",
             Self::Asr => "asr-model-remove",
@@ -573,6 +585,8 @@ impl AddonKind {
     }
     pub fn index_name(self) -> &'static str {
         match self {
+            Self::StemVocal => "stem-vocal-model-index.json",
+            Self::StemFour => "stem-four-model-index.json",
             Self::Vlm => INDEX_NAME,
             Self::Depth => "depth-model-index.json",
             Self::Asr => "asr-model-index.json",
@@ -586,6 +600,12 @@ impl AddonKind {
     }
     pub fn default_base_url(self) -> &'static str {
         match self {
+            Self::StemVocal => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/stem-vocal-model-v1"
+            }
+            Self::StemFour => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/stem-four-model-v1"
+            }
             Self::Vlm => DEFAULT_BASE_URL,
             Self::Depth => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/depth-model-v1"
@@ -615,6 +635,8 @@ impl AddonKind {
     }
     pub(crate) fn base_url(self) -> String {
         let variable = match self {
+            Self::StemVocal => "MIV_STEM_VOCAL_MODEL_BASE_URL",
+            Self::StemFour => "MIV_STEM_FOUR_MODEL_BASE_URL",
             Self::Vlm => "MIV_VLM_MODEL_BASE_URL",
             Self::Depth => "MIV_DEPTH_MODEL_BASE_URL",
             Self::Asr => "MIV_ASR_MODEL_BASE_URL",
@@ -686,6 +708,9 @@ impl ModelIndex {
 
     pub fn validate_for(&self, kind: AddonKind) -> Result<(), String> {
         match kind {
+            AddonKind::StemVocal | AddonKind::StemFour => {
+                crate::stem_addon::validate_index(kind, self)
+            }
             AddonKind::Vlm => self.validate(),
             AddonKind::Depth => crate::depth_addon::validate_index(self),
             AddonKind::Asr => crate::asr_addon::validate_index(self),
@@ -1734,6 +1759,96 @@ mod tests {
     use super::*;
     use crate::vlm_addon_download::tests::{digest, ok, server};
     use std::time::{Duration, Instant};
+
+    fn stem_fixture(kind: crate::stem_addon::StemModelKind) -> (ModelIndex, Vec<Vec<u8>>) {
+        let mut specs = vec![(kind.filename(), FileKind::Model, b"fake model".as_slice())];
+        specs.extend_from_slice(kind.documents());
+        let bodies: Vec<Vec<u8>> = specs.iter().map(|(_, _, bytes)| bytes.to_vec()).collect();
+        let files = specs
+            .into_iter()
+            .zip(&bodies)
+            .map(|((name, kind, _), bytes)| ModelFile {
+                name: name.into(),
+                kind,
+                bytes: bytes.len() as u64,
+                sha256: digest(bytes),
+                license: "MIT".into(),
+                parts: vec![],
+            })
+            .collect();
+        (
+            ModelIndex {
+                schema: 1,
+                model_id: kind.model_id().into(),
+                files,
+            },
+            bodies,
+        )
+    }
+
+    #[test]
+    fn stem_1406_install_scan_cancel_remove_and_partial_tree() {
+        use crate::stem_addon::{StemModelKind, with_test_model_identity};
+        use crate::vlm_addon_download::tests::server_with_hook;
+        let temp = tempfile::tempdir().unwrap();
+        for kind in StemModelKind::ALL {
+            let root = temp.path().join(kind.directory());
+            let sibling = temp.path().join("sibling");
+            fs::write(&sibling, b"keep").unwrap();
+            let (index, bodies) = stem_fixture(kind);
+            with_test_model_identity(index.files[0].bytes, &index.files[0].sha256, || {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let signal = cancel.clone();
+                let (base, requests, join) = server_with_hook(
+                    vec![ok(&serde_json::to_vec(&index).unwrap()), ok(&bodies[0])],
+                    move |ordinal| {
+                        if ordinal == 1 {
+                            signal.store(true, Ordering::Relaxed);
+                        }
+                    },
+                );
+                let (tx, _rx) = mpsc::sync_channel(8);
+                assert_eq!(
+                    install_for_kind(kind.addon(), &root, &base, &cancel, &tx).unwrap_err(),
+                    kind.addon().cancelled()
+                );
+                join.join().unwrap();
+                assert_eq!(requests.try_iter().count(), 2);
+                assert!(root.join("downloads").exists());
+                assert_eq!(
+                    scan_for_kind(kind.addon(), &root, &AtomicBool::new(false)),
+                    AddonStatus::Missing
+                );
+                remove_for_kind(kind.addon(), &root).unwrap();
+                assert!(!root.exists());
+
+                let mut responses = vec![ok(&serde_json::to_vec(&index).unwrap())];
+                responses.extend(bodies.iter().map(|body| ok(body)));
+                let (base, requests, join) = server(responses);
+                let (tx, _rx) = mpsc::sync_channel(8);
+                let cancel = AtomicBool::new(false);
+                assert_eq!(
+                    install_for_kind(kind.addon(), &root, &base, &cancel, &tx).unwrap(),
+                    kind.model_id()
+                );
+                join.join().unwrap();
+                assert_eq!(requests.try_iter().count(), index.files.len() + 1);
+                let status = scan_for_kind(kind.addon(), &root, &cancel);
+                assert!(
+                    matches!(status, AddonStatus::Valid { model_id, .. } if model_id == kind.model_id())
+                );
+                let pack = root.join("packs").join(kind.model_id());
+                fs::write(pack.join("NOTICE"), b"broken").unwrap();
+                assert!(matches!(
+                    scan_for_kind(kind.addon(), &root, &cancel),
+                    AddonStatus::Corrupt(_)
+                ));
+                remove_for_kind(kind.addon(), &root).unwrap();
+                assert!(!root.exists());
+                assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+            });
+        }
+    }
 
     fn fixture() -> (ModelIndex, Vec<Vec<u8>>) {
         let bodies = vec![

@@ -84,11 +84,62 @@ fn stem_1406_store_roundtrip_seven_keys_and_lazy_worker() {
         assert_ne!(different.id(), k.id());
         assert!(answer(store.lookup(different)).is_none());
     }
-    assert_eq!(answer(store.total()), Some(encoded_size(&data).unwrap()));
+    assert_eq!(
+        answer(store.total()),
+        Some(StemCacheTotal {
+            bytes: encoded_size(&data).unwrap(),
+            songs: 1
+        })
+    );
     drop(store);
     assert_eq!(wakes.load(Ordering::SeqCst), 11);
     let mut reopened = StemStore::new(dir.path().to_owned(), || {});
     same(&data, &answer(reopened.lookup(k)).unwrap());
+}
+
+#[test]
+fn stem_1406_empty_requests_never_create_cache_and_total_counts_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = source(dir.path(), "song");
+    let mut store = StemStore::new(dir.path().to_owned(), || {});
+    let vocal = key(&mut store, &source, 0, StemMode::Vocals, "v1");
+    let four = key(&mut store, &source, 0, StemMode::Four, "v1");
+    assert!(answer(store.list()).unwrap().is_empty());
+    assert_eq!(answer(store.total()), Some(StemCacheTotal::default()));
+    assert!(answer(store.lookup(vocal.clone())).is_none());
+    assert_eq!(answer(store.delete(vec![vocal.id()])), Some(0));
+    assert_eq!(answer(store.delete_all()), Some(0));
+    assert!(!dir.path().join("stem_cache.db").exists());
+    assert!(!dir.path().join("stem_cache").exists());
+
+    let first = test_support::data(StemMode::Vocals, 1001, 0.0);
+    let second = test_support::data(StemMode::Four, 1001, 0.0);
+    assert_eq!(
+        answer(store.save(vocal.clone(), source.clone(), first.clone(), Some(1))),
+        SaveOutcome::TooLarge
+    );
+    assert!(!dir.path().join("stem_cache.db").exists());
+    assert!(!dir.path().join("stem_cache").exists());
+    assert_eq!(
+        answer(store.save(vocal.clone(), source.clone(), first.clone(), None)),
+        SaveOutcome::Saved
+    );
+    assert_eq!(
+        answer(store.save(four.clone(), source.clone(), second.clone(), None)),
+        SaveOutcome::Saved
+    );
+    assert!(dir.path().join("stem_cache.db").is_file());
+    assert!(dir.path().join("stem_cache").is_dir());
+    assert_eq!(
+        answer(store.total()),
+        Some(StemCacheTotal {
+            bytes: encoded_size(&first).unwrap() + encoded_size(&second).unwrap(),
+            songs: 1,
+        })
+    );
+    assert_eq!(answer(store.delete(vec![vocal.id()])), Some(1));
+    assert!(answer(store.lookup(four)).is_some());
+    assert_eq!(fs::read(source).unwrap(), b"synthetic source");
 }
 
 #[test]
@@ -256,7 +307,7 @@ fn stem_1406_store_lru_limit_and_only_ledger_owned_deletions() {
     assert_eq!(answer(store.delete(vec![ka.id()])), Some(1));
     same(&data, &held); // Deleting a playing entry does not invalidate its Arc.
     assert_eq!(answer(store.delete(vec![kc.id()])), Some(1));
-    assert_eq!(answer(store.total()), Some(0));
+    assert_eq!(answer(store.total()), Some(StemCacheTotal::default()));
     let e = source(dir.path(), "e");
     let ke = key(&mut store, &e, 0, StemMode::Vocals, "v1");
     assert_eq!(answer(store.save(ke, e, data, None)), SaveOutcome::Saved);

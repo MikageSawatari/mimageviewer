@@ -709,6 +709,11 @@ fn inventory() -> Vec<(&'static str, Coverage)> {
             Cases(vec!["content_restore_overflow", "content_restore_choices"]),
         ),
         ("preferences", Cases(vec!["preferences"])),
+        ("stem_model_setup", Cases(vec!["stem_1406_model_confirm"])),
+        (
+            "stem_cache_manager",
+            Cases(vec!["stem_1406_cache_manager", "stem_1406_cache_confirm"]),
+        ),
         ("folder_targets", Cases(vec!["folder_targets"])),
         ("thumb_quality", Cases(vec!["thumb_quality"])),
         ("favorites_editor", Cases(vec!["favorites_editor"])),
@@ -976,7 +981,7 @@ fn dialog_stability_inventory_matches_source() {
     // Only inventory declarations must be unique; source coverage is a set.
     assert_eq!(
         scanned.len(),
-        115,
+        117,
         "modal reason universe changed; review scope"
     );
 

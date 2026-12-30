@@ -4910,6 +4910,14 @@ pub(super) fn page_depth_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
     });
 }
 
+pub(super) fn page_stem_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "stem-addon/manage", |ui, state| {
+        if let Some(action) = super::super::stem_addon::draw_preferences(ui, &state.stem_views) {
+            state.stem_addon_requested = Some(action);
+        }
+    });
+}
+
 pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "manga-addon/manage", |ui, state| {
         let (download, remove, folder) =
@@ -5371,6 +5379,14 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
         } else {
             ui.label("現在の上限: 無制限");
         }
+    });
+    ui.separator();
+    anchored(ui, state, "cache/stem-limit", |ui, state| {
+        state.stem_cache_manager_requested |= super::super::stem_cache_manager::draw_preferences(
+            ui,
+            &mut state.settings.stem_cache_max_bytes,
+            state.stem_usage,
+        );
     });
 }
 

@@ -21288,6 +21288,9 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: Box<crate::ui_dialogs::vlm_addon::VlmSetup>,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) stem_setup: crate::ui_dialogs::stem_addon::StemSetup,
+    pub(crate) stem_store: crate::stem::store::StemStore,
+    pub(crate) stem_cache_ui: crate::ui_dialogs::stem_cache_manager::StemCacheUi,
     pub(crate) hq_setup: crate::ui_dialogs::hq_model_addon::HqSetup,
     pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
     pub(crate) light_v6_colorize_addon: crate::light_v6_colorize_addon::LightV6ColorizeAddon,
@@ -23113,10 +23116,12 @@ impl App {
         keymap.install_global_native_video_shortcuts();
         let creative_lut_library =
             crate::creative_lut::CreativeLutLibrary::new(&settings.creative_luts);
+        let notify_book_query_change = Arc::new(notify_book_query_change);
+        let stem_wake = Arc::clone(&notify_book_query_change);
         let similar_index = crate::similar_index::SimilarIndexManager::new_if_enabled(
             similar_feature_capability,
             crate::data_dir::get(),
-            notify_book_query_change,
+            move || notify_book_query_change(),
         );
         if let Some(index) = similar_index.as_ref() {
             index.set_skip_offline_change_scan(settings.skip_offline_change_scan);
@@ -24231,6 +24236,11 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
+            stem_setup: Default::default(),
+            stem_store: crate::stem::store::StemStore::new(crate::data_dir::get(), move || {
+                stem_wake()
+            }),
+            stem_cache_ui: Default::default(),
             hq_setup: Default::default(),
             sana_colorize_addon: Default::default(),
             light_v6_colorize_addon: Default::default(),
@@ -26690,6 +26700,7 @@ impl App {
             self.ref_board_manager_visible() => "ref_board_manager",
             self.ref_board_settings.is_some() => "ref_board_settings",
             self.show_archive_cache_manager => "archive_cache_manager",
+            self.stem_cache_ui.is_open() => "stem_cache_manager",
             self.show_epub_cache_manager => "epub_cache_manager",
             self.show_metadata_cleanup => "metadata_cleanup",
             self.metadata_cleanup_pending.is_some() => "metadata_cleanup_pending",
@@ -26742,6 +26753,7 @@ impl App {
             self.editing_addon_install_state.is_some() => "editing_addon_install",
             self.vlm_setup.modal_open() => "vlm_model_setup",
             self.depth_setup.modal_open() => "depth_model_setup",
+            self.stem_setup.modal_open() => "stem_model_setup",
             self.sana_colorize_setup.modal_open() => "ai_colorize_model_setup",
             self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
             self.user_upscale_modal_open() => "user_upscale_models",
@@ -115062,6 +115074,8 @@ impl App {
         // TRT pack オンラインインストールダイアログ (環境設定から起動)。
         self.show_trt_install_dialog(ctx);
         self.show_vlm_addon_dialog(ctx);
+        self.show_stem_addon_dialog(ctx);
+        self.show_stem_cache_manager_dialog(ctx);
         self.show_hq_model_setup(ctx);
         #[cfg(windows)]
         self.show_asr_addon_dialog(ctx);
@@ -116466,6 +116480,8 @@ impl eframe::App for App {
         self.poll_agent_permission_saver();
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
+        self.poll_stem_setup(ctx);
+        self.poll_stem_cache_ui(ctx);
         self.poll_manga_setup(ctx);
         self.poll_sana_colorize_setup(ctx);
         #[cfg(windows)]

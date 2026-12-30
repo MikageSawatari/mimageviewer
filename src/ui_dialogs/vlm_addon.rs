@@ -251,6 +251,8 @@ impl App {
         self.asr_setup.dialog_stability_prepare();
         self.tagger_setup.dialog_stability_prepare();
         self.depth_setup.dialog_stability_prepare();
+        self.stem_setup.dialog_stability_prepare();
+        self.stem_cache_ui.dialog_stability_prepare_usage();
         // Manga poll starts Startup for Unstarted even with a settled snapshot;
         // set_state_for_test also puts its worker in Idle before that poll.
         self.mangajanai_addon

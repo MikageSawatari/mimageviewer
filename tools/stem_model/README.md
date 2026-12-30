@@ -39,12 +39,21 @@
 
 ## 作る・確かめる
 
-`build_stem_addon.py` (まだ無い。段階 1d の取得の画面より前に作る):
+`build_stem_addon.py` はモデルの大きさと SHA-256、文書のバイトを検査してから、空の出力先に Release 資産を作る。
 
 ```powershell
 python tools/stem_model/build_stem_addon.py --kind vocal --model G:\home\miv-stem-fission\onnx\kim-fp16-safe-s4\model.onnx --output target/stem-vocal-addon
 python tools/stem_model/build_stem_addon.py --kind four --model G:\home\miv-stem-fission\onnx-fixed\small-fp16-safe-s4\model.onnx --output target/stem-four-addon
 python tools/stem_model/build_stem_addon.py --verify-assets target/stem-vocal-addon
+python tools/stem_model/build_stem_addon.py --verify-assets target/stem-four-addon
+```
+
+ローカル検証用に導入する時は mIV を閉じ、明示した検証用データフォルダを指定する。
+既存の追加モデルのフォルダには上書きしない。
+
+```powershell
+.\scripts\install-local-stem-addon.ps1 -Kind vocal -Source target/stem-vocal-addon -DataDir target/stem-test-data
+.\scripts\install-local-stem-addon.ps1 -Kind four -Source target/stem-four-addon -DataDir target/stem-test-data
 ```
 
 ## 公開の前に利用者へ確かめること

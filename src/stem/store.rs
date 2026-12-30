@@ -311,15 +311,9 @@ impl Ledger {
         key: &StemKey,
         source: &Path,
         data: &StemData,
+        size: u64,
         limit: Option<u64>,
     ) -> Result<SaveOutcome> {
-        if key.format_version != FORMAT_VERSION || key.mode != data.mode {
-            return Err(invalid().into());
-        }
-        let size = encoded_size(data)?;
-        if limit.is_some_and(|limit| size > limit) {
-            return Ok(SaveOutcome::TooLarge);
-        }
         let id = key.id();
         let mut temporary = tempfile::NamedTempFile::new_in(&self.root)?;
         write_data(BufWriter::new(temporary.as_file_mut()), data)?;
@@ -364,7 +358,7 @@ impl Ledger {
         };
         self.delete(&stale)?;
         if let Some(limit) = limit {
-            let mut total = self.total()?;
+            let mut total = self.total()?.bytes;
             if total > limit {
                 let older = {
                     let mut stmt = self.db.prepare(
@@ -385,10 +379,17 @@ impl Ledger {
         Ok(SaveOutcome::Saved)
     }
 
-    fn total(&self) -> Result<u64> {
-        Ok(self
-            .db
-            .query_row("SELECT COALESCE(SUM(bytes),0) FROM stems", [], |r| r.get(0))?)
+    fn total(&self) -> Result<StemCacheTotal> {
+        Ok(self.db.query_row(
+            "SELECT COALESCE(SUM(bytes),0), COUNT(DISTINCT path_key) FROM stems",
+            [],
+            |r| {
+                Ok(StemCacheTotal {
+                    bytes: r.get(0)?,
+                    songs: r.get(1)?,
+                })
+            },
+        )?)
     }
 
     fn list(&self) -> Result<Vec<StemCacheRow>> {
@@ -453,7 +454,60 @@ impl Ledger {
     }
 }
 
-type Job = Box<dyn FnOnce(Option<&Ledger>) + Send>;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct StemCacheTotal {
+    pub bytes: u64,
+    pub songs: usize,
+}
+
+enum LedgerState {
+    Empty(PathBuf),
+    Open(Ledger),
+    Unavailable,
+}
+
+impl LedgerState {
+    fn existing(dir: PathBuf) -> Self {
+        match fs::metadata(dir.join("stem_cache.db")) {
+            Ok(_) => Self::open(&dir),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::Empty(dir),
+            Err(_) => {
+                log::warn!("[stem-store] cannot inspect cache");
+                Self::Unavailable
+            }
+        }
+    }
+
+    fn open(dir: &Path) -> Self {
+        match Ledger::open(dir) {
+            Ok(ledger) => Self::Open(ledger),
+            Err(_) => {
+                log::warn!("[stem-store] cannot open cache");
+                Self::Unavailable
+            }
+        }
+    }
+
+    fn read<T>(&self, empty: T, operation: impl FnOnce(&Ledger) -> Result<T>) -> Option<T> {
+        match self {
+            Self::Empty(_) => Some(empty),
+            Self::Open(ledger) => report(operation(ledger)),
+            Self::Unavailable => None,
+        }
+    }
+
+    fn for_save(&mut self) -> Option<&Ledger> {
+        if let Self::Empty(dir) = self {
+            *self = Self::open(dir);
+        }
+        match self {
+            Self::Open(ledger) => Some(ledger),
+            _ => None,
+        }
+    }
+}
+
+type Job = Box<dyn FnOnce(&mut LedgerState) + Send>;
 /// UI owner. Dropping the only sender closes the queue; the worker drains accepted jobs
 /// before dropping the DB. As with the collection cache, only final owner
 /// destruction joins the worker; ordinary requests never wait or touch disk.
@@ -477,7 +531,7 @@ impl StemStore {
     fn request<T: Send + 'static>(
         &mut self,
         fallback: T,
-        operation: impl FnOnce(Option<&Ledger>) -> T + Send + 'static,
+        operation: impl FnOnce(&mut LedgerState) -> T + Send + 'static,
     ) -> mpsc::Receiver<T> {
         let (reply, receiver) = mpsc::channel();
         let wake = Arc::clone(&self.wake);
@@ -487,11 +541,9 @@ impl StemStore {
             match std::thread::Builder::new()
                 .name("stem-store".into())
                 .spawn(move || {
-                    let ledger = Ledger::open(&dir)
-                        .map_err(|_| log::warn!("[stem-store] cannot open cache"))
-                        .ok();
+                    let mut ledger = LedgerState::existing(dir);
                     for job in jobs {
-                        job(ledger.as_ref());
+                        job(&mut ledger);
                     }
                 }) {
                 Ok(worker) => {
@@ -536,7 +588,7 @@ impl StemStore {
     }
     pub fn lookup(&mut self, key: StemKey) -> mpsc::Receiver<Option<Arc<StemData>>> {
         self.request(None, move |db| {
-            db.and_then(|db| report(db.lookup(&key)).flatten())
+            db.read(None, |db| db.lookup(&key)).flatten()
         })
     }
     pub fn save(
@@ -551,23 +603,39 @@ impl StemStore {
             if !key.source_matches(&source) {
                 return SaveOutcome::SourceChanged;
             }
-            db.and_then(|db| report(db.save(&key, &source, &data, limit)))
+            if matches!(db, LedgerState::Unavailable) {
+                return SaveOutcome::Unavailable;
+            }
+            if key.format_version != FORMAT_VERSION || key.mode != data.mode {
+                log::warn!("[stem-store] invalid cache data");
+                return SaveOutcome::Unavailable;
+            }
+            let Ok(size) = encoded_size(&data) else {
+                log::warn!("[stem-store] invalid cache data");
+                return SaveOutcome::Unavailable;
+            };
+            // A result that cannot fit does not need an empty cache created for it.
+            if limit.is_some_and(|limit| size > limit) {
+                return SaveOutcome::TooLarge;
+            }
+            db.for_save()
+                .and_then(|db| report(db.save(&key, &source, &data, size, limit)))
                 .unwrap_or(SaveOutcome::Unavailable)
         })
     }
     /// Does not look for the source files: one on a drive that is off would hold up the lookup
     /// of the next song. The manager looks for them on a thread of its own.
     pub fn list(&mut self) -> mpsc::Receiver<Option<Vec<StemCacheRow>>> {
-        self.request(None, |db| db.and_then(|db| report(db.list())))
+        self.request(None, |db| db.read(Vec::new(), Ledger::list))
     }
-    pub fn total(&mut self) -> mpsc::Receiver<Option<u64>> {
-        self.request(None, |db| db.and_then(|db| report(db.total())))
+    pub fn total(&mut self) -> mpsc::Receiver<Option<StemCacheTotal>> {
+        self.request(None, |db| db.read(StemCacheTotal::default(), Ledger::total))
     }
     pub fn delete(&mut self, ids: Vec<String>) -> mpsc::Receiver<Option<usize>> {
-        self.request(None, move |db| db.and_then(|db| report(db.delete(&ids))))
+        self.request(None, move |db| db.read(0, |db| db.delete(&ids)))
     }
     pub fn delete_all(&mut self) -> mpsc::Receiver<Option<usize>> {
-        self.request(None, |db| db.and_then(|db| report(db.delete_all())))
+        self.request(None, |db| db.read(0, Ledger::delete_all))
     }
 }
 

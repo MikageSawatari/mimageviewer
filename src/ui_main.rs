@@ -12923,6 +12923,12 @@ impl App {
                                                 ui.close();
                                             }
                                         }
+                                        MenuCommandId::SettingsStemCache => {
+                                            if ui.button(self.keymap.menu_command_label(MenuCommandId::SettingsStemCache)).clicked() {
+                                                self.open_stem_cache_manager();
+                                                ui.close();
+                                            }
+                                        }
                                         MenuCommandId::SettingsEpubCache => {
                                             if ui.button(&settings_epub_cache_menu_label).clicked()
                                             {

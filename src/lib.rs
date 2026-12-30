@@ -163,6 +163,7 @@ pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
 pub mod mangajanai_trt_addon;
 pub mod sana_colorize_addon;
+pub(crate) mod stem_addon;
 pub mod tag_dictionary;
 pub mod tagger_addon;
 pub mod transcript_db;

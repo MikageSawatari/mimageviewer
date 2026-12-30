@@ -812,6 +812,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | SettingsThumbnailCache
         | SettingsAlwaysOnTop
         | SettingsArchiveCache
+        | SettingsStemCache
         | SettingsEpubCache
         | SettingsThumbnailQuality
         | SettingsStats

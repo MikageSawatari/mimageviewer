@@ -129,6 +129,7 @@ const PAGE_LABELS: &[&str] = &[
     "AI 説明文",
     "AI タグ付け",
     "3D 写真の追加モデル",
+    "パート別の音量の追加モデル",
     "白黒漫画モデル",
     "AI 着色モデル",
     "キャッシュ",
@@ -985,6 +986,21 @@ fn preferences_depth_addon_case() -> Case {
         .extend(controls::for_page(PreferencesPage::DepthAddon));
     case
 }
+fn preferences_stem_addon(app: &mut App, _: &egui::Context) {
+    app.stem_setup.dialog_stability_prepare();
+    preferences(app, PreferencesPage::StemAddon);
+}
+fn preferences_stem_addon_case() -> Case {
+    let mut case = make(
+        "stem_1406_preferences_addon",
+        "preferences",
+        || super::window("環境設定"),
+        "パート別の音量の追加モデル",
+        preferences_stem_addon,
+    );
+    case.choices = navigation();
+    case
+}
 fn preferences_manga_addon(app: &mut App, _: &egui::Context) {
     preferences(app, PreferencesPage::MangaAddon);
 }
@@ -1066,6 +1082,10 @@ fn preferences_cache_case() -> Case {
     {
         let mut choice = Choice::click(Role::CheckBox, "容量上限を有効にする");
         choice.occurrence = 0;
+        case.choices.push(choice);
+        // The same words in the section of the separated parts: uncommitted draft only.
+        let mut choice = Choice::click(Role::CheckBox, "容量上限を有効にする");
+        choice.occurrence = 1;
         case.choices.push(choice);
     }
     // preferences/pages.rs:9421: explicit enum alternatives, draft only.
@@ -2189,6 +2209,7 @@ pub(super) fn cases() -> Vec<Case> {
         preferences_ai_caption_case(),
         preferences_ai_tagging_case(),
         preferences_depth_addon_case(),
+        preferences_stem_addon_case(),
         preferences_manga_addon_case(),
         preferences_sana_colorize_addon_case(),
         preferences_cache_case(),
@@ -2275,6 +2296,7 @@ pub(super) const PAGE_COVERAGE: &[(&str, &str)] = &[
     ("AiCaption", "preferences_ai_caption"),
     ("AiTagging", "preferences_ai_tagging"),
     ("DepthAddon", "preferences_depth_addon"),
+    ("StemAddon", "stem_1406_preferences_addon"),
     ("MangaAddon", "preferences_manga_addon"),
     ("SanaColorizeAddon", "preferences_sana_colorize_addon"),
     ("Cache", "preferences_cache"),
@@ -2399,6 +2421,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "preferences_ai_caption",
             "preferences_ai_tagging",
             "preferences_depth_addon",
+            "stem_1406_preferences_addon",
             "preferences_manga_addon",
             "preferences_sana_colorize_addon",
             "preferences_cache",
@@ -2538,6 +2561,11 @@ fn dialog_stability_preferences_ai_tagging() {
 fn dialog_stability_preferences_depth_addon() {
     super::run("preferences_depth_addon");
 }
+#[test]
+fn dialog_stability_stem_1406_preferences_addon() {
+    super::run("stem_1406_preferences_addon");
+}
+
 #[test]
 fn dialog_stability_preferences_manga_addon() {
     super::run("preferences_manga_addon");

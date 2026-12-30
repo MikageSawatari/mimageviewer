@@ -755,6 +755,7 @@ preferences_policy! {
         edit_preview_cache_enabled => @prefs("編集結果をサムネイル一覧に保持する", "cache/edit-preview", |_, _| true, plain, plain) "キャッシュ容量・速度・保持方式は移行先のディスク/性能調整として一組で除外";
         edit_preview_cache_max_bytes => @prefs("編集プレビューキャッシュの容量上限", "cache/edit-preview", |v, _| (EDIT_CACHE_MIN_BYTES..=EDIT_CACHE_MAX_BYTES).contains(v), plain, plain) "キャッシュ容量・速度・保持方式は移行先のディスク/性能調整として一組で除外";
         archive_cache_max_bytes => @prefs("容量上限を有効にする", "cache/archive-limit", |v, _| *v == 0 || (ARCHIVE_CACHE_MIN_BYTES..=ARCHIVE_CACHE_MAX_BYTES).contains(v), plain, plain) "キャッシュ容量・速度・保持方式は移行先のディスク/性能調整として一組で除外";
+        stem_cache_max_bytes => @prefs("分けた音の容量上限", "cache/stem-limit", |v, _| *v == 0 || (ARCHIVE_CACHE_MIN_BYTES..=ARCHIVE_CACHE_MAX_BYTES).contains(v), plain, plain) "キャッシュ容量・速度・保持方式は移行先のディスク/性能調整として一組で除外";
         archive_convert_without_dialog => "現行 enum の互換 mirror";
         batch_cache_zip_contents => "キャッシュ容量・速度・保持方式は移行先のディスク/性能調整として一組で除外";
         search_index_checks => "利用データ・登録先・履歴・検索対象";
@@ -3770,7 +3771,8 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 582); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
+        assert_eq!(entries.len(), 583); // §1.1406 adds stem_cache_max_bytes.
+        // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
         assert_eq!(
             entries
                 .iter()
@@ -3783,7 +3785,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            372 // Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
+            373 // §1.1406 adds stem_cache_max_bytes. Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -4939,6 +4941,50 @@ mod tests {
                 .apply_to(&mut destination);
             assert_eq!(destination.show_toolbar_drives, !enabled);
         }
+    }
+
+    #[test]
+    fn stem_1406_cache_limit_stage1_and_transfer_exclusion() {
+        let key = "stem_cache_max_bytes";
+        let settings = Settings::default();
+        assert_eq!(settings.stem_cache_max_bytes, 5_000_000_000);
+        let reason = classifications()
+            .into_iter()
+            .find(|(name, _)| *name == key)
+            .unwrap()
+            .1;
+        let archive_reason = classifications()
+            .into_iter()
+            .find(|(name, _)| *name == "archive_cache_max_bytes")
+            .unwrap()
+            .1;
+        assert!(reason.is_some());
+        assert_eq!(reason, archive_reason);
+        for (bytes, valid) in [
+            (0u64, true),
+            (999_999, false),
+            (1_000_000, true),
+            (1_000_000_000_000, true),
+            (1_000_000_000_001, false),
+        ] {
+            let changes = serde_json::Map::from_iter([(key.into(), json!(bytes as u64))]);
+            let result = stage1_validate(&settings, &changes);
+            assert_eq!(result.is_ok(), valid);
+            if let Ok(candidate) = result {
+                assert_eq!(candidate.stem_cache_max_bytes, bytes as u64);
+            }
+        }
+        let exported = export_preferences(&settings).unwrap();
+        let value: Value = serde_json::from_str(&exported.json).unwrap();
+        assert!(value["preferences"].get(key).is_none());
+        let mut destination = Settings {
+            stem_cache_max_bytes: 0,
+            ..Settings::default()
+        };
+        parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert_eq!(destination.stem_cache_max_bytes, 0);
     }
 
     #[test]

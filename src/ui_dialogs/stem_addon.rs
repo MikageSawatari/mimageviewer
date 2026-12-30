@@ -1,0 +1,670 @@
+//! Preference-only model management. Completion is independent of playback.
+use crate::addon::{AddonEvent, AddonOperation, AddonStatus, InstallProgress};
+use crate::ai::runtime::directml::AdapterDisplayState;
+use crate::ai::runtime::directml::{directml_adapter_display, request_adapter_display};
+use crate::app::App;
+use crate::stem::StemMode;
+use crate::stem_addon::{StemAddon, StemGpuAvailability, StemModelKind, gpu_availability};
+use eframe::egui;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+fn title(kind: StemModelKind) -> &'static str {
+    match kind {
+        StemModelKind::Vocal => "歌だけの追加モデル",
+        StemModelKind::Four => "4 パートの追加モデル",
+    }
+}
+
+fn description(kind: StemModelKind) -> &'static str {
+    match kind {
+        StemModelKind::Vocal => "曲を歌と歌以外に分ける計算を、PC 内で行うモデルを取得します。",
+        StemModelKind::Four => {
+            "曲を歌・ドラム・ベース・その他に分ける計算を、PC 内で行うモデルを取得します。"
+        }
+    }
+}
+
+fn model_name(kind: StemModelKind) -> &'static str {
+    match kind {
+        StemModelKind::Vocal => "Mel-Band RoFormer (Kim)",
+        StemModelKind::Four => "Stem Fission v1-Small",
+    }
+}
+
+fn release(kind: StemModelKind) -> &'static str {
+    match kind {
+        StemModelKind::Vocal => "stem-vocal-model-v1",
+        StemModelKind::Four => "stem-four-model-v1",
+    }
+}
+
+enum Phase {
+    Confirm,
+    Running,
+    RemoveConfirm,
+    OpeningFolder(mpsc::Receiver<Result<(), String>>),
+    Done,
+    Cancelled,
+    Error(String),
+}
+
+pub(crate) struct StemSetup {
+    models: [StemAddon; 2],
+    dialog: Option<(StemModelKind, Phase)>,
+    #[cfg(test)]
+    test_adapter: Option<AdapterDisplayState>,
+}
+
+impl Default for StemSetup {
+    fn default() -> Self {
+        Self {
+            models: StemModelKind::ALL.map(|kind| {
+                StemAddon::new(
+                    kind,
+                    crate::data_dir::get().join("addons").join(kind.directory()),
+                )
+            }),
+            dialog: None,
+            // Tests must not ask the real GPU; those that need one set it.
+            #[cfg(test)]
+            test_adapter: Some(AdapterDisplayState::Unavailable),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StemPreferencesView {
+    status: String,
+    path: PathBuf,
+    gpu: StemGpuAvailability,
+    can_download: bool,
+    can_remove: bool,
+    can_open_folder: bool,
+}
+
+impl Default for StemPreferencesView {
+    fn default() -> Self {
+        Self {
+            status: "確認中...".into(),
+            path: PathBuf::new(),
+            gpu: StemGpuAvailability::Checking,
+            can_download: false,
+            can_remove: false,
+            can_open_folder: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PreferenceAction {
+    Download,
+    Remove,
+    Folder,
+}
+
+impl StemSetup {
+    fn adapter(&self) -> AdapterDisplayState {
+        #[cfg(test)]
+        if let Some(adapter) = &self.test_adapter {
+            return adapter.clone();
+        }
+        directml_adapter_display()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_prepare(&mut self) {
+        for addon in &mut self.models {
+            addon.owner.set_status_for_test(AddonStatus::Missing);
+        }
+        self.test_adapter = Some(AdapterDisplayState::Unavailable);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_confirm(&mut self) {
+        self.dialog_stability_prepare();
+        self.test_adapter = Some(AdapterDisplayState::Ready(
+            crate::ai::runtime::directml::AdapterDisplay {
+                name: "fixture".into(),
+                device_id: 0,
+                dedicated_bytes: 16 * (1 << 30),
+                shared_bytes: 0,
+                kind: crate::ai::runtime::directml::AdapterKind::Discrete,
+            },
+        ));
+        self.dialog = Some((StemModelKind::Vocal, Phase::Confirm));
+    }
+
+    fn model(&self, kind: StemModelKind) -> &StemAddon {
+        &self.models[match kind {
+            StemModelKind::Vocal => 0,
+            StemModelKind::Four => 1,
+        }]
+    }
+
+    fn model_mut(&mut self, kind: StemModelKind) -> &mut StemAddon {
+        &mut self.models[match kind {
+            StemModelKind::Vocal => 0,
+            StemModelKind::Four => 1,
+        }]
+    }
+
+    pub(crate) fn installed_model(&self, mode: StemMode) -> Option<(&Path, &str)> {
+        self.model(StemModelKind::from_mode(mode)).installed_model()
+    }
+
+    pub(crate) fn modal_open(&self) -> bool {
+        matches!(
+            self.dialog,
+            Some((_, Phase::Confirm | Phase::RemoveConfirm))
+        )
+    }
+
+    fn view(&self, kind: StemModelKind, gpu: StemGpuAvailability) -> StemPreferencesView {
+        let owner = &self.model(kind).owner;
+        let idle = owner.has_scanned()
+            && !owner.is_scanning()
+            && owner.operation() == AddonOperation::None;
+        let status = match owner.operation() {
+            AddonOperation::Installing => "ダウンロード中です".into(),
+            AddonOperation::Cancelling | AddonOperation::Removing => {
+                "前の処理を片付けています".into()
+            }
+            AddonOperation::None if !idle => "モデルを確認中...".into(),
+            AddonOperation::None => match owner.status() {
+                AddonStatus::Missing => "未導入です".into(),
+                AddonStatus::Valid { .. } => "導入済みです".into(),
+                AddonStatus::Corrupt(error) => format!("導入データを確認できません: {error}"),
+            },
+        };
+        StemPreferencesView {
+            status,
+            path: owner.root().to_owned(),
+            gpu,
+            can_download: idle
+                && gpu.can_download()
+                && !owner.status().is_installed()
+                && self.dialog.is_none(),
+            can_remove: idle
+                && !matches!(owner.status(), AddonStatus::Missing)
+                && self.dialog.is_none(),
+            can_open_folder: self.dialog.is_none(),
+        }
+    }
+
+    fn request(
+        &mut self,
+        kind: StemModelKind,
+        action: PreferenceAction,
+        gpu: StemGpuAvailability,
+        ctx: &egui::Context,
+    ) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let view = self.view(kind, gpu);
+        let phase = match action {
+            PreferenceAction::Download if view.can_download => Phase::Confirm,
+            PreferenceAction::Remove if view.can_remove => Phase::RemoveConfirm,
+            PreferenceAction::Folder => {
+                let path = view.path;
+                let (tx, rx) = mpsc::channel();
+                let repaint = ctx.clone();
+                match std::thread::Builder::new()
+                    .name("stem-open-folder".into())
+                    .spawn(move || {
+                        let result = std::fs::create_dir_all(&path).and_then(|_| {
+                            std::process::Command::new("explorer.exe")
+                                .arg(path)
+                                .spawn()
+                                .map(|_| ())
+                        });
+                        let _ = tx.send(result.map_err(|error| error.to_string()));
+                        repaint.request_repaint();
+                    }) {
+                    Ok(_) => Phase::OpeningFolder(rx),
+                    Err(error) => {
+                        crate::logger::log(format!("[Stem addon] start open folder: {error}"));
+                        Phase::Error(error.to_string())
+                    }
+                }
+            }
+            _ => return,
+        };
+        self.dialog = Some((kind, phase));
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        for kind in StemModelKind::ALL {
+            let event = self.model_mut(kind).owner.poll();
+            let running = matches!(self.dialog, Some((active, Phase::Running)) if active == kind);
+            match event {
+                Some(AddonEvent::Installed { .. }) if running => {
+                    self.dialog = Some((kind, Phase::Done))
+                }
+                Some(AddonEvent::Cancelled) if running => {
+                    self.dialog = Some((kind, Phase::Cancelled))
+                }
+                Some(AddonEvent::Removed) if running => self.dialog = None,
+                Some(AddonEvent::Error { message }) => {
+                    crate::logger::log(format!("[Stem addon] {message}"));
+                    if running || self.dialog.is_none() {
+                        self.dialog = Some((kind, Phase::Error(message)));
+                    }
+                }
+                Some(AddonEvent::StatusChanged) => {
+                    if let AddonStatus::Corrupt(message) = self.model(kind).owner.status() {
+                        crate::logger::log(format!("[Stem addon] {message}"));
+                    }
+                }
+                _ => {}
+            }
+            let owner = &self.model(kind).owner;
+            if owner.is_scanning() || owner.operation() != AddonOperation::None {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        if let Some((kind, Phase::OpeningFolder(rx))) = &self.dialog {
+            match rx.try_recv() {
+                Ok(Ok(())) => self.dialog = None,
+                Ok(Err(error)) => {
+                    crate::logger::log(format!("[Stem addon] open folder: {error}"));
+                    self.dialog = Some((*kind, Phase::Error(error)));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    crate::logger::log("[Stem addon] open folder worker stopped");
+                    self.dialog = Some((*kind, Phase::Error("フォルダを開けませんでした".into())))
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100))
+                }
+            }
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn refresh_stem_preferences(&mut self, ctx: &egui::Context) {
+        let adapter = self.stem_setup.adapter();
+        if self
+            .pref_state
+            .as_ref()
+            .is_some_and(|state| state.selected == super::preferences::PreferencesPage::StemAddon)
+        {
+            if matches!(adapter, AdapterDisplayState::Checking) {
+                request_adapter_display(ctx);
+            }
+            for addon in &mut self.stem_setup.models {
+                addon.owner.request_scan();
+            }
+        }
+        if let Some(state) = self.pref_state.as_mut() {
+            state.stem_views = StemModelKind::ALL
+                .map(|kind| self.stem_setup.view(kind, gpu_availability(kind, &adapter)));
+        }
+    }
+
+    pub(crate) fn process_stem_preferences_requests(&mut self, ctx: &egui::Context) {
+        if let Some((kind, action)) = self
+            .pref_state
+            .as_mut()
+            .and_then(|state| state.stem_addon_requested.take())
+        {
+            let gpu = gpu_availability(kind, &self.stem_setup.adapter());
+            self.stem_setup.request(kind, action, gpu, ctx);
+        }
+    }
+
+    pub(crate) fn poll_stem_setup(&mut self, ctx: &egui::Context) {
+        self.stem_setup.poll(ctx);
+    }
+
+    pub(crate) fn show_stem_addon_dialog(&mut self, ctx: &egui::Context) {
+        let Some((kind, mut phase)) = self.stem_setup.dialog.take() else {
+            return;
+        };
+        let escape = !self.stem_cache_ui.is_open()
+            && (matches!(phase, Phase::Confirm | Phase::RemoveConfirm) || !self.show_preferences)
+            && self.dialog_escape_pressed(ctx);
+        if escape {
+            App::consume_dialog_key(ctx, egui::Key::Escape);
+        }
+        let gpu = gpu_availability(kind, &self.stem_setup.adapter());
+        let addon = self.stem_setup.model_mut(kind);
+        let action = draw_dialog(
+            ctx,
+            kind,
+            &phase,
+            addon.owner.progress(),
+            addon.owner.operation(),
+            addon.owner.root(),
+            gpu,
+        );
+        match if escape { Action::Close } else { action } {
+            Action::Download => {
+                phase = match addon.start_install(gpu) {
+                    Ok(()) => Phase::Running,
+                    Err(error) => {
+                        crate::logger::log(format!("[Stem addon] {error}"));
+                        Phase::Error(error)
+                    }
+                };
+            }
+            Action::Remove => {
+                phase = match addon.owner.start_remove() {
+                    Ok(()) => Phase::Running,
+                    Err(error) => {
+                        crate::logger::log(format!("[Stem addon] {error}"));
+                        Phase::Error(error)
+                    }
+                };
+            }
+            Action::Cancel => addon.owner.cancel(),
+            Action::Close => {
+                if matches!(phase, Phase::Running) {
+                    addon.owner.cancel();
+                }
+                return;
+            }
+            Action::None => {}
+        }
+        self.stem_setup.dialog = Some((kind, phase));
+    }
+}
+
+pub(super) fn draw_preferences(
+    ui: &mut egui::Ui,
+    views: &[StemPreferencesView; 2],
+) -> Option<(StemModelKind, PreferenceAction)> {
+    let mut intent = None;
+    for (kind, view) in StemModelKind::ALL.into_iter().zip(views) {
+        if kind == StemModelKind::Four {
+            ui.separator();
+        }
+        ui.strong(title(kind));
+        ui.label(&view.status);
+        ui.label(format!(
+            "{} (約 {:.2} GB)",
+            model_name(kind),
+            kind.model_bytes() as f64 / 1e9
+        ));
+        crate::ai::model_footprint::draw_stem_addon(ui, kind);
+        if let Some(reason) = view.gpu.reason() {
+            ui.label(reason);
+        }
+        ui.add(egui::Label::new(format!("保存先: {}", view.path.display())).truncate())
+            .on_hover_text(view.path.display().to_string());
+        let (download, remove, folder) = super::model_addon::draw_actions_with_folder(
+            ui,
+            !view.can_download,
+            view.can_remove,
+            view.can_open_folder,
+        );
+        if download {
+            intent = Some((kind, PreferenceAction::Download));
+        }
+        if remove {
+            intent = Some((kind, PreferenceAction::Remove));
+        }
+        if folder {
+            intent = Some((kind, PreferenceAction::Folder));
+        }
+    }
+    intent
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Action {
+    #[default]
+    None,
+    Download,
+    Remove,
+    Cancel,
+    Close,
+}
+
+fn draw_dialog(
+    ctx: &egui::Context,
+    kind: StemModelKind,
+    phase: &Phase,
+    progress: &InstallProgress,
+    operation: AddonOperation,
+    root: &Path,
+    gpu: StemGpuAvailability,
+) -> Action {
+    let mut open = true;
+    let mut action = Action::None;
+    let screen = ctx.content_rect();
+    let margin = 16.0;
+    egui::Window::new(title(kind))
+        .id(egui::Id::new(("stem_model_dialog", kind.directory())))
+        .order(egui::Order::Foreground)
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_pos(screen.min + egui::vec2(margin, margin))
+        .default_width(520.0_f32.min((screen.width() - 2.0 * margin).max(160.0)))
+        .default_height((screen.height() - 2.0 * margin).min(380.0))
+        .max_height((screen.height() - 2.0 * margin).max(120.0))
+        .show(ctx, |ui| {
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut result = Action::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| match phase {
+                    Phase::Confirm | Phase::RemoveConfirm => {
+                        let remove = matches!(phase, Phase::RemoveConfirm);
+                        if ui.add_enabled(remove || gpu.can_download(), egui::Button::new(if remove { "削除する" } else { "ダウンロード" })).clicked() {
+                            result = if remove { Action::Remove } else { Action::Download };
+                        }
+                        if ui.button("今はしない").clicked() { result = Action::Close; }
+                    }
+                    Phase::Running => {
+                        if super::model_addon::draw_download_cancel(ui, operation) { result = Action::Cancel; }
+                    }
+                    _ => {
+                        if ui.button("閉じる").clicked() { result = Action::Close; }
+                    }
+                });
+                result
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+            let height = footer.body_height_at_least(ui, 20.0);
+            ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                    match phase {
+                        Phase::Confirm => {
+                            ui.label(description(kind));
+                            ui.label(format!("取得するもの: {} (約 {:.2} GB)", model_name(kind), kind.model_bytes() as f64 / 1e9));
+                            crate::ai::model_footprint::draw_stem_addon(ui, kind);
+                            ui.label(match kind {
+                                StemModelKind::Vocal => "ライセンス: MIT License (ライセンスと NOTICE を同時に取得)",
+                                StemModelKind::Four => "ライセンス: MIT License (著作権表示 2 件と NOTICE を同時に取得)",
+                            });
+                            ui.label(format!("取得元: mImageViewer の GitHub Releases ({})", release(kind)));
+                            ui.label("曲や分けた音は PC の外へ出ません。");
+                            if let Some(reason) = gpu.reason() { ui.label(reason); }
+                        }
+                        Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
+                        Phase::RemoveConfirm => { ui.label("追加モデルを削除しますか？"); ui.label("必要になったら再ダウンロードできます。"); }
+                        Phase::OpeningFolder(_) => { ui.label("フォルダを開いています..."); }
+                        Phase::Done => { ui.label("モデルを導入しました。"); }
+                        Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
+                        Phase::Error(error) => { ui.colored_label(ui.visuals().error_fg_color, format!("モデルの処理に失敗しました: {error}")); }
+                    }
+                    ui.label(format!("保存先: {}", root.display()));
+                })
+            });
+            action = footer.show(ui, draw_footer);
+        });
+    if !open { Action::Close } else { action }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os_theme::ResolvedTheme;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn fixture(installed: bool, gpu: StemGpuAvailability) -> StemSetup {
+        let mut setup = StemSetup {
+            models: StemModelKind::ALL.map(|kind| {
+                StemAddon::new(
+                    kind,
+                    PathBuf::from("C:/disposable/addons").join(kind.directory()),
+                )
+            }),
+            dialog: None,
+            test_adapter: None,
+        };
+        for kind in StemModelKind::ALL {
+            let owner = &mut setup.model_mut(kind).owner;
+            let status = if installed {
+                AddonStatus::Valid {
+                    model_id: kind.model_id().into(),
+                    bytes: kind.model_bytes(),
+                    model_path: owner
+                        .root()
+                        .join("packs")
+                        .join(kind.model_id())
+                        .join(kind.filename()),
+                    mmproj_path: None,
+                }
+            } else {
+                AddonStatus::Missing
+            };
+            owner.set_status_for_test(status);
+            assert_eq!(setup.view(kind, gpu).can_remove, installed);
+        }
+        setup
+    }
+
+    #[test]
+    fn stem_1406_insufficient_gpu_allows_installed_remove_and_blocks_download() {
+        let gpu = StemGpuAvailability::Insufficient(1);
+        let mut setup = fixture(true, gpu);
+        for kind in StemModelKind::ALL {
+            let view = setup.view(kind, gpu);
+            assert!(!view.can_download);
+            assert!(view.can_remove);
+            assert!(view.can_open_folder);
+            setup.request(
+                kind,
+                PreferenceAction::Download,
+                gpu,
+                &egui::Context::default(),
+            );
+            assert!(setup.dialog.is_none());
+            setup.request(
+                kind,
+                PreferenceAction::Remove,
+                gpu,
+                &egui::Context::default(),
+            );
+            assert!(matches!(setup.dialog, Some((active, Phase::RemoveConfirm)) if active == kind));
+            assert_eq!(setup.model(kind).owner.operation(), AddonOperation::None);
+            setup.dialog = None;
+        }
+        for (mode, kind) in [
+            (StemMode::Vocals, StemModelKind::Vocal),
+            (StemMode::Four, StemModelKind::Four),
+        ] {
+            let (path, version) = setup.installed_model(mode).unwrap();
+            assert!(path.ends_with(kind.filename()));
+            assert_eq!(version, kind.model_id());
+        }
+    }
+
+    #[test]
+    fn stem_1406_preferences_download_opens_confirmation_without_install() {
+        let gpu = StemGpuAvailability::Available;
+        let mut setup = fixture(false, gpu);
+        for kind in StemModelKind::ALL {
+            setup.request(
+                kind,
+                PreferenceAction::Download,
+                gpu,
+                &egui::Context::default(),
+            );
+            assert!(matches!(setup.dialog, Some((active, Phase::Confirm)) if active == kind));
+            assert!(setup.modal_open());
+            assert_eq!(setup.model(kind).owner.operation(), AddonOperation::None);
+            setup.dialog = None;
+        }
+    }
+
+    #[test]
+    fn stem_1406_confirmation_snapshot() {
+        let mut snapshots = egui_kittest::SnapshotResults::default();
+        for (theme, suffix) in [
+            (ResolvedTheme::Dark, "dark"),
+            (ResolvedTheme::Light, "light"),
+        ] {
+            for kind in StemModelKind::ALL {
+                let root = PathBuf::from("C:/disposable/addons").join(kind.directory());
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .build_ui(|ui| {
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        draw_dialog(
+                            ui.ctx(),
+                            kind,
+                            &Phase::Confirm,
+                            &InstallProgress::Idle,
+                            AddonOperation::None,
+                            &root,
+                            StemGpuAvailability::Available,
+                        );
+                    });
+                harness.run_steps(3);
+                for label in ["ダウンロード", "今はしない"] {
+                    assert!(harness.get_by_label(label).rect().bottom() <= 614.0);
+                }
+                harness.snapshot(format!("stem_1406_confirm_{}_{suffix}", kind.directory()));
+                snapshots.extend(harness.take_snapshot_results());
+            }
+        }
+        snapshots.unwrap();
+    }
+
+    #[test]
+    fn stem_1406_preferences_snapshot() {
+        let mut snapshots = egui_kittest::SnapshotResults::default();
+        for (theme, suffix) in [
+            (ResolvedTheme::Dark, "dark"),
+            (ResolvedTheme::Light, "light"),
+        ] {
+            for (installed, gpu, state) in [
+                (false, StemGpuAvailability::Available, "missing"),
+                (true, StemGpuAvailability::Available, "installed"),
+                (
+                    true,
+                    StemGpuAvailability::Insufficient(2 * (1 << 30)),
+                    "gpu_insufficient",
+                ),
+            ] {
+                let setup = fixture(installed, gpu);
+                let views = StemModelKind::ALL.map(|kind| setup.view(kind, gpu));
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .build_ui(|ui| {
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        ui.heading("パート別の音量の追加モデル");
+                        draw_preferences(ui, &views);
+                    });
+                harness.run_steps(3);
+                for label in ["ダウンロード", "削除", "フォルダを開く"] {
+                    let nodes: Vec<_> = harness.get_all_by_label(label).collect();
+                    assert_eq!(nodes.len(), 2);
+                    assert!(nodes.iter().all(|node| node.rect().bottom() <= 614.0));
+                }
+                harness.snapshot(format!("stem_1406_preferences_{state}_{suffix}"));
+                snapshots.extend(harness.take_snapshot_results());
+            }
+        }
+        snapshots.unwrap();
+    }
+}

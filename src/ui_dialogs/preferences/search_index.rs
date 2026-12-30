@@ -990,6 +990,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["3D", "奥行き", "深度", "モデル", "ダウンロード", "削除"]
     ),
     entry!(
+        "stem-addon/manage",
+        StemAddon,
+        "パート別の音量の追加モデル",
+        ["歌だけ", "4 パート", "モデル", "ダウンロード", "削除"]
+    ),
+    entry!(
         "manga-addon/manage",
         MangaAddon,
         "白黒漫画モデル",
@@ -1097,6 +1103,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         Cache,
         "容量上限を有効にする",
         ["変換済みアーカイブ", "キャッシュ", "無制限", "MB"]
+    ),
+    entry!(
+        "cache/stem-limit",
+        Cache,
+        "分けた音",
+        ["容量上限を有効にする", "キャッシュ", "無制限", "MB", "管理"]
     ),
     entry!(
         "folder/organize-destinations",
@@ -2634,6 +2646,10 @@ mod tests {
                         "ui,view,state.settings.ai_feature_mode,model",
                     );
                     include_str!("../sana_colorize_addon.rs")
+                } else if entry.anchor == "stem-addon/manage" {
+                    PREFERENCES_SOURCE
+                } else if entry.anchor == "cache/stem-limit" {
+                    include_str!("../stem_cache_manager.rs")
                 } else if entry.anchor == "depth-addon/manage" {
                     assert!(PAGES_SOURCE.contains(
                         "super::super::depth_addon::draw_preferences(ui, &state.depth_view)"

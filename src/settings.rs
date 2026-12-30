@@ -6040,6 +6040,8 @@ pub struct Settings {
     /// 既定は 20,000 MB。0 は無制限。
     #[serde(default = "default_archive_cache_max_bytes")]
     pub archive_cache_max_bytes: u64,
+    #[serde(default = "default_stem_cache_max_bytes")]
+    pub stem_cache_max_bytes: u64,
     /// RAR / 7z / LZH などの変換対象アーカイブをどう扱うか。
     #[serde(default)]
     pub archive_file_handling: ArchiveFileHandling,
@@ -8849,6 +8851,11 @@ fn default_grid_cols() -> usize {
 }
 pub(crate) const DEFAULT_ARCHIVE_CACHE_MAX_BYTES: u64 = 20_000 * 1_000_000;
 
+pub(crate) const DEFAULT_STEM_CACHE_MAX_BYTES: u64 = 5_000 * 1_000_000;
+fn default_stem_cache_max_bytes() -> u64 {
+    DEFAULT_STEM_CACHE_MAX_BYTES
+}
+
 fn default_archive_cache_max_bytes() -> u64 {
     DEFAULT_ARCHIVE_CACHE_MAX_BYTES
 }
@@ -9452,6 +9459,7 @@ impl Default for Settings {
             edit_preview_cache_enabled: true,
             edit_preview_cache_max_bytes: default_edit_preview_cache_max_bytes(),
             archive_cache_max_bytes: default_archive_cache_max_bytes(),
+            stem_cache_max_bytes: default_stem_cache_max_bytes(),
             archive_file_handling: ArchiveFileHandling::Convert,
             epub_file_handling: EpubFileHandling::Ask,
             archive_convert_without_dialog: true,
@@ -10506,6 +10514,11 @@ fn default_music_timeline_row_secs() -> u32 {
 }
 
 impl Settings {
+    /// Storage limit for the stem worker, where None denotes unlimited.
+    pub(crate) fn stem_cache_limit(&self) -> Option<u64> {
+        (self.stem_cache_max_bytes != 0).then_some(self.stem_cache_max_bytes)
+    }
+
     /// Invalid stored values use the default without modifying the stored value.
     pub fn music_timeline_row_secs(&self) -> f64 {
         let value = self.music_timeline_row_secs as f64;
@@ -18864,6 +18877,19 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.folder_thumb_layout, layout);
         }
+    }
+
+    #[test]
+    fn stem_1406_cache_limit_old_settings_default_and_unlimited_roundtrip() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.stem_cache_max_bytes, DEFAULT_STEM_CACHE_MAX_BYTES);
+        assert_eq!(old.stem_cache_limit(), Some(DEFAULT_STEM_CACHE_MAX_BYTES));
+        let unlimited: Settings = serde_json::from_str("{\"stem_cache_max_bytes\":0}").unwrap();
+        assert_eq!(unlimited.stem_cache_max_bytes, 0);
+        assert_eq!(unlimited.stem_cache_limit(), None);
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&unlimited).unwrap()).unwrap();
+        assert_eq!(restored.stem_cache_max_bytes, 0);
     }
 
     #[test]

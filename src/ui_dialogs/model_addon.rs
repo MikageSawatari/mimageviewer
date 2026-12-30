@@ -3,6 +3,15 @@ use crate::addon::{InstallProgress, InstallStage};
 use eframe::egui;
 
 pub(super) fn draw_actions(ui: &mut egui::Ui, busy: bool, can_remove: bool) -> (bool, bool, bool) {
+    draw_actions_with_folder(ui, busy, can_remove, true)
+}
+
+pub(super) fn draw_actions_with_folder(
+    ui: &mut egui::Ui,
+    busy: bool,
+    can_remove: bool,
+    can_open_folder: bool,
+) -> (bool, bool, bool) {
     let mut result = (false, false, false);
     ui.horizontal_wrapped(|ui| {
         result.0 = ui
@@ -11,7 +20,9 @@ pub(super) fn draw_actions(ui: &mut egui::Ui, busy: bool, can_remove: bool) -> (
         result.1 = ui
             .add_enabled(can_remove, egui::Button::new("削除"))
             .clicked();
-        result.2 = ui.button("フォルダを開く").clicked();
+        result.2 = ui
+            .add_enabled(can_open_folder, egui::Button::new("フォルダを開く"))
+            .clicked();
     });
     result
 }
