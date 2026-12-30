@@ -12,9 +12,8 @@ impl App {
         self.poll_cover_rotation_cache(ctx);
         self.service_capture_main_window(ctx, frame);
         self.poll_ref_board_main_request(ctx);
-        if self.settings.minimize_to_tray_on_close || self.tray_controller.is_some() {
-            self.service_tray_requests(ctx);
-        }
+        self.service_tray_requests(ctx);
+        self.poll_startup_registration();
         self.service_root_lifecycle_tray_checkpoint(ctx, lifecycle);
         self.service_folder_pane_visibility(ctx);
         self.sync_tray_resident_media_wake();

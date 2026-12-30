@@ -13,6 +13,7 @@
 #endif
 
 #include "launcher_swap.iss"
+#include "startup_registration_match.iss"
 
 [Setup]
 AppId={#MyAppId}
@@ -149,6 +150,17 @@ begin
   end;
 end;
 
+procedure RemoveStartupRegistration;
+var
+  Key, Value: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if RegQueryStringValue(HKCU, Key, 'mImageViewer', Value) and
+     StartupValuePointsTo(Value, ExpandConstant('{app}\{#MyAppExeName}')) then
+    if not RegDeleteValue(HKCU, Key, 'mImageViewer') then
+      Log('Could not remove mImageViewer startup registration');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   AppDataDir: String;
@@ -157,6 +169,7 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     RemoveBrowserRegistration;
+    RemoveStartupRegistration;
     AppDataDir := ExpandConstant('{userappdata}\mimageviewer');
     if DirExists(AppDataDir) then
     begin

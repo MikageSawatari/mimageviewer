@@ -434,6 +434,11 @@ pub(super) fn cases() -> Vec<Case> {
                 "アプリを閉じる代わりに、タスクトレイに常駐する (タスクトレイアイコンから終了できます)",
                 "Would open the tray-residency notice",
             ),
+            Choice::skip(
+                Role::CheckBox,
+                "Windows の起動時に、トレイに常駐して始める",
+                "Startup registration is covered by the injected registry tests",
+            ),
             // favorites_editor.rs:697: changes live indexer scheduling/tray settings, not an isolated draft.
             Choice::skip(
                 Role::CheckBox,

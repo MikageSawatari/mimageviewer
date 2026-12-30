@@ -485,9 +485,7 @@ impl crate::app::App {
         ctx: &egui::Context,
         intent: RootCloseIntent,
     ) -> bool {
-        if !matches!(intent, RootCloseIntent::ApplicationQuit)
-            && self.root_close_can_hide_to_tray(matches!(intent, RootCloseIntent::TrayHide))
-        {
+        if !matches!(intent, RootCloseIntent::ApplicationQuit) && self.tray_residency_available() {
             return false;
         }
         let effect = PreparationEffect::from_selection(&Selection::from_settings(&self.settings));

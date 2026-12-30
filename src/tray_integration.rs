@@ -134,6 +134,7 @@ impl App {
     /// `ctx` はトレイスレッドに渡す clone 用。
     pub(crate) fn sync_tray_with_settings(&mut self, ctx: &egui::Context) {
         let should_be_on = self.settings.minimize_to_tray_on_close;
+        self.startup_registration.sync_tray_setting(should_be_on);
         match (should_be_on, self.tray_controller.is_some()) {
             (true, false) => {
                 // HWND がまだなければ起動を延期 (最初のフレームで取得される)。
@@ -172,6 +173,7 @@ impl App {
                 }
             }
             (false, true) => {
+                self.restore_main_when_tray_unavailable(ctx, "tray disabled");
                 // 停止: Drop 実装がスレッド shutdown を処理する。
                 self.tray_controller = None;
                 if let Some(mgr) = self.indexer_init.as_ref() {
@@ -234,7 +236,7 @@ impl App {
         }
         let explicit_quit = self.sidecar_restore_root_lifecycle_close_requested();
         let modal_owner = self.root_tray_hide_modal_owner();
-        self.intercept_root_close_request(ctx, explicit_quit, false, modal_owner)
+        self.intercept_root_close_request(ctx, explicit_quit, modal_owner)
     }
 
     /// Whether ordinary close and initial tray residency have a restore route.
@@ -246,30 +248,18 @@ impl App {
                 .is_some_and(|controller| controller.is_available())
     }
 
-    /// An already accepted tray close keeps its intent across a settings-family
-    /// operation, but a failed registration cannot supply a restore route.
-    pub(crate) fn root_close_can_hide_to_tray(&self, retained_tray_hide: bool) -> bool {
-        self.tray_residency_available()
-            || (retained_tray_hide
-                && self
-                    .tray_controller
-                    .as_ref()
-                    .is_none_or(|controller| controller.is_available()))
-    }
-
     /// Apply the tray policy to an already accepted root lifecycle request.
     /// Modal ownership was sampled before this pass can harvest its terminal.
     pub(crate) fn intercept_root_close_request(
         &mut self,
         ctx: &egui::Context,
         explicit_quit: bool,
-        retained_tray_hide: bool,
         modal_owner: Option<&'static str>,
     ) -> bool {
         if explicit_quit {
             return false;
         }
-        if !self.root_close_can_hide_to_tray(retained_tray_hide) {
+        if !self.tray_residency_available() {
             return false;
         }
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::CancelClose);
@@ -745,21 +735,20 @@ impl App {
             .as_ref()
             .is_some_and(|controller| !controller.is_available())
         {
-            if !self.window_visible && !self.sidecar_restore_root_lifecycle_close_requested() {
-                if let (Some(hwnd), Some(slot)) = (self.main_hwnd, self.placement_slot.as_ref()) {
-                    crate::window_activation::activate_main_window(
-                        hwnd,
-                        slot,
-                        ctx,
-                        "tray registration failed",
-                    );
-                }
-                self.sync_after_restore(ctx);
-            }
+            self.restore_main_when_tray_unavailable(ctx, "tray registration failed");
             return;
         }
         // イベント drop を考慮し、必ず atomic から最新状態を reconcile する (Codex P3)。
         self.reconcile_pause_state();
+    }
+
+    fn restore_main_when_tray_unavailable(&mut self, ctx: &egui::Context, reason: &'static str) {
+        if !self.window_visible && !self.sidecar_restore_root_lifecycle_close_requested() {
+            if let (Some(hwnd), Some(slot)) = (self.main_hwnd, self.placement_slot.as_ref()) {
+                crate::window_activation::activate_main_window(hwnd, slot, ctx, reason);
+            }
+            self.sync_after_restore(ctx);
+        }
     }
 }
 

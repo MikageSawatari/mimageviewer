@@ -21781,6 +21781,7 @@ pub struct App {
     // ── タスクトレイ常駐 (v0.9) ──────────────────────────────────
     /// タスクトレイコントローラ (専用スレッドで動作)。設定 ON のときだけ初期化される。
     pub(crate) tray_controller: Option<crate::tray::TrayController>,
+    pub(crate) startup_registration: crate::startup_registration::Registration,
     /// ウィンドウが現在可視か。[×] による hide で false、トレイ「開く」で true。
     /// 遷移検出で throttle/pause の on/off を切り替える。
     pub(crate) list_video_preview: list_video_preview::ListVideoPreviewOwner,
@@ -24337,6 +24338,7 @@ impl App {
             sidecars: std::collections::HashMap::new(),
             page_edit_tool_had_canvas: false,
             tray_controller: None,
+            startup_registration: Default::default(),
             list_video_preview: Default::default(),
             window_visible: true,
             show_tray_enabled_notice: false,

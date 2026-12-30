@@ -1080,6 +1080,59 @@ fn tray_start_1417_registration_failure_during_quit_keeps_hidden() {
 }
 
 #[test]
+fn tray_start_1417b_tray_off_restores_before_controller_drop_unless_quitting() {
+    for quitting in [false, true] {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        app.settings.minimize_to_tray_on_close = true;
+        app.tray_controller = Some(if quitting {
+            crate::tray::TrayController::quitting_controller_for_test()
+        } else {
+            crate::tray::TrayController::controller_for_test()
+        });
+        app.window_visible = false;
+        app.settings.minimize_to_tray_on_close = false;
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.sync_tray_with_settings(ctx)
+        });
+        assert_eq!(app.window_visible, !quitting);
+        assert!(app.tray_controller.is_none());
+        assert!(!app.tray_residency_available());
+        assert_eq!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|command| matches!(command, egui::ViewportCommand::Visible(true)))
+                .count(),
+            (!quitting) as usize
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn tray_start_1417b_resumed_tray_close_without_residency_closes_normally() {
+    use crate::app::root_lifecycle::RootCloseIntent;
+    for (setting, has_controller) in [(false, false), (false, true), (true, false)] {
+        let mut app = fixture();
+        app.settings.minimize_to_tray_on_close = setting;
+        if has_controller {
+            app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+        }
+        assert!(!app.tray_residency_available());
+        let ctx = egui::Context::default();
+        let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.resume_root_lifecycle_close(ctx, RootCloseIntent::TrayHide);
+        });
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.window_visible);
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn tray_start_1417_waits_for_nonmodal_rar_owner() {
     use crate::ui_dialogs::archive_convert::{
         ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase, ArchiveConvertState,

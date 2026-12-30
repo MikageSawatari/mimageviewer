@@ -592,6 +592,7 @@ pub mod single_instance;
 pub mod snapshot;
 mod sns_split;
 pub mod spread_db;
+mod startup_registration;
 pub mod stats;
 pub mod susie_loader;
 pub mod sys_memory;
@@ -2587,6 +2588,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             );
             emit_startup("app_default", Some(t));
             app.start_in_tray_requested = start_in_tray;
+            let (registration, registration_error) =
+                crate::startup_registration::Registration::start(
+                    &cc.egui_ctx,
+                    app.settings.minimize_to_tray_on_close,
+                );
+            app.startup_registration = registration;
+            if let Some(error) = registration_error {
+                app.report_startup_registration_error(error);
+            }
             if let Some(path) = startup_open_path.clone() {
                 app.set_startup_open_request(path);
             }

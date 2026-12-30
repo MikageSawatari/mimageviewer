@@ -308,8 +308,8 @@ impl App {
     ) -> bool {
         use super::root_lifecycle::RootCloseIntent;
         #[cfg(windows)]
-        let hides_to_tray = !matches!(intent, RootCloseIntent::ApplicationQuit)
-            && self.root_close_can_hide_to_tray(matches!(intent, RootCloseIntent::TrayHide));
+        let hides_to_tray =
+            !matches!(intent, RootCloseIntent::ApplicationQuit) && self.tray_residency_available();
         let Some(op) = self.image_folder_zip_operation.as_mut() else {
             return false;
         };

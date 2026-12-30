@@ -689,9 +689,14 @@ fn try_activate_existing(user_args: &[OsString]) -> bool {
         let _ = CloseHandle(mutex_handle);
     }
 
-    if let Some(path) =
-        parse_startup_open_path_arg_from(user_args).map(absolutize_startup_open_path)
-    {
+    let path = match existing_instance_activation(user_args) {
+        ExistingInstanceActivation::Noop => {
+            eprintln!("[tray-start] already running; exiting without activation");
+            return true;
+        }
+        ExistingInstanceActivation::Activate(path) => path,
+    };
+    if let Some(path) = path.map(absolutize_startup_open_path) {
         let _ = trace(Stage::Ipc, "existing-instance open path", || {
             if send_open_path_to_existing(&path) {
                 Ok(())
@@ -711,6 +716,27 @@ fn try_activate_existing(user_args: &[OsString]) -> bool {
         }
     }
     true
+}
+
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum ExistingInstanceActivation {
+    Noop,
+    Activate(Option<PathBuf>),
+}
+
+#[cfg(windows)]
+fn existing_instance_activation(user_args: &[OsString]) -> ExistingInstanceActivation {
+    // --view is routed by run before reaching this ordinary activation lane.
+    let path = parse_startup_open_path_arg_from(user_args);
+    if mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(
+        mimageviewer_browser_view_ipc::start_in_tray_requested(user_args),
+        path.is_some(),
+    ) {
+        ExistingInstanceActivation::Noop
+    } else {
+        ExistingInstanceActivation::Activate(path)
+    }
 }
 
 #[cfg(windows)]
@@ -927,6 +953,41 @@ mod diagnostics_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::ffi::OsString;
+
+    #[test]
+    fn tray_start_1417b_existing_instance_activation_plan() {
+        use super::{ExistingInstanceActivation as Activation, existing_instance_activation};
+        use std::path::PathBuf;
+        for (args, expected) in [
+            (vec!["--start-in-tray"], Activation::Noop),
+            (
+                vec!["--start-in-tray", "image.png"],
+                Activation::Activate(Some(PathBuf::from("image.png"))),
+            ),
+            (
+                vec!["--", "--start-in-tray"],
+                Activation::Activate(Some(PathBuf::from("--start-in-tray"))),
+            ),
+            (
+                vec!["--gpu-backend", "--start-in-tray"],
+                Activation::Activate(None),
+            ),
+            (vec![], Activation::Activate(None)),
+        ] {
+            let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            assert_eq!(existing_instance_activation(&args), expected);
+        }
+        let args = [
+            OsString::from("--start-in-tray"),
+            OsString::from("--view"),
+            OsString::from("image.png"),
+        ];
+        assert!(
+            mimageviewer_browser_view_ipc::parse_cli(&args)
+                .unwrap()
+                .is_some()
+        );
+    }
 
     #[test]
     fn gpu_option_values_are_never_existing_instance_open_paths() {
