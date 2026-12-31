@@ -23,12 +23,10 @@ impl App {
             return;
         }
         let started = std::time::Instant::now();
-        if self.conceal_mode {
-            self.finish_conceal_edit_for_current("process_exit");
-        }
-        self.commit_text_page();
+        let conceal_save = self.conceal_mode && self.commit_conceal_page_for_exit();
+        let text_save = self.commit_text_page_for_exit();
         crate::logger::log(format!(
-            "page_edit: open edit save reason=process_exit ms={}",
+            "page_edit: open edit save reason=process_exit ms={} conceal_save_called={conceal_save} text_save_called={text_save}",
             started.elapsed().as_millis()
         ));
     }

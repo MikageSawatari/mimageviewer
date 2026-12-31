@@ -272,6 +272,41 @@ impl App {
         true
     }
 
+    /// The working mask may be a resized view of the saved one, so compare at the
+    /// working resolution. An unreadable row or a missing key counts as different.
+    pub(crate) fn conceal_draft_matches_saved(&self, idx: usize) -> bool {
+        let Some(mask) = self.conceal_mask.as_ref() else {
+            return true;
+        };
+        let [w, h] = self.conceal_mask_size;
+        let saved = self
+            .page_path_key(idx)
+            .and_then(|key| self.conceal_db.as_ref().map(|db| db.get_raw_checked(&key)));
+        match saved {
+            Some(Ok(Some(raw))) => matches!(
+                crate::conceal_db::ConcealDb::materialize_raw_for_display(raw, w, h, None),
+                Ok(((saved_mask, saved_shapes), None))
+                    if &saved_mask == mask && saved_shapes == self.conceal_shapes
+            ),
+            Some(Ok(None)) => !mask.iter().any(|&bit| bit) && self.conceal_shapes.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Process exit needs a save only when the working mask differs from disk.
+    /// Compare before the normal save, which may resize the working mask again.
+    pub(crate) fn commit_conceal_page_for_exit(&mut self) -> bool {
+        self.cancel_conceal_tool_operation();
+        let Some(idx) = self.fullscreen_idx else {
+            return false;
+        };
+        if self.conceal_draft_matches_saved(idx) {
+            return false;
+        }
+        self.finish_conceal_edit_for_current("process_exit");
+        true
+    }
+
     pub(crate) fn finish_conceal_edit_for_current(&mut self, reason: &'static str) {
         let Some(idx) = self.fullscreen_idx else {
             return;
@@ -406,7 +441,24 @@ impl App {
         {
             return false;
         }
+        let same_page_key = self
+            .page_path_key(request.from_idx)
+            .is_some_and(|key| self.page_path_key(request.target_idx).as_ref() == Some(&key));
         self.finish_conceal_edit_for_current("switch_save");
+        let (mask, shapes) = if same_page_key {
+            // The worker read this same row before the outgoing draft was saved.
+            self.rescale_active_conceal_edit_to_size(
+                request.from_idx,
+                pixels.resolution(),
+                "switch_same_page",
+            );
+            let Some(mask) = self.conceal_mask.take() else {
+                return false;
+            };
+            (mask, std::mem::take(&mut self.conceal_shapes))
+        } else {
+            (mask, shapes)
+        };
         // Both source and saved target mask are ready: commit the old editor and
         // install the new editor in the same pass.
         self.cancel_mask_detect_for_tool(crate::app::MaskDetectTool::Conceal);

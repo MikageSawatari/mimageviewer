@@ -417,3 +417,284 @@ fn exit_edit_1449_tray_persist_keeps_open_draft_unsaved() {
         }
     }
 }
+
+#[test]
+fn exit_edit_1449_unchanged_resized_conceal_keeps_original_row() {
+    for with_shapes in [false, true] {
+        let ctx = egui::Context::default();
+        let mut env = fixture(&ctx);
+        let key = env.page_path_key(0).unwrap();
+        let mut bitmap = vec![false; 8 * 12];
+        // A single pixel at an odd coordinate disappears on downsampling.
+        bitmap[7] = true;
+        let mut vectors = if with_shapes { shapes() } else { Vec::new() };
+        for shape in &mut vectors {
+            shape.scale_xy(2.0, 2.0);
+        }
+        env.conceal_db
+            .as_ref()
+            .unwrap()
+            .set_raw(
+                &key,
+                &crate::mask_db::compress_mask(&bitmap),
+                crate::mask_db::shapes_to_json(&vectors).as_deref(),
+                8,
+                12,
+            )
+            .unwrap();
+        let before = mask_row(&env, true, &key).unwrap();
+        assert!(materialize_conceal_and_poll(&mut env, &ctx));
+        assert!(env.conceal_mode);
+        assert_eq!(env.conceal_mask_size, [4, 6]);
+        assert_eq!(env.conceal_mask.as_ref(), Some(&vec![false; 24]));
+        assert_eq!(
+            env.conceal_shapes,
+            if with_shapes { shapes() } else { Vec::new() }
+        );
+        quit(&mut env);
+        assert_eq!(mask_row(&env, true, &key), Some(before));
+    }
+}
+
+// A no-op import deletion provides a FIFO ACK for all earlier preview commands.
+// Explicit edit deletion emits Invalidated even for an absent preview row.
+fn preview_invalidations(app: &App) -> Vec<String> {
+    let service = app.edit_preview_cache.as_ref().expect("preview service");
+    service
+        .invalidator()
+        .delete_imported(Vec::new())
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    let mut keys = Vec::new();
+    while let Ok(event) = service.try_recv() {
+        if let crate::edit_preview_cache::EditPreviewEvent::Invalidated { item_key } = event {
+            keys.push(item_key);
+        }
+    }
+    keys
+}
+
+#[test]
+fn exit_edit_1449_only_changed_draft_invalidates_preview() {
+    for draft in DRAFTS {
+        for saved in [false, true] {
+            for changed in [false, true] {
+                let ctx = egui::Context::default();
+                let mut env = fixture(&ctx);
+                let key = env.page_path_key(0).unwrap();
+                if saved {
+                    draft.seed_saved(&mut env, 0);
+                }
+                match draft {
+                    Draft::Conceal => {
+                        assert!(materialize_conceal_and_poll(&mut env, &ctx));
+                        if changed {
+                            env.conceal_mask.as_mut().unwrap()[0] = true;
+                        }
+                    }
+                    Draft::Text => {
+                        env.enter_text_mode(0);
+                        if changed {
+                            let mut edited = objects();
+                            edited[0].id = 99;
+                            env.comic_docs.insert(key.clone(), edited);
+                            env.text_dirty_at = Some(std::time::Instant::now());
+                        }
+                    }
+                }
+                draft.assert_mode_active(&env);
+                let conceal_before = mask_row(&env, true, &key);
+                let text_before = env.comic_db.as_ref().unwrap().get_raw(&key);
+                preview_invalidations(&env);
+                quit(&mut env);
+                let expected = if changed { vec![key.clone()] } else { vec![] };
+                assert_eq!(
+                    preview_invalidations(&env),
+                    expected,
+                    "{draft:?} saved={saved} changed={changed}"
+                );
+                if !changed {
+                    assert_eq!(mask_row(&env, true, &key), conceal_before);
+                    assert_eq!(env.comic_db.as_ref().unwrap().get_raw(&key), text_before);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exit_edit_1449_same_key_conceal_switch_preserves_draft() {
+    for saved in [false, true] {
+        let ctx = egui::Context::default();
+        let mut env = fixture(&ctx);
+        let zip_path = env.tmp.path().join("same-key.zip");
+        env.items = vec![
+            GridItem::ZipImage {
+                zip_path: zip_path.clone(),
+                entry_name: "Page.png".into(),
+            },
+            GridItem::ZipImage {
+                zip_path,
+                entry_name: "page.png".into(),
+            },
+        ];
+        let key = env.page_path_key(0).unwrap();
+        assert_eq!(env.page_path_key(1).as_ref(), Some(&key));
+        if saved {
+            env.save_conceal_with_sidecar(0, &[true; 24], &[], 4, 6);
+        }
+        assert!(materialize_conceal_and_poll(&mut env, &ctx));
+        assert!(env.conceal_mode);
+        let mut edited_mask = vec![false; 24];
+        edited_mask[0] = true;
+        env.conceal_mask = Some(edited_mask.clone());
+        env.conceal_shapes = shapes();
+        env.conceal_spread_ctx = Some(PageEditSpreadPivot {
+            saved_mode: crate::settings::SpreadMode::Ltr,
+            pair: (0, 1),
+            navigation_anchor_idx: 0,
+        });
+        let target_pixels = Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::WHITE));
+        env.fs_cache.insert(
+            1,
+            FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex: ctx.load_texture("same-key-target", target_pixels.clone(), Default::default()),
+                pixels: target_pixels.clone(),
+                source_dims: Some([8, 12]),
+                load_seq: 0,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        let switch = env
+            .page_edit_target_switch_request(PageEditTargetSwitchTool::Conceal, 1)
+            .unwrap();
+        let request = EditMaterializeRequest {
+            items_generation: env.items_generation,
+            input_seq: env.input_seq,
+            kind: EditMaterializeKind::Conceal {
+                key: env.current_edit_result_key(1),
+                purpose: ConcealMaterializePurpose::Switch { request: switch },
+            },
+        };
+        // Use the real worker's result captured before the outgoing save.
+        let result = run_conceal_materialize(
+            request,
+            target_pixels,
+            "fs",
+            ConcealMaterializeMask::Database {
+                path: env.tmp.path().join("conceal.db"),
+                page_key: key.clone(),
+            },
+            None,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let EditMaterializeResult::Ready {
+            payload:
+                EditMaterializePayload::ConcealEnter {
+                    source,
+                    source_kind,
+                    mask,
+                    shapes: stale_shapes,
+                },
+            ..
+        } = result
+        else {
+            panic!("switch worker must return the saved mask")
+        };
+        assert_eq!(mask, vec![saved; 8 * 12]);
+        assert!(stale_shapes.is_empty());
+        assert!(env.complete_conceal_target_switch(
+            switch,
+            source,
+            source_kind,
+            mask,
+            stale_shapes
+        ));
+        assert_eq!(env.fullscreen_idx, Some(1));
+        assert!(env.conceal_mode);
+        assert_eq!(env.conceal_mask_size, [8, 12]);
+        let expected = crate::mask_db::rescale_mask(&edited_mask, 4, 6, 8, 12);
+        let mut expected_shapes = shapes();
+        for shape in &mut expected_shapes {
+            shape.scale_xy(2.0, 2.0);
+        }
+        assert_eq!(env.conceal_mask.as_ref(), Some(&expected));
+        assert_eq!(env.conceal_shapes, expected_shapes);
+        let before_exit = mask_row(&env, true, &key).unwrap();
+        quit(&mut env);
+        assert_eq!(mask_row(&env, true, &key), Some(before_exit));
+        let (bitmap, vectors, size) = env
+            .conceal_db
+            .as_ref()
+            .unwrap()
+            .get_full_checked(&key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bitmap, edited_mask);
+        assert_eq!(vectors, shapes());
+        assert_eq!(size, [4, 6]);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn exit_edit_1449_temporary_projection_cannot_commit_foreground_draft() {
+    for draft in DRAFTS {
+        let ctx = egui::Context::default();
+        let mut env = fixture(&ctx);
+        let foreground_key = env.page_path_key(0).unwrap();
+        let sibling_key = env.page_path_key(1).unwrap();
+        let sibling_item = env.items[1].clone();
+        let sibling = env.build_window_context_for_test(1449, |app| {
+            app.items = vec![sibling_item];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.image_metas = vec![None];
+            app.visible_indices = vec![0];
+            app.fullscreen_idx = Some(0);
+        });
+        draft.open(&mut env, 0);
+        // Text working documents are keyed; give the temporary page a document
+        // too so an incorrectly admitted save would be observable for either tool.
+        env.comic_docs.insert(sibling_key.clone(), objects());
+        env.with_viewer_context_state(sibling, |app| {
+            assert!(!app.page_edit_tools_owned_by_projected_context());
+            assert_eq!(app.page_path_key(0).as_ref(), Some(&sibling_key));
+            app.commit_open_page_edits_for_exit();
+        })
+        .unwrap();
+        assert_no_rows(&env, &foreground_key);
+        assert_no_rows(&env, &sibling_key);
+        assert!(env.page_edit_tools_owned_by_projected_context());
+        quit(&mut env);
+        draft.assert_saved(&env, &foreground_key);
+        assert_no_rows(&env, &sibling_key);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn exit_edit_1449_real_tray_hide_keeps_detached_draft_unsaved() {
+    for draft in DRAFTS {
+        let ctx = egui::Context::default();
+        let mut env = fixture(&ctx);
+        let key = env.page_path_key(0).unwrap();
+        env.main_hwnd = None;
+        assert!(env.tray_controller.is_none());
+        env.window_visible = true;
+        env.viewer_presentation = ViewerPresentation::DetachedWindow;
+        draft.open(&mut env, 0);
+        assert_no_rows(&env, &key);
+        env.hide_to_tray(&ctx);
+        assert!(!env.window_visible);
+        draft.assert_mode_active(&env);
+        assert_no_rows(&env, &key);
+        match draft {
+            Draft::Conceal => assert_eq!(env.conceal_shapes, shapes()),
+            Draft::Text => assert_eq!(env.comic_docs[&key], objects()),
+        }
+    }
+}
