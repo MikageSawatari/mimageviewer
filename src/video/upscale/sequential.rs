@@ -425,10 +425,7 @@ pub(super) fn ensure_plan(
     if loaded {
         reset_segment_files(work_dir)?;
         let message = "以前の途中データは使えないため最初から処理します".to_owned();
-        crate::log!(
-            "[VideoUpscale] 大きさの違うフレームが {} 枚あったため、動画の大きさに合わせて引き伸ばしました",
-            source_frames.resized_frames
-        );
+        crate::log!("[VideoUpscale] old partial data cannot be reused; starting over");
         notify(message);
     }
     manifest.segments.clear();
