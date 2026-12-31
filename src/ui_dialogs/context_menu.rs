@@ -7824,14 +7824,23 @@ mod delete_confirm_tests {
             ] {
                 let label =
                     delete_confirm_content_for_kind(std::slice::from_ref(&target), kind).label;
-                for (theme, theme_name) in [
-                    (crate::os_theme::ResolvedTheme::Light, "light"),
-                    (crate::os_theme::ResolvedTheme::Dark, "dark"),
+                for (theme, egui_theme, theme_name) in [
+                    (
+                        crate::os_theme::ResolvedTheme::Light,
+                        egui::Theme::Light,
+                        "light",
+                    ),
+                    (
+                        crate::os_theme::ResolvedTheme::Dark,
+                        egui::Theme::Dark,
+                        "dark",
+                    ),
                 ] {
                     let label = label.clone();
                     let displayed = label.clone();
                     let mut harness = crate::test_ui::builder()
                         .with_size(egui::vec2(720.0, 480.0))
+                        .with_theme(egui_theme)
                         .with_context_setup(move |ctx| {
                             crate::ui_fonts::configure_fonts(ctx);
                             crate::os_theme::apply_resolved(ctx, theme);
