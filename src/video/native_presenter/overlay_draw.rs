@@ -4483,6 +4483,18 @@ pub(super) fn draw_native_scan_file_navigation(
         });
 }
 
+/// The panel of a running preparation, for the video overlay and the music view.
+/// The border keeps its shape visible over dark pictures.
+pub(crate) fn paint_preparation_panel(painter: &egui::Painter, rect: egui::Rect, alpha: u8) {
+    painter.rect(
+        rect,
+        10.0,
+        egui::Color32::from_rgba_unmultiplied(34, 34, 40, alpha),
+        egui::Stroke::new(1.0, egui::Color32::from_gray(110)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 pub(super) fn draw_native_normalize_progress(
     ctx: &egui::Context,
     overlay_width_points: f32,
@@ -4541,11 +4553,7 @@ pub(super) fn draw_native_normalize_progress(
                 0.0,
                 egui::Color32::from_rgba_unmultiplied(0, 0, 0, 96),
             );
-            painter.rect_filled(
-                panel_rect,
-                10.0,
-                egui::Color32::from_rgba_unmultiplied(20, 20, 24, 232),
-            );
+            paint_preparation_panel(&painter, panel_rect, 232);
             // タイトル
             painter.text(
                 egui::pos2(panel_rect.center().x, panel_rect.min.y + 22.0),

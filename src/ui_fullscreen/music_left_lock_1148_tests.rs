@@ -603,7 +603,7 @@ _join: Some(std::thread::spawn(|| {})),
         if pass == 2 {
             let content = app.music_side_panel_reserve(full, 0).media_rect(full);
             let rect = output.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236) => Some(r.rect), _ => None,
+                egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgba_unmultiplied(34, 34, 40, 236) => Some(r.rect), _ => None,
             }).expect("actual normalize modal");
             assert!(content.contains_rect(rect));
             assert_eq!(rect.center(), egui::pos2(content.center().x, full.center().y));

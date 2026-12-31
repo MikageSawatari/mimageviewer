@@ -7822,7 +7822,63 @@ fn stem_1406_part_progress_dark() {
         mimageviewer::os_theme::ResolvedTheme::Dark,
         egui::vec2(1000.0, 360.0),
         None,
-        mimageviewer::video::native_presenter::draw_native_part_progress_snapshot_fixture,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_preparation_snapshot_fixture(ui, true, false);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_progress_bright() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_progress_bright",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 360.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_preparation_snapshot_fixture(ui, true, true);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_norm_progress_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_norm_progress_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 360.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_preparation_snapshot_fixture(ui, false, false);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_norm_progress_bright() {
+    snapshot_with_theme_at_size(
+        "stem_1406_norm_progress_bright",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 360.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_preparation_snapshot_fixture(ui, false, true);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_progress_music_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_progress_music_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 360.0),
+        None,
+        mimageviewer::ui_music_panels::draw_music_part_progress_snapshot_fixture,
     );
 }
 

@@ -4750,10 +4750,8 @@ fn draw_music_normalize_progress(
 
     // 中央パネル
     let panel_rect = music_normalize_panel_rect(rect, content_rect);
-    painter.rect_filled(
-        panel_rect,
-        10.0,
-        egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236),
+    crate::video::native_presenter::overlay_draw::paint_preparation_panel(
+        &painter, panel_rect, 236,
     );
     painter.text(
         egui::pos2(panel_rect.center().x, panel_rect.min.y + 22.0),
@@ -5084,6 +5082,17 @@ fn music_hud_multitrack_fixture_rows() -> [crate::video::audio_track_ui::AudioTr
 
 #[cfg(windows)]
 pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_preparation_snapshot(ui, false);
+}
+
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn draw_music_part_progress_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_preparation_snapshot(ui, true);
+}
+
+#[cfg(windows)]
+fn draw_music_preparation_snapshot(ui: &mut egui::Ui, stem: bool) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -5118,8 +5127,8 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
             pts_processed_ms: 30_000,
             duration_ms: 120_000,
             indeterminate: false,
-            stem: false,
-            elapsed_secs: 0,
+            stem,
+            elapsed_secs: if stem { 12 } else { 0 },
         },
     );
     let _ = draw_music_file_navigation(ui, nav, 0, egui::Sense::click(), [None; 2], true);
@@ -7770,7 +7779,7 @@ fn left_panel_lock_music_normalize_box_uses_content_rect_only() {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(r)
-                    if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236) =>
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(34, 34, 40, 236) =>
                 {
                     Some(r.rect)
                 }

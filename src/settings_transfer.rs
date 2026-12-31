@@ -3887,7 +3887,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            374 // §1.1406 adds stem_cache_max_bytes. §1.1377 adds the normalization boost level. Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
+            378 // §1.1406 adds stem_cache_max_bytes and four part volume settings. §1.1377 adds the normalization boost level. Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());

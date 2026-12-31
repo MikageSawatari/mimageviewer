@@ -2874,7 +2874,7 @@ fn left_panel_lock_native_normalize_uses_video_horizontal_extent() {
             .iter()
             .find_map(|s| match s {
                 egui::Shape::Rect(r)
-                    if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 232) =>
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(34, 34, 40, 232) =>
                 {
                     Some(r.rect)
                 }

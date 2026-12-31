@@ -21569,15 +21569,22 @@ pub fn draw_native_part_popup_snapshot_fixture(ui: &mut egui::Ui, overflow: bool
 }
 
 #[doc(hidden)]
-pub fn draw_native_part_progress_snapshot_fixture(ui: &mut egui::Ui) {
+pub fn draw_native_preparation_snapshot_fixture(ui: &mut egui::Ui, part: bool, bright: bool) {
     draw_native_bottom_snapshot_with_popup_background(
         ui,
         true,
         crate::video::AbRepeatState::Off,
         false,
-        PlaybackPopup::child(PlaybackChildKind::Part, NativeControlPlace::Bar),
+        PlaybackPopup::child(
+            if part {
+                PlaybackChildKind::Part
+            } else {
+                PlaybackChildKind::Norm
+            },
+            NativeControlPlace::Bar,
+        ),
         1.0,
-        false,
+        bright,
     );
 }
 
