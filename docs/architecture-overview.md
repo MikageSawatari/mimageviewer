@@ -1550,11 +1550,11 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `models/*.onnx` | 同梱の高速汎用・Real-CUGAN・MI-GAN・YuNet のみ初回に展開。旧高画質用 4 本は消さずその場で使用 | `ai/model_manager.rs` |
 | `models/user-upscale/` | 持ち込みONNXのコピー・登録情報・検査中のstaging。論理削除後の物理削除は次回起動のworker。設定の持ち運び対象外 (§1.1073 段3、検証待ち) | `ai/user_upscale_registry.rs` / `ai/user_upscale_registry/` |
 | `addons/hq-models/` | 高画質の固定バイト列の組。取得した pack を優先し、旧モデルは `local-verified.json` の期待値ID・絶対パス・サイズ・更新時刻・結果で認定する | `hq_model_addon.rs` |
-| `mimageviewer.log` | **常時記録** (旧 `--log` ゲートは撤廃、`--log` 引数は no-op)。起動ごとに truncate し、前回分を `mimageviewer.log.prev` に退避。実行中は 16 MiB 超で `mimageviewer.log.bak` にローテーション。非blocking facade、単一writerが各batchを直ちにflush | `logger.rs` / `log_writer.rs` |
-| `logs/panic.log` | Rust panic フックが backtrace 付きで append。セッションを跨いで蓄積するため 4 MiB 超で `panic.log.bak` に 1 世代退避 | `lib.rs` (`append_panic_log_entry`) |
+| `logs/v2/mimageviewer.log` | **常時記録** (旧 `--log` ゲートは撤廃、`--log` 引数は no-op)。起動ごとに truncate し、前回分を `mimageviewer.log.prev` に退避。実行中は 16 MiB 超で `mimageviewer.log.bak` にローテーション。非blocking facade、単一writerが各batchを直ちにflush | `logger.rs` / `log_writer.rs` |
+| `logs/v2/panic.log` | Rust panic フックが backtrace 付きで append。セッションを跨いで蓄積するため 4 MiB 超で `panic.log.bak` に 1 世代退避 | `lib.rs` (`append_panic_log_entry`) |
 | `logs/native-exception.log` | Windows native first-chance 例外。起動時のみ1 MiB超で `.bak` へ1世代退避、256行/sessionで停止。sink初期化・VEH登録失敗はlogger初期化後に通常ログ＋既存診断ログ失敗トースト。記録とWER dumpは保証しない | `native_exception_log.rs` |
-| `logs/settings.log` | 設定復旧経路の永続診断ログ。**logger の初期化状態に依存しない独立 sink** なので起動ごく初期の復旧フェーズでも残る。SQLite open 時の primary code + extended code、bak 復旧の経路、quarantine、preupgrade snapshot、save 抑止のイベントが残る。再現が難しい設定リセット系報告の事後解析用 | `settings.rs` (`settings_diag_log`) + `settings_db.rs` (`log_diag`) |
-| `logs/perf_events.jsonl` | 構造化イベントログ (JSON Lines)。`--perf-log` 引数または環境設定「開発者」タブの「性能ログを記録する」が ON のときだけ生成。起動時と 1 GiB を超える行の書き込み前に rotate (現在 + `perf_events.1.jsonl` / `.2.jsonl` の 3 世代、合計最大約 3 GiB)。起動時に旧 `.3` / `.4` を削除。新世代の先頭は `perf/rotated` 行。単一writer、250ms周期flushと完了checkpoint (明示出力先は従来の単一ファイル) | `perf.rs` / `log_writer.rs` |
+| `logs/v2/settings.log` | 設定復旧経路の永続診断ログ。**logger の初期化状態に依存しない独立 sink** なので起動ごく初期の復旧フェーズでも残る。SQLite open 時の primary code + extended code、bak 復旧の経路、quarantine、preupgrade snapshot、save 抑止のイベントが残る。再現が難しい設定リセット系報告の事後解析用 | `settings.rs` (`settings_diag_log`) + `settings_db.rs` (`log_diag`) |
+| `logs/v2/perf_events.jsonl` | 構造化イベントログ (JSON Lines)。`--perf-log` 引数または環境設定「開発者」タブの「性能ログを記録する」が ON のときだけ生成。起動時と 1 GiB を超える行の書き込み前に rotate (現在 + `perf_events.1.jsonl` / `.2.jsonl` の 3 世代、合計最大約 3 GiB)。起動時に旧 `.3` / `.4` を削除。新世代の先頭は `perf/rotated` 行。単一writer、250ms周期flushと完了checkpoint (明示出力先は従来の単一ファイル) | `perf.rs` / `log_writer.rs` |
 | デスクトップ `mImageViewer_diag_<日時>.zip` | 環境設定「開発者」→「ログを zip にする」で生成する診断 zip。workerの完了barrierで両ログの固定prefixを取得し、補助ログ + `system_info.txt` + `delivery_manifest.json` をまとめる。過去dropは証拠不完全と知らせ保存 | `diagnostics.rs` / `log_writer.rs` |
 
 **パスキーの正規化**: Windows は大文字小文字非区別なので、すべての DB は **小文字化 + バックスラッシュ→スラッシュ** に正規化してから格納する。新しい DB を追加するときも同じ規約に従う (`rotation_db.rs` / `adjustment_db.rs` を参照)。
@@ -1776,7 +1776,7 @@ SQL apply / commit（合計・最大）の時間、終端refreshはcontext / ite
 PDFの仮想項目はruntime keyと同じ`page_<u32>`だけを許可し、評価のkind / page numberもkeyと
 一致させる。export元DBのJSON化されたマスク・隠蔽図形などを厳密にparseし、破損値は空の状態へ
 変換せずストア名と項目keyを伴うエラーにする。
-性能ログを有効にした場合は同じ境界を`logs/perf_events.jsonl`の`metadata_import`イベントにも残す。
+性能ログを有効にした場合は同じ境界を`logs/v2/perf_events.jsonl`の`metadata_import`イベントにも残す。
 進捗path欄は3行分を固定確保し、折り返しによってキャンセルbuttonの位置を動かさない。
 実装と境界条件は `metadata_transfer.rs`、モーダルと writer drain は
 `ui_dialogs/metadata_transfer.rs` が所有する。

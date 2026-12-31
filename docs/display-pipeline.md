@@ -961,7 +961,7 @@ watchedなし・位置なしならバーを出さない。途中位置は長さ�
 同じ画像フォルダと補正設定を使う。各列数で画面を静止させ、補正パネルの**グローバル標準**の
 明るさを変更して確定する。この経路は `copy_params_to_global` → `clear_all_color_caches` を通るので、
 全補正キャッシュ消去直後の可視セル再生成を記録できる。10 列と 20 列はそれぞれ起動し直して個別のログで測り、
-`%APPDATA%\mimageviewer\logs\perf_events.jsonl` を各測定後に別名で保存し、
+`%APPDATA%\mimageviewer\logs\v2\perf_events.jsonl` を各測定後に別名で保存し、
 `python scripts/analyze_perf.py <perf_events.jsonl> thumbs` で可視/先読み・画像寸法別の
 `thumb.adjustment_build` 件数と、可視セルだけの 1 フレーム合計 (`session` / `n`、
 `apply_ms`・`texture_ms`・`total_ms`) を見る。比較は最大値と上位フレームの `cells` を使い、
