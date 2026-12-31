@@ -90,9 +90,7 @@ impl EditorThumbnails {
                     match crate::rotation_db::RotationDb::open_readonly_at(&rotation_path) {
                         Ok(db) => Some(db),
                         Err(error) => {
-                            crate::logger::log(format!(
-                                "composition editor thumbnail rotations: {error}"
-                            ));
+                            crate::log!("composition editor thumbnail rotations: {error}");
                             None
                         }
                     }
@@ -119,9 +117,7 @@ impl EditorThumbnails {
                             Ok(pixels) => pixels,
                             Err(error) => {
                                 if !cancel.load(Ordering::Relaxed) {
-                                    crate::logger::log(format!(
-                                        "composition editor thumbnail {page:?}: {error}"
-                                    ));
+                                    crate::log!("composition editor thumbnail {page:?}: {error}");
                                 }
                                 if cancel.load(Ordering::Relaxed)
                                     || results.send(WorkerReply::Failed(page)).is_err()

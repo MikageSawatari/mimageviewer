@@ -56,10 +56,13 @@ impl DragDataObject {
         unsafe { capability.SetAsyncMode(true)? };
         #[cfg(test)]
         tests::observe_lifecycle_event("enabled", id);
-        crate::logger::log(format!(
-            "file_drag: async enabled drag_id={id} thread={}",
-            unsafe { GetCurrentThreadId() }
-        ));
+        {
+            let __log_arg_0 = &(unsafe { GetCurrentThreadId() });
+            crate::log!(
+                "file_drag: async enabled drag_id={id} thread={}",
+                __log_arg_0
+            )
+        };
         Ok(Self {
             data,
             capability,
@@ -136,7 +139,7 @@ impl Drop for AsyncDataObject {
     fn drop(&mut self) {
         #[cfg(test)]
         tests::observe_lifecycle_event("released", self.id);
-        crate::logger::log(format!("file_drag: object released drag_id={}", self.id));
+        crate::log!("file_drag: object released drag_id={}", self.id);
     }
 }
 
@@ -192,12 +195,15 @@ impl AsyncDataObject_Impl {
             };
             keep_alive
         };
-        crate::logger::log(format!(
-            "file_drag: async completed drag_id={} thread={} via={via} result=0x{:08X} effect={effects}",
-            self.id,
-            unsafe { GetCurrentThreadId() },
-            result.0 as u32,
-        ));
+        {
+            let __log_arg_1 = &(unsafe { GetCurrentThreadId() });
+            crate::log!(
+                "file_drag: async completed drag_id={} thread={} via={via} result=0x{:08X} effect={effects}",
+                self.id,
+                __log_arg_1,
+                result.0 as u32,
+            )
+        };
         drop(keep_alive);
         #[cfg(test)]
         tests::observe_lifecycle_event("end", self.id);
@@ -243,10 +249,10 @@ impl AsyncDataObject_Impl {
     }
 
     fn invalid_transition(&self, method: &str) -> windows::core::Error {
-        crate::logger::log(format!(
+        crate::log!(
             "file_drag: invalid async transition drag_id={} method={method}",
             self.id
-        ));
+        );
         windows::core::Error::from_hresult(E_UNEXPECTED)
     }
 }
@@ -296,11 +302,14 @@ impl IDataObjectAsyncCapability_Impl for AsyncDataObject_Impl {
             };
             *state = AsyncState::Running(keep_alive);
         }
-        crate::logger::log(format!(
-            "file_drag: async StartOperation drag_id={} thread={}",
-            self.id,
-            unsafe { GetCurrentThreadId() }
-        ));
+        {
+            let __log_arg_1 = &(unsafe { GetCurrentThreadId() });
+            crate::log!(
+                "file_drag: async StartOperation drag_id={} thread={}",
+                self.id,
+                __log_arg_1
+            )
+        };
         #[cfg(test)]
         tests::observe_lifecycle_event("start", self.id);
         Ok(())
@@ -319,12 +328,15 @@ impl IDataObjectAsyncCapability_Impl for AsyncDataObject_Impl {
         let _call_ref = self.to_interface::<IDataObjectAsyncCapability>();
         #[cfg(test)]
         tests::observe_lifecycle_event("end_entered", self.id);
-        crate::logger::log(format!(
-            "file_drag: async EndOperation received drag_id={} thread={} result=0x{:08X} effect={effects}",
-            self.id,
-            unsafe { GetCurrentThreadId() },
-            result.0 as u32,
-        ));
+        {
+            let __log_arg_1 = &(unsafe { GetCurrentThreadId() });
+            crate::log!(
+                "file_drag: async EndOperation received drag_id={} thread={} result=0x{:08X} effect={effects}",
+                self.id,
+                __log_arg_1,
+                result.0 as u32,
+            )
+        };
         if self.complete_running(result, effects, "end_operation")
             || matches!(*self.state.borrow(), AsyncState::Finished)
         {

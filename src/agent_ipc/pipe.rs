@@ -65,7 +65,7 @@ impl Server {
             .name("agent-pipe".into())
             .spawn(move || {
                 if run(handlers, worker_stop).is_err() {
-                    crate::logger::log("agent_ipc: pipe server failed");
+                    crate::log!("agent_ipc: pipe server failed");
                 }
             })?;
         Ok(Self {
@@ -112,9 +112,9 @@ fn run(handlers: Arc<super::Handlers>, stop: Arc<Event>) -> io::Result<()> {
     let pipes: Vec<_> = (0..8)
         .map(|i| Stream::create(&name, i == 0, stop.clone()))
         .collect::<io::Result<_>>()?;
-    crate::logger::log("agent_ipc: state=listener_started");
+    crate::log!("agent_ipc: state=listener_started");
     run_pipes(handlers, pipes);
-    crate::logger::log("agent_ipc: state=listener_stopped");
+    crate::log!("agent_ipc: state=listener_stopped");
     Ok(())
 }
 

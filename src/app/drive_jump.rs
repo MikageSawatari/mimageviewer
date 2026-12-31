@@ -164,16 +164,16 @@ pub(super) type TestDriveJumpResolver =
     Arc<dyn Fn(&DriveJumpRequest) -> DriveJumpResolution + Send + Sync>;
 
 fn trace_resolution(kind: &str, outcome: &str, elapsed: Duration, seq: u64) {
-    crate::perf::event(
+    crate::perf_event!(
         "nav",
         "drive_jump_resolve",
-        Some(kind),
-        seq,
-        &[
-            ("ms", serde_json::json!(elapsed.as_secs_f64() * 1000.0)),
-            ("request_kind", serde_json::json!(kind)),
-            ("outcome", serde_json::json!(outcome)),
-        ],
+        optional_key = Some(kind),
+        seq = seq,
+        {
+            "ms": elapsed.as_secs_f64() * 1000.0,
+            "request_kind": kind,
+            "outcome": outcome,
+        },
     );
 }
 
@@ -340,7 +340,7 @@ impl App {
             match self.close_fullscreen_to_completion(ctx) {
                 Ok(()) => false,
                 Err(error) => {
-                    crate::logger::log(format!("[drive-jump] fullscreen close failed: {error:?}"));
+                    crate::log!("[drive-jump] fullscreen close failed: {error:?}");
                     true
                 }
             }
@@ -425,7 +425,7 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
             Err(error) => {
-                crate::logger::log(format!("[drive-jump] worker start failed: {error}"));
+                crate::log!("[drive-jump] worker start failed: {error}");
                 self.show_feedback_warning("ドライブへの移動を開始できませんでした".into());
             }
         }
@@ -494,7 +494,7 @@ impl App {
                     "ドライブへの移動を解決できませんでした"
                 };
                 self.retire_drive_jump();
-                crate::logger::log("[drive-jump] resolver disconnected");
+                crate::log!("[drive-jump] resolver disconnected");
                 self.show_feedback_warning(message.into());
             }
         }

@@ -159,7 +159,7 @@ fn read_value(db_path: &Path, key: &str, path: &Path) -> TranscriptDisplayValue 
     let (row, mut read_failed) = match read {
         Ok(row) => (row.map(TranscriptDisplayRow::from), false),
         Err(error) => {
-            crate::logger::log(format!("transcript display: reading {key} failed: {error}"));
+            crate::log!("transcript display: reading {key} failed: {error}");
             (None, true)
         }
     };
@@ -167,31 +167,23 @@ fn read_value(db_path: &Path, key: &str, path: &Path) -> TranscriptDisplayValue 
         Ok(metadata) => FileSignature::from_metadata(&metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
-            crate::logger::log(format!(
-                "transcript display: reading signature for {key} failed: {error}"
-            ));
+            crate::log!("transcript display: reading signature for {key} failed: {error}");
             read_failed = true;
             None
         }
     };
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "ai",
             "transcript_display_read",
-            Some(key),
-            0,
-            &[
-                (
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("has_row", serde_json::json!(row.is_some())),
-                (
-                    "has_signature",
-                    serde_json::json!(current_signature.is_some()),
-                ),
-                ("failed", serde_json::json!(read_failed)),
-            ],
+            optional_key = Some(key),
+            seq = 0,
+            {
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "has_row": row.is_some(),
+                "has_signature": current_signature.is_some(),
+                "failed": read_failed,
+            },
         );
     }
     TranscriptDisplayValue {
@@ -280,9 +272,7 @@ impl TranscriptDisplayCache {
             match start() {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "transcript display: starting reader failed: {error}"
-                    ));
+                    crate::log!("transcript display: starting reader failed: {error}");
                     self.adopt(ReadResult {
                         key: request.key,
                         epoch: request.epoch,
@@ -300,7 +290,7 @@ impl TranscriptDisplayCache {
             .requests
             .send(request)
         {
-            crate::logger::log("transcript display: reader disconnected");
+            crate::log!("transcript display: reader disconnected");
             let request = error.0;
             self.adopt(ReadResult {
                 key: request.key,

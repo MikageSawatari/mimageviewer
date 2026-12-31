@@ -41,7 +41,7 @@ pub(crate) fn spawn_registration_detection(
             })
             .is_err()
         {
-            crate::logger::log("agent-registration detection worker start failed");
+            crate::log!("agent-registration detection worker start failed");
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
         rx
@@ -309,18 +309,14 @@ fn run_permission_save_worker(
         let started = crate::perf::is_enabled().then(std::time::Instant::now);
         let result = persist(snapshot, &should_skip);
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "agent",
                 "permission_save",
-                None,
-                seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("ok", serde_json::json!(result.is_ok())),
-                ],
+                seq = seq,
+                {
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "ok": result.is_ok(),
+                },
             );
         }
         if should_skip() {
@@ -494,7 +490,7 @@ impl AgentIntegrationState {
             .spawn(move || {
                 let result = backend::write(&env, &request);
                 if let Err(error) = &result {
-                    crate::logger::log(format!("[agent-registration] {error}"));
+                    crate::log!("[agent-registration] {error}");
                 }
                 let _ = tx.send(result);
                 repaint.request_repaint_of(egui::ViewportId::ROOT);
@@ -1034,15 +1030,13 @@ impl App {
         match saver.poll() {
             PermissionSavePoll::None => {}
             PermissionSavePoll::Failed(error) => {
-                crate::logger::log(format!(
-                    "agent integration: permission settings save failed: {error}"
-                ));
+                crate::log!("agent integration: permission settings save failed: {error}");
                 self.show_feedback_warning(PERMISSION_SAVE_FAILED_MESSAGE.into());
             }
             PermissionSavePoll::Disconnected(had_in_flight) => {
                 self.agent_permission_saver = None;
                 if had_in_flight {
-                    crate::logger::log("agent integration: permission save worker disconnected");
+                    crate::log!("agent integration: permission save worker disconnected");
                     self.show_feedback_warning(PERMISSION_SAVE_FAILED_MESSAGE.into());
                 }
             }
@@ -1078,9 +1072,7 @@ impl App {
                     self.agent_permission_saver = Some(Box::new(saver));
                 }
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "agent integration: permission save worker start failed: {error}"
-                    ));
+                    crate::log!("agent integration: permission save worker start failed: {error}");
                     self.show_feedback_warning(PERMISSION_SAVE_FAILED_MESSAGE.into());
                     return;
                 }

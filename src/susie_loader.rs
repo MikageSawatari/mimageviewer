@@ -83,10 +83,11 @@ fn worker_exe_cached_path() -> PathBuf {
             #[cfg(not(feature = "portable"))]
             {
                 let extraction = extraction_span(miv_startup::Stage::SusieWorker)
-                    .detail("cached-susie-worker-extraction");
+                    .detail(crate::safe_format!("cached-susie-worker-extraction"));
                 let dir = crate::data_dir::get();
-                let mkdir = extraction_span(miv_startup::Stage::AssetWrite)
-                    .detail(&format!("susie-directory path={}", dir.display()));
+                let mkdir = extraction_span(miv_startup::Stage::AssetWrite).detail(
+                    crate::safe_format!("susie-directory path={}", dir.display()),
+                );
                 let result = std::fs::create_dir_all(&dir);
                 mkdir.finish(if result.is_ok() {
                     miv_startup::Outcome::Ok
@@ -95,10 +96,10 @@ fn worker_exe_cached_path() -> PathBuf {
                 });
                 if let Err(e) = result {
                     extraction.finish(miv_startup::Outcome::Error);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "susie: data_dir create failed: {e} (path: {})",
                         dir.display()
-                    ));
+                    );
                     // 展開失敗時も期待パスを返す (is_ready=false で UI にエラーが出る)
                     return dir.join(WORKER_EXE_NAME);
                 }
@@ -112,11 +113,12 @@ fn worker_exe_cached_path() -> PathBuf {
                 // サイズ比較だけではアップデート時に同サイズ・別内容のバイナリを
                 // 取り違える可能性があるため、既存ファイル全体を読んで中身比較する。
                 // 169KB 程度なので起動時の 1 回読みは許容範囲。
-                let compare = extraction_span(miv_startup::Stage::AssetVerify).detail(&format!(
-                    "susie-content-compare bytes={} path={}",
-                    SUSIE_WORKER_BYTES.len(),
-                    exe_path.display()
-                ));
+                let compare =
+                    extraction_span(miv_startup::Stage::AssetVerify).detail(crate::safe_format!(
+                        "susie-content-compare bytes={} path={}",
+                        SUSIE_WORKER_BYTES.len(),
+                        exe_path.display()
+                    ));
                 let existing = std::fs::read(&exe_path);
                 let needs_extract = match &existing {
                     Ok(existing) => existing.as_slice() != SUSIE_WORKER_BYTES,
@@ -135,11 +137,13 @@ fn worker_exe_cached_path() -> PathBuf {
                     // 他プロセス (旧 mImageViewer インスタンス) がワーカーを起動中で
                     // ファイルをロックしている場合 write は失敗する。その場合は
                     // 古いバイナリのまま続行 (次回起動で書き換わる)。
-                    let write = extraction_span(miv_startup::Stage::AssetWrite).detail(&format!(
-                        "susie-worker bytes={} path={}",
-                        SUSIE_WORKER_BYTES.len(),
-                        exe_path.display()
-                    ));
+                    let write = extraction_span(miv_startup::Stage::AssetWrite).detail(
+                        crate::safe_format!(
+                            "susie-worker bytes={} path={}",
+                            SUSIE_WORKER_BYTES.len(),
+                            exe_path.display()
+                        ),
+                    );
                     let result = std::fs::write(&exe_path, SUSIE_WORKER_BYTES);
                     outcome = if result.is_ok() {
                         miv_startup::Outcome::Ok
@@ -149,25 +153,25 @@ fn worker_exe_cached_path() -> PathBuf {
                     write.finish(outcome);
                     match result {
                         Ok(()) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "susie: worker extracted to {} ({} bytes)",
                                 exe_path.display(),
                                 SUSIE_WORKER_BYTES.len(),
-                            ));
+                            );
                         }
                         Err(e) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "susie: worker extract failed: {e} (path: {})",
                                 exe_path.display()
-                            ));
+                            );
                         }
                     }
                 }
                 extraction
                     .detail(if needs_extract {
-                        "extraction-attempted"
+                        crate::safe_format!("extraction-attempted")
                     } else {
-                        "reused-content-match"
+                        crate::safe_format!("reused-content-match")
                     })
                     .finish(outcome);
                 exe_path
@@ -396,16 +400,16 @@ impl SusieWorkerPool {
         let plugin_dir = match ensure_plugin_dir() {
             Ok(d) => d,
             Err(e) => {
-                crate::logger::log(format!("susie: plugin dir setup failed: {e}"));
+                crate::log!("susie: plugin dir setup failed: {e}");
                 return empty_pool();
             }
         };
 
         if !exe.exists() {
-            crate::logger::log(format!(
+            crate::log!(
                 "susie: worker exe not found at {}, Susie support disabled",
                 exe.display()
-            ));
+            );
             return empty_pool();
         }
 
@@ -430,11 +434,11 @@ impl SusieWorkerPool {
         for i in 0..pool_size {
             match spawn_worker_and_handshake(&exe, &plugin_dir) {
                 Ok((child, io, plugin_list)) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "susie: worker {i} started (pid={}, plugins={})",
                         child.id(),
                         plugin_list.len()
-                    ));
+                    );
                     if i == 0 {
                         // 最初のワーカーの結果を公式扱いにする (全ワーカーが同じ .spi を
                         // 読み込むので結果は一致するはず)。拡張子集合も同じ。
@@ -473,19 +477,19 @@ impl SusieWorkerPool {
                     dispatcher_threads.push(handle);
                 }
                 Err(e) => {
-                    crate::logger::log(format!("susie: worker {i} spawn/handshake failed: {e}"));
+                    crate::log!("susie: worker {i} spawn/handshake failed: {e}");
                 }
             }
         }
 
         if worker_count == 0 {
-            crate::logger::log("susie: no workers available, Susie support disabled");
+            crate::log!("susie: no workers available, Susie support disabled");
         } else {
-            crate::logger::log(format!(
+            crate::log!(
                 "susie: {worker_count} workers ready, {} plugins, {} extensions",
                 plugins_merged.len(),
                 extensions.len(),
-            ));
+            );
         }
 
         record_health(&health, |c| c.started_workers = worker_count);
@@ -799,9 +803,9 @@ pub fn init_pool(enabled: bool, parallel: bool) {
         // Worker shutdown can block; it must not hold the publication lock.
         drop(previous);
     } else {
-        crate::logger::log(
+        crate::log!(
             "susie_loader: init_pool: generation moved during build; \
-             discarding stale pool (reload won)",
+             discarding stale pool (reload won)"
         );
         drop(pool);
     }
@@ -848,10 +852,10 @@ pub fn get_pool() -> Arc<SusieWorkerPool> {
         },
         || {
             // timeout: empty_pool で永続化して終わる。
-            crate::logger::log(&format!(
+            crate::log!(
                 "susie_loader: get_pool: init_pool not called within {INIT_TIMEOUT_MS}ms; \
                  installing empty_pool fallback"
-            ));
+            );
             POOL.get_or_init(|| RwLock::new(PoolState::empty()));
         },
     );
@@ -947,9 +951,9 @@ pub fn reload(enabled: bool, parallel: bool) {
         // Worker shutdown can block; it must not hold the publication lock.
         drop(previous);
     } else {
-        crate::logger::log(
+        crate::log!(
             "susie_loader: reload: generation moved during build; \
-             discarding stale pool (later reload won)",
+             discarding stale pool (later reload won)"
         );
         drop(new_pool);
     }
@@ -1228,9 +1232,9 @@ fn run_worker_slot(
         let Some((child, io)) = current.take() else {
             // ワーカーが居ない状態。上限まで作り直しを試みる。
             if restarts >= MAX_WORKER_RESTARTS {
-                crate::logger::log(format!(
+                crate::log!(
                     "susie: worker {worker_id} reached the restart limit ({MAX_WORKER_RESTARTS})"
-                ));
+                );
                 record_health(&health, |c| c.gave_up_workers += 1);
                 break SlotExit::GaveUp;
             }
@@ -1246,17 +1250,15 @@ fn run_worker_slot(
             }
             match spawn_worker_and_handshake(&exe, &plugin_dir) {
                 Ok((child, io, plugins)) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "susie: worker {worker_id} restarted (pid={}, plugins={}, attempt {restarts})",
                         child.id(),
                         plugins.len()
-                    ));
+                    );
                     current = Some((child, io));
                 }
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "susie: worker {worker_id} restart {restarts} failed: {e}"
-                    ));
+                    crate::log!("susie: worker {worker_id} restart {restarts} failed: {e}");
                     record_health(&health, |c| {
                         c.last_failure = Some(format!("restart failed: {e}"))
                     });
@@ -1268,9 +1270,9 @@ fn run_worker_slot(
         match run_dispatcher(worker_id, Arc::clone(&queue), child, io, &crashers) {
             DispatcherExit::Shutdown => break SlotExit::Shutdown,
             DispatcherExit::WorkerLost { reason, served } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "susie: worker {worker_id} lost after {served} reply/replies ({reason})"
-                ));
+                );
                 record_health(&health, |c| c.last_failure = Some(reason));
                 restarts = restart_count_after_loss(restarts, served);
                 // current は None のまま次の周回へ。そこで作り直す。
@@ -1303,25 +1305,25 @@ fn finish_worker_slot(
     notice_slot: &Mutex<Option<SusieWorkerNotice>>,
 ) -> usize {
     let remaining = live_workers.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) - 1;
-    crate::logger::log(format!(
+    crate::log!(
         "susie: worker {worker_id} slot closed ({exit:?}); {remaining} worker slot(s) left"
-    ));
+    );
     if remaining == 0 {
         // 最後の一本。積まれたままの要求を誰も拾えないので、待たせ続けずに返す。
         // これが無いと呼び出し側は応答を永久に待ち、UI は「読込中」で固まる。
         let drained = fail_pending_jobs_no_workers(queue);
         if drained > 0 {
-            crate::logger::log(format!(
-                "susie: no workers left; failed {drained} pending request(s)"
-            ));
+            crate::log!("susie: no workers left; failed {drained} pending request(s)");
         }
     }
     if should_notify_workers_gone(exit, remaining) {
         let snapshot = health_snapshot(health, live_workers, crashers);
-        crate::logger::log(format!(
+        crate::log!(
             "susie: no workers left after {} restart(s); notifying the user (started={}, crashers={})",
-            snapshot.restarts, snapshot.started_workers, snapshot.crashing_subjects
-        ));
+            snapshot.restarts,
+            snapshot.started_workers,
+            snapshot.crashing_subjects
+        );
         publish_worker_notice_to(
             notice_slot,
             SusieWorkerNotice {
@@ -1415,9 +1417,7 @@ fn run_dispatcher(
             }
         };
         let Some(job) = job else {
-            crate::logger::log(format!(
-                "susie: worker {worker_id} shutting down (pid={pid})"
-            ));
+            crate::log!("susie: worker {worker_id} shutting down (pid={pid})");
             let _ = write_msg(&mut io.stdin, &[MSG_SHUTDOWN]);
             let _ = child.wait();
             return DispatcherExit::Shutdown;
@@ -1448,10 +1448,14 @@ fn run_dispatcher(
             let resp_size = result.as_ref().map(|r| r.len()).unwrap_or(0);
             let status = if result.is_ok() { "OK " } else { "ERR" };
             let prio = if job.priority { "P" } else { "-" };
-            crate::logger::log(format!(
+            crate::log!(
                 "susie: w{worker_id} {status} {prio} ext={:6} queue={:6.1}ms ipc={:7.1}ms req={}B resp={}B",
-                job.hint, queue_wait_ms, ipc_ms, req_size, resp_size,
-            ));
+                job.hint,
+                queue_wait_ms,
+                ipc_ms,
+                req_size,
+                resp_size,
+            );
         }
 
         // ワーカーが応答しなくなったら、この 1 件はエラーで返して loop を抜ける。
@@ -1473,9 +1477,9 @@ fn run_dispatcher(
             // (失敗したデコードはサムネイルとして残らないので毎回投げられる)。
             if let Ok(mut set) = crashers.lock() {
                 if set.insert(subject.clone()) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "susie: {subject} crashed a plugin; it will not be sent again this session"
-                    ));
+                    );
                 }
             }
             // 既に死んでいる想定だが、handle を確実に閉じる。

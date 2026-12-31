@@ -158,7 +158,7 @@ impl ScalerPipelineStore {
         if self.device == *device {
             return true;
         }
-        crate::logger::log("scaler pipeline store: different GPU device; using context creation");
+        crate::log!("scaler pipeline store: different GPU device; using context creation");
         false
     }
 
@@ -184,10 +184,10 @@ impl ScalerPipelineStore {
                     let result = match result {
                         Ok(result) => result,
                         Err(_) => {
-                            crate::logger::log(&format!(
+                            crate::log!(
                                 "scaler pipeline prebuild {}: worker panicked",
                                 kind.as_str()
-                            ));
+                            );
                             "failed"
                         }
                     };
@@ -199,10 +199,10 @@ impl ScalerPipelineStore {
                     );
                 })
             {
-                crate::logger::log(&format!(
+                crate::log!(
                     "scaler pipeline prebuild {}: could not start worker: {error}",
                     kind.as_str()
-                ));
+                );
             }
         };
         match kind {
@@ -274,10 +274,10 @@ fn build_with_scopes<T>(
     }) {
         Ok(value) => Some(value),
         Err(errors) => {
-            crate::logger::log(&format!(
+            crate::log!(
                 "scaler pipeline creation {} failed: {errors:?}",
                 kind.as_str()
-            ));
+            );
             None
         }
     }
@@ -332,15 +332,20 @@ fn record_prebuild(kind: ScalerKind, phase: &'static str, ms: f64, result: Optio
         return;
     }
     let mut extras = vec![
-        ("scaler_kind", kind.as_str().into()),
-        ("trigger", "startup".into()),
-        ("phase", phase.into()),
-        ("ms", ms.into()),
+        ("scaler_kind", crate::perf_value!(kind.as_str())),
+        ("trigger", crate::perf_value!("startup")),
+        ("phase", crate::perf_value!(phase)),
+        ("ms", crate::perf_value!(ms)),
     ];
     if let Some(result) = result {
-        extras.push(("result", result.into()));
+        extras.push(("result", crate::perf_value!(result)));
     }
-    crate::perf::event("gpu", "scaler_prebuild", None, 0, &extras);
+    crate::perf_event!(
+        "gpu",
+        "scaler_prebuild",
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(extras)
+    );
 }
 
 #[cfg(test)]

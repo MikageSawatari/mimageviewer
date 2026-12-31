@@ -20,6 +20,8 @@ pub struct DiagnosticsLogger {
     max_bytes: u64,
 }
 
+struct CheckedLine(String);
+
 struct DiagnosticsWriter {
     writer: Option<BufWriter<File>>,
     bytes_written: u64,
@@ -93,15 +95,17 @@ impl DiagnosticsLogger {
             "request_id": record.request_id,
             "timestamp_unix_ms": record.timestamp_unix_ms,
             "kind": "request",
-            "method": record.method,
-            "path": request_path(record.raw_url),
+            "method": crate::log_schema::method(record.method),
+            "path": crate::log_schema::request_path(record.raw_url),
             "status": record.status,
             "duration_ms": duration_ms(record.duration),
-            "response_bytes": record.response_bytes,
+            "response_bytes": crate::log_schema::rounded_bytes(record.response_bytes as u64),
             "response_write_ok": record.response_write_ok,
         });
         if let Some(details) = record.details {
+            let (details, discarded) = crate::log_schema::sanitize_details(&details);
             value["details"] = details;
+            value["discarded_fields"] = json!(discarded);
         }
 
         let Ok(serialized) = serde_json::to_string(&value) else {
@@ -124,7 +128,7 @@ impl DiagnosticsLogger {
             eprintln!("remote-web: request log lock is poisoned");
             return;
         };
-        if let Err(error) = writer.write_line(&self.path, self.max_bytes, &redacted) {
+        if let Err(error) = writer.write_line(&self.path, self.max_bytes, &CheckedLine(redacted)) {
             eprintln!("remote-web: request log write failed: {error}");
         }
     }
@@ -146,7 +150,7 @@ impl DiagnosticsWriter {
         Ok(())
     }
 
-    fn write_line(&mut self, path: &Path, max_bytes: u64, line: &str) -> io::Result<()> {
+    fn write_line(&mut self, path: &Path, max_bytes: u64, line: &CheckedLine) -> io::Result<()> {
         if self.writer.is_none() {
             self.reopen(path)?;
         }
@@ -156,7 +160,7 @@ impl DiagnosticsWriter {
                 .as_mut()
                 .expect("diagnostics writer was reopened");
             writer
-                .write_all(line.as_bytes())
+                .write_all(line.0.as_bytes())
                 .and_then(|()| writer.write_all(b"\n"))
                 .and_then(|()| writer.flush())
         };
@@ -168,7 +172,7 @@ impl DiagnosticsWriter {
 
         self.bytes_written = self
             .bytes_written
-            .saturating_add(line.len() as u64)
+            .saturating_add(line.0.len() as u64)
             .saturating_add(1);
         if self.bytes_written > max_bytes {
             self.rotate(path);
@@ -273,10 +277,6 @@ fn redact_serialized_secret(mut serialized: String, secret: &str) -> String {
 
 pub fn duration_ms(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 1000.0 * 1000.0).round() / 1000.0
-}
-
-fn request_path(raw_url: &str) -> &str {
-    raw_url.split_once('?').map_or(raw_url, |(path, _)| path)
 }
 
 pub fn resolve_external_write_file_path(
@@ -510,7 +510,7 @@ mod tests {
         assert!(!written.contains(TOKEN));
         assert!(!written.contains(PIN));
         assert!(!written.contains(DERIVED));
-        assert!(written.contains("[redacted-secret]"));
+        assert!(written.contains(r#""discarded_fields":1"#));
     }
 
     #[test]
@@ -548,7 +548,196 @@ mod tests {
         assert!(!written.contains(PIN));
         assert!(!written.contains(DERIVED));
         assert!(!written.contains("?t="));
-        assert!(written.contains("[redacted-secret]"));
+        assert!(written.contains(r#""discarded_fields":1"#));
+    }
+
+    #[test]
+    fn request_log_schema_controls_complete_written_lines() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("diagnostics.jsonl");
+        let logger = DiagnosticsLogger::open(&path, &[], &[]).unwrap();
+        let marker = "日本語 空白🙂\u{202e}2024.jpg cafe";
+        let other = "別文字 別名🙃\u{202e}2035.jpg babe";
+        assert_eq!(marker.len(), other.len());
+        for marker in [marker, other] {
+            let url = format!("/api/ai/jobs/{marker}/result?private={marker}");
+            logger.log_request(RequestLog {
+            request_id: 7,
+            timestamp_unix_ms: 5,
+            method: marker,
+            raw_url: &url,
+            status: 200,
+            duration: Duration::from_millis(2),
+            response_bytes: 4097,
+            response_write_ok: true,
+            details: Some(json!({
+                (marker): marker,
+                "proxy": {
+                    "remote_addr": marker,
+                    "x_forwarded_proto": "https",
+                    "https_detected": true,
+                    "tailscale_user_header_names": ["Tailscale-User-Login", marker]
+                },
+                "telemetry": {
+                    "client_timestamp_ms": 3,
+                    "event_count": 4,
+                    "connection": {"effective_type": "4g", "downlink_mbps": 2.5},
+                    "events": [
+                        {"type":"error", "category":"window_error", "error_name":"TypeError",
+                         "message":marker, "stack":marker, "resource":marker, "line":8, "column":9,
+                         "client_event_sequence":1},
+                        {"type":"remote_session", "action":"control_transition", "observer":"ping",
+                         "observed_status":"expired", "http_status":428, "from_status":"active",
+                         "from_phase":"active", "from_blocks_interaction":false, "to_status":"expired",
+                         "to_phase":"disconnected", "to_blocks_interaction":true,
+                         "client_event_sequence":2},
+                        {"type":"image", "request_id":7, "name":marker, "bytes":2049,
+                         "decode_ms":1.5, "route":"/api/page?secret=private", "unknown":marker},
+                        {"type":"video_health", "trigger":"stall_terminal", "current_time_secs":1.5,
+                         "source_position_secs":90, "buffer_ahead_secs":0, "ready_state":2,
+                         "dropped_video_frames":4, "hls_bandwidth_bps":5000,
+                         "last_fragment_load_ms":12.0, "play_attempt_count":3,
+                         "play_success_count":2, "play_rejection_count":1, "play_pending_count":0,
+                         "connection_effective_type":"4g", "connection_rtt_ms":25,
+                         "generation":null, "waiting":true}
+                    ]
+                },
+                "thumb": {"ipc_status":"response_read_timeout","target_px":512,
+                          "blob_bytes":3073,"address_kind":"zip_entry","source_kind":"zip"}
+            })),
+            sensitive_values: Vec::new(),
+        });
+        }
+        drop(logger);
+        let written = std::fs::read_to_string(path).unwrap();
+        for fragment in [
+            "日本語",
+            "空白",
+            "🙂",
+            "\u{202e}",
+            "2024.jpg",
+            "cafe",
+            "別文字",
+            "別名",
+            "🙃",
+            "2035.jpg",
+            "babe",
+            "secret=private",
+        ] {
+            assert!(!written.contains(fragment), "{fragment}");
+        }
+        let rows: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], rows[1]);
+        let row = &rows[0];
+        let length = format!("<text n{}>", marker.chars().count());
+        assert_eq!(
+            row,
+            &json!({
+                "request_id":7,"timestamp_unix_ms":5,"kind":"request","method":"unknown",
+                "path":"/api/ai/jobs/:id/result","status":200,"duration_ms":2.0,
+                "response_bytes":4096,"response_write_ok":true,"discarded_fields":6,
+                "details":{
+                    "proxy":{"remote_addr":length,"x_forwarded_proto":"https","https_detected":true,
+                             "tailscale_user_header_names":["Tailscale-User-Login"]},
+                    "telemetry":{"client_timestamp_ms":3,"event_count":4,
+                      "connection":{"effective_type":"4g","downlink_mbps":2.5},
+                      "events":[
+                        {"type":"error","category":"window_error","error_name":"TypeError","line":8,
+                         "column":9,"client_event_sequence":1},
+                        {"type":"remote_session","action":"control_transition","observer":"ping",
+                         "observed_status":"expired","http_status":428,"from_status":"active",
+                         "from_phase":"active","from_blocks_interaction":false,"to_status":"expired",
+                         "to_phase":"disconnected","to_blocks_interaction":true,"client_event_sequence":2},
+                        {"type":"image","request_id":7,"name":length,"bytes":2048,
+                         "decode_ms":1.5,"route":"/api/page"},
+                        {"type":"video_health","trigger":"stall_terminal","current_time_secs":1.5,
+                         "source_position_secs":90,"buffer_ahead_secs":0,"ready_state":2,
+                         "dropped_video_frames":4,"hls_bandwidth_bps":5000,
+                         "last_fragment_load_ms":12.0,"play_attempt_count":3,"play_success_count":2,
+                         "play_rejection_count":1,"play_pending_count":0,"connection_effective_type":"4g",
+                         "connection_rtt_ms":25,"generation":null,"waiting":true}
+                      ]},
+                    "thumb":{"ipc_status":"response_read_timeout","target_px":512,
+                             "blob_bytes":3072,"address_kind":"zip_entry","source_kind":"zip"}
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn written_debug_correlations_hide_original_ids_and_keep_relationships() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("remote.jsonl");
+        let logger = DiagnosticsLogger::open(&path, &[], &[]).unwrap();
+        for (id, client, session) in [
+            (1, "client-private-1372A", "aabbccddeeff001122334455"),
+            (2, "client-private-1372B", "bbcceeff0011223344556677"),
+            (3, "client-private-1372A", "aabbccddeeff001122334455"),
+        ] {
+            logger.log_request(RequestLog {
+                request_id: id,
+                timestamp_unix_ms: 0,
+                method: "POST",
+                raw_url: "/api/telemetry",
+                status: 204,
+                duration: Duration::ZERO,
+                response_bytes: 0,
+                response_write_ok: true,
+                details: Some(
+                    json!({"telemetry":{"events":[{"type":"command","client_id":client,
+                    "remote_session_correlation":session}]}}),
+                ),
+                sensitive_values: Vec::new(),
+            });
+        }
+        drop(logger);
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(
+            !written.contains("client-private-1372")
+                && !written.contains("aabbccddeeff")
+                && !written.contains("bbcceeff")
+        );
+        let rows: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let events: Vec<&Value> = rows
+            .iter()
+            .map(|row| &row["details"]["telemetry"]["events"][0])
+            .collect();
+        for field in ["client_id", "remote_session_correlation"] {
+            assert_eq!(events[0][field], events[2][field]);
+            assert_ne!(events[0][field], events[1][field]);
+        }
+    }
+
+    #[test]
+    fn secrets_are_still_removed_after_projection() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("diagnostics.jsonl");
+        let logger = DiagnosticsLogger::open(&path, &[], &["https".into()]).unwrap();
+        logger.log_request(RequestLog {
+            request_id: 1,
+            timestamp_unix_ms: 0,
+            method: "GET",
+            raw_url: "/",
+            status: 200,
+            duration: Duration::ZERO,
+            response_bytes: 0,
+            response_write_ok: true,
+            details: Some(json!({"proxy":{"x_forwarded_proto":"https"}})),
+            sensitive_values: Vec::new(),
+        });
+        drop(logger);
+        let row: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(
+            row["details"]["proxy"]["x_forwarded_proto"],
+            "[redacted-secret]"
+        );
     }
 
     #[test]

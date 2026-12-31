@@ -46,7 +46,7 @@ impl Drop for Stream {
                 "stream_end",
                 self.0.opened_request_id,
                 self.0.id,
-                &[("backend", format!("{:?}", self.0.kind).into())],
+                &[("backend", crate::perf_value!(format!("{:?}", self.0.kind)))],
             );
         }
     }
@@ -310,7 +310,7 @@ impl Harness {
                                         event(
                                             "stream_open",
                                             request.id(),
-                                            &[("stream_id", id.into())],
+                                            &[("stream_id", crate::perf_value!(id))],
                                         );
                                         Ok(origin)
                                     },
@@ -357,7 +357,11 @@ impl Harness {
                                 before_drop: Mutex::new(None),
                             });
                             hardware.devices.lock().unwrap().push(device.clone());
-                            event("stream_open", request.id(), &[("stream_id", id.into())]);
+                            event(
+                                "stream_open",
+                                request.id(),
+                                &[("stream_id", crate::perf_value!(id))],
+                            );
                             let mut format = OpenedFormat::shared(
                                 target.rate,
                                 target.endpoint.clone(),
@@ -997,7 +1001,9 @@ fn failed_exclusive_open_after_close_or_timeout_does_not_try_shared() {
             failures[0]
                 .field("reason")
                 .and_then(serde_json::Value::as_str),
-            Some("injected physical failure")
+            crate::perf_value!("injected physical failure".to_owned())
+                .as_value()
+                .as_str()
         );
     }
 }
@@ -1082,9 +1088,19 @@ fn exclusive_reopen_outcomes_and_fallback_reason() {
         if let Some(reason) = reason {
             assert_eq!(
                 failures[0]
+                    .field("failure_kind")
+                    .and_then(serde_json::Value::as_str),
+                Some(if reason == "injected physical failure" {
+                    "not_started"
+                } else {
+                    "failed"
+                })
+            );
+            assert_eq!(
+                failures[0]
                     .field("reason")
                     .and_then(serde_json::Value::as_str),
-                Some(reason)
+                crate::perf_value!(reason.to_owned()).as_value().as_str()
             );
         }
         if outcome == Some("ready") {

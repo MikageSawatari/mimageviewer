@@ -303,10 +303,10 @@ impl App {
         };
         let cache = if crate::archive_cache::is_under_cache_root(path) {
             let Some(cache) = self.archive_cache_db.clone() else {
-                crate::logger::log(format!(
+                crate::log!(
                     "view trim: cannot record original archive identity for {}",
                     path.display()
-                ));
+                );
                 return;
             };
             Some(cache)
@@ -415,7 +415,7 @@ impl App {
                                     Ok(Err(error)) => error,
                                     _ => "worker disconnected".to_string(),
                                 };
-                                crate::logger::log(format!("view trim books: {error}"));
+                                crate::log!("view trim books: {error}");
                                 self.show_feedback_warning(
                                     "表示トリムの設定を読み込めませんでした".to_string(),
                                 );

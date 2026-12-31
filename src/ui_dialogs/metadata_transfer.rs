@@ -1660,20 +1660,19 @@ fn start_import_worker_with_progress(
                 resources.tags_db = tags_db;
             }
             let worker_ms = worker_started.elapsed().as_secs_f64() * 1000.0;
-            crate::logger::log(format!(
+            crate::log!(
                 "metadata import worker: preparation_ms={preparation_ms:.1} \
                  through_db_reopen_ms={worker_ms:.1}"
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "metadata_import",
                     "worker_summary",
-                    None,
-                    0,
-                    &[
-                        ("preparation_ms", serde_json::Value::from(preparation_ms)),
-                        ("through_db_reopen_ms", serde_json::Value::from(worker_ms)),
-                    ],
+                    seq = 0,
+                    {
+                        "preparation_ms": preparation_ms,
+                        "through_db_reopen_ms": worker_ms,
+                    },
                 );
             }
             if let (Some(observer), Ok(summary)) = (&observer, &result) {

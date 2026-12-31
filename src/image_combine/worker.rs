@@ -276,15 +276,13 @@ impl Worker {
                             Err(message) => Event::Failed { id, message },
                         };
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "image_combine/preview_load",
                                 "complete",
-                                None,
-                                id as u64,
-                                &[(
-                                    "ms",
-                                    serde_json::json!(start.elapsed().as_secs_f64() * 1000.0),
-                                )],
+                                seq = id as u64,
+                                {
+                                    "ms": start.elapsed().as_secs_f64() * 1000.0,
+                                },
                             );
                         }
                         if events.send(event).is_err() {
@@ -314,9 +312,7 @@ impl Worker {
                                     path,
                                 }));
                                 if let Some(message) = recipe_error {
-                                    crate::logger::log(format!(
-                                        "image combine recipe save failed: {message}"
-                                    ));
+                                    crate::log!("image combine recipe save failed: {message}");
                                     let _ = progress.send(ExportEvent::Failed(ExportFailure {
                                         label: "構成の保存".into(),
                                         message: format!("構成を保存できませんでした。やり直しは使えません: {message}"),
@@ -328,9 +324,7 @@ impl Worker {
                                 let _ = progress.send(ExportEvent::Cancelled);
                             }
                             Err(message) => {
-                                crate::logger::log(format!(
-                                    "image combine write failed: {message}"
-                                ));
+                                crate::log!("image combine write failed: {message}");
                                 let _ = progress.send(ExportEvent::Failed(ExportFailure {
                                     label: "画像の結合".into(),
                                     message,
@@ -362,15 +356,13 @@ impl Worker {
                     },
                 };
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "image_combine/preview_render",
                         "complete",
-                        None,
-                        generation,
-                        &[(
-                            "ms",
-                            serde_json::json!(start.elapsed().as_secs_f64() * 1000.0),
-                        )],
+                        seq = generation,
+                        {
+                            "ms": start.elapsed().as_secs_f64() * 1000.0,
+                        },
                     );
                 }
                 if events.send(event).is_err() {
@@ -493,17 +485,16 @@ impl Worker {
                 .map_err(|e| e.to_string())?;
             }
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "image_combine/item",
                     "complete",
-                    None,
-                    *id as u64,
-                    &[
-                        ("decode_ms", serde_json::json!(decode_ms)),
-                        ("compose_ms", serde_json::json!(compose_ms)),
-                        ("resize_ms", serde_json::json!(resize_ms)),
-                        ("draw_ms", serde_json::json!(draw_ms)),
-                    ],
+                    seq = *id as u64,
+                    {
+                        "decode_ms": decode_ms,
+                        "compose_ms": compose_ms,
+                        "resize_ms": resize_ms,
+                        "draw_ms": draw_ms,
+                    },
                 );
             }
             let _ = spec.progress.send(ExportEvent::Step {
@@ -528,20 +519,16 @@ impl Worker {
         )
         .map_err(|e| e.to_string())?;
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "image_combine/encode",
                 "complete",
-                None,
-                0,
-                &[
-                    ("width", serde_json::json!(canvas.width())),
-                    ("height", serde_json::json!(canvas.height())),
-                    ("format", serde_json::json!(extension)),
-                    (
-                        "ms",
-                        serde_json::json!(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "width": canvas.width(),
+                    "height": canvas.height(),
+                    "format": extension,
+                    "ms": start.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         drop(canvas);

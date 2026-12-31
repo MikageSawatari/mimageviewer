@@ -275,7 +275,7 @@ impl AppendMetadataWriter {
 
 fn metadata_initialization_error(store: &str, error: impl std::fmt::Display) -> String {
     let error = format!("ページのメタデータを初期化できません: {store}: {error}");
-    crate::logger::log(format!("[book-append-undo] {error}"));
+    crate::log!("[book-append-undo] metadata initialization failed store={store} error={error}");
     error
 }
 
@@ -435,9 +435,7 @@ pub(crate) fn finalize_append_receipt(summary: &mut crate::books::BookAppendSumm
     if let Some(files) = &summary.undo_files
         && let Err(error) = files.verify_current()
     {
-        crate::logger::log(format!(
-            "[book-append-undo] metadata terminal receipt: {error}"
-        ));
+        crate::log!("[book-append-undo] metadata terminal receipt: {error}");
         summary.undo_files = None;
     }
 }

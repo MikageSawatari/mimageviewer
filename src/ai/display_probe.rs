@@ -50,30 +50,26 @@ impl<T: Send + Sync + 'static> DisplayProbe<T> {
                 let started = std::time::Instant::now();
                 let result = work();
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "ai",
                         "gpu_display_probe",
-                        None,
-                        0,
-                        &[
-                            ("probe", serde_json::json!(probe_name)),
-                            (
-                                "ms",
-                                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("success", serde_json::json!(result.is_ok())),
-                        ],
+                        seq = 0,
+                        {
+                            "probe": probe_name,
+                            "ms": started.elapsed().as_secs_f64() * 1000.0,
+                            "success": result.is_ok(),
+                        },
                     );
                 }
                 if let Err(reason) = &result {
-                    crate::logger::log(format!("[AI] GPU display probe failed: {reason}"));
+                    crate::log!("[AI] GPU display probe failed: {reason}");
                 }
                 let _ = self.value.set(result);
                 self.in_flight.store(false, Ordering::Release);
                 repaint.request_repaint();
             })
         {
-            crate::logger::log(format!("[AI] GPU display worker unavailable: {error}"));
+            crate::log!("[AI] GPU display worker unavailable: {error}");
             let _ = self.value.set(Err(error.to_string()));
             self.in_flight.store(false, Ordering::Release);
             ctx.request_repaint();

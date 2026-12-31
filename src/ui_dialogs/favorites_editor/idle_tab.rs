@@ -674,14 +674,14 @@ impl Estimate {
                     let result = ui_query::estimates(&data, &snapshot, || {
                         worker_stop.load(std::sync::atomic::Ordering::Relaxed)
                     })
-                    .map_err(|e| crate::logger::log(format!("idle estimate: {e:?}")))
+                    .map_err(|e| crate::log!("idle estimate: {e:?}"))
                     .ok();
                     let _ = tx.send(result);
                 });
             if started.is_ok() {
                 self.pending = Some((self.generation, rx, stop));
             } else {
-                crate::logger::log("idle estimate: could not start reader");
+                crate::log!("idle estimate: could not start reader");
                 self.result = Some(None);
             }
         }

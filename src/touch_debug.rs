@@ -23,13 +23,13 @@ pub(crate) fn log_native_touch_ownership(
     reason: &str,
 ) {
     if touch_debug_enabled() {
-        crate::logger::log(format!(
+        crate::log!(
             "[TOUCH-DEBUG] native {} pointer_id={} ownership={} reason={}",
             window.label(),
             pointer_id,
             if owned { "owned" } else { "passed" },
             reason,
-        ));
+        );
     }
 }
 
@@ -41,7 +41,7 @@ pub(crate) fn log_native_touch_coordinates(
     points: egui::Pos2,
 ) {
     if touch_debug_enabled() {
-        crate::logger::log(format!(
+        crate::log!(
             "[TOUCH-DEBUG] native {} pointer_id={} client=({},{}) points=({:.2},{:.2})",
             window.label(),
             pointer_id,
@@ -49,7 +49,7 @@ pub(crate) fn log_native_touch_coordinates(
             client[1],
             points.x,
             points.y,
-        ));
+        );
     }
 }
 
@@ -59,20 +59,20 @@ pub(crate) fn log_native_touch_command(
     command: &crate::video::native_touch::NativeVideoTouchCommand,
 ) {
     if touch_debug_enabled() {
-        crate::logger::log(format!(
+        crate::log!(
             "[TOUCH-DEBUG] native {} command={command:?}",
             window.label(),
-        ));
+        );
     }
 }
 
 #[cfg(windows)]
 pub(crate) fn log_native_touch_mouse_discard(window: TouchDebugWindow, msg: u32) {
     if touch_debug_enabled() {
-        crate::logger::log(format!(
+        crate::log!(
             "[TOUCH-DEBUG] native {} mouse_discarded msg=0x{msg:04x} source=IMDT_TOUCH",
             window.label(),
-        ));
+        );
     }
 }
 
@@ -93,9 +93,10 @@ pub(crate) fn log_egui_touch_events(ctx: &egui::Context, frame: u64) {
             .then(|| format_egui_events(&input.events))
     });
     if let Some(events) = events {
-        crate::logger::log(format!(
-            "[TOUCH-DEBUG] egui viewport={viewport_id:?} frame={frame} events=[{events}]"
-        ));
+        crate::log!(
+            "[TOUCH-DEBUG] egui viewport={viewport_id:?} frame={frame} events=[{events}]",
+            viewport_id = mimageviewer_safe_log::StableId::new(viewport_id.0.value()),
+        );
     }
 }
 
@@ -331,7 +332,7 @@ pub(crate) fn log_win32_message(
                     "ERROR".to_string()
                 };
                 let flags = info.pointerFlags;
-                crate::logger::log(format!(
+                crate::log!(
                     "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} pointer_id={} \
                      type={} screen=({},{}) client={} flags=0x{:08x} \
                      in_contact={} in_range={} primary={} canceled={}",
@@ -348,9 +349,9 @@ pub(crate) fn log_win32_message(
                     flags & POINTER_FLAG_INRANGE == POINTER_FLAG_INRANGE,
                     flags & POINTER_FLAG_PRIMARY == POINTER_FLAG_PRIMARY,
                     flags & POINTER_FLAG_CANCELED == POINTER_FLAG_CANCELED,
-                ));
+                );
             }
-            Err(err) => crate::logger::log(format!(
+            Err(err) => crate::log!(
                 "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} pointer_id={} \
                  type={} pointer_info=ERROR({err})",
                 window.label(),
@@ -358,20 +359,20 @@ pub(crate) fn log_win32_message(
                 message_name(msg),
                 pointer_id,
                 pointer_type_text,
-            )),
+            ),
         }
         return;
     }
 
     if matches!(msg, WM_TOUCH | WM_GESTURE) {
-        crate::logger::log(format!(
+        crate::log!(
             "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} wparam=0x{:x} lparam=0x{:x}",
             window.label(),
             hwnd.0,
             message_name(msg),
             wparam.0,
             lparam.0,
-        ));
+        );
         return;
     }
 
@@ -399,7 +400,7 @@ pub(crate) fn log_win32_message(
 
     let mut source = INPUT_MESSAGE_SOURCE::default();
     match unsafe { GetCurrentInputMessageSource(&mut source) } {
-        Ok(()) => crate::logger::log(format!(
+        Ok(()) => crate::log!(
             "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} source_device={}({}) \
              source_origin={}({})",
             window.label(),
@@ -409,13 +410,13 @@ pub(crate) fn log_win32_message(
             source.deviceType.0,
             origin_label(source.originId),
             source.originId.0,
-        )),
-        Err(err) => crate::logger::log(format!(
+        ),
+        Err(err) => crate::log!(
             "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} input_source=ERROR({err})",
             window.label(),
             hwnd.0,
             message_name(msg),
-        )),
+        ),
     }
 }
 

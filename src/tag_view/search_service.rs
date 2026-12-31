@@ -44,22 +44,17 @@ impl SearchMetrics {
         if !crate::perf::is_enabled() {
             return;
         }
-        crate::perf::event(
-            "tag_view",
-            "search_ready",
-            None,
-            0,
-            &[
-                ("index", serde_json::json!(self.index.as_str())),
-                ("build_ms", serde_json::json!(self.build_ms)),
-                ("match_ms", serde_json::json!(self.match_ms)),
-                ("classify_ms", serde_json::json!(self.classify_ms)),
-                ("sidecars_ms", serde_json::json!(self.sidecars_ms)),
-                ("prepare_ms", serde_json::json!(self.prepare_ms)),
-                ("page_edits_ms", serde_json::json!(self.page_edits_ms)),
-                ("worker_ms", serde_json::json!(Self::elapsed(worker_start))),
-            ],
-        );
+        {
+            let fields = crate::perf_fields!(    "index": self.index.as_str(),
+    "build_ms": self.build_ms,
+    "match_ms": self.match_ms,
+    "classify_ms": self.classify_ms,
+    "sidecars_ms": self.sidecars_ms,
+    "prepare_ms": self.prepare_ms,
+    "page_edits_ms": self.page_edits_ms,
+    "worker_ms": Self::elapsed(worker_start));
+            crate::perf_event!("tag_view", "search_ready", seq = 0, fields)
+        };
     }
 }
 
@@ -241,7 +236,7 @@ impl TagViewSearchService {
     pub(super) fn join_for_test(&mut self) -> bool {
         if let Some(worker) = self.worker.take() {
             if worker.join().is_err() {
-                crate::logger::log("tag view worker panicked during test teardown");
+                crate::log!("tag view worker panicked during test teardown");
                 return false;
             }
         }
@@ -381,6 +376,44 @@ fn worker_loop(shared: Arc<Shared>) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, query: &str) {
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let mut db = crate::tags_db::TagsDb::open_at(&root.join("tags.db")).unwrap();
+    let key = crate::tags_db::item_key_for_path(path);
+    db.set_item_tags(&key, query.split_whitespace(), crate::tags_db::source::EDIT)
+        .unwrap();
+    drop(db);
+    let mut service = TagViewSearchService::new().unwrap();
+    let result = crate::log_privacy_tests::content_stage("tag_view", || {
+        let pending = service
+            .submit(
+                root.to_owned(),
+                query.to_owned(),
+                TagViewKindFilter::All,
+                Default::default(),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap()
+            .unwrap()
+    });
+    service.shutdown();
+    assert!(service.join_for_test());
+    assert_eq!(result.query, query);
+    assert!(
+        result
+            .rows
+            .items
+            .iter()
+            .any(|item| matches!(item, crate::grid_item::GridItem::Image(image) if crate::tags_db::item_key_for_path(image) == key))
+    );
+}
+
 fn finish_result(
     mut result: TagViewResult,
     settings: &crate::settings::Settings,
@@ -406,17 +439,15 @@ fn finish_result(
     )
     .ok_or_else(|| "cancelled".to_string())?;
     if sidecars.skipped_parents > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "tag sidecar discovery capped: scanned={} skipped={}",
-            sidecars.scanned_parents, sidecars.skipped_parents
-        ));
+            sidecars.scanned_parents,
+            sidecars.skipped_parents
+        );
     }
     for (parent, error) in &sidecars.scan_errors {
         check_search_stopped(&|| stopped(SearchStage::Sidecars))?;
-        crate::logger::log(format!(
-            "tag sidecar discovery failed {}: {error}",
-            parent.display()
-        ));
+        crate::log!("tag sidecar discovery failed {}: {error}", parent.display());
     }
     result.video_thumb_overrides = sidecars.by_video_path;
     metrics.sidecars_ms = SearchMetrics::elapsed(sidecars_start);
@@ -434,7 +465,7 @@ fn finish_result(
         ) {
             Ok(edits) => edits,
             Err(error) => {
-                crate::logger::log(format!("tag page edits preparation failed: {error}"));
+                crate::log!("tag page edits preparation failed: {error}");
                 None
             }
         };

@@ -284,7 +284,7 @@ impl App {
                 std::thread::spawn(move || {
                     if let Err(error) = std::process::Command::new("explorer.exe").arg(path).spawn()
                     {
-                        crate::logger::log(format!("[user upscale] フォルダを開けません: {error}"));
+                        crate::log!("[user upscale] フォルダを開けません: {error}");
                     }
                 });
             }

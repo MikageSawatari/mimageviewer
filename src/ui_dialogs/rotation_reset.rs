@@ -13,12 +13,12 @@ impl crate::app::App {
                 deleted
             }
             Err(error) => {
-                crate::logger::log(format!("[rotation] Reset failed: {error}"));
+                crate::log!("[rotation] Reset failed: {error}");
                 0
             }
         };
         self.reset_rotation_cache_after_clear();
-        crate::logger::log(format!("[rotation] Reset: {deleted} entries cleared"));
+        crate::log!("[rotation] Reset: {deleted} entries cleared");
         true
     }
 

@@ -263,10 +263,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_CLOSE => {
                 // Some plugins send a bare WM_CLOSE while creating/showing
                 // their editor. Treat only SC_CLOSE as a user close request.
-                crate::logger::log(format!(
+                crate::log!(
                     "[VST3 GUI] ignored bare WM_CLOSE hwnd=0x{:x}",
                     hwnd.0 as usize
-                ));
+                );
                 LRESULT(0)
             }
             WM_SIZE | WM_MOVE => {
@@ -731,10 +731,15 @@ fn ensure_window_visible_on_monitor(hwnd: HWND) {
         let width = (rect.right - rect.left).max(1);
         let height = (rect.bottom - rect.top).max(1);
         let (x, y) = clamp_rect_origin_to_nearest_work_area(rect.left, rect.top, width, height);
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 GUI] moved off-screen host window back on-screen: ({}, {}) -> ({}, {}) size={}x{}",
-            rect.left, rect.top, x, y, width, height
-        ));
+            rect.left,
+            rect.top,
+            x,
+            y,
+            width,
+            height
+        );
         let _ = crate::presentation_observer::set_window_pos(
             hwnd,
             None,
@@ -984,10 +989,13 @@ pub fn get_window_rect(hwnd_u64: u64) -> Option<(i32, i32, u32, u32)> {
         return None;
     }
     if !rect_visible_on_some_work_area(&rect) {
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 GUI] skipped saving off-screen host window rect: ({}, {}) size={}x{}",
-            rect.left, rect.top, w, h
-        ));
+            rect.left,
+            rect.top,
+            w,
+            h
+        );
         return None;
     }
     Some((rect.left, rect.top, w, h))
@@ -1196,9 +1204,7 @@ pub fn show_windows_in_z_order(ordered_top_to_bottom: &[u64], topmost: bool) {
         let mut batch = match BeginDeferWindowPos(hwnds.len() as i32) {
             Ok(batch) => batch,
             Err(e) => {
-                crate::logger::log(format!(
-                    "vst3 gui BeginDeferWindowPos failed: {e}; falling back"
-                ));
+                crate::log!("vst3 gui BeginDeferWindowPos failed: {e}; falling back");
                 for hwnd in hwnds.iter().rev() {
                     set_window_visible(*hwnd, true);
                     set_window_topmost(*hwnd, topmost);
@@ -1227,9 +1233,7 @@ pub fn show_windows_in_z_order(ordered_top_to_bottom: &[u64], topmost: bool) {
             ) {
                 Ok(next_batch) => batch = next_batch,
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "vst3 gui DeferWindowPos failed: {e}; falling back"
-                    ));
+                    crate::log!("vst3 gui DeferWindowPos failed: {e}; falling back");
                     for hwnd in hwnds.iter().rev() {
                         set_window_visible(*hwnd, true);
                         set_window_topmost(*hwnd, topmost);
@@ -1240,9 +1244,7 @@ pub fn show_windows_in_z_order(ordered_top_to_bottom: &[u64], topmost: bool) {
         }
 
         if let Err(e) = EndDeferWindowPos(batch) {
-            crate::logger::log(format!(
-                "vst3 gui EndDeferWindowPos failed: {e}; falling back"
-            ));
+            crate::log!("vst3 gui EndDeferWindowPos failed: {e}; falling back");
             for hwnd in hwnds.iter().rev() {
                 set_window_visible(*hwnd, true);
                 set_window_topmost(*hwnd, topmost);

@@ -407,19 +407,15 @@ pub(crate) fn resolve_upscale(
                     image,
                     params.manga_mono_tolerance.clamp(1, 64),
                 );
-                crate::perf::event(
+                crate::perf_event!(
                     "ai",
                     "mangajanai_monochrome",
-                    None,
-                    0,
-                    &[
-                        (
-                            "ms",
-                            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        ("height", serde_json::json!(h)),
-                        ("monochrome", serde_json::json!(mono)),
-                    ],
+                    seq = 0,
+                    {
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                        "height": h,
+                        "monochrome": mono,
+                    },
                 );
                 mono
             }
@@ -524,15 +520,11 @@ pub(crate) fn resolve_upscale(
             ]);
             info.selection_slot = Some(*number);
             let result = snapshot.evaluate(*number, dims, category, mode);
-            let label = snapshot
-                .slot(*number)
-                .map_or_else(|| format!("選択 {number}"), |slot| slot.label(*number));
-            crate::logger::log(format!(
-                "[AI] {label} → {}",
-                result
-                    .as_ref()
-                    .map_or("拡大しない", |kind| kind.display_label())
-            ));
+            let model = result.as_ref().map_or_else(
+                |_| crate::safe_format!("none"),
+                |kind| crate::safe_format!("{}", kind.log_label().as_ref()),
+            );
+            crate::log!("[AI] selection={number} model={model}");
             match result {
                 Ok(kind) => Some(kind),
                 Err(reason) => {

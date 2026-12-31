@@ -152,18 +152,14 @@ impl App {
             })
             .collect();
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "order_refresh_standin_capture",
-                None,
-                0,
-                &[
-                    ("items", serde_json::Value::from(captured.len())),
-                    (
-                        "ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "items": captured.len(),
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         captured

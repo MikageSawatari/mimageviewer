@@ -6,6 +6,7 @@
 //! like removing a bunch of `unwraps`.
 
 use core::{cell::RefCell, num::NonZeroU32};
+use mimageviewer_safe_log::safe_format;
 use std::{rc::Rc, sync::Arc, time::Instant};
 
 use egui_winit::ActionRequested;
@@ -960,8 +961,9 @@ impl WgpuWinitRunning<'_> {
 
             #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
             if crate::miv_test_script_window_witness::capture_probe_detail_allowed() {
-                egui_wgpu::atlas_diag::log_line(format!(
-                    "[capture-probe] eframe_pass viewport={viewport_id:?} class=root_or_deferred"
+                egui_wgpu::atlas_diag::log_line(safe_format!(
+                    "[capture-probe] eframe_pass viewport={} class=root_or_deferred",
+                    egui_wgpu::atlas_diag::viewport_number(viewport_id)
                 ));
             }
             (viewport_ui_cb, raw_input, show_ui)
@@ -1203,8 +1205,9 @@ impl WgpuWinitRunning<'_> {
                             feature = "miv-test-script-window-witness"
                         ))]
                         if crate::miv_test_script_window_witness::capture_probe_detail_allowed() {
-                            egui_wgpu::atlas_diag::log_line(format!(
-                                "[capture-probe] painter_request viewport={viewport_id:?} class=root_or_deferred count={}",
+                            egui_wgpu::atlas_diag::log_line(safe_format!(
+                                "[capture-probe] painter_request viewport={} class=root_or_deferred count={}",
+                                egui_wgpu::atlas_diag::viewport_number(viewport_id),
                                 screenshot_commands.len()
                             ));
                         }
@@ -1225,8 +1228,9 @@ impl WgpuWinitRunning<'_> {
                             feature = "miv-test-script-window-witness"
                         ))]
                         if crate::miv_test_script_window_witness::capture_probe_detail_allowed() {
-                            egui_wgpu::atlas_diag::log_line(format!(
-                                "[capture-probe] painter_return viewport={viewport_id:?} class=root_or_deferred request_count={} image_delivery=async",
+                            egui_wgpu::atlas_diag::log_line(safe_format!(
+                                "[capture-probe] painter_return viewport={} class=root_or_deferred request_count={} image_delivery=async",
+                                egui_wgpu::atlas_diag::viewport_number(viewport_id),
                                 screenshot_commands_count
                             ));
                         }
@@ -1528,24 +1532,36 @@ impl Viewport {
 
         if let Some(window) = self.window.as_ref() {
             #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
-            let focus_commands = self
-                .deferred_commands
-                .iter()
-                .filter(|command| {
-                    matches!(
-                        command,
-                        egui::ViewportCommand::Focus
-                            | egui::ViewportCommand::Visible(_)
-                            | egui::ViewportCommand::WindowLevel(_)
-                    )
-                })
-                .map(|command| format!("{command:?}"))
-                .collect::<Vec<_>>();
+            let focus_commands = {
+                let mut text = safe_format!("");
+                for command in &self.deferred_commands {
+                    let command = match command {
+                        egui::ViewportCommand::Focus => safe_format!("Focus"),
+                        egui::ViewportCommand::Visible(visible) => {
+                            safe_format!("Visible({visible})")
+                        }
+                        egui::ViewportCommand::WindowLevel(level) => {
+                            let level = match level {
+                                egui::WindowLevel::Normal => "Normal",
+                                egui::WindowLevel::AlwaysOnBottom => "AlwaysOnBottom",
+                                egui::WindowLevel::AlwaysOnTop => "AlwaysOnTop",
+                            };
+                            safe_format!("WindowLevel({level})")
+                        }
+                        _ => continue,
+                    };
+                    if !text.as_str().is_empty() {
+                        text.push(&safe_format!(", "));
+                    }
+                    text.push(&safe_format!("\"{command}\""));
+                }
+                text
+            };
             #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
-            if !focus_commands.is_empty() {
-                egui_wgpu::atlas_diag::log_line(format!(
-                    "[focus-probe] before viewport={:?} commands={focus_commands:?} has_focus={}",
-                    self.ids.this,
+            if !focus_commands.as_str().is_empty() {
+                egui_wgpu::atlas_diag::log_line(safe_format!(
+                    "[focus-probe] before viewport={} commands=[{focus_commands}] has_focus={}",
+                    egui_wgpu::atlas_diag::viewport_number(self.ids.this),
                     window.has_focus()
                 ));
             }
@@ -1557,10 +1573,10 @@ impl Viewport {
                 &mut self.actions_requested,
             );
             #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
-            if !focus_commands.is_empty() {
-                egui_wgpu::atlas_diag::log_line(format!(
-                    "[focus-probe] after viewport={:?} has_focus={}",
-                    self.ids.this,
+            if !focus_commands.as_str().is_empty() {
+                egui_wgpu::atlas_diag::log_line(safe_format!(
+                    "[focus-probe] after viewport={} has_focus={}",
+                    egui_wgpu::atlas_diag::viewport_number(self.ids.this),
                     window.has_focus()
                 ));
             }
@@ -1571,9 +1587,9 @@ impl Viewport {
                     .iter()
                     .filter(|action| matches!(action, ActionRequested::Screenshot(_)))
                     .count();
-                egui_wgpu::atlas_diag::log_line(format!(
-                    "[capture-probe] eframe_queued viewport={:?} screenshot_actions={queued} native_window=true",
-                    self.ids.this
+                egui_wgpu::atlas_diag::log_line(safe_format!(
+                    "[capture-probe] eframe_queued viewport={} screenshot_actions={queued} native_window=true",
+                    egui_wgpu::atlas_diag::viewport_number(self.ids.this)
                 ));
             }
         }
@@ -1818,9 +1834,9 @@ impl super::frame_output::ImmediateViewportBackend for NativeWgpuImmediateBacken
         let started = Instant::now();
         #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
         if crate::miv_test_script_window_witness::capture_probe_detail_allowed() {
-            egui_wgpu::atlas_diag::log_line(format!(
-                "[capture-probe] eframe_pass viewport={:?} class=immediate",
-                ids.this
+            egui_wgpu::atlas_diag::log_line(safe_format!(
+                "[capture-probe] eframe_pass viewport={} class=immediate",
+                egui_wgpu::atlas_diag::viewport_number(ids.this)
             ));
         }
         #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
@@ -1954,9 +1970,9 @@ impl super::frame_output::ImmediateViewportBackend for NativeWgpuImmediateBacken
         let count = screenshots.len();
         #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
         if crate::miv_test_script_window_witness::capture_probe_detail_allowed() {
-            egui_wgpu::atlas_diag::log_line(format!(
-                "[capture-probe] painter_request viewport={:?} class=immediate count={count}",
-                ids.this
+            egui_wgpu::atlas_diag::log_line(safe_format!(
+                "[capture-probe] painter_request viewport={} class=immediate count={count}",
+                egui_wgpu::atlas_diag::viewport_number(ids.this)
             ));
         }
         painter.paint_and_update_textures(
@@ -1973,9 +1989,9 @@ impl super::frame_output::ImmediateViewportBackend for NativeWgpuImmediateBacken
             .retain(|action| !matches!(action, ActionRequested::PaintWhileHidden));
         #[cfg(all(target_os = "windows", feature = "miv-test-script-window-witness"))]
         if crate::miv_test_script_window_witness::capture_probe_detail_allowed() {
-            egui_wgpu::atlas_diag::log_line(format!(
-                "[capture-probe] painter_return viewport={:?} class=immediate request_count={count} image_delivery=async",
-                ids.this
+            egui_wgpu::atlas_diag::log_line(safe_format!(
+                "[capture-probe] painter_return viewport={} class=immediate request_count={count} image_delivery=async",
+                egui_wgpu::atlas_diag::viewport_number(ids.this)
             ));
         }
         self.timings.paint_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -2015,9 +2031,9 @@ impl super::frame_output::ImmediateViewportBackend for NativeWgpuImmediateBacken
         let m = &self.timings;
         // Keep the ordinary (non-feature-gated) slow immediate delta witness.
         if total_ms >= 8.0 && m.delta_bytes > 0 {
-            egui_wgpu::atlas_diag::log_line(format!(
+            egui_wgpu::atlas_diag::log_line(safe_format!(
                 "[eframe] immediate_viewport id={} total={total_ms:.1}ms input={:.1} run={:.1} set_window={:.1} tessellate={:.1} paint={:.1} resource={:.1} platform_out={:.1} viewport_out={:.1} prims={} delta_set={} delta_free={} delta_bytes={} max_tex={:?}",
-                ids.this.0.value(),
+                egui_wgpu::atlas_diag::viewport_number(ids.this),
                 m.input_ms,
                 m.run_ms,
                 m.set_window_ms,
@@ -2373,8 +2389,9 @@ fn handle_viewport_output(
                 ViewportClass::Immediate => "immediate",
                 ViewportClass::EmbeddedWindow => "embedded",
             };
-            egui_wgpu::atlas_diag::log_line(format!(
-                "[capture-probe] eframe_output viewport={viewport_id:?} class={class_name} screenshot_commands={screenshot_count} native_window={} deferred_commands={}",
+            egui_wgpu::atlas_diag::log_line(safe_format!(
+                "[capture-probe] eframe_output viewport={} class={class_name} screenshot_commands={screenshot_count} native_window={} deferred_commands={}",
+                egui_wgpu::atlas_diag::viewport_number(viewport_id),
                 viewport.window.is_some(),
                 viewport.deferred_commands.len()
             ));
@@ -2389,8 +2406,9 @@ fn handle_viewport_output(
         if viewport.window.is_none()
             && crate::miv_test_script_window_witness::capture_probe_detail_allowed()
         {
-            egui_wgpu::atlas_diag::log_line(format!(
-                "[capture-probe] eframe_queued viewport={viewport_id:?} native_window=false deferred_commands={}",
+            egui_wgpu::atlas_diag::log_line(safe_format!(
+                "[capture-probe] eframe_queued viewport={} native_window=false deferred_commands={}",
+                egui_wgpu::atlas_diag::viewport_number(viewport_id),
                 viewport.deferred_commands.len()
             ));
         }

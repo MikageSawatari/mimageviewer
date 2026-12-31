@@ -858,9 +858,8 @@ impl ExternalMaterializePending {
             Err(mpsc::TryRecvError::Empty) => false,
             Err(mpsc::TryRecvError::Disconnected) => {
                 // ここに来ると decision を返す口を閉じるので、worker は永久に待つ。
-                crate::logger::log(
+                crate::log!(
                     "external_tool: boundary channel disconnected; decision can no longer be sent"
-                        .to_string(),
                 );
                 self.launch_decision_tx = None;
                 false
@@ -1775,10 +1774,14 @@ fn build_launch_operation_inner(
     // 1 プロセスへ渡したファイル数にしか出ないので、外から確かめる手段がこれしかない
     // (2026-09-01 利用者要望)。
     if log_plan {
-        crate::logger::log(format!(
-            "external_tool: plan tool={:?} selection={:?} launch={} targets={} processes={} files_per_process={:?}",
+        crate::log!(
+            "external_tool: plan tool={:?} selection={} launch={} targets={} processes={} files_per_process={:?}",
             tool.display_name(),
-            tool.selection,
+            match tool.selection {
+                SelectionPolicy::Single => "Single",
+                SelectionPolicy::Each => "Each",
+                SelectionPolicy::Batch => "Batch",
+            },
             match &tool.launch {
                 ExternalToolLaunch::Executable(_) => "Executable",
                 ExternalToolLaunch::Association { .. } => "Association",
@@ -1786,11 +1789,12 @@ fn build_launch_operation_inner(
             },
             target_count,
             requests.len(),
-            requests
-                .iter()
-                .map(|request| request.files.len())
-                .collect::<Vec<_>>(),
-        ));
+            mimageviewer_safe_log::SafeValue::array(
+                requests
+                    .iter()
+                    .map(|request| crate::perf_value!(request.files.len()))
+            ),
+        );
     }
     Ok(ExternalLaunchOperation {
         tool_name: tool.display_name(),
@@ -2231,11 +2235,11 @@ fn launch_request(
     } = request;
     match launch {
         ExternalToolLaunch::Executable(executable) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "external_tool: spawn {tool_name:?} exe={executable:?} files={} args={:?}",
                 files.len(),
                 arguments
-            ));
+            );
             let mut command = Command::new(&executable);
             command.args(&arguments).stdin(Stdio::null());
             // 既定は標準出力を捨てる (mIV の stdio を子へ漏らさない)。
@@ -2276,10 +2280,10 @@ fn launch_request(
                     show_console,
                     owner_hwnd,
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "external_tool: ShellExecuteEx open fallback {tool_name:?} file={executable:?} result={:?}",
                     fallback.as_ref().map(|_| ())
-                ));
+                );
                 return fallback.map(|_| ExternalLaunchOutcome::all_launched(None));
             }
             #[cfg(not(windows))]
@@ -2289,10 +2293,10 @@ fn launch_request(
                 .map_err(|error| error.to_string())
         }
         ExternalToolLaunch::Association { handler_id } => {
-            crate::logger::log(format!(
+            crate::log!(
                 "external_tool: launching {tool_name:?} via Association handler_id={handler_id:?} files={}",
                 files.len()
-            ));
+            );
             let outcome = if files.len() == 1 {
                 crate::open_with::invoke_association_handler(
                     &handler_id,
@@ -3316,22 +3320,15 @@ impl crate::app::App {
             }
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "external_tool",
                 "prepare_frame",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(budget.started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("entries", serde_json::Value::from(budget.entries)),
-                    (
-                        "total_entries",
-                        serde_json::Value::from(preparing.scanned_entries),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "ms": budget.started.elapsed().as_secs_f64() * 1000.0,
+                    "entries": budget.entries,
+                    "total_entries": preparing.scanned_entries,
+                },
             );
         }
         Ok(matches!(
@@ -3611,10 +3608,10 @@ impl crate::app::App {
                 write_back_association_handler_id(&mut self.settings, refresh);
             }
             for failure in &completion.failures {
-                crate::logger::log(format!(
+                crate::log!(
                     "external_tool: {} launch failure: {failure}",
                     completion.tool_name
-                ));
+                );
             }
         }
         if !finished.is_empty() {
@@ -3939,6 +3936,39 @@ impl crate::app::App {
 }
 
 #[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, marker: &str) {
+    let mut tool = ExternalTool::defaults_for_viewing();
+    tool.name = marker.to_owned();
+    tool.launch = ExternalToolLaunch::Executable(root.join(format!("{marker}.exe")));
+    tool.selection = SelectionPolicy::Each;
+    tool.arguments = "{files}".to_owned();
+    let plan = build_launch_operation(&tool, &[LaunchTarget::RealFile(path.to_owned())]).unwrap();
+    assert_eq!(plan.requests[0].files, [path.to_owned()]);
+    tool.arguments = "{file_list}".to_owned();
+    tool.payload = PayloadPolicy::TempOriginal;
+    let mut manager =
+        crate::materializer::Materializer::new_at_for_test(root.join("artifacts"), 517);
+    let completion = tests::run_file_list_fake_worker(
+        &manager,
+        tool,
+        vec![tests::file_list_materialize_request(path.to_owned(), false)],
+        Arc::new(AtomicBool::new(false)),
+        |request, _| {
+            let list = PathBuf::from(&request.arguments[0]);
+            assert!(
+                std::fs::read_to_string(list)
+                    .unwrap()
+                    .contains(path.to_string_lossy().as_ref())
+            );
+            Err(marker.to_owned())
+        },
+    );
+    assert_eq!(completion.succeeded_target_count, 0);
+    assert_eq!(completion.failures.len(), 1);
+    manager.shutdown();
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn mangajanai_external_tool_completion_keeps_success_and_reports_note_counts() {
@@ -4171,7 +4201,7 @@ mod tests {
         tool
     }
 
-    fn file_list_materialize_request(
+    pub(super) fn file_list_materialize_request(
         path: PathBuf,
         image_page: bool,
     ) -> crate::materializer::MaterializeRequest {
@@ -4184,7 +4214,7 @@ mod tests {
         }
     }
 
-    fn run_file_list_fake_worker(
+    pub(super) fn run_file_list_fake_worker(
         manager: &crate::materializer::Materializer,
         tool: ExternalTool,
         targets: Vec<crate::materializer::MaterializeRequest>,

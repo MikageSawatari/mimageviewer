@@ -1600,7 +1600,7 @@ function Get-Idle198ObservedMarkers {
         'idle198:enlarged:begin',
         'idle198:enlarged:end'
     )
-    $perfPath = Join-Path $dataDir 'logs\perf_events.jsonl'
+    $perfPath = Join-Path $dataDir 'logs\names\perf_events.jsonl'
     if (-not (Test-Path -LiteralPath $perfPath -PathType Leaf)) { return @() }
     $stream = $null
     $reader = $null
@@ -1704,7 +1704,7 @@ function Invoke-Idle198PostAnalysis {
     $analysisDir = Join-Path $script:runDir 'analysis'
     New-Item -ItemType Directory -Path $analysisDir -Force | Out-Null
     Assert-NoReparsePath $analysisDir $repoRoot 'idle198-analysis'
-    $perfPath = Join-Path $dataDir 'logs\perf_events.jsonl'
+    $perfPath = Join-Path $dataDir 'logs\names\perf_events.jsonl'
     if (-not (Test-Path -LiteralPath $perfPath -PathType Leaf)) {
         Write-UiSmokeEvent 'idle198 analysis: perf_events.jsonl is missing'
         return 2
@@ -1796,7 +1796,7 @@ $arguments = @(
     $fixtureDir
 )
     if ($Scenario -eq 'Idle198Convergence') {
-        $arguments = @('--window-size', $Idle198WindowSize) + $arguments
+        $arguments = @('--log-names', '--window-size', $Idle198WindowSize) + $arguments
         $script:lifetimeSamplesPath = Join-Path $script:runDir 'lifetime-samples.jsonl'
         [System.IO.File]::WriteAllText(
             $script:lifetimeSamplesPath,

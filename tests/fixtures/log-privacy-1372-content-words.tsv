@@ -1,0 +1,61 @@
+AiToolKind	src/png_metadata.rs	画像内の生成メタデータからツール・ノード・項目を選ぶ。
+AiMetadata	src/png_metadata.rs	画像内の生成メタデータからツール・ノード・項目を選ぶ。
+ai_tool_name	src/png_metadata.rs	画像内の生成メタデータからツール・ノード・項目を選ぶ。
+model_param_keys_for_tool	src/png_metadata.rs	画像内の生成メタデータからツール・ノード・項目を選ぶ。
+comfyui_model_input_keys	src/png_metadata.rs	画像内の生成メタデータからツール・ノード・項目を選ぶ。
+MetadataOrigin	src/png_metadata.rs	生成情報の格納元、プロンプトの役割・由来・内容の判定。
+ComfyPromptRole	src/png_metadata.rs	生成情報の格納元、プロンプトの役割・由来・内容の判定。
+ComfyPromptProvenance	src/png_metadata.rs	生成情報の格納元、プロンプトの役割・由来・内容の判定。
+UnresolvedInputSafety	src/png_metadata.rs	生成情報の格納元、プロンプトの役割・由来・内容の判定。
+UnresolvedInputSafety::label	src/png_metadata.rs	生成情報の格納元、プロンプトの役割・由来・内容の判定。
+ImageCategory	src/ai/mod.rs,src/ai/classify.rs	イラスト・漫画・3D CG・写真の分類。
+ImageCategory::display_label	src/ai/mod.rs,src/ai/classify.rs	イラスト・漫画・3D CG・写真の分類。
+classify_heuristic	src/ai/mod.rs,src/ai/classify.rs	イラスト・漫画・3D CG・写真の分類。
+auto_model	src/ai/model_catalog.rs,src/ai/upscale_selection.rs,src/ai/upscale_slots.rs	自動分類経由で選ぶモデル。モデルの決まった名前は §3.6 の許容項目。分類値そのものは渡さない。
+resolve_upscale	src/ai/model_catalog.rs,src/ai/upscale_selection.rs,src/ai/upscale_slots.rs	自動分類経由で選ぶモデル。モデルの決まった名前は §3.6 の許容項目。分類値そのものは渡さない。
+ImageCategory	src/ai/model_catalog.rs,src/ai/upscale_selection.rs,src/ai/upscale_slots.rs	自動分類経由で選ぶモデル。モデルの決まった名前は §3.6 の許容項目。分類値そのものは渡さない。
+TaggerCategory	src/ai/tagger.rs	推論結果のタグと区分。
+TaggerCategory::as_str	src/ai/tagger.rs	推論結果のタグと区分。
+TaggerTag	src/ai/tagger.rs	推論結果のタグと区分。
+AutoTagCategory	src/tag_dictionary.rs	タグ辞書から得られる区分。
+AutoTagCategory::as_str	src/tag_dictionary.rs	タグ辞書から得られる区分。
+TagDictionary::category	src/tag_dictionary.rs	タグ辞書から得られる区分。
+AutoTag	src/auto_tags.rs,src/auto_tag_store.rs	個別のタグを出さない。件数と処理成否を使う。
+Detection	src/ai/detect.rs,src/ai/detect/ultralytics.rs	画像から検出した対象の属性。ID が数値でも判定の種類を出さない。
+DetectorFormat	src/ai/detector_catalog.rs,src/app/mask_detect.rs	★ モデル読取結果の組立済み診断行。モデルのファイル名・内容由来の分類は伏せる。
+DetectorShape	src/ai/detector_catalog.rs,src/app/mask_detect.rs	★ モデル読取結果の組立済み診断行。モデルのファイル名・内容由来の分類は伏せる。
+DetectorReadError::message	src/ai/detector_catalog.rs,src/app/mask_detect.rs	★ モデル読取結果の組立済み診断行。モデルのファイル名・内容由来の分類は伏せる。
+detector_catalog_report	src/ai/detector_catalog.rs,src/app/mask_detect.rs	★ モデル読取結果の組立済み診断行。モデルのファイル名・内容由来の分類は伏せる。
+AutoCropDecline	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+AutoCropDecline::as_str	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+TwoPanelDecline	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+TwoPanelDecline::as_str	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+AutoCropLayout	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+AutoCropLayout::as_str	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+AutoCropMethod	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+AutoCropMethod::as_str	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+AutoCropSuccess::as_str	src/cover_auto_crop.rs	★ `thumb_loader.rs` の `auto cover:` 行。検出されたレイアウトと失敗の内訳。
+PhotoLikeReason	src/cover_auto_crop/photo.rs	★ 上記の判定理由に含まれる撮影情報の有無。
+PhotoLikeReason::as_str	src/cover_auto_crop/photo.rs	★ 上記の判定理由に含まれる撮影情報の有無。
+photo_like_reason	src/cover_auto_crop/photo.rs	★ 上記の判定理由に含まれる撮影情報の有無。
+PageAspectDecline	src/cover_auto_sample.rs	★ `thumb_loader.rs` の `page-aspect` と `ui_dialogs/cover_crop.rs` のダイアログ診断。
+PageAspectDecline::as_str	src/cover_auto_sample.rs	★ `thumb_loader.rs` の `page-aspect` と `ui_dialogs/cover_crop.rs` のダイアログ診断。
+AutoDetection	src/ui_dialogs/cover_crop/automatic.rs	自動検出の結果から UI 説明を選ぶ。
+decline_text	src/ui_dialogs/cover_crop/automatic.rs	自動検出の結果から UI 説明を選ぶ。
+stop_text	src/ui_dialogs/cover_crop/automatic.rs	自動検出の結果から UI 説明を選ぶ。
+AutoCoverSkip	src/thumb_loader.rs,src/cover_auto_material.rs	★ `auto cover material:`、perf `thumb/auto_cover_crop` の reason。処理の成否だけを残す。
+AutoMaterial	src/thumb_loader.rs,src/cover_auto_material.rs	★ `auto cover material:`、perf `thumb/auto_cover_crop` の reason。処理の成否だけを残す。
+VideoSphericalProjection	src/video/spherical_metadata.rs	動画メタデータや形状からの判定。
+VideoSphericalProjection::debug_name	src/video/spherical_metadata.rs	動画メタデータや形状からの判定。
+VideoStereoLayout	src/video/spherical_metadata.rs	動画メタデータや形状からの判定。
+VideoPanoramaTrigger	src/video/spherical_metadata.rs	動画メタデータや形状からの判定。
+PanoramaTrigger	src/panorama.rs	★ `app.rs` の `[Pano] settle overlay uploaded` は投影法の label を渡す。投影を利用者が指定する経路もある。自動判定経路からの値は除く。
+PanoProjection::label	src/panorama.rs	★ `app.rs` の `[Pano] settle overlay uploaded` は投影法の label を渡す。投影を利用者が指定する経路もある。自動判定経路からの値は除く。
+short_description	src/panorama.rs	★ `app.rs` の `[Pano] settle overlay uploaded` は投影法の label を渡す。投影を利用者が指定する経路もある。自動判定経路からの値は除く。
+description	src/panorama.rs	★ `app.rs` の `[Pano] settle overlay uploaded` は投影法の label を渡す。投影を利用者が指定する経路もある。自動判定経路からの値は除く。
+pitch_class_name	src/ui_music_timeline.rs,src/ui_music_spectrum.rs,crates/music-core/src/analysis.rs	音源中身から選ぶ値。
+TimelineKeyMode	src/ui_music_timeline.rs,src/ui_music_spectrum.rs,crates/music-core/src/analysis.rs	音源中身から選ぶ値。
+key_mode_label	src/ui_music_timeline.rs,src/ui_music_spectrum.rs,crates/music-core/src/analysis.rs	音源中身から選ぶ値。
+PitchDecision	src/ui_music_timeline.rs,src/ui_music_spectrum.rs,crates/music-core/src/analysis.rs	音源中身から選ぶ値。
+display_name	src/exif_reader.rs,src/ui_metadata_panel.rs	メタデータ項目の有無・値に基づく語。
+interned_pdf_password	src/pdf_loader.rs	内容の分類とは別に、外からの文字列が静的寿命になる例。ログに渡さない。

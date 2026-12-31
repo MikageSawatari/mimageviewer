@@ -46,31 +46,21 @@ pub(crate) fn start(
                 .then(|| std::fs::metadata(output).ok().map(|file| file.len()))
                 .flatten()
         });
-        crate::perf::event(
+        crate::perf_event!(
             "flipbook",
             "export",
-            None,
-            0,
-            &[
-                ("format", format.label().into()),
-                ("size", serde_json::json!(size)),
-                ("L", steps.into()),
-                ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ("bytes", serde_json::json!(bytes)),
-                (
-                    "output",
-                    serde_json::json!(result.as_ref().ok().map(|(path, _)| path)),
-                ),
-                (
-                    "skipped",
-                    result.as_ref().is_ok_and(|(_, skipped)| *skipped).into(),
-                ),
-                ("success", result.is_ok().into()),
-                (
-                    "cancelled",
-                    matches!(result, Err(ExportFailure::Cancelled)).into(),
-                ),
-            ],
+            seq = 0,
+            {
+                "format": format.label(),
+                "size": size,
+                "L": steps,
+                "ms": (start.elapsed().as_secs_f64() * 1000.0),
+                "bytes": bytes.map(mimageviewer_safe_log::RoundedBytes::new),
+                "output": result.as_ref().ok().map(|(path, _)| path),
+                "skipped": result.as_ref().is_ok_and(|(_, skipped)| *skipped),
+                "success": result.is_ok(),
+                "cancelled": matches!(result, Err(ExportFailure::Cancelled)),
+            },
         );
         result
     })
@@ -141,7 +131,7 @@ fn finish_book_export(
             )
         });
     if let FlipbookExportOutcome::Failed(reason) = &outcome {
-        crate::logger::log(format!("[FlipbookExport] {reason}"));
+        crate::log!("[FlipbookExport] {reason}");
     }
     let (applied, rx) = std::sync::mpsc::channel();
     let _ = target

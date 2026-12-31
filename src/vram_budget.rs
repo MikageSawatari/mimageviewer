@@ -258,16 +258,18 @@ impl VramAccountingSnapshot {
         rgba8_texels_to_bytes(self.total_texels)
     }
 
-    pub(crate) fn subsystems_json(&self) -> serde_json::Value {
-        let mut subsystems = serde_json::Map::with_capacity(VRAM_SUBSYSTEM_COUNT);
+    pub(crate) fn subsystems_perf(&self) -> mimageviewer_safe_log::SafeValue {
+        let mut subsystems = mimageviewer_safe_log::SafeFields::empty();
         for subsystem in VramSubsystem::ALL {
             let texels = self.subsystem_texels(subsystem);
-            let mut values = serde_json::Map::with_capacity(2);
-            values.insert("texels".to_string(), (texels as u64).into());
-            values.insert("bytes".to_string(), rgba8_texels_to_bytes(texels).into());
-            subsystems.insert(subsystem.as_str().to_string(), values.into());
+            subsystems.insert(subsystem.as_str(), crate::perf_fields!("texels": texels as u64, "bytes": rgba8_texels_to_bytes(texels)).into_safe_value());
         }
-        subsystems.into()
+        subsystems.into_safe_value()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subsystems_json(&self) -> serde_json::Value {
+        self.subsystems_perf().into_value()
     }
 }
 

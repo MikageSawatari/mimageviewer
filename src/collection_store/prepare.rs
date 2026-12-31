@@ -414,27 +414,20 @@ pub(crate) fn prepare_collection_registrations(
         progress(index + 1, total);
     }
     if let Some(start) = perf_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "classify",
-            None,
-            0,
-            &[
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("candidates", serde_json::Value::from(total)),
-                ("completed", serde_json::Value::from(prepared.len())),
-                (
-                    "outcome",
-                    serde_json::Value::from(if cancel.load(Ordering::Acquire) {
-                        "cancelled"
-                    } else {
-                        "ok"
-                    }),
-                ),
-            ],
+            seq = 0,
+            {
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "candidates": total,
+                "completed": prepared.len(),
+                "outcome": if cancel.load(Ordering::Acquire) {
+            crate::safe_format!("cancelled")
+        } else {
+            crate::safe_format!("ok")
+        },
+            },
         );
     }
     prepared
@@ -470,31 +463,21 @@ pub(crate) fn prepare_collection_export(
         })
     })();
     if let Some(start) = perf_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "export_prepare",
-            None,
-            0,
-            &[
-                (
-                    "collection_id",
-                    serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-                ),
-                ("revision", serde_json::Value::from(snapshot.revision())),
-                ("entries", serde_json::Value::from(snapshot.entries.len())),
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "outcome",
-                    serde_json::Value::from(match &result {
-                        Ok(_) => "ok",
-                        Err(CollectionPrepareError::Cancelled) => "cancelled",
-                        Err(_) => "error",
-                    }),
-                ),
-            ],
+            seq = 0,
+            {
+                "collection_id": snapshot.collection_id().as_uuid(),
+                "revision": snapshot.revision(),
+                "entries": snapshot.entries.len(),
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "outcome": match &result {
+                        Ok(_) => crate::safe_format!("ok"),
+                        Err(CollectionPrepareError::Cancelled) => crate::safe_format!("cancelled"),
+                        Err(_) => crate::safe_format!("error"),
+                    },
+            },
         );
     }
     result

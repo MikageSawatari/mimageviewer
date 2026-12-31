@@ -228,7 +228,7 @@ function Invoke-ScriptedRun {
 
     $RunDataDir = Assert-PageTurnDisposablePath $RunDataDir
     $null = New-Item -ItemType Directory -Force -Path $RunDataDir
-    $perfLog = Join-Path $RunDataDir "logs\perf_events.jsonl"
+    $perfLog = Join-Path $RunDataDir "logs\v2\perf_events.jsonl"
     if (Test-Path -LiteralPath $perfLog) {
         Remove-Item -LiteralPath $perfLog -Force
     }

@@ -372,7 +372,7 @@ impl App {
                 }
             }
             Err(error) => {
-                crate::logger::log(format!("retained spread shift restore failed: {error}"));
+                crate::log!("retained spread shift restore failed: {error}");
                 self.show_feedback_warning(format!("見開き調整を復元できませんでした: {error}"));
                 return;
             }
@@ -401,7 +401,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
             Err(error) => {
-                crate::logger::log(format!("retained spread shift restore failed: {error}"));
+                crate::log!("retained spread shift restore failed: {error}");
                 self.show_feedback_warning(format!("見開き調整を復元できませんでした: {error}"));
             }
         }
@@ -455,7 +455,7 @@ impl App {
         ) {
             Ok(state) => state,
             Err(error) => {
-                crate::logger::log(format!("imported spread shift restore rejected: {error}"));
+                crate::log!("imported spread shift restore rejected: {error}");
                 return;
             }
         };
@@ -547,7 +547,7 @@ impl App {
                 };
             }
             Err(error) => {
-                crate::logger::log(format!("composition removed shift restore failed: {error}"));
+                crate::log!("composition removed shift restore failed: {error}");
                 self.show_feedback_warning(format!("見開き調整を復元できませんでした: {error}"));
             }
         }
@@ -849,7 +849,7 @@ impl App {
                 {
                     *persistence = ShiftPersistence::SaveFailed;
                 }
-                crate::logger::log(format!("spread shift admission failed: {error}"));
+                crate::log!("spread shift admission failed: {error}");
                 self.show_feedback_warning(format!("見開き調整を保存できませんでした: {error}"));
             }
         }

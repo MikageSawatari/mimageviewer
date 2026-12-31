@@ -357,7 +357,7 @@ impl Device {
             &mut backend,
         ) {
             // Flash errors are cosmetic and one-shot, never HostFailure/rebuild.
-            crate::logger::log(format!("[RefBoard] item flash: {error}"));
+            crate::log!("[RefBoard] item flash: {error}");
         }
         Ok(drawn_marks)
     }
@@ -860,12 +860,13 @@ impl item_flash::Backend for NativeFlash<'_> {
             vec![
                 (
                     "elapsed_us",
-                    started
-                        .map(|start| start.elapsed().as_micros() as u64)
-                        .unwrap_or_default()
-                        .into(),
+                    crate::perf_value!(
+                        started
+                            .map(|start| start.elapsed().as_micros() as u64)
+                            .unwrap_or_default()
+                    ),
                 ),
-                ("strips", plan.strips.len().into()),
+                ("strips", crate::perf_value!(plan.strips.len())),
             ]
         });
         result

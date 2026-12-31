@@ -530,22 +530,22 @@ impl BreadcrumbListings {
                 if let Err(error) = &result
                     && !worker_cancel.load(Ordering::Relaxed)
                 {
-                    crate::logger::log(format!("nav/breadcrumb_list: {}: {error}", label));
+                    crate::log!("nav/breadcrumb_list: {}: {error}", label);
                 }
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "nav",
                         "breadcrumb_list",
-                        Some(&label),
-                        0,
-                        &[
-                            ("count", result.as_ref().map_or(0, Vec::len).into()),
-                            ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                            ("ok", result.is_ok().into()),
-                            ("cancelled", worker_cancel.load(Ordering::Relaxed).into()),
-                            ("depth", depth.into()),
-                            ("kind", kind.into()),
-                        ],
+                        optional_key = Some(&label),
+                        seq = 0,
+                        {
+                            "count": result.as_ref().map_or(0, Vec::len),
+                            "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                            "ok": result.is_ok(),
+                            "cancelled": worker_cancel.load(Ordering::Relaxed),
+                            "depth": depth,
+                            "kind": kind,
+                        },
                     );
                 }
                 if !worker_cancel.load(Ordering::Relaxed) {
@@ -556,7 +556,7 @@ impl BreadcrumbListings {
         let state = match spawn {
             Ok(_) => BreadcrumbListingState::Pending { cancel, rx },
             Err(error) => {
-                crate::logger::log(format!("nav/breadcrumb_list: worker start: {error}"));
+                crate::log!("nav/breadcrumb_list: worker start: {error}");
                 BreadcrumbListingState::Failed(error.to_string())
             }
         };
@@ -584,12 +584,14 @@ pub(crate) fn cleanup(listings: &mut Option<BreadcrumbListings>, pass: u64) {
 
 fn record_open(path: &Path, source: &str) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "nav",
             "breadcrumb_open",
-            Some(&path.to_string_lossy()),
-            0,
-            &[("source", source.into())],
+            optional_key = Some(&path.to_string_lossy()),
+            seq = 0,
+            {
+                "source": source,
+            },
         );
     }
 }

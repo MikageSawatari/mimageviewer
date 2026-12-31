@@ -10,6 +10,7 @@ use crate::{
 use crate::{RendererOptions, capture::CaptureState};
 use core::num::NonZeroU32;
 use egui::{Context, ViewportId, ViewportIdMap, ViewportIdSet};
+use mimageviewer_safe_log::{SafeText, safe_format};
 use std::sync::Arc;
 
 struct SurfaceState {
@@ -1089,8 +1090,9 @@ impl Painter {
             release_display_color_passes(&self.context, &mut self.display_color_passes, |_| true);
         }
         if capture && crate::atlas_diag::capture_probe_active() {
-            crate::atlas_diag::log_line(format!(
-                "[capture-probe] wgpu_capture_begin viewport={viewport_id:?} requests={}",
+            crate::atlas_diag::log_line(safe_format!(
+                "[capture-probe] wgpu_capture_begin viewport={} requests={}",
+                crate::atlas_diag::viewport_number(viewport_id),
                 capture_data.len()
             ));
         }
@@ -1348,8 +1350,9 @@ impl Painter {
 
         if let Some((capture_buffer, capture_texture)) = capture_buffer {
             if crate::atlas_diag::capture_probe_active() {
-                crate::atlas_diag::log_line(format!(
-                    "[capture-probe] wgpu_capture_readback_queued viewport={viewport_id:?}"
+                crate::atlas_diag::log_line(safe_format!(
+                    "[capture-probe] wgpu_capture_readback_queued viewport={}",
+                    crate::atlas_diag::viewport_number(viewport_id)
                 ));
             }
             CaptureState::read_texture_rgba_with_viewport(
@@ -2339,13 +2342,30 @@ enum PaintOutcome {
     Submitted,
 }
 
+impl PaintOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::RenderStateAbsent => "RenderStateAbsent",
+            Self::AppliedWithoutPaint => "AppliedWithoutPaint",
+            Self::SurfaceAbsent => "SurfaceAbsent",
+            Self::SurfaceRecreated => "SurfaceRecreated",
+            Self::SurfaceRecreationFailed => "SurfaceRecreationFailed",
+            Self::SurfaceReconfigured => "SurfaceReconfigured",
+            Self::Skipped => "Skipped",
+            Self::CaptureZeroSized => "CaptureZeroSized",
+            Self::CaptureOnly => "CaptureOnly",
+            Self::Submitted => "Submitted",
+        }
+    }
+}
+
 /// Keep only a printable summary across draining. It carries no texture application rights.
 /// Constructed before TextureDelivery so its drop observes that owner's completed submission/free.
 struct DeliveryProbe {
     site: &'static str,
     viewport_id: ViewportId,
     capture: bool,
-    atlas: String,
+    atlas: SafeText,
     outcome: PaintOutcome,
 }
 
@@ -2357,25 +2377,27 @@ impl DeliveryProbe {
         textures_delta: &epaint::textures::TexturesDelta,
         outcome: PaintOutcome,
     ) -> Self {
-        let atlas = textures_delta
+        let mut atlas = safe_format!("");
+        for delta in textures_delta
             .set
             .get(&epaint::TextureId::default())
             .into_iter()
             .flatten()
-            .map(|delta| {
-                format!(
-                    "{}x{}{}",
-                    delta.image.width(),
-                    delta.image.height(),
-                    if delta.pos.is_none() {
-                        "full"
-                    } else {
-                        "partial"
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        {
+            if !atlas.as_str().is_empty() {
+                atlas.push(&safe_format!(","));
+            }
+            atlas.push(&safe_format!(
+                "{}x{}{}",
+                delta.image.width(),
+                delta.image.height(),
+                if delta.pos.is_none() {
+                    "full"
+                } else {
+                    "partial"
+                },
+            ));
+        }
         Self {
             site,
             viewport_id,
@@ -2388,16 +2410,19 @@ impl DeliveryProbe {
 
 impl Drop for DeliveryProbe {
     fn drop(&mut self) {
-        if !self.atlas.is_empty() {
-            crate::atlas_diag::log_line(format!(
-                "[atlas-probe] site={} outcome={:?} deltas=[{}]",
-                self.site, self.outcome, self.atlas
+        if !self.atlas.as_str().is_empty() {
+            crate::atlas_diag::log_line(safe_format!(
+                "[atlas-probe] site={} outcome={} deltas=[{}]",
+                self.site,
+                self.outcome.as_str(),
+                self.atlas
             ));
         }
         if self.capture && crate::atlas_diag::capture_probe_active() {
-            crate::atlas_diag::log_line(format!(
-                "[capture-probe] wgpu_capture_outcome viewport={:?} outcome={:?}",
-                self.viewport_id, self.outcome
+            crate::atlas_diag::log_line(safe_format!(
+                "[capture-probe] wgpu_capture_outcome viewport={} outcome={}",
+                crate::atlas_diag::viewport_number(self.viewport_id),
+                self.outcome.as_str()
             ));
         }
     }

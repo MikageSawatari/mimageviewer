@@ -175,7 +175,7 @@ impl DepthExportProcessOwner {
         };
         for worker in workers {
             if worker.thread.join().is_err() {
-                crate::logger::log("[DepthExport] 書き出し worker が異常終了しました");
+                crate::log!("[DepthExport] 書き出し worker が異常終了しました");
             }
         }
     }
@@ -353,7 +353,7 @@ impl DepthExportWorkers {
                 let event = match result {
                     Err(ExportFailure::Cancelled) => DepthExportEvent::Cancelled,
                     Err(ExportFailure::Failed(error)) => {
-                        crate::logger::log(format!("[DepthExport] {error}"));
+                        crate::log!("[DepthExport] {error}");
                         DepthExportEvent::Finished(Err(error))
                     }
                     Ok(result) => DepthExportEvent::Finished(Ok(result)),

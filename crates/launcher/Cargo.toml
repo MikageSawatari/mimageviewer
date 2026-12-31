@@ -30,6 +30,7 @@ name = "mimageviewer"
 path = "src/main.rs"
 
 [dependencies]
+mimageviewer-safe-log = { path = "../safe-log" }
 mimageviewer-browser-view-ipc = { path = "../browser-view-ipc" }
 miv-startup = { path = "../startup-diagnostics" }
 sha2 = "0.10"

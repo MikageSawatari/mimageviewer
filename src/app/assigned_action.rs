@@ -958,10 +958,7 @@ impl App {
             return AssignedOutcome::Rejected("unconnected screen");
         }
         if super::operation_script_runtime::script_slot_number(action).is_some() {
-            crate::logger::log(format!(
-                "Noncanonical assigned script: {}",
-                action.ini_name()
-            ));
+            crate::log!("Noncanonical assigned script: {}", action.ini_name());
             return AssignedOutcome::Rejected("noncanonical script");
         }
         let main_viewer_blocked =

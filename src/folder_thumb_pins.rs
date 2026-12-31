@@ -221,7 +221,7 @@ fn decode_cover_crop_with(
     };
     let result = decode();
     if result.is_none() {
-        crate::logger::log("folder_thumb_pins: ignoring invalid or unbound cover crop".to_owned());
+        crate::log!("folder_thumb_pins: ignoring invalid or unbound cover crop");
     }
     result
 }
@@ -1046,9 +1046,7 @@ impl FolderThumbPinDb {
             let mut stmt = match conn.prepare(&sql) {
                 Ok(s) => s,
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "folder_thumb_pins.lookup_many: prepare failed: {e}"
-                    ));
+                    crate::log!("folder_thumb_pins.lookup_many: prepare failed: {e}");
                     continue;
                 }
             };
@@ -1066,9 +1064,7 @@ impl FolderThumbPinDb {
                     }
                 }
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "folder_thumb_pins.lookup_many: query_map failed: {e}"
-                    ));
+                    crate::log!("folder_thumb_pins.lookup_many: query_map failed: {e}");
                 }
             }
         }
@@ -1509,10 +1505,10 @@ where
         };
         let next_key = crate::path_key::normalize_keep_drive(&next_container);
         if visited.contains(&next_key) {
-            crate::logger::log(format!(
+            crate::log!(
                 "folder_thumb_pin: cascade cycle at {} — stopping",
                 next_container.display(),
-            ));
+            );
             return Some(finalize_cascaded_source_id(
                 resolved,
                 &route_source_ids,
@@ -1570,10 +1566,10 @@ where
             _ => false,
         };
         if !compatible {
-            crate::logger::log(format!(
+            crate::log!(
                 "folder_thumb_pin: cascade incompatible source at {} — stopping",
                 next_container.display(),
-            ));
+            );
             return Some(finalize_cascaded_source_id(
                 resolved,
                 &route_source_ids,
@@ -1649,9 +1645,9 @@ fn decode_row(
             let entry = match entry {
                 Some(e) if !e.is_empty() => e.to_string(),
                 _ => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "folder_thumb_pins: skipping zipentry row with empty/NULL entry (rel={rel:?})"
-                    ));
+                    );
                     return None;
                 }
             };
@@ -1664,9 +1660,9 @@ fn decode_row(
             let dir_prefix = match entry {
                 Some(e) if !e.is_empty() => normalize_zip_dir_prefix(e),
                 _ => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "folder_thumb_pins: skipping zipdir row with empty/NULL prefix (rel={rel:?})"
-                    ));
+                    );
                     return None;
                 }
             };
@@ -1679,9 +1675,9 @@ fn decode_row(
             let page = match page {
                 Some(p) if (0..=u32::MAX as i64).contains(&p) => p as u32,
                 _ => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "folder_thumb_pins: skipping pdfpage row with invalid page (rel={rel:?} page={page:?})"
-                    ));
+                    );
                     return None;
                 }
             };
@@ -1696,17 +1692,13 @@ fn decode_row(
                 kind: file_kind,
             },
             None => {
-                crate::logger::log(format!(
-                    "folder_thumb_pins: skipping row with unknown source_kind={other:?}"
-                ));
+                crate::log!("folder_thumb_pins: skipping row with unknown source_kind={other:?}");
                 return None;
             }
         },
     };
     if let Err(e) = validate_source(&src) {
-        crate::logger::log(format!(
-            "folder_thumb_pins: skipping row that fails validation: {e}"
-        ));
+        crate::log!("folder_thumb_pins: skipping row that fails validation: {e}");
         return None;
     }
     Some(src)

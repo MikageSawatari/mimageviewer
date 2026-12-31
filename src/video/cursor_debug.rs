@@ -21,5 +21,5 @@ pub(crate) fn log(args: fmt::Arguments<'_>) {
         return;
     }
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    crate::logger::log(format!("[CURSOR-DEBUG][seq={sequence:08}] {args}"));
+    crate::log!("[CURSOR-DEBUG][seq={sequence:08}] {args}");
 }

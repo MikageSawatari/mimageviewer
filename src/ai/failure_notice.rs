@@ -68,9 +68,7 @@ pub(crate) fn offer(
             NOTICE.publish(m, query_environment());
         })
     {
-        crate::logger::log(format!(
-            "[AI] failure notice worker could not start: {error}"
-        ));
+        crate::log!("[AI] failure notice worker could not start: {error}");
     }
 }
 impl NoticeState {
@@ -379,7 +377,7 @@ fn query_environment() -> Environment {
         ..Default::default()
     };
     if env.windows.is_none() {
-        crate::logger::log("[AI] failure notice: Windows version unavailable");
+        crate::log!("[AI] failure notice: Windows version unavailable");
     }
     unsafe {
         let factory: Result<IDXGIFactory1, _> = CreateDXGIFactory1();
@@ -389,7 +387,7 @@ fn query_environment() -> Environment {
                     break;
                 };
                 let Ok(desc) = adapter.GetDesc1() else {
-                    crate::logger::log("[AI] failure notice: DXGI description unavailable");
+                    crate::log!("[AI] failure notice: DXGI description unavailable");
                     continue;
                 };
                 let end = desc
@@ -406,7 +404,7 @@ fn query_environment() -> Environment {
                         .ok()
                         .map(|v| v as u64);
                     if driver.is_none() {
-                        crate::logger::log("[AI] failure notice: DXGI driver version unavailable");
+                        crate::log!("[AI] failure notice: DXGI driver version unavailable");
                     }
                     driver
                 };
@@ -419,7 +417,7 @@ fn query_environment() -> Environment {
                 });
             }
         } else {
-            crate::logger::log("[AI] failure notice: DXGI enumeration unavailable");
+            crate::log!("[AI] failure notice: DXGI enumeration unavailable");
         }
     }
     env

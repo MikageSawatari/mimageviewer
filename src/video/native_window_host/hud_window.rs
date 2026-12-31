@@ -256,10 +256,10 @@ impl HudOverlayWindow {
                         || total == 1000
                         || total % 1000 == 0
                     {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[HUD WindowState leak] CreateWindowExW failed; leaked {total} WindowState box(es) total ({} bytes/box) — error: {err:?}",
                             std::mem::size_of::<WindowState>(),
-                        ));
+                        );
                     }
                     let _ = state_ptr;
                     return Err(format!("CreateWindowExW HUD: {err:?}"));
@@ -376,9 +376,7 @@ impl HudOverlayWindow {
                 "HudOverlayWindow::set_geometry",
             );
             if let Err(error) = &result {
-                crate::logger::log(format!(
-                    "native-presenter: HUD SetWindowPos failed: {error}"
-                ));
+                crate::log!("native-presenter: HUD SetWindowPos failed: {error}");
             }
             HudGeometryResult {
                 requested,
@@ -401,9 +399,7 @@ impl HudOverlayWindow {
         match unsafe { GetWindowRect(self.hwnd, &mut rect) } {
             Ok(()) => Some(rect),
             Err(error) => {
-                crate::logger::log(format!(
-                    "native-presenter: HUD GetWindowRect failed: {error}"
-                ));
+                crate::log!("native-presenter: HUD GetWindowRect failed: {error}");
                 None
             }
         }
@@ -767,7 +763,7 @@ fn handle_cursor_capture_change(hwnd: HWND, msg: u32, lparam: LPARAM, state: &mu
     emit_input_cleanup(state, hwnd, msg);
     // §1.1164: cleanup cleared the mirror; rearm only for self release.
     if msg == WM_CAPTURECHANGED && lparam.0 == 0 && !track_mouse_leave(hwnd, state) {
-        crate::logger::log("[CURSOR] HUD release tracking failed".to_string());
+        crate::log!("[CURSOR] HUD release tracking failed");
         state
             .event_sink
             .send(NativeVideoWindowEvent::CursorOwnership(
@@ -902,10 +898,7 @@ unsafe extern "system" fn hud_wnd_proc(
                         .unwrap_or(true);
                     if should_log {
                         state.last_mouse_move_log_at = Some(now);
-                        crate::logger::log(format!(
-                            "[HUD-DEBUG] WM_MOUSEMOVE x={} y={}",
-                            event.x, event.y
-                        ));
+                        crate::log!("[HUD-DEBUG] WM_MOUSEMOVE x={} y={}", event.x, event.y);
                     }
                 }
                 state
@@ -964,9 +957,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 return LRESULT(0);
             }
             if super::hud_debug_enabled() {
-                crate::logger::log(
-                    "[HUD-DEBUG] WM_MOUSELEAVE (ignored, not forwarded)".to_string(),
-                );
+                crate::log!("[HUD-DEBUG] WM_MOUSELEAVE (ignored, not forwarded)");
             }
             if let Some(state) = window_state(hwnd) {
                 state
@@ -1014,14 +1005,14 @@ unsafe extern "system" fn hud_wnd_proc(
 
                 // CP9 実機 debug: button event は rare なので毎回 log。
                 if super::hud_debug_enabled() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[HUD-DEBUG] WM_*BUTTON{} button={:?} x={} y={} dbl={}",
                         if down { "DOWN" } else { "UP" },
                         button,
                         x,
                         y,
                         dbl,
-                    ));
+                    );
                 }
                 // 1. down/up event を bounded route に流す。
                 state.event_sink.send(NativeVideoWindowEvent::MouseButton(
@@ -1061,10 +1052,12 @@ unsafe extern "system" fn hud_wnd_proc(
                         state.held_buttons.capture_succeeded(button);
                     } else {
                         state.held_buttons.capture_failed();
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[HUD] SetCapture failed: got={:p} expected={:p} button={:?}",
-                            cur.0, hwnd.0, button
-                        ));
+                            cur.0,
+                            hwnd.0,
+                            button
+                        );
                         // Raw XButton seek repeat cannot tolerate a missing release. Preserve
                         // the immediate press, then end only that repeat slot synchronously.
                         // Non-X presses remain reported for the existing lifecycle cleanup,
@@ -1144,7 +1137,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 let held = window_state(hwnd)
                     .map(|s| s.held_buttons.debug_bits())
                     .unwrap_or(0);
-                crate::logger::log(format!(
+                crate::log!(
                     "[HUD-DEBUG] {} held_buttons=0x{:02x}",
                     if msg == WM_CAPTURECHANGED {
                         "WM_CAPTURECHANGED"
@@ -1152,7 +1145,7 @@ unsafe extern "system" fn hud_wnd_proc(
                         "WM_CANCELMODE"
                     },
                     held
-                ));
+                );
             }
             if let Some(state) = window_state(hwnd) {
                 handle_cursor_capture_change(hwnd, msg, lparam, state);

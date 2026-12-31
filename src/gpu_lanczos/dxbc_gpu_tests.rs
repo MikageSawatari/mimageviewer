@@ -173,7 +173,7 @@ fn measure(anime: bool) {
         let resampler = Anime4kResampler::new(&device, STILL_IMAGE_ANIME4K_VARIANT);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         let details = serde_json::json!({"family":"anime4k", "first_create_ms":ms,
-            "steps":resampler.creation_timings.perf_value()});
+            "steps":resampler.creation_timings.perf_value().into_value()});
         (Some(resampler), details)
     } else {
         let resampler = NisPipelineSet::new(&device);

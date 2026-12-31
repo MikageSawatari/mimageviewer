@@ -575,16 +575,16 @@ fn activate_packaged_handler(
         })
         .filter(|app_id| !app_id.is_empty())?;
 
-    crate::logger::log(format!("open_with: packaged handler aumid={app_id:?}"));
+    crate::log!("open_with: packaged handler aumid={app_id:?}");
 
     let manager: IApplicationActivationManager =
         match unsafe { CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER) }
         {
             Ok(manager) => manager,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "open_with: CoCreateInstance(ApplicationActivationManager) failed: {error}"
-                ));
+                );
                 return Some(false);
             }
         };
@@ -592,9 +592,9 @@ fn activate_packaged_handler(
     let (items, failed_paths) = match crate::file_drag::shell_item_array_for_paths(file_paths) {
         Ok(result) => result,
         Err((failed_paths, error)) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "open_with: shell item array failed: {error:?} (解決失敗 {failed_paths} 件)"
-            ));
+            );
             return Some(false);
         }
     };
@@ -611,11 +611,11 @@ fn activate_packaged_handler(
             PCWSTR(verb_wide.as_ptr()),
         )
     };
-    crate::logger::log(format!(
+    crate::log!(
         "open_with: ActivateForFile result={:?} files={}",
         result.as_ref().map(|_| ()),
         file_paths.len()
-    ));
+    );
     Some(result.is_ok())
 }
 
@@ -651,10 +651,10 @@ fn shell_execute_with_progid(
         })
         .filter(|prog_id| !prog_id.is_empty())?;
 
-    crate::logger::log(format!(
+    crate::log!(
         "open_with: trying ShellExecuteEx progid={prog_id:?} files={}",
         file_paths.len()
-    ));
+    );
 
     let prog_id_wide: Vec<u16> = prog_id.encode_utf16().chain(std::iter::once(0)).collect();
     let verb_wide: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
@@ -677,11 +677,11 @@ fn shell_execute_with_progid(
             ..Default::default()
         };
         let result = unsafe { ShellExecuteExW(&mut info) };
-        crate::logger::log(format!(
+        crate::log!(
             "open_with: ShellExecuteEx progid result={:?} file={:?}",
             result.as_ref().map(|_| ()),
             path
-        ));
+        );
         match result {
             Ok(()) => outcome.launched.push(path.clone()),
             Err(error) => outcome
@@ -821,7 +821,7 @@ fn invoke_association_handler_inner(
     // 起動したのにアプリが出ず OS の「アプリを選択」が出る、という報告があった
     // (2026-08-31)。Invoke は Ok を返すので失敗ログに出ず、どのハンドラを掴んだのか
     // 外から見えなかった。どれに当てたかと Invoke の結果を残す。
-    crate::logger::log(format!(
+    crate::log!(
         "open_with: matched handler index={} id={:?} ui_name={:?} writeback={} (expected id={:?} name={:?}) candidates={}",
         matched.index,
         candidates[matched.index].handler_id,
@@ -830,7 +830,7 @@ fn invoke_association_handler_inner(
         expected_id,
         expected_display_name,
         candidates.len(),
-    ));
+    );
     let refreshed_handler_id = matched
         .needs_writeback
         .then(|| candidates[matched.index].handler_id.clone());
@@ -873,10 +873,10 @@ fn invoke_association_handler_inner(
     // 2. ハンドラ名が実在する .exe なら直接起動する。ハンドラ名は毎回列挙し直すので、
     //    Store アプリの更新でパスの版番号が変わっても追随する (`Executable` 保存とは違う)。
     if let Some(executable) = executable_handler_path(&candidates[matched.index].handler_id) {
-        crate::logger::log(format!(
+        crate::log!(
             "open_with: launching handler executable directly path={executable:?} files={}",
             pending.len()
-        ));
+        );
         let mut command = std::process::Command::new(&executable);
         command
             .args(&pending)
@@ -919,11 +919,11 @@ fn invoke_association_handler_inner(
         give_up!(error);
     }
     let invoke_result = unsafe { handlers[matched.index].Invoke(&data) };
-    crate::logger::log(format!(
+    crate::log!(
         "open_with: Invoke result={:?} files={}",
         invoke_result,
         pending.len()
-    ));
+    );
     if let Err(error) = invoke_result {
         give_up!(AssociationLaunchError::Shell(format!(
             "関連付けアプリを起動できません: {error}"

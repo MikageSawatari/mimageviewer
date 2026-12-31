@@ -16,7 +16,7 @@ pub(crate) fn initialize_default_root() {
     capture_default_root_once(&DEFAULT_OUTPUT_ROOT, || {
         let pictures = crate::known_folders::pictures_dir_unverified();
         if pictures.is_none() {
-            crate::logger::log("browser view: could not resolve the default output root");
+            crate::log!("browser view: could not resolve the default output root");
         }
         pictures
     });

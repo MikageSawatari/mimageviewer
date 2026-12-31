@@ -319,7 +319,7 @@ impl App {
                     self.settings.page_turn_animation_style,
                     "flat_barrier",
                     "navigation_deferred_until_canonical_flat",
-                    &[("target_idx", command.target_idx.into())],
+                    &[("target_idx", crate::perf_value!(command.target_idx))],
                 );
             }
             // Do not replace a previously adopted flat on a same-frame replay.
@@ -443,7 +443,7 @@ impl App {
             } else {
                 "stage1_continuation_instant"
             },
-            &[("target_idx", command.target_idx.into())],
+            &[("target_idx", crate::perf_value!(command.target_idx))],
         );
         let slice = match &command.intent {
             ResolvedNavigationIntent::Page { slice }
@@ -502,18 +502,18 @@ impl App {
                 "continuation_commit",
                 "stage1_instant",
                 &[
-                    ("drawing_path_before", before.into()),
-                    ("drawing_path_after", after.into()),
-                    ("drawing_path_changed", (before != after).into()),
+                    ("drawing_path_before", crate::perf_value!(before)),
+                    ("drawing_path_after", crate::perf_value!(after)),
+                    ("drawing_path_changed", crate::perf_value!(before != after)),
                     (
                         "continuation_commit_frame",
-                        ctx.cumulative_frame_nr().into(),
+                        crate::perf_value!(ctx.cumulative_frame_nr()),
                     ),
-                    ("flat_receipt_frame", flat_receipt_frame.into()),
-                    ("target_idx", command.target_idx.into()),
+                    ("flat_receipt_frame", crate::perf_value!(flat_receipt_frame)),
+                    ("target_idx", crate::perf_value!(command.target_idx)),
                     (
                         "target_reached",
-                        (self.fullscreen_idx == Some(command.target_idx)).into(),
+                        crate::perf_value!(self.fullscreen_idx == Some(command.target_idx)),
                     ),
                 ],
             );

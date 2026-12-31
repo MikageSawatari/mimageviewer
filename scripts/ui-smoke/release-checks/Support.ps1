@@ -221,7 +221,7 @@ function Assert-ReleaseCheckIdentity {
     for ($i = 0; $i -lt $arguments.Length; $i++) {
         if ($arguments[$i] -eq '--data-dir' -and $i + 1 -lt $arguments.Length) { $dataValues += $arguments[$i + 1] }
     }
-    if ($dataValues.Count -ne 1 -or $arguments -notcontains '--perf-log' -or $arguments -notcontains '--test-script' -or $arguments -notcontains '--settings-override') { throw 'Missing exact diagnostic command line evidence.' }
+    if ($dataValues.Count -ne 1 -or $arguments -notcontains '--perf-log' -or $arguments -notcontains '--log-names' -or $arguments -notcontains '--test-script' -or $arguments -notcontains '--settings-override') { throw 'Missing exact diagnostic command line evidence.' }
     $null = Assert-ExactPath $dataValues[0] $Data 'release-command-data'
 }
 

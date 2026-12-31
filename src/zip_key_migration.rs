@@ -60,12 +60,12 @@ pub fn migrate_if_needed(zip_path: &Path, renames: &[(String, String)]) {
     }
     let migrated = run_migration_at(&crate::data_dir::get(), zip_path, renames);
     if migrated > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "[ZIPKEY] CP932 legacy key migration: {} ({} renames, {} rows)",
             zip_path.display(),
             renames.len(),
             migrated
-        ));
+        );
     }
 }
 
@@ -85,14 +85,12 @@ pub fn run_migration_at(data_dir: &Path, zip_path: &Path, renames: &[(String, St
         }
         match migrate_page_keys(&db_path, table, col, zip_path, renames) {
             Ok(n) => total += n,
-            Err(e) => crate::logger::log(format!(
-                "[ZIPKEY] migration failed: {file} {table}.{col}: {e}"
-            )),
+            Err(e) => crate::log!("[ZIPKEY] migration failed: {file} {table}.{col}: {e}"),
         }
     }
     match migrate_thumb_pin(&data_dir.join("folder_thumb_pins.db"), zip_path, renames) {
         Ok(n) => total += n,
-        Err(e) => crate::logger::log(format!("[ZIPKEY] pin migration failed: {e}")),
+        Err(e) => crate::log!("[ZIPKEY] pin migration failed: {e}"),
     }
     total
 }

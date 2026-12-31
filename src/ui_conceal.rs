@@ -195,7 +195,7 @@ impl App {
             return;
         }
         if self.current_conceal_source_pixels(target_idx).is_none() {
-            crate::logger::log("conceal: enter deferred (no base pixels)".to_string());
+            crate::log!("conceal: enter deferred (no base pixels)");
             return;
         }
         self.maybe_start_conceal_materialize(
@@ -306,12 +306,12 @@ impl App {
 
         self.conceal_mask = Some(loaded_mask);
         self.conceal_shapes = loaded_shapes;
-        crate::logger::log(format!(
+        crate::log!(
             "conceal: enter mode, source={source_kind}, image={w}x{h}, shapes={}, type={:?}, tool={:?}",
             self.conceal_shapes.len(),
             self.settings.conceal_type,
             self.conceal_tool,
-        ));
+        );
         true
     }
 
@@ -437,7 +437,7 @@ impl App {
         // 見開きから入っていた場合は spread_mode と表示ページを復元
         let pivot = self.conceal_spread_ctx.take();
         self.leave_page_edit_single_view(pivot);
-        crate::logger::log("conceal: reset mode".to_string());
+        crate::log!("conceal: reset mode");
     }
 
     /// 見開き隠蔽加工中に「左ページ」「右ページ」ボタンで編集対象を切り替える。
@@ -2505,13 +2505,13 @@ impl App {
             ShapeOp::Subtract
         };
         self.conceal_shapes.push(shape.with_op(op));
-        crate::logger::log(format!(
+        crate::log!(
             "conceal: shape commit tool={:?} op={op:?} mask={}x{} shapes={}",
             self.conceal_tool,
             self.conceal_mask_size[0],
             self.conceal_mask_size[1],
             self.conceal_shapes.len(),
-        ));
+        );
         // 新規 shape を自動選択 (実機 FB)。コミット直後にハンドルが描画される
         // ので、ユーザーは [S] で選択ツールへ切替→ハンドル操作で太さ/サイズを
         // 微調整できる (= 「線幅をパネルで設定 → 引いた線にハンドルで調整」

@@ -923,7 +923,7 @@ impl App {
             progress,
             result: Err(error.clone()),
         }));
-        crate::logger::log(format!("auto_tag_job: start failed: {error}"));
+        crate::log!("auto_tag_job: start failed: {error}");
         self.show_feedback_result(
             format!("自動タグの作成を開始できませんでした: {error}"),
             FeedbackKind::Error,
@@ -1018,7 +1018,7 @@ impl App {
                 let (message, kind) = match result {
                     Ok(()) => (auto_tag_summary(progress), FeedbackKind::Info),
                     Err(error) => {
-                        crate::logger::log(format!("auto_tag_job: {error}"));
+                        crate::log!("auto_tag_job: {error}");
                         (
                             format!("AI のタグの作成に失敗しました: {error}"),
                             FeedbackKind::Error,

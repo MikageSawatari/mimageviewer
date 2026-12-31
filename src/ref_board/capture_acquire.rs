@@ -36,16 +36,7 @@ impl Timing {
 impl Drop for Timing {
     fn drop(&mut self) {
         if let Some(start) = self.1 {
-            crate::perf::event(
-                "ref_board",
-                self.0,
-                None,
-                0,
-                &[(
-                    "elapsed_us",
-                    serde_json::json!(start.elapsed().as_micros() as u64),
-                )],
-            );
+            crate::perf_event!("ref_board", self.0, seq = 0, {"elapsed_us": start.elapsed().as_micros() as u64});
         }
     }
 }
@@ -58,20 +49,16 @@ struct FrameWaitTiming {
 impl Drop for FrameWaitTiming {
     fn drop(&mut self) {
         if self.enabled {
-            crate::perf::event(
+            crate::perf_event!(
                 "ref_board",
                 "capture_frame_acquire",
-                None,
-                0,
-                &[
-                    (
-                        "elapsed_us",
-                        serde_json::json!(self.started.elapsed().as_micros() as u64),
-                    ),
-                    ("wait_count", serde_json::json!(self.stats.waits)),
-                    ("empty_frames", serde_json::json!(self.stats.empty_frames)),
-                    ("timeouts", serde_json::json!(self.stats.timeouts)),
-                ],
+                seq = 0,
+                {
+                    "elapsed_us": self.started.elapsed().as_micros() as u64,
+                    "wait_count": self.stats.waits,
+                    "empty_frames": self.stats.empty_frames,
+                    "timeouts": self.stats.timeouts,
+                },
             );
         }
     }
@@ -155,7 +142,7 @@ impl Drop for Frame<'_> {
     fn drop(&mut self) {
         if self.held {
             if let Err(e) = unsafe { self.duplication.ReleaseFrame() } {
-                crate::logger::log(format!("[RefBoard] {}", api("ReleaseFrame capture", e)));
+                crate::log!("[RefBoard] {}", api("ReleaseFrame capture", e));
             }
         }
     }
@@ -204,7 +191,7 @@ impl<'a> Source for FrameSource<'a> {
         frame.guard.release().inspect_err(|error| {
             // Cancellation/deadline keeps its original error, so report even
             // when the common loop discards this release error on that path.
-            crate::logger::log(format!("[RefBoard] {error}"));
+            crate::log!("[RefBoard] {error}");
         })
     }
 }

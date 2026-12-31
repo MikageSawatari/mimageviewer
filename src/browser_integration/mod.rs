@@ -214,12 +214,12 @@ impl BrowserIntegration {
                 Ok(preparation) => match preparation.ready {
                     Ok(prepared) => {
                         if let Some(message) = prepared.message {
-                            crate::logger::log(format!("browser_registration: {message}"));
+                            crate::log!("browser_registration: {message}");
                         }
                     }
-                    Err(error) => crate::logger::log(format!("browser_registration: {error}")),
+                    Err(error) => crate::log!("browser_registration: {error}"),
                 },
-                Err(error) => crate::logger::log(format!("browser_registration: {error}")),
+                Err(error) => crate::log!("browser_registration: {error}"),
             },
             BrowserIntegrationState::Preparing(PreparationTask::Running {
                 effect: PreparationEffect::ReadOnly,
@@ -234,8 +234,8 @@ impl BrowserIntegration {
                     // Do not start another one: the caller's final full save
                     // includes the adopted selection and all other live values.
                 }
-                Ok(Err(error)) => crate::logger::log(format!("browser_registration: {error}")),
-                Err(error) => crate::logger::log(format!("browser_registration: {error}")),
+                Ok(Err(error)) => crate::log!("browser_registration: {error}"),
+                Err(error) => crate::log!("browser_registration: {error}"),
             },
             _ => {}
         }
@@ -309,7 +309,7 @@ impl BrowserIntegration {
                 }
                 Err(error) => {
                     let reason = format!("連携の準備を開始できませんでした: {error}");
-                    crate::logger::log(format!("browser_registration: {reason}"));
+                    crate::log!("browser_registration: 連携の準備を開始できませんでした: {error}");
                     self.state = BrowserIntegrationState::Unavailable {
                         reason: reason.clone(),
                     };
@@ -333,13 +333,13 @@ impl BrowserIntegration {
                 self.state = match result.ready {
                     Ok(prepared) => {
                         if let Some(message) = &prepared.message {
-                            crate::logger::log(format!("browser_registration: {message}"));
+                            crate::log!("browser_registration: {message}");
                             startup_error = Some(message.clone());
                         }
                         BrowserIntegrationState::Available(prepared)
                     }
                     Err(reason) => {
-                        crate::logger::log(format!("browser_registration: unavailable: {reason}"));
+                        crate::log!("browser_registration: unavailable: {reason}");
                         BrowserIntegrationState::Unavailable { reason }
                     }
                 };
@@ -369,7 +369,7 @@ impl BrowserIntegration {
                         self.state = BrowserIntegrationState::Available(completion.prepared);
                     }
                     Err(error) => {
-                        crate::logger::log(format!("browser_registration: {error}"));
+                        crate::log!("browser_registration: {error}");
                         let mut previous = prepared.clone();
                         previous.message =
                             Some(format!("ブラウザ連携の処理に失敗しました: {error}"));
@@ -452,9 +452,7 @@ impl BrowserIntegration {
                 }
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "browser_registration: worker start failed: {error}"
-                ));
+                crate::log!("browser_registration: worker start failed: {error}");
                 let mut previous = previous;
                 previous.message = Some(format!("連携の処理を開始できませんでした: {error}"));
                 self.state = BrowserIntegrationState::Available(previous);
@@ -544,7 +542,7 @@ impl crate::app::App {
                         self.show_feedback_warning("処理中に取り込んだブラウザ連携の値は適用しませんでした。他の環境設定はそのまま編集できます。".into());
                     }
                     if let Some(error) = warning {
-                        crate::logger::log(format!("browser_registration: {error}"));
+                        crate::log!("browser_registration: {error}");
                         self.show_feedback_error(error);
                     }
                 }

@@ -228,16 +228,16 @@ pub(crate) fn start_file_drag(
     let (data, failed_paths) = match shell_data_object_for_paths(paths) {
         Ok(result) => result,
         Err((failed_paths, error)) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "file_drag: could not build Shell IDataObject: {error:?}; failed_paths={failed_paths}"
-            ));
+            );
             return DragOutcome::failed_before_start(failed_paths, error);
         }
     };
     let drag = match async_data_object::DragDataObject::new(data) {
         Ok(drag) => drag,
         Err(error) => {
-            crate::logger::log(format!("file_drag: async setup failed: {error}"));
+            crate::log!("file_drag: async setup failed: {error}");
             return DragOutcome::failed_before_start(
                 failed_paths,
                 FileDragError::AsyncCapability(error.code().0),
@@ -248,11 +248,11 @@ pub(crate) fn start_file_drag(
     // SHDoDragDrop (モーダルブロック)。pdsrc は None でシェル既定の
     //    IDropSource が使われる (docs/file-drag-drop-design.md §4.3)。
     let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-    crate::logger::log(format!(
+    crate::log!(
         "file_drag: SHDoDragDrop start ({} item(s)) drag_id={}",
         paths.len(),
         drag.id,
-    ));
+    );
     let started_at = std::time::Instant::now();
     let internal = crate::main_drop_target::InternalDrag {
         paths: paths.to_vec(),
@@ -271,28 +271,29 @@ pub(crate) fn start_file_drag(
     // The target's Start/End state owns lifetime even when the modal result is NONE/error.
     let in_operation = drag.finish_modal();
     let async_error = in_operation.as_ref().err().map(|error| {
-        crate::logger::log(format!(
+        crate::log!(
             "file_drag: async cleanup failed drag_id={}: {error}",
             drag.id
-        ));
+        );
         FileDragError::AsyncCapability(error.code().0)
     });
     let in_operation = in_operation.ok();
     match result {
         Ok(effect) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "file_drag: SHDoDragDrop done effect={} drag_id={} elapsed_ms={elapsed_ms:.3} in_operation={in_operation:?}",
-                effect.0, drag.id,
-            ));
+                effect.0,
+                drag.id,
+            );
             // effect が NONE (0) 以外ならドロップ成立。Esc キャンセルや無効ターゲット上で
             // 離した場合は NONE。
             DragOutcome::after_modal(failed_paths, async_error, effect.0 != 0)
         }
         Err(e) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "file_drag: SHDoDragDrop failed: {e} drag_id={} elapsed_ms={elapsed_ms:.3} in_operation={in_operation:?}",
                 drag.id,
-            ));
+            );
             DragOutcome::after_modal(
                 failed_paths,
                 Some(FileDragError::DoDragDrop(e.code().0)),

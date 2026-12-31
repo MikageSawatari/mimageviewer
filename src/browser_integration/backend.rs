@@ -279,7 +279,7 @@ pub fn cleanup(
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                crate::logger::log(format!("browser_registration: keeping generation: {error}"));
+                crate::log!("browser_registration: keeping generation: {error}");
                 continue;
             }
         }
@@ -289,7 +289,7 @@ pub fn cleanup(
             &["config.json".into()],
             &[],
         ) {
-            crate::logger::log(format!("browser_registration: keeping generation: {error}"));
+            crate::log!("browser_registration: keeping generation: {error}");
             continue;
         }
         crate::owned_files::remove_empty_root("browser registration", &path);

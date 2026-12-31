@@ -141,7 +141,7 @@ impl App {
     }
 
     fn request_tagger_model_check(&mut self, ctx: &egui::Context) {
-        crate::perf::event("auto_tag", "model_setup", None, self.input_seq, &[]);
+        crate::perf_event!("auto_tag", "model_setup", seq = self.input_seq);
         if matches!(
             self.tagger_setup.dialog,
             Some(Dialog::Checking | Dialog::Confirm | Dialog::RemoveConfirm)
@@ -198,7 +198,7 @@ impl App {
         if self.auto_tag_waiting_for_model() {
             self.finish_auto_tag_start_failure(error.clone(), AutoTagProgress::default());
         } else {
-            crate::logger::log(format!("[Tagger addon] {error}"));
+            crate::log!("[Tagger addon] {error}");
             self.show_feedback_result(
                 format!("AI タグ付けモデルの処理に失敗しました: {error}"),
                 FeedbackKind::Error,
@@ -266,7 +266,7 @@ impl App {
                 }) {
                 Ok(_) => self.tagger_setup.folder_result = Some(rx),
                 Err(error) => {
-                    crate::logger::log(format!("[Tagger addon] open folder: {error}"));
+                    crate::log!("[Tagger addon] open folder: {error}");
                     self.show_feedback_result(
                         format!("フォルダを開けませんでした: {error}"),
                         FeedbackKind::Error,
@@ -288,7 +288,7 @@ impl App {
             if let Some(result) = result {
                 self.tagger_setup.folder_result = None;
                 if let Err(error) = result {
-                    crate::logger::log(format!("[Tagger addon] open folder: {error}"));
+                    crate::log!("[Tagger addon] open folder: {error}");
                     self.show_feedback_result(
                         format!("フォルダを開けませんでした: {error}"),
                         FeedbackKind::Error,

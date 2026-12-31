@@ -78,7 +78,7 @@ impl PartialEq for DetachedActivationRequest {
 
 impl DetachedActivationRequest {
     pub(crate) fn log(&self, boundary: &str, decision: DetachedActivationDecision) {
-        crate::logger::log(self.diagnostic_line(boundary, decision, None));
+        crate::logger::write(self.diagnostic_line(boundary, decision, None));
     }
 
     pub(crate) fn log_client_cancelled(
@@ -87,21 +87,32 @@ impl DetachedActivationRequest {
         decision: DetachedActivationDecision,
         reason: super::detached_activation_gesture::ClientActivationCancelReason,
     ) {
-        crate::logger::log(self.diagnostic_line(boundary, decision, Some(&reason)));
+        use super::detached_activation_gesture::ClientActivationCancelReason;
+        let reason = match reason {
+            ClientActivationCancelReason::Native(reason) => {
+                crate::safe_format!("Native({reason:?})")
+            }
+            reason => crate::safe_format!("{reason:?}"),
+        };
+        crate::logger::write(self.diagnostic_line(boundary, decision, Some(reason)));
     }
 
     fn diagnostic_line(
         &self,
         boundary: &str,
         decision: DetachedActivationDecision,
-        reason: Option<&dyn std::fmt::Debug>,
-    ) -> String {
+        reason: Option<mimageviewer_safe_log::SafeText>,
+    ) -> mimageviewer_safe_log::SafeText {
         let reason = reason
-            .map(|reason| format!(" reason={reason:?}"))
-            .unwrap_or_default();
-        format!(
+            .map(|reason| crate::safe_format!(" reason={reason}"))
+            .unwrap_or_else(|| crate::safe_format!(""));
+        crate::safe_format!(
             "[detached-activation] boundary={boundary} source={:?} decision={decision:?}{reason} window={} registration={:?} context={:?} expected_state={:?}",
-            self.source, self.window_id, self.registration, self.context_id, self.expected_state,
+            self.source,
+            self.window_id,
+            self.registration,
+            self.context_id.map(|id| id.serial()),
+            self.expected_state,
         )
     }
 
@@ -109,7 +120,7 @@ impl DetachedActivationRequest {
         &self,
         boundary: &str,
         outcome: crate::key_input::NativeNonClientOutcome,
-    ) -> (DetachedActivationDecision, String) {
+    ) -> (DetachedActivationDecision, mimageviewer_safe_log::SafeText) {
         use crate::key_input::{
             NativeInputCancelReason as Reason, NativeNonClientOutcome as Outcome,
         };
@@ -124,8 +135,10 @@ impl DetachedActivationRequest {
             Outcome::Cancelled(_) => DetachedActivationDecision::GestureCancelled,
         };
         let line = match outcome {
-            Outcome::Cancelled(reason) => self.diagnostic_line(boundary, decision, Some(&reason)),
-            _ => self.diagnostic_line(boundary, decision, Some(&None::<Reason>)),
+            Outcome::Cancelled(reason) => {
+                self.diagnostic_line(boundary, decision, Some(crate::safe_format!("{reason:?}")))
+            }
+            _ => self.diagnostic_line(boundary, decision, Some(crate::safe_format!("None"))),
         };
         (decision, line)
     }
@@ -322,7 +335,7 @@ impl App {
                             request.allocation = Some(event.source.epoch);
                             let (decision, line) =
                                 request.native_outcome_diagnostic("normalized", outcome);
-                            crate::logger::log(line);
+                            crate::logger::write(line);
                             if decision == DetachedActivationDecision::Accepted {
                                 shared.push_event(DeferredDetachedImageWindowEvent::Activation {
                                     request,
@@ -383,18 +396,19 @@ mod tests {
                     }
                 );
                 assert!(
-                    line.contains(&format!(
+                    line.as_str().contains(&format!(
                         "source={source:?} decision={decision:?} reason={reason:?}"
                     )),
                     "{line}"
                 );
                 assert!(
-                    line.contains("boundary=normalized") && line.contains("window=56"),
+                    line.as_str().contains("boundary=normalized")
+                        && line.as_str().contains("window=56"),
                     "{line}"
                 );
                 assert!(
-                    line.contains("context=Some(ViewerContextId(7))")
-                        && line.contains("expected_state=ParkedLive"),
+                    line.as_str().contains("context=Some(7)")
+                        && line.as_str().contains("expected_state=ParkedLive"),
                     "{line}"
                 );
             }
@@ -408,7 +422,7 @@ mod tests {
             ] {
                 let (decision, line) = request.native_outcome_diagnostic("normalized", outcome);
                 assert_eq!(decision, expected);
-                assert!(line.contains("reason=None"), "{line}");
+                assert!(line.as_str().contains("reason=None"), "{line}");
             }
         }
     }

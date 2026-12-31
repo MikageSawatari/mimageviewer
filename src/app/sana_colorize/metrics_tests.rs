@@ -59,6 +59,7 @@ fn ai_colorize_finish_reporting_uses_visible_continuous_pages_including_prefetch
         let fields: HashMap<_, _> =
             ai_colorize_finish_fields(None, idx, pages.contains(&idx), 12.0, 9600)
                 .into_iter()
+                .map(|(name, value)| (name, value.into_value()))
                 .collect();
         assert_eq!(fields["idx"], idx);
         assert_eq!(fields["display"], expected);
@@ -163,7 +164,7 @@ fn ai_colorize_perf_completion_uses_ticket_publication_and_keeps_deferral_reason
             kind.to_owned(),
             fields
                 .iter()
-                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .map(|(name, value)| ((*name).to_owned(), value.as_value().clone()))
                 .collect::<HashMap<_, _>>(),
         ))
     });

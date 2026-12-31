@@ -255,7 +255,7 @@ function Get-RunEvidence($Invocation,$Bench){
     $data=[IO.Path]::GetFullPath($Invocation.data_dir)
     if(-not (Within $data $ResultsRoot)){throw 'Data directory escapes results.'}
     Assert-RealPath $data
-    $logs=Join-Path $data 'logs';Assert-RealPath $logs
+    $logs=Join-Path $data 'logs\v2';Assert-RealPath $logs
     $requiredLogs=@('mimageviewer.log')
     $needsWorker=$Invocation.backend -eq 'tensorrt' -and -not $Bench.legacy_direct_trt
     if($needsWorker){$requiredLogs+='trt-worker.log'}
@@ -269,7 +269,7 @@ function Get-RunEvidence($Invocation,$Bench){
             if(-not (Select-String -LiteralPath $p -Pattern $pattern -Encoding UTF8)){[void]$issues.Add('Worker has no LoadModel record for '+$Invocation.model)}
         }
     }
-    if(-not (Test-Path -LiteralPath $logs)){[void]$issues.Add('Missing data/logs; backend fallback cannot be checked.')}
+    if(-not (Test-Path -LiteralPath $logs)){[void]$issues.Add('Missing data/logs/v2; backend fallback cannot be checked.')}
     else{
         $queue=New-Object 'Collections.Generic.Queue[string]';$queue.Enqueue($logs);$files=0
         while($queue.Count){foreach($f in Get-ChildItem -LiteralPath ($queue.Dequeue()) -Force){
@@ -281,7 +281,7 @@ function Get-RunEvidence($Invocation,$Bench){
                 if(Test-FallbackLine $line){[void]$hits.Add([ordered]@{file=$f.FullName;line=$lineNo;text=$line})}
             }
         }}
-        if(-not $files){[void]$issues.Add('Empty data/logs; backend fallback cannot be checked.')}
+        if(-not $files){[void]$issues.Add('Empty data/logs/v2; backend fallback cannot be checked.')}
     }
     if($hits.Count){[void]$issues.Add('Provider registration failure or CPU fallback found in logs.')}
     $expectedEngines=@{}

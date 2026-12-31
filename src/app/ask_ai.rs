@@ -46,7 +46,7 @@ impl AskAiRegistration {
             self.latest = Some(match result {
                 Ok((_, detection)) => registered_apps(&detection),
                 Err(_) => {
-                    crate::logger::log("ask_ai registration detection failed");
+                    crate::log!("ask_ai registration detection failed");
                     [false; 2]
                 }
             });

@@ -204,9 +204,9 @@ impl IndexKind {
             4 => IndexKind::Video,
             5 => IndexKind::Audio,
             other => {
-                crate::logger::log(format!(
+                crate::log!(
                     "fts_index: unexpected IndexKind discriminant {other} — falling back to Image"
-                ));
+                );
                 IndexKind::Image
             }
         }

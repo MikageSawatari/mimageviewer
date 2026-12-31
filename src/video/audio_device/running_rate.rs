@@ -97,7 +97,7 @@ pub(crate) fn resolve_with(
 fn resolve_details_with(
     settings: &RunningRateSettings,
     probe: impl FnOnce(Option<&str>) -> Option<(String, Option<u32>, Vec<u32>)>,
-) -> (RunningOutput, Option<String>) {
+) -> (RunningOutput, Option<mimageviewer_safe_log::SafeText>) {
     // ASIO must never load a driver here.
     if settings.mode == AudioOutputMode::Asio {
         return (
@@ -130,16 +130,16 @@ fn resolve_details_with(
         && exclusive_rate.is_none()
     {
         Some(if let Some(rate) = default_rate {
-            format!(
+            crate::safe_format!(
                 "exclusive rate {stored} Hz is not offered by the device; using the device default {rate} Hz"
             )
         } else {
-            format!(
+            crate::safe_format!(
                 "exclusive rate {stored} Hz is not offered by the device and its default rate is unknown; using 48000 Hz"
             )
         })
     } else if exclusive_rate.is_none() && default_rate.is_none() {
-        Some(format!(
+        Some(crate::safe_format!(
             "audio endpoint rate query failed; using {sample_rate} Hz"
         ))
     } else {
@@ -171,7 +171,7 @@ pub(super) fn resolve(settings: &RunningRateSettings) -> RunningOutput {
         probe_endpoint(endpoint).map(|(id, rate)| (id, Some(rate), Vec::new()))
     });
     if let Some(notice) = notice {
-        crate::logger::log(notice);
+        crate::log!("{}", notice);
     }
     output
 }
@@ -220,8 +220,11 @@ pub fn running_output() -> RunningOutput {
                     "resolve_running_rate",
                     0,
                     &[
-                        ("inline", true.into()),
-                        ("ms", (started.elapsed().as_millis() as u64).into()),
+                        ("inline", crate::perf_value!(true)),
+                        (
+                            "ms",
+                            crate::perf_value!((started.elapsed().as_millis() as u64)),
+                        ),
                     ],
                 );
             }
@@ -236,7 +239,10 @@ pub fn running_output() -> RunningOutput {
     event(
         "running_rate_wait",
         0,
-        &[("ms", (started.elapsed().as_millis() as u64).into())],
+        &[(
+            "ms",
+            crate::perf_value!((started.elapsed().as_millis() as u64)),
+        )],
     );
     output
 }
@@ -290,7 +296,10 @@ mod tests {
             let (output, notice) = resolve_details_with(&settings, probe);
             assert_eq!(output.sample_rate, expected);
             assert_eq!(output.endpoint.as_deref(), Some("found"));
-            assert_eq!(notice.as_deref(), Some(message));
+            assert_eq!(
+                notice.as_ref().map(mimageviewer_safe_log::SafeText::as_str),
+                Some(message)
+            );
             #[cfg(windows)]
             {
                 let (output, logs) =

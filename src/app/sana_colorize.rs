@@ -58,15 +58,15 @@ pub(super) fn ai_colorize_finish_fields(
     display: bool,
     elapsed_ms: f64,
     pixels: usize,
-) -> Vec<(&'static str, serde_json::Value)> {
+) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
     let mut fields = owner.map_or_else(Vec::new, SubscriptionPriority::perf_fields);
     fields.retain(|(name, _)| !matches!(*name, "idx" | "display"));
     fields.extend([
-        ("idx", idx.into()),
-        ("display", display.into()),
-        ("display_at", "finish_start".into()),
-        ("ms", elapsed_ms.into()),
-        ("pixels", pixels.into()),
+        ("idx", crate::perf_value!(idx)),
+        ("display", crate::perf_value!(display)),
+        ("display_at", crate::perf_value!("finish_start")),
+        ("ms", crate::perf_value!(elapsed_ms)),
+        ("pixels", crate::perf_value!(pixels)),
     ]);
     fields
 }
@@ -787,7 +787,7 @@ impl App {
                 })
                 .map_err(|error| {
                     let message = error.to_string();
-                    crate::logger::log(format!("[AI colorize] worker start failed: {message}"));
+                    crate::log!("[AI colorize] worker start failed: {message}");
                     message
                 })
             })
@@ -853,7 +853,7 @@ impl App {
             })
             .map_err(|error| {
                 let message = error.to_string();
-                crate::logger::log(format!("[V6 colorize] worker start failed: {message}"));
+                crate::log!("[V6 colorize] worker start failed: {message}");
                 message
             })
         });
@@ -960,7 +960,7 @@ impl App {
         if crate::perf::is_enabled() {
             owner.attach_page_trace(
                 key.edit_key.idx,
-                format!("{:?}", self.projected_viewer_context_id()),
+                self.projected_viewer_context_id().serial(),
                 format!("{key:?}"),
                 key.edit_key.items_generation,
                 self.ai_colorize_display_unit_pages()
@@ -1208,17 +1208,16 @@ impl App {
         if let Some(started) = started {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             if changed > 0 || ms >= 2.0 {
-                crate::perf::event(
+                crate::perf_event!(
                     "ai_colorize",
                     "priority_reconcile",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("pending", self.final_effect_pending.len().into()),
-                        ("entries", self.final_composite_cache.len().into()),
-                        ("changed", changed.into()),
-                        ("ms", ms.into()),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "pending": self.final_effect_pending.len(),
+                        "entries": self.final_composite_cache.len(),
+                        "changed": changed,
+                        "ms": ms,
+                    },
                 );
             }
         }
@@ -1317,14 +1316,19 @@ impl App {
             return;
         }
         self.ai_colorize_completion_events(key, |kind, fields| {
-            crate::perf::event("ai_colorize", kind, None, self.input_seq, fields);
+            crate::perf_event!(
+                "ai_colorize",
+                kind,
+                seq = self.input_seq,
+                mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned())
+            );
         });
     }
 
     fn ai_colorize_completion_events(
         &self,
         key: FinalCompositeKey,
-        emit: impl FnMut(&str, &[(&str, serde_json::Value)]),
+        emit: impl FnMut(&str, &[(&str, mimageviewer_safe_log::SafeValue)]),
     ) {
         self.ai_colorize_completion_events_at(key, Instant::now(), emit);
     }
@@ -1333,7 +1337,7 @@ impl App {
         &self,
         key: FinalCompositeKey,
         now: Instant,
-        mut emit: impl FnMut(&str, &[(&str, serde_json::Value)]),
+        mut emit: impl FnMut(&str, &[(&str, mimageviewer_safe_log::SafeValue)]),
     ) {
         let Some(entry) = self.final_composite_cache.get(&key) else {
             return;
@@ -1350,14 +1354,16 @@ impl App {
         let reasons = wait_reasons.get();
         if let Some(started) = ticket.terminal_published_at() {
             let mut fields = vec![
-                ("idx", key.edit_key.idx.into()),
+                ("idx", crate::perf_value!(key.edit_key.idx)),
                 (
                     "ms",
-                    (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                    crate::perf_value!(
+                        now.saturating_duration_since(started).as_secs_f64() * 1000.0
+                    ),
                 ),
-                ("legacy_pending", reasons.legacy_pending.into()),
-                ("page_turn", reasons.page_turn.into()),
-                ("admission_denied", reasons.admission.into()),
+                ("legacy_pending", crate::perf_value!(reasons.legacy_pending)),
+                ("page_turn", crate::perf_value!(reasons.page_turn)),
+                ("admission_denied", crate::perf_value!(reasons.admission)),
             ];
             if crate::perf::is_enabled() {
                 fields.extend(ticket.priority().perf_fields());
@@ -1374,10 +1380,12 @@ impl App {
         }
         if let Some(started) = display_requested_at.get() {
             let mut fields = vec![
-                ("idx", key.edit_key.idx.into()),
+                ("idx", crate::perf_value!(key.edit_key.idx)),
                 (
                     "ms",
-                    (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                    crate::perf_value!(
+                        now.saturating_duration_since(started).as_secs_f64() * 1000.0
+                    ),
                 ),
             ];
             if crate::perf::is_enabled() {
@@ -1684,17 +1692,16 @@ impl App {
             // Same slow-frame gate as finish_update_perf; successful work is
             // also recorded so an ordinary finish has its scan cost attached.
             if ms > 8.0 || counts.started > 0 {
-                crate::perf::event(
+                crate::perf_event!(
                     "ai_colorize",
                     "finish_scan",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("entries", counts.entries.into()),
-                        ("key_checks", counts.key_checks.into()),
-                        ("started", counts.started.into()),
-                        ("ms", ms.into()),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "entries": counts.entries,
+                        "key_checks": counts.key_checks,
+                        "started": counts.started,
+                        "ms": ms,
+                    },
                 );
             }
         }

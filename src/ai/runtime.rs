@@ -66,7 +66,7 @@ mod directml_distribution_tests;
 mod ort_environment_policy_tests;
 
 #[path = "model_sessions.rs"]
-mod model_sessions;
+pub(crate) mod model_sessions;
 use model_sessions::ModelSessions;
 
 #[path = "ort_logging.rs"]
@@ -197,13 +197,13 @@ impl AiRuntimeInitOwner {
                 match &created {
                     Ok(runtime) => {
                         let active = runtime.active_backend();
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] Runtime initialized (DirectML always in main, requested={:?}, effective={:?})",
                             active.requested, active.effective
-                        ));
+                        );
                     }
                     Err(error) => {
-                        crate::logger::log(format!("[AI] Runtime init failed: {error}"));
+                        crate::log!("[AI] Runtime init failed: {error}");
                     }
                 }
                 created
@@ -286,7 +286,7 @@ impl AiRuntimeInitOwner {
                 .unwrap_or_else(|_| {
                     let error =
                         AiError::Ort("AI runtime initialization worker panicked".to_owned());
-                    crate::logger::log(format!("[AI] Runtime init failed: {error}"));
+                    crate::log!("[AI] Runtime init failed: {error}");
                     Err(error)
                 });
             owner.publish_terminal(created);
@@ -301,7 +301,7 @@ impl AiRuntimeInitOwner {
         );
         if let Err(error) = spawned {
             let error = AiError::Io(error);
-            crate::logger::log(format!("[AI] Runtime init worker spawn failed: {error}"));
+            crate::log!("[AI] Runtime init worker spawn failed: {error}");
             self.publish_terminal(Err(error));
             if let Some(repaint) = self.repaint.get() {
                 repaint();
@@ -533,10 +533,7 @@ fn prepend_dll_search_path(dir: &std::path::Path) {
             .chain(std::iter::once(0))
             .collect();
         if let Err(e) = SetDllDirectoryW(windows::core::PCWSTR(wide.as_ptr())) {
-            crate::logger::log(format!(
-                "[AI] SetDllDirectoryW({}) failed: {e:?}",
-                dir.display()
-            ));
+            crate::log!("[AI] SetDllDirectoryW({}) failed: {e:?}", dir.display());
         }
 
         // (3) provider bridge の実体である providers_shared.dll だけ事前にフルパスで
@@ -565,10 +562,10 @@ fn prepend_dll_search_path(dir: &std::path::Path) {
                 .collect();
             match LoadLibraryW(windows::core::PCWSTR(wide_full.as_ptr())) {
                 Ok(_) => {
-                    crate::logger::log(format!("[AI] preloaded {}", full.display()));
+                    crate::log!("[AI] preloaded {}", full.display());
                 }
                 Err(e) => {
-                    crate::logger::log(format!("[AI] preload {} failed: {e:?}", full.display()));
+                    crate::log!("[AI] preload {} failed: {e:?}", full.display());
                 }
             }
         }
@@ -589,10 +586,10 @@ fn prepend_dll_search_path(dir: &std::path::Path) {
     unsafe {
         std::env::set_var("PATH", new_path);
     }
-    crate::logger::log(format!(
+    crate::log!(
         "[AI] DLL 検索パスに追加 (SetDllDirectory + PATH + preload): {}",
         dir.display()
-    ));
+    );
 }
 
 /// 解決済みバックエンド情報。
@@ -635,10 +632,10 @@ fn ensure_ort_initialized(requested: AiBackend) -> Result<&'static InitializedOr
                         // init_from 成功後は DLL が固定済み。環境生成の失敗は再試行しない。
                         let environment = build_ort_environment(env_builder)
                             .map_err(|e| format!("TensorRT pack の ORT environment build: {e}"))?;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] ORT initialized with TensorRT pack: {}",
                             pack_dll.display()
-                        ));
+                        );
                         return Ok(InitializedOrt {
                             backend: ActiveBackend {
                                 requested: AiBackend::TensorRt,
@@ -651,16 +648,16 @@ fn ensure_ort_initialized(requested: AiBackend) -> Result<&'static InitializedOr
                     }
                     Err(e) => {
                         let reason = format!("TensorRT pack の ort::init_from に失敗: {e}");
-                        crate::logger::log(format!("[AI] {reason} — DirectML にフォールバック"));
+                        crate::log!("[AI] TensorRT pack の ort::init_from に失敗: {e} — DirectML にフォールバック");
                         trt_fallback_reason = Some(reason);
                         // 下に落ちて DirectML 経路で初期化
                     }
                 }
             } else {
                 let reason = "TensorRT pack が未インストールです".to_owned();
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI] TensorRT バックエンドが要求されたが {reason} — DirectML にフォールバック"
-                ));
+                );
                 trt_fallback_reason = Some(reason);
             }
         }
@@ -835,17 +832,11 @@ impl ExternalSessionPreparePerf {
 impl Drop for ExternalSessionPreparePerf {
     fn drop(&mut self) {
         if let Some(start) = self.start {
-            crate::perf::event(
-                "ai",
-                "external_session_prepare",
-                None,
-                0,
-                &[
-                    ("trace_label", self.trace_label.into()),
-                    ("cache", self.cache.into()),
-                    ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ],
-            );
+            crate::perf_event!("ai", "external_session_prepare", {
+                "trace_label": self.trace_label,
+                "cache": self.cache,
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+            });
         }
     }
 }
@@ -1016,9 +1007,7 @@ impl AiRuntime {
             return false;
         }
         let epoch = self.device_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        crate::logger::log(format!(
-            "[AI] device lost during inference (epoch {epoch}): {error}"
-        ));
+        crate::log!("[AI] device lost during inference (epoch {epoch}): {error}");
         true
     }
 
@@ -1458,17 +1447,17 @@ impl AiRuntime {
                 AiBackend::Cpu => "CPU",
             }
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[AI] Loading model {:?} from {} ({})",
             kind,
             model_path.display(),
             backend_label
-        ));
+        );
 
         let (session, providers, target) =
             self.create_session(model_path, force_cpu, kind.builtin())?;
 
-        crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
+        crate::log!("[AI] Model {:?} loaded successfully", kind);
         Ok(ModelSession::with_target(session, providers, target))
     }
 
@@ -1568,11 +1557,11 @@ impl AiRuntime {
                     AiBackend::DirectMl | AiBackend::TensorRt => "DirectML",
                     AiBackend::Cpu => "CPU",
                 };
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI] Loading external model from {} ({})",
                     model_path.display(),
                     backend
-                ));
+                );
                 let (session, _, _) = self.create_session(&model_path, false, None)?;
                 prepare.cache = "loaded";
                 Ok::<_, AiError>(session)
@@ -1635,11 +1624,11 @@ impl AiRuntime {
         cache_dir: &Path,
     ) -> ort::session::builder::SessionBuilder {
         if let Err(e) = std::fs::create_dir_all(&cache_dir) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] TRT engine cache dir create failed ({}): {} — そのまま続行",
                 cache_dir.display(),
                 e
-            ));
+            );
         }
 
         // Workspace は VRAM 容量の 30%、上限 4 GiB。
@@ -1675,14 +1664,14 @@ impl AiRuntime {
         //   - session_run/tile: 平均 +8.8%、最大 +15.8% (anime6b)
         //   - DirectML 比では依然 1.8-4x 高速で、ユーザー体感差はほぼなし
 
-        crate::logger::log(format!(
+        crate::log!(
             "[AI] TRT EP options: cache_path={}, fp16={}, hw_compat={}, workspace={} MiB, builder_opt_level={}",
             cache_dir.display(),
             TRT_FP16,
             TRT_HW_COMPAT,
             workspace_bytes / (1024 * 1024),
             TRT_BUILDER_OPT_LEVEL
-        ));
+        );
 
         let trt = ort::ep::TensorRT::default()
             .with_engine_cache(true)
@@ -1702,10 +1691,11 @@ impl AiRuntime {
         match builder.with_execution_providers([trt, cuda]) {
             Ok(b) => b,
             Err(e) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI] TensorRT/CUDA EP registration failed for {:?}: {} — CPU フォールバック",
-                    kind, e
-                ));
+                    kind,
+                    e
+                );
                 e.recover()
             }
         }

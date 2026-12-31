@@ -127,7 +127,7 @@ impl App {
         self.container_rating_state = match result {
             Ok(stars) => ContainerRatingState::Ready { key, stars },
             Err(error) => {
-                crate::logger::log(format!("[container-rating] read failed key={key}: {error}"));
+                crate::log!("[container-rating] read failed key={key}: {error}");
                 ContainerRatingState::Failed { key }
             }
         };

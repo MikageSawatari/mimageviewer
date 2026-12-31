@@ -90,8 +90,10 @@ fn ensure_models_extracted_at(dir: &std::path::Path) {
     let _ = dir;
     #[cfg(not(feature = "portable"))]
     {
-        let mkdir = extraction_span(miv_startup::Stage::AssetWrite)
-            .detail(&format!("models-directory path={}", dir.display()));
+        let mkdir = extraction_span(miv_startup::Stage::AssetWrite).detail(crate::safe_format!(
+            "models-directory path={}",
+            dir.display()
+        ));
         let mkdir_result = std::fs::create_dir_all(&dir);
         mkdir.finish(if mkdir_result.is_ok() {
             miv_startup::Outcome::Ok
@@ -99,30 +101,32 @@ fn ensure_models_extracted_at(dir: &std::path::Path) {
             miv_startup::Outcome::Error
         });
         if let Err(e) = mkdir_result {
-            crate::logger::log(format!("[AI] Failed to create models dir: {e}"));
+            crate::log!("[AI] Failed to create models dir: {e}");
             return;
         }
 
         for model in embedded_models() {
             let path = dir.join(model.filename);
-            let model_span = extraction_span(miv_startup::Stage::AiModel).detail(&format!(
-                "model={} bytes={} path={}",
-                model.filename,
-                model.bytes.len(),
-                path.display()
-            ));
+            let model_span =
+                extraction_span(miv_startup::Stage::AiModel).detail(crate::safe_format!(
+                    "model={} bytes={} path={}",
+                    model.filename,
+                    model.bytes.len(),
+                    path.display()
+                ));
             // 防御: 埋め込みバイト列が空 (vendor/models/ が未セットアップの worktree でビルドされた場合)
             // は既存の実体ファイルを 0 バイトで上書きしないようにスキップする
             if model.bytes.is_empty() {
                 model_span.finish(miv_startup::Outcome::Skipped);
                 continue;
             }
-            let verify = extraction_span(miv_startup::Stage::AssetVerify).detail(&format!(
-                "model={} size-compare bytes={} path={}",
-                model.filename,
-                model.bytes.len(),
-                path.display()
-            ));
+            let verify =
+                extraction_span(miv_startup::Stage::AssetVerify).detail(crate::safe_format!(
+                    "model={} size-compare bytes={} path={}",
+                    model.filename,
+                    model.bytes.len(),
+                    path.display()
+                ));
             let metadata = std::fs::metadata(&path);
             let needs_extract = match &metadata {
                 Ok(meta) => meta.len() != model.bytes.len() as u64,
@@ -137,12 +141,13 @@ fn ensure_models_extracted_at(dir: &std::path::Path) {
             });
             let mut outcome = miv_startup::Outcome::Skipped;
             if needs_extract {
-                let write = extraction_span(miv_startup::Stage::AssetWrite).detail(&format!(
-                    "model={} bytes={} path={}",
-                    model.filename,
-                    model.bytes.len(),
-                    path.display()
-                ));
+                let write =
+                    extraction_span(miv_startup::Stage::AssetWrite).detail(crate::safe_format!(
+                        "model={} bytes={} path={}",
+                        model.filename,
+                        model.bytes.len(),
+                        path.display()
+                    ));
                 let result = std::fs::write(&path, model.bytes);
                 outcome = if result.is_ok() {
                     miv_startup::Outcome::Ok
@@ -152,25 +157,22 @@ fn ensure_models_extracted_at(dir: &std::path::Path) {
                 write.finish(outcome);
                 match result {
                     Ok(()) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] Model extracted: {} ({} bytes)",
                             model.filename,
                             model.bytes.len(),
-                        ));
+                        );
                     }
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "[AI] Failed to extract {}: {e}",
-                            model.filename,
-                        ));
+                        crate::log!("[AI] Failed to extract {}: {e}", model.filename,);
                     }
                 }
             }
             model_span
                 .detail(if needs_extract {
-                    "extraction-attempted"
+                    crate::safe_format!("extraction-attempted")
                 } else {
-                    "reused-size-match"
+                    crate::safe_format!("reused-size-match")
                 })
                 .finish(outcome);
         }

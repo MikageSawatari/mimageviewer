@@ -105,7 +105,7 @@ impl App {
             Ok(true) => {
                 // Explicit settings saves share SETTINGS_WRITE_GATE with other writers.
                 if !self.settings.save_checked() {
-                    crate::logger::log("batch export: cannot persist presets");
+                    crate::log!("batch export: cannot persist presets");
                     self.show_feedback_error("プリセットを保存できませんでした".into());
                 }
             }

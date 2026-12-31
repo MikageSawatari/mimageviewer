@@ -1237,19 +1237,15 @@ fn measure_edit(operation: &str, f: impl FnOnce() -> bool) -> bool {
     let started = Instant::now();
     let changed = f();
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "loop_anim",
             "mask_edit",
-            None,
-            0,
-            &[
-                ("operation", serde_json::json!(operation)),
-                (
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.),
-                ),
-                ("changed", serde_json::json!(changed)),
-            ],
+            seq = 0,
+            {
+                "operation": operation,
+                "ms": started.elapsed().as_secs_f64() * 1000.,
+                "changed": changed,
+            },
         );
     }
     changed

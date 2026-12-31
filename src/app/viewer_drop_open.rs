@@ -55,7 +55,7 @@ impl App {
     }
     pub(super) fn notify_viewer_drop(&mut self, message: impl Into<String>) {
         let message = message.into();
-        crate::logger::log(format!("viewer_drop: {message}"));
+        crate::log!("viewer_drop: {message}");
         self.show_feedback_toast(message);
     }
 }
@@ -97,7 +97,7 @@ impl App {
             }) {
             Ok(_) => self.viewer_drop_open.probe = Some(ViewerDropProbe { path, rx }),
             Err(error) => {
-                crate::logger::log(format!("viewer_drop: probe start failed: {error}"));
+                crate::log!("viewer_drop: probe start failed: {error}");
                 self.notify_viewer_drop("ファイルを確認できませんでした");
             }
         }
@@ -193,7 +193,7 @@ impl App {
         }
         self.viewer_drop_open.registrations.push(owner.clone());
         if let Err(error) = register(hwnd, owner) {
-            crate::logger::log(format!("viewer_drop: registration failed: {error}"));
+            crate::log!("viewer_drop: registration failed: {error}");
             self.notify_viewer_drop("ドロップの準備ができませんでした");
         }
     }

@@ -525,7 +525,7 @@ impl App {
                 }
             }
             Err(message) => {
-                crate::logger::log(format!("file_organize: {message}"));
+                crate::log!("file_organize: {message}");
                 self.show_feedback_warning(format!(
                     "操作を完了できませんでした。フォルダの内容を確認してください\n{message}"
                 ));

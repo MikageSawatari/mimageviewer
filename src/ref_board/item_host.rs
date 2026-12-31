@@ -65,7 +65,7 @@ impl Drop for ItemWindow {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
         if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
-            crate::logger::log(format!("[RefBoard] DestroyWindow: {error:?}"));
+            crate::log!("[RefBoard] DestroyWindow: {error:?}");
         }
     }
 }
@@ -138,7 +138,7 @@ impl NativeItemHost {
             self.record("item window/render operation", error);
         }
         if let Some(timing) = timing {
-            timing.finish(|| vec![("windows", creates.into())]);
+            timing.finish(|| vec![("windows", crate::perf_value!(creates))]);
         }
     }
     fn pair_window(&self, part: Part) -> Option<HWND> {
@@ -224,7 +224,7 @@ impl NativeItemHost {
                     self.position_pair(edit.item, self.model.front_band().into())
                 })();
                 if let Err(error) = result {
-                    crate::logger::log(format!("[RefBoard] memo editor: {error}"));
+                    crate::log!("[RefBoard] memo editor: {error}");
                     driver.memo_failed(edit, &error.to_string());
                 }
             }
@@ -246,7 +246,7 @@ impl NativeItemHost {
                             text: Some(text),
                         },
                         Err(error) => {
-                            crate::logger::log(format!("[RefBoard] memo read text: {error}"));
+                            crate::log!("[RefBoard] memo read text: {error}");
                             Event::MemoFailed {
                                 session,
                                 error: error.to_string(),
@@ -322,7 +322,7 @@ impl NativeItemHost {
                     )?;
                 }
                 Err(error) => {
-                    crate::logger::log(format!("[RefBoard] memo monitor: {error}"));
+                    crate::log!("[RefBoard] memo monitor: {error}");
                     driver.memo_failed(editor.session().unwrap(), &error);
                 }
             }
@@ -451,9 +451,7 @@ impl NativeItemHost {
             WindowOp::Focus(item) => {
                 if let Some(native) = self.windows.get(&item) {
                     if !unsafe { SetForegroundWindow(native.window.hwnd) }.as_bool() {
-                        crate::logger::log(format!(
-                            "[RefBoard] SetForegroundWindow item {item:?} failed"
-                        ));
+                        crate::log!("[RefBoard] SetForegroundWindow item {item:?} failed");
                     }
                     self.position_pair(item, self.model.front_band().into())?;
                 }
@@ -799,7 +797,7 @@ unsafe extern "system" fn item_proc(
                     ..Default::default()
                 };
                 if let Err(error) = TrackMouseEvent(&mut track) {
-                    crate::logger::log(format!("[RefBoard] TrackMouseEvent: {error}"));
+                    crate::log!("[RefBoard] TrackMouseEvent: {error}");
                 }
             }
             let point = if message == WM_KEYDOWN {
@@ -810,7 +808,7 @@ unsafe extern "system" fn item_proc(
             let point = match point {
                 Ok(point) => point,
                 Err(error) => {
-                    crate::logger::log(format!("[RefBoard] ClientToScreen: {error:?}"));
+                    crate::log!("[RefBoard] ClientToScreen: {error:?}");
                     if let Some(driver) = driver {
                         driver.report_placement_failure(
                             crate::ref_board::notices::NoticeSource::Item(data.item),
@@ -929,7 +927,7 @@ unsafe extern "system" fn item_proc(
                             },
                         ),
                         Err(error) => {
-                            crate::logger::log(format!("[RefBoard] GetCursorPos: {error:?}"));
+                            crate::log!("[RefBoard] GetCursorPos: {error:?}");
                             CursorKind::Arrow
                         }
                     }
@@ -949,13 +947,16 @@ unsafe extern "system" fn item_proc(
                     Ok(cursor) => {
                         SetCursor(Some(cursor));
                     }
-                    Err(error) => crate::logger::log(format!("[RefBoard] LoadCursorW: {error:?}")),
+                    Err(error) => crate::log!("[RefBoard] LoadCursorW: {error:?}"),
                 }
                 LRESULT(1)
             }
             WM_PAINT => {
                 if !ValidateRect(Some(hwnd), None).as_bool() {
-                    crate::logger::log(format!("[RefBoard] ValidateRect: {:?}", GetLastError()));
+                    {
+                        let __log_arg_0 = &(GetLastError());
+                        crate::log!("[RefBoard] ValidateRect: {:?}", __log_arg_0)
+                    };
                 }
                 LRESULT(0)
             }

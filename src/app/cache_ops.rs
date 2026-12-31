@@ -223,7 +223,7 @@ impl App {
                 let result = match decode_thumb_quality_sample(source, sample_px, &raw_executor) {
                     Ok(result) => result,
                     Err(error) => {
-                        crate::logger::log(format!("RAW quality sample decode failed: {error}"));
+                        crate::log!("RAW quality sample decode failed: {error}");
                         None
                     }
                 };
@@ -690,10 +690,10 @@ impl App {
                                     match decode_jpeg_turbo_scaled_from_bytes(&raw, thumb_px) {
                                         Ok(decoded) => Some(decoded),
                                         Err(DctDecodeError::TerminalRejection(msg)) => {
-                                            crate::logger::log(format!(
+                                            crate::log!(
                                                 "cache_creator DCT terminal rejection ZIP {}/{}: {msg}",
                                                 zip_fname, entry.entry_name
-                                            ));
+                                            );
                                             return;
                                         }
                                         Err(DctDecodeError::Fallback(_)) => None,
@@ -802,9 +802,9 @@ impl App {
                                     match decode_jpeg_turbo_scaled_from_bytes(&raw, thumb_px) {
                                         Ok(decoded) => Some(decoded),
                                         Err(DctDecodeError::TerminalRejection(msg)) => {
-                                            crate::logger::log(format!(
+                                            crate::log!(
                                                 "cache_creator first-only DCT terminal rejection {zip_path:?}/{first_entry}: {msg}"
-                                            ));
+                                            );
                                             continue;
                                         }
                                         Err(DctDecodeError::Fallback(_)) => None,
@@ -921,9 +921,9 @@ impl App {
                                     page_count as u32,
                                     password_required,
                                 ) {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "  cache creator: set_pdf_meta failed for {filename}: {e}"
-                                    ));
+                                    );
                                 }
                             }
 
@@ -1051,9 +1051,9 @@ impl App {
                                             pages.len() as u32,
                                             password_required,
                                         ) {
-                                            crate::logger::log(format!(
+                                            crate::log!(
                                                 "  cache creator (catch-up): set_pdf_meta failed for {filename}: {e}"
-                                            ));
+                                            );
                                         }
                                     }
                                 }
@@ -1107,9 +1107,9 @@ impl App {
                                         res.page_count,
                                         password_required,
                                     ) {
-                                        crate::logger::log(format!(
+                                        crate::log!(
                                             "  cache creator (single): set_pdf_meta failed for {filename}: {e}"
-                                        ));
+                                        );
                                     }
                                 }
                                 if let Some(bytes) = encode_and_save_with_source_dims(
@@ -1171,7 +1171,7 @@ impl App {
             }) {
             Ok(worker) => Some(worker),
             Err(error) => {
-                crate::logger::log(format!("cache-creator: worker start failed: {error}"));
+                crate::log!("cache-creator: worker start failed: {error}");
                 None
             }
         }

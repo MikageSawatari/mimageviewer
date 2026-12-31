@@ -295,20 +295,16 @@ impl App {
             page_count_identity,
             ..scan
         });
-        crate::perf::event(
+        crate::perf_event!(
             "details_meta",
             "listing_meta_scan_complete",
-            None,
-            scan.generation,
-            &[
-                ("items", serde_json::Value::from(scan.items_len)),
-                (
-                    "duration",
-                    serde_json::Value::from(scan.requirements.duration),
-                ),
-                ("ai", serde_json::Value::from(scan.requirements.ai)),
-                ("page_count", serde_json::Value::from(accepted.page_count)),
-            ],
+            seq = scan.generation,
+            {
+                "items": scan.items_len,
+                "duration": scan.requirements.duration,
+                "ai": scan.requirements.ai,
+                "page_count": accepted.page_count,
+            },
         );
         accepted.without(previous)
     }
@@ -467,22 +463,15 @@ impl App {
             }
         }
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "listing",
                 "lazy_metric_memory_snapshot",
-                None,
-                self.items_generation,
-                &[
-                    ("duration", serde_json::Value::from(values.duration.len())),
-                    (
-                        "page_count",
-                        serde_json::Value::from(values.page_count.len()),
-                    ),
-                    (
-                        "ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = self.items_generation,
+                {
+                    "duration": values.duration.len(),
+                    "page_count": values.page_count.len(),
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         Arc::new(values)
@@ -509,18 +498,14 @@ impl App {
             })
             .collect::<folder_scan::FolderDurationSnapshot>();
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "listing",
                 "duration_memory_snapshot",
-                None,
-                self.items_generation,
-                &[
-                    ("items", serde_json::Value::from(values.len())),
-                    (
-                        "ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = self.items_generation,
+                {
+                    "items": values.len(),
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         Arc::new(values)

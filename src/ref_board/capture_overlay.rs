@@ -163,7 +163,7 @@ impl Drop for Window {
                 let _ = ReleaseCapture();
             }
             if let Err(e) = DestroyWindow(self.hwnd) {
-                crate::logger::log(format!("[RefBoard] {}", api("DestroyWindow capture", e)));
+                crate::log!("[RefBoard] {}", api("DestroyWindow capture", e));
             }
         }
     }
@@ -314,7 +314,7 @@ impl CaptureOverlay {
                     .as_bool()
                 {
                     let error = last_error("InvalidateRect capture selection");
-                    crate::logger::log(format!("[RefBoard] {error}"));
+                    crate::log!("[RefBoard] {error}");
                     let callback = unsafe { (&(*window.state.0).callback).clone() };
                     callback(CaptureOverlayEvent::Failed(error));
                     break;
@@ -338,7 +338,7 @@ impl CaptureOverlay {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 )
             } {
-                crate::logger::log(format!("[RefBoard] {}", api("capture Z order", error)));
+                crate::log!("[RefBoard] {}", api("capture Z order", error));
                 let callback = unsafe { (&(*window.state.0).callback).clone() };
                 callback(CaptureOverlayEvent::Failed("capture Z order failed".into()));
             }
@@ -543,7 +543,7 @@ unsafe extern "system" fn window_proc(
                 if GetCapture() != hwnd {
                     let lifetime = (&(*state).input).get().capture_lost();
                     (&(*state).input).set(lifetime);
-                    crate::logger::log("[RefBoard] capture SetCapture rejected");
+                    crate::log!("[RefBoard] capture SetCapture rejected");
                     emit(
                         state,
                         CaptureOverlayEvent::Failed("capture SetCapture rejected".into()),
@@ -567,7 +567,7 @@ unsafe extern "system" fn window_proc(
                         }
                     }
                     Err(error) => {
-                        crate::logger::log(format!("[RefBoard] {error}"));
+                        crate::log!("[RefBoard] {error}");
                         emit(state, CaptureOverlayEvent::Failed(error));
                     }
                 }
@@ -589,7 +589,7 @@ unsafe extern "system" fn window_proc(
         match message {
             WM_PAINT => {
                 if let Err(error) = paint(hwnd, &*state) {
-                    crate::logger::log(format!("[RefBoard] {error}"));
+                    crate::log!("[RefBoard] {error}");
                     emit(state, CaptureOverlayEvent::Failed(error));
                 }
                 LRESULT(0)
@@ -618,7 +618,7 @@ unsafe extern "system" fn window_proc(
     match result {
         Ok(result) => result,
         Err(_) => {
-            crate::logger::log("[RefBoard] capture window callback panic");
+            crate::log!("[RefBoard] capture window callback panic");
             let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State };
             if !state.is_null() {
                 let _ = catch_unwind(AssertUnwindSafe(|| {

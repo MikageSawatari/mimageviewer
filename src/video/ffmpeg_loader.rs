@@ -87,13 +87,13 @@ pub fn init() -> Result<PathBuf, String> {
     for name in REQUIRED_DLLS {
         let p = exe_dir.join(name);
         if !p.exists() {
-            crate::logger::log(format!(
+            crate::log!(
                 "warning: FFmpeg DLL {} not found alongside exe (DLL search may have used PATH)",
                 p.display()
-            ));
+            );
         }
     }
-    crate::logger::log(format!("ffmpeg DLLs expected at {}", exe_dir.display()));
+    crate::log!("ffmpeg DLLs expected at {}", exe_dir.display());
     Ok(exe_dir)
 }
 

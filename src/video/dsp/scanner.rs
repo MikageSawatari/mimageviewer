@@ -212,10 +212,8 @@ where
 fn probe_plugin_with_bridge(exe: &Path, plugin_path: &Path) -> Result<ProbeResult, String> {
     use super::bridge::{Bridge, Cmd, Event, PROTOCOL_VERSION};
 
-    let bridge = Bridge::spawn(exe, |line| {
-        crate::logger::log(format!("[vst3-probe] {line}"));
-    })
-    .map_err(|e| format!("bridge spawn: {e}"))?;
+    let bridge =
+        Bridge::spawn(exe, crate::logger::write).map_err(|e| format!("bridge spawn: {e}"))?;
     bridge
         .send(&Cmd::Hello {
             version: PROTOCOL_VERSION,

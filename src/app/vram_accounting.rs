@@ -560,28 +560,16 @@ impl App {
         let snapshot = self.vram_accounting_snapshot();
         let mode = self.vram_budget_mode();
         let budget = self.vram_pool_budget();
-        crate::perf::event(
-            "gpu",
-            "vram_accounting",
-            None,
-            self.input_seq,
-            &[
-                ("mode", mode.as_str().into()),
-                ("total_texels", (snapshot.total_texels as u64).into()),
-                ("total_bytes", snapshot.total_bytes().into()),
-                ("pool_limit_bytes", budget.pool_bytes.unwrap_or(0).into()),
-                (
-                    "thumbnail_limit_bytes",
-                    budget.thumbnail_bytes.unwrap_or(0).into(),
-                ),
-                (
-                    "fullscreen_limit_bytes",
-                    budget.fullscreen_bytes.unwrap_or(0).into(),
-                ),
-                ("unlimited", budget.pool_bytes.is_none().into()),
-                ("subsystems", snapshot.subsystems_json()),
-            ],
-        );
+        crate::perf_event!("gpu", "vram_accounting", seq = self.input_seq, {
+            "mode": mode.as_str(),
+            "total_texels": snapshot.total_texels as u64,
+            "total_bytes": snapshot.total_bytes(),
+            "pool_limit_bytes": budget.pool_bytes.unwrap_or(0),
+            "thumbnail_limit_bytes": budget.thumbnail_bytes.unwrap_or(0),
+            "fullscreen_limit_bytes": budget.fullscreen_bytes.unwrap_or(0),
+            "unlimited": budget.pool_bytes.is_none(),
+            "subsystems": snapshot.subsystems_perf(),
+        });
     }
 }
 

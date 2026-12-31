@@ -40,10 +40,10 @@ impl ReadDirLogger {
             .get(&key)
             .is_none_or(|t| now.duration_since(*t) >= COOLDOWN);
         if should_log {
-            crate::logger::log(format!(
+            crate::log!(
                 "name_bulk_indexer: read_dir failed for {}: {e}",
                 p.display()
-            ));
+            );
             self.last_logged.insert(key, now);
         }
     }
@@ -121,7 +121,7 @@ where
     let total_folders = match db.previous_folder_count(fav_path) {
         Ok(count) => count,
         Err(e) => {
-            crate::logger::log(format!("name_bulk_indexer: folder count failed: {e}"));
+            crate::log!("name_bulk_indexer: folder count failed: {e}");
             None
         }
     };
@@ -190,10 +190,10 @@ where
         }
         if had_entry_error {
             had_error = true;
-            crate::logger::log(format!(
+            crate::log!(
                 "name_bulk_indexer: skipping upsert_children for {} (per-entry error: incomplete observation)",
                 folder.display()
-            ));
+            );
             continue;
         }
         let mut parent_key = crate::search_index_db::normalize_path(&folder);
@@ -247,22 +247,22 @@ where
     if !summary.cancelled && !summary.had_error {
         match db.prune_stale_for_favorite(fav_path, &visited_parents, scan_start_stamp) {
             Ok(0) => {}
-            Ok(n) => crate::logger::log(format!(
+            Ok(n) => crate::log!(
                 "name_bulk_indexer: pruned {n} stale rows under {}",
                 fav_path.display()
-            )),
+            ),
             Err(e) => {
                 summary.had_error = true;
                 db.report_write_failure("Full prune_stale_for_favorite", fav_path, &e);
             }
         }
     } else if summary.had_error {
-        crate::logger::log(format!(
+        crate::log!(
             "name_bulk_indexer: skipping prune_stale_for_favorite for {} (incomplete scan: cancelled={}, had_error={})",
             fav_path.display(),
             summary.cancelled,
             summary.had_error
-        ));
+        );
     }
 
     summary
@@ -329,7 +329,7 @@ fn collect_index_entries_with_cancel(
             Ok(e) => e,
             Err(e) => {
                 had_entry_error = true;
-                crate::logger::log(format!("{log_prefix}: dir entry read failed: {e}"));
+                crate::log!("{log_prefix}: dir entry read failed: {e}");
                 continue;
             }
         };
@@ -347,10 +347,7 @@ fn collect_index_entries_with_cancel(
             Ok(ft) => ft,
             Err(e) => {
                 had_entry_error = true;
-                crate::logger::log(format!(
-                    "{log_prefix}: file_type failed for {}: {e}",
-                    p.display()
-                ));
+                crate::log!("{log_prefix}: file_type failed for {}: {e}", p.display());
                 continue;
             }
         };
@@ -358,10 +355,10 @@ fn collect_index_entries_with_cancel(
             Ok(kind) => kind,
             Err(error) => {
                 had_entry_error = true;
-                crate::logger::log(format!(
+                crate::log!(
                     "{log_prefix}: entry classification failed for {}: {error}",
                     p.display()
-                ));
+                );
                 continue;
             }
         };
@@ -444,14 +441,14 @@ pub fn spawn_bulk(
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
         let summary = run_bulk_name_index(&fav_path, &db, None, &[], &cancel, progress.as_ref());
-        crate::logger::log(format!(
+        crate::log!(
             "name_bulk_indexer: {} done in {} ms (folders={}, entries={}, cancelled={})",
             fav_path.display(),
             t0.elapsed().as_millis(),
             summary.folders_visited,
             summary.entries_written,
             summary.cancelled,
-        ));
+        );
         if let Some(p) = progress {
             p.clear();
         }

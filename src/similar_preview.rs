@@ -20,38 +20,34 @@ fn diagnostic_target_kind(target: &crate::similar_index::SimilarItemTarget) -> &
     }
 }
 
-fn diagnostic_target_token(item_key: &str) -> String {
-    use sha2::{Digest, Sha256};
-
-    let digest = Sha256::digest(item_key.as_bytes());
-    digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+fn diagnostic_target_token(item_key: &str) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("{}", item_key)
 }
 
 fn log_similar_preview_diagnostic(
     event: &'static str,
     press_id: Option<u64>,
     request_id: Option<u64>,
-    details: impl std::fmt::Display,
+    details: mimageviewer_safe_log::SafeText,
 ) {
     let press_id = press_id
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| "none".to_owned());
+        .map(|id| crate::safe_format!("{id}"))
+        .unwrap_or_else(|| crate::safe_format!("none"));
     let request_id = request_id
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| "none".to_owned());
-    let line = format!(
+        .map(|id| crate::safe_format!("{id}"))
+        .unwrap_or_else(|| crate::safe_format!("none"));
+    let line = crate::safe_format!(
         "[similar-preview] event={event} press_id={press_id} request_id={request_id} {details}"
     );
-    crate::logger::log(line.clone());
+    #[cfg(test)]
+    let captured = line.as_str().to_owned();
+    crate::logger::write(line);
     #[cfg(test)]
     SIMILAR_PREVIEW_DIAGNOSTICS_FOR_TEST
         .get_or_init(|| std::sync::Mutex::new(Vec::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(line);
+        .push(captured);
 }
 
 #[cfg(test)]
@@ -119,16 +115,16 @@ impl SimilarPreviewCandidate {
         diagnostic_target_kind(&self.target)
     }
 
-    fn diagnostic_token(&self) -> String {
+    fn diagnostic_token(&self) -> mimageviewer_safe_log::SafeText {
         diagnostic_target_token(&self.item_key)
     }
 }
 
-fn diagnostic_spread(spread: crate::ui_fullscreen::SpreadPair) -> String {
+fn diagnostic_spread(spread: crate::ui_fullscreen::SpreadPair) -> mimageviewer_safe_log::SafeText {
     match spread {
-        crate::ui_fullscreen::SpreadPair::Single => "single".to_owned(),
+        crate::ui_fullscreen::SpreadPair::Single => crate::safe_format!("single"),
         crate::ui_fullscreen::SpreadPair::Double { left, right } => {
-            format!("double:{left},{right}")
+            crate::safe_format!("double:{left},{right}")
         }
     }
 }
@@ -146,7 +142,7 @@ fn log_panel_press_admitted(
         "panel_press_admitted",
         Some(press_id),
         None,
-        format!(
+        crate::safe_format!(
             "target_kind={} target_token={} viewport={:?} items_generation={} page_idx={} page_slice={:?} layout={:?} strip_setting_visible={} strip_active_previous_frame={} spread={}",
             candidate.diagnostic_kind(),
             candidate.diagnostic_token(),
@@ -170,12 +166,12 @@ pub(crate) fn log_panel_press_rejected(
     spread: Option<crate::ui_fullscreen::SpreadPair>,
     reason: &'static str,
 ) {
-    let spread = spread.map_or_else(|| "none".to_owned(), diagnostic_spread);
+    let spread = spread.map_or_else(|| crate::safe_format!("none"), diagnostic_spread);
     log_similar_preview_diagnostic(
         "panel_press_rejected",
         None,
         None,
-        format!(
+        crate::safe_format!(
             "reason={reason} target_kind={} target_token={} strip_setting_visible={} strip_active_previous_frame={} spread={spread}",
             candidate.diagnostic_kind(),
             candidate.diagnostic_token(),
@@ -203,28 +199,32 @@ pub(crate) fn log_relation_press_observed(
     spread: Option<crate::ui_fullscreen::SpreadPair>,
 ) {
     let (kind, token) = candidate.map_or_else(
-        || ("none", "none".to_owned()),
+        || ("none", crate::safe_format!("none")),
         |candidate| (candidate.diagnostic_kind(), candidate.diagnostic_token()),
     );
-    let session_page_slice = session
-        .map(|session| format!("{:?}", session.page_slice))
-        .unwrap_or_else(|| "none".to_owned());
-    let session_layout = session
-        .map(|session| format!("{:?}", session.layout_mode))
-        .unwrap_or_else(|| "none".to_owned());
-    let spread = spread.map_or_else(|| "none".to_owned(), diagnostic_spread);
+    let session_page_slice = session.map_or_else(
+        || crate::safe_format!("none"),
+        |session| crate::safe_format!("{:?}", session.page_slice),
+    );
+    let session_layout = session.map_or_else(
+        || crate::safe_format!("none"),
+        |session| crate::safe_format!("{:?}", session.layout_mode),
+    );
+    let spread = spread.map_or_else(|| crate::safe_format!("none"), diagnostic_spread);
     log_similar_preview_diagnostic(
         "relation_press_observed",
         None,
         None,
-        format!(
-            "raw_column={raw_column} resolved_column={} response_hovered={response_hovered} response_down_on={response_down_on} target_kind={kind} target_token={token} viewport={viewport:?} items_generation={items_generation} page_idx={} page_slice={session_page_slice} layout={session_layout} strip_setting_visible={strip_setting_visible} strip_active_previous_frame={strip_active_previous_frame} spread={spread}",
-            resolved_column
-                .map(|column| column.to_string())
-                .unwrap_or_else(|| "none".to_owned()),
-            page_idx
-                .map(|page_idx| page_idx.to_string())
-                .unwrap_or_else(|| "none".to_owned()),
+        crate::safe_format!(
+            "raw_column={raw_column} resolved_column={} response_hovered={response_hovered} response_down_on={response_down_on} target_kind={kind} target_token={token} viewport={viewport:?} items_generation={items_generation} page_idx={} page_slice={session_page_slice:?} layout={session_layout:?} strip_setting_visible={strip_setting_visible} strip_active_previous_frame={strip_active_previous_frame} spread={spread}",
+            resolved_column.map_or_else(
+                || crate::safe_format!("none"),
+                |column| crate::safe_format!("{column}")
+            ),
+            page_idx.map_or_else(
+                || crate::safe_format!("none"),
+                |idx| crate::safe_format!("{idx}")
+            ),
         ),
     );
 }
@@ -442,7 +442,7 @@ impl SimilarPreviewAsset {
             "body_draw",
             Some(self.press_id),
             Some(request_id),
-            format!(
+            crate::safe_format!(
                 "outcome={} strip_setting_visible={} strip_active_previous_frame={} spread={} target_kind={} target_token={}",
                 if painted {
                     "painted"
@@ -736,7 +736,7 @@ impl SimilarPreviewState {
             "gesture_begin",
             Some(press_id),
             None,
-            format!(
+            crate::safe_format!(
                 "target_kind={} target_token={} viewport={:?} items_generation={} page_idx={} page_slice={:?} layout={:?}",
                 candidate.diagnostic_kind(),
                 candidate.diagnostic_token(),
@@ -898,7 +898,7 @@ impl SimilarPreviewState {
                 authorization
                     .as_ref()
                     .map(|authorization| authorization.request_id),
-                format!(
+                crate::safe_format!(
                     "reason={reason} target_kind={} target_token={}",
                     diagnostic_target_kind(&stamp.target),
                     diagnostic_target_token(&stamp.item_key),
@@ -1155,7 +1155,7 @@ impl SimilarPreviewState {
             "worker_start",
             Some(request.press_id),
             Some(request_id),
-            format!(
+            crate::safe_format!(
                 "target_kind={} target_token={} viewport={:?} items_generation={} page_idx={} page_slice={:?} layout={:?}",
                 diagnostic_target_kind(&request.stamp.target),
                 diagnostic_target_token(&request.stamp.item_key),
@@ -1201,7 +1201,7 @@ impl SimilarPreviewState {
                     "worker_terminal",
                     Some(worker_request.press_id),
                     Some(request_id),
-                    format!(
+                    crate::safe_format!(
                         "outcome={outcome} cancelled={} target_kind={} target_token={}",
                         worker_cancel.load(Ordering::Relaxed),
                         diagnostic_target_kind(&worker_request.stamp.target),
@@ -1223,7 +1223,7 @@ impl SimilarPreviewState {
                 "worker_terminal",
                 Some(request.press_id),
                 Some(request_id),
-                "outcome=spawn_failed",
+                crate::safe_format!("outcome=spawn_failed"),
             );
             self.preparation = SimilarPreviewPreparation::Failed {
                 request,
@@ -1254,7 +1254,7 @@ impl SimilarPreviewState {
                         "completion_received",
                         Some(pending.request.press_id),
                         Some(pending.request_id),
-                        "outcome=disconnected",
+                        crate::safe_format!("outcome=disconnected"),
                     );
                     self.accept_completion(
                         ctx,
@@ -1276,7 +1276,7 @@ impl SimilarPreviewState {
                         "completion_received",
                         Some(pending.request.press_id),
                         Some(pending.request_id),
-                        format!("outcome={outcome}"),
+                        crate::safe_format!("outcome={outcome}"),
                     );
                     self.accept_completion(ctx, passwords, pending, result)
                 }
@@ -1338,7 +1338,7 @@ impl SimilarPreviewState {
                 "completion_rejected",
                 Some(request.press_id),
                 Some(pending.request_id),
-                format!("reason={reason}"),
+                crate::safe_format!("reason={reason}"),
             );
             return None;
         }
@@ -1475,7 +1475,7 @@ impl SimilarPreviewState {
                     "completion_accepted",
                     Some(request.press_id),
                     Some(pending.request_id),
-                    format!("gesture_authorized={authorized}"),
+                    crate::safe_format!("gesture_authorized={authorized}"),
                 );
                 self.preparation = SimilarPreviewPreparation::Idle;
                 ctx.request_repaint();
@@ -1493,7 +1493,7 @@ impl SimilarPreviewState {
                     "completion_failed",
                     Some(request.press_id),
                     Some(pending.request_id),
-                    "reason=worker_or_validation_error",
+                    crate::safe_format!("reason=worker_or_validation_error"),
                 );
                 let notice = error.clone();
                 self.preparation = SimilarPreviewPreparation::Failed {
@@ -1631,18 +1631,14 @@ fn validate_or_prepare_similar_preview_with(
                     notice: "本の構成を確認できませんでした".to_owned(),
                 }),
                 Err(CandidatePermissionError::UnsupportedSource(error)) => {
-                    crate::logger::log(format!(
-                        "book_composition: unsupported preview source: {error}"
-                    ));
+                    crate::log!("book_composition: unsupported preview source: {error}");
                     Ok((
                         CandidatePermission::Allowed(None),
                         Some(crate::book_composition::UNSUPPORTED_COMPOSITION_NOTICE.into()),
                     ))
                 }
                 Err(CandidatePermissionError::Unavailable(error)) => {
-                    crate::logger::log(format!(
-                        "book_composition: preview permission unavailable: {error}"
-                    ));
+                    crate::log!("book_composition: preview permission unavailable: {error}");
                     Err(SimilarPreviewWorkerResult::Refused {
                         notice: "本の構成を確認できませんでした".to_owned(),
                     })

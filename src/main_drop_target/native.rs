@@ -180,9 +180,7 @@ struct ShellVisuals(IDropTargetHelper);
 
 fn log_visual(result: WinResult<()>) {
     if let Err(error) = result {
-        crate::logger::log(format!(
-            "main_drop_target: drag image helper failed: {error}"
-        ));
+        crate::log!("main_drop_target: drag image helper failed: {error}");
     }
 }
 

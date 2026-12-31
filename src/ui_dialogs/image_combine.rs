@@ -398,18 +398,14 @@ impl CombineDialogState {
                 }
             });
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "image_combine/layout",
                 "complete",
-                None,
-                self.generation,
-                &[
-                    ("items", serde_json::json!(dims.len())),
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = self.generation,
+                {
+                    "items": dims.len(),
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         result
@@ -1054,7 +1050,7 @@ impl App {
                     Err(_) => ItemStatus::Failed("結合 worker が中断されました".into()),
                 },
                 Err(error) => {
-                    crate::logger::log(format!("image combine prepare {id}: {error}"));
+                    crate::log!("image combine prepare {id}: {error}");
                     ItemStatus::Failed(error)
                 }
             };
@@ -1148,7 +1144,7 @@ impl App {
         }
         let session = self.image_combine.session.take();
         if let Some(CombineSession::Writing { request }) = session {
-            crate::logger::log(format!("image combine finished request={request}"));
+            crate::log!("image combine finished request={request}");
         }
         let path = self
             .export_pending

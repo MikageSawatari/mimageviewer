@@ -111,7 +111,7 @@ pub(crate) fn spawn(data_dir: PathBuf, pinned_bundle: Option<PathBuf>) {
             )
         })
     {
-        crate::logger::log(format!("runtime cleanup: could not start worker: {error}"));
+        crate::log!("runtime cleanup: could not start worker: {error}");
     }
 }
 
@@ -354,7 +354,7 @@ fn remove_candidate_with(
         remove(&target)?;
         drop(version_locks);
         drop(lease);
-        crate::logger::log(format!("runtime cleanup: removed {}", target.display()));
+        crate::log!("runtime cleanup: removed {}", target.display());
         Ok(())
     })();
     if let Err(error) = result {
@@ -385,10 +385,10 @@ fn process_images() -> io::Result<Vec<(u32, PathBuf)>> {
 }
 
 fn log_failure(path: &Path, error: &io::Error) {
-    crate::logger::log(format!(
+    crate::log!(
         "runtime cleanup: keeping {} for a later startup: {error}",
         path.display()
-    ));
+    );
 }
 
 #[cfg(test)]

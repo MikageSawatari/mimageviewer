@@ -52,6 +52,13 @@ impl UpscaleModelRef {
         }
     }
 
+    pub(crate) fn log_label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Builtin(kind) => std::borrow::Cow::Borrowed(kind.as_str()),
+            Self::User(_) => std::borrow::Cow::Owned(self.as_saved()),
+        }
+    }
+
     pub fn builtin(self) -> Option<ModelKind> {
         match self {
             Self::Builtin(kind) => Some(kind),

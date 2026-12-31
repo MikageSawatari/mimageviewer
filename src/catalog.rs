@@ -807,7 +807,7 @@ impl CatalogDeletion {
                 CatalogAccessState::Accepting(_) => return,
             }
         };
-        crate::logger::log(format!("catalog maintenance retire operation={operation}"));
+        crate::log!("catalog maintenance retire operation={operation}");
         let connections = {
             let mut inner = self.owner.inner.lock().unwrap();
             while inner.active != 0 {
@@ -1497,11 +1497,14 @@ impl CatalogDb {
             .map(Some)
             .map_err(|error| error.to_string());
         }
-        crate::logger::log(format!(
-            "folder selection legacy catalog initialization failed: {}: {}",
-            db_path.display(),
-            initialization.unwrap_err()
-        ));
+        {
+            let __log_arg_1 = &(initialization.unwrap_err());
+            crate::log!(
+                "folder selection legacy catalog initialization failed: {}: {}",
+                db_path.display(),
+                __log_arg_1
+            )
+        };
         // Initialization can partially alter the schema before failing. Store
         // the post-attempt stamp so that this very attempt cannot trigger an
         // immediate retry on the next failed proof validation.
@@ -3686,10 +3689,7 @@ fn delete_catalog_files(
         }
     }
     for (path, error) in &report.failures {
-        crate::logger::log(format!(
-            "catalog delete failed: {}: {error}",
-            path.display()
-        ));
+        crate::log!("catalog delete failed: {}: {error}", path.display());
     }
     report
 }

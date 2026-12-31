@@ -333,10 +333,10 @@ pub fn save_user_presets(
     match serde_json::to_string_pretty(&doc) {
         Ok(json) => {
             if let Err(e) = std::fs::write(&path, json) {
-                crate::logger::log(format!("[comic] presets.json 保存失敗: {e}"));
+                crate::log!("[comic] presets.json 保存失敗: {e}");
             }
         }
-        Err(e) => crate::logger::log(format!("[comic] presets.json シリアライズ失敗: {e}")),
+        Err(e) => crate::log!("[comic] presets.json シリアライズ失敗: {e}"),
     }
 }
 

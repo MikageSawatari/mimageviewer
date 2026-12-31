@@ -1,7 +1,6 @@
 use std::{fmt, str::FromStr};
 
 use ffmpeg_the_third as ffmpeg;
-use serde_json::Value;
 
 use super::quality::StreamOutputParameters;
 
@@ -366,7 +365,7 @@ fn open_h264_encoder_with_frame_skipping(
     } else {
         H264_PROFILE
     };
-    crate::logger::log(format!(
+    crate::log!(
         "remote-stream encoder selected: encoder={} video_bitrate_bps={} audio_bitrate_bps={} output={}x{} input_format={} profile_request={} bit_depth={} color_space={} keyint_frames={}",
         selected.kind,
         selected.effective_video_bitrate_bps,
@@ -378,23 +377,19 @@ fn open_h264_encoder_with_frame_skipping(
         H264_BIT_DEPTH,
         VIDEO_COLOR_SPACE,
         keyint_frames,
-    ));
-    crate::perf::event(
+    );
+    crate::perf_event!(
         "remote_stream",
         "encoder_selected",
-        None,
-        0,
-        &[
-            ("encoder", Value::from(selected.kind.as_str())),
-            (
-                "video_bitrate_bps",
-                Value::from(selected.effective_video_bitrate_bps),
-            ),
-            ("audio_bitrate_bps", Value::from(output.audio_bitrate_bps)),
-            ("width", Value::from(output.dimensions.width)),
-            ("height", Value::from(output.dimensions.height)),
-            ("keyint_frames", Value::from(keyint_frames)),
-        ],
+        seq = 0,
+        {
+            "encoder": selected.kind.as_str(),
+            "video_bitrate_bps": selected.effective_video_bitrate_bps,
+            "audio_bitrate_bps": output.audio_bitrate_bps,
+            "width": output.dimensions.width,
+            "height": output.dimensions.height,
+            "keyint_frames": keyint_frames,
+        },
     );
     Ok(OpenedH264Encoder {
         kind: selected.kind,
@@ -418,16 +413,14 @@ impl H264EncoderBackend for FfmpegH264EncoderBackend {
         frame_rate: FrameRate,
     ) -> BackendOpenAttempt<Self::Opened> {
         let Some(codec) = ffmpeg::codec::encoder::find_by_name(encoder.as_str()) else {
-            crate::logger::log(format!(
-                "remote-stream encoder probe: encoder={encoder} result=not_found"
-            ));
+            crate::log!("remote-stream encoder probe: encoder={encoder} result=not_found");
             return BackendOpenAttempt::NotFound;
         };
         let Some(input_format) = choose_input_format(codec, encoder) else {
             let reason = "encoder has no supported 8-bit 4:2:0 input format".to_owned();
-            crate::logger::log(format!(
+            crate::log!(
                 "remote-stream encoder probe: encoder={encoder} result=open_failed reason={reason}"
-            ));
+            );
             return BackendOpenAttempt::OpenFailed(reason);
         };
 
@@ -450,9 +443,9 @@ impl H264EncoderBackend for FfmpegH264EncoderBackend {
             }
             Err(error) => {
                 let reason = error.to_string();
-                crate::logger::log(format!(
+                crate::log!(
                     "remote-stream encoder probe: encoder={encoder} result=open_failed reason={reason}"
-                ));
+                );
                 BackendOpenAttempt::OpenFailed(reason)
             }
         }

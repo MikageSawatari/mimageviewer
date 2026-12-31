@@ -59,9 +59,9 @@ fn pack_base_url() -> String {
         // T47: release では env override を無視する。設定されていたらログで通知。
         if let Ok(v) = std::env::var(PACK_BASE_URL_ENV) {
             if !v.trim().is_empty() {
-                crate::logger::log(format!(
-                    "[TRT install] ignoring {PACK_BASE_URL_ENV}={v:?} in release build (security: only the embedded https URL is accepted)"
-                ));
+                crate::log!(
+                    "[TRT install] ignoring {PACK_BASE_URL_ENV} in release build (security: only the embedded https URL is accepted)"
+                );
             }
         }
     }
@@ -260,7 +260,7 @@ impl InstallHandle {
         match std::mem::replace(&mut self.worker, InstallWorker::Consumed) {
             InstallWorker::Running(join) => Some(join.join().unwrap_or_else(|_| {
                 let message = "TensorRT 取得 worker が想定外に終了しました".to_string();
-                crate::logger::log(format!("[TRT install] {message}"));
+                crate::log!("[TRT install] {message}");
                 InstallOutcome::Failed(message)
             })),
             InstallWorker::Ready(outcome) => Some(outcome),
@@ -361,7 +361,7 @@ fn start_install_from(
                     });
                 }
                 InstallOutcome::Failed(message) => {
-                    crate::logger::log(format!("[TRT install] {message}"));
+                    crate::log!("[TRT install] {message}");
                     let _ = tx.send(InstallProgress::Error {
                         message: message.clone(),
                     });
@@ -373,7 +373,7 @@ fn start_install_from(
         Ok(join) => InstallWorker::Running(join),
         Err(e) => {
             let message = format!("TensorRT インストール worker を開始できません: {e}");
-            crate::logger::log(format!("[TRT install] {message}"));
+            crate::log!("[TRT install] TensorRT インストール worker を開始できません: {e}");
             let _ = tx_for_spawn_error.send(InstallProgress::Error {
                 message: message.clone(),
             });
@@ -744,12 +744,12 @@ fn download_http(
     {
         // 初回 (attempt=0) は backoff=0、2 回目以降は configured backoff を sleep
         if backoff_ms > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[trt-installer] {} 再試行 (attempt={}, prev error: {})",
                 asset.name,
                 attempt,
                 last_err.as_deref().unwrap_or("?")
-            ));
+            );
             // cancel チェックしながら待つ (大きな backoff の途中でユーザー解約に応えるため)
             let start = Instant::now();
             while start.elapsed() < std::time::Duration::from_millis(backoff_ms) {

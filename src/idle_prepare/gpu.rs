@@ -1,6 +1,7 @@
 //! Worker-only GPU conditions. The PDH query is created lazily at the first
 //! eligible AI unit and remains on the same worker between samples.
 use super::decision::{CONDITION_INTERVAL, GpuWait, Kind, KindSet, WaitReason};
+use mimageviewer_safe_log::SafeText;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,26 @@ pub(super) enum FailureSite {
     AutoTagAdapter,
 }
 
+impl FailureSite {
+    fn log_word(self) -> &'static str {
+        match self {
+            Self::OpenQuery => "OpenQuery",
+            Self::AddEngineCounter => "AddEngineCounter",
+            Self::AddMemoryCounter => "AddMemoryCounter",
+            Self::Collect => "Collect",
+            Self::EngineSize => "EngineSize",
+            Self::EngineData => "EngineData",
+            Self::MemorySize => "MemorySize",
+            Self::MemoryData => "MemoryData",
+            Self::Processes => "Processes",
+            Self::NoUsableEngineRows => "NoUsableEngineRows",
+            Self::MemoryRowsMissing => "MemoryRowsMissing",
+            Self::MemoryValueInvalid => "MemoryValueInvalid",
+            Self::AutoTagAdapter => "AutoTagAdapter",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CounterFailure {
     pub(super) site: FailureSite,
@@ -48,23 +69,26 @@ struct FailureStreak {
     last: Option<CounterFailure>,
 }
 impl FailureStreak {
-    fn failed(&mut self, kind: Kind, failure: CounterFailure) -> Option<String> {
+    fn failed(&mut self, kind: Kind, failure: CounterFailure) -> Option<SafeText> {
         let previous = self.count;
         self.count = self.count.saturating_add(1);
         let changed = self.last.replace(failure) != Some(failure);
         let threshold = u64::from(UNAVAILABLE_AFTER);
         (changed || previous < threshold && self.count == threshold).then(|| {
-            format!(
-                "idle_prepare: GPU counters failed for {kind:?} at {:?} 0x{:08X} ({} in a row)",
-                failure.site, failure.code, self.count
+            crate::safe_format!(
+                "idle_prepare: GPU counters failed for {kind:?} at {} 0x{:08X} ({} in a row)",
+                failure.site.log_word(),
+                failure.code,
+                self.count
             )
         })
     }
 
-    fn recovered(&mut self, kind: Kind) -> Option<String> {
+    fn recovered(&mut self, kind: Kind) -> Option<SafeText> {
         let count = std::mem::take(self).count;
-        (count != 0)
-            .then(|| format!("idle_prepare: GPU counters recovered for {kind:?} after {count}"))
+        (count != 0).then(|| {
+            crate::safe_format!("idle_prepare: GPU counters recovered for {kind:?} after {count}")
+        })
     }
 
     fn reason(self) -> WaitReason {
@@ -183,7 +207,7 @@ impl GpuGate {
                 _ => None,
             };
             if let Some(message) = message {
-                crate::logger::log(&message);
+                crate::logger::write(message);
             }
         }
     }

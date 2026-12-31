@@ -98,12 +98,15 @@ fn regeneration_perf_fields_include_phases_and_only_new_resampler_breakdown() {
     // The prewarm consumer keeps its existing metadata/total and appends the same
     // timing fields: it must not lose a family creation on a later normal cache hit.
     let actual = stats(timings);
-    let mut prewarm_fields = vec![("encode_submit_cpu_ms", actual.encode_submit_cpu_ms.into())];
+    let mut prewarm_fields = vec![(
+        "encode_submit_cpu_ms",
+        crate::perf_value!(actual.encode_submit_cpu_ms),
+    )];
     actual.append_timing_fields(&mut prewarm_fields);
     let count = prewarm_fields.len();
     let prewarm_fields: serde_json::Map<String, serde_json::Value> = prewarm_fields
         .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
+        .map(|(key, value)| (key.to_owned(), value.into_value()))
         .collect();
     assert_eq!(prewarm_fields.len(), count, "no duplicate total field");
     for (key, value) in prewarm_fields {
@@ -115,7 +118,7 @@ fn fields(stats: LanczosGenerationStats) -> serde_json::Map<String, serde_json::
     stats
         .perf_fields()
         .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
+        .map(|(key, value)| (key.to_owned(), value.into_value()))
         .collect()
 }
 
@@ -394,7 +397,7 @@ fn measure_776_dx12_fxc_first_resampler_and_upscale_jobs() {
             "source": work.source_size(), "target": work.target_size(), "source_region_px": work.visible_source_region(),
         });
         if let Some(breakdown) = timings.creation_breakdown() {
-            value["resampler_create_breakdown"] = breakdown;
+            value["resampler_create_breakdown"] = breakdown.into_value();
         }
         if branch == "visible_upscale" {
             value["encode_ms"] = encode_ms.into();
@@ -408,7 +411,7 @@ fn measure_776_dx12_fxc_first_resampler_and_upscale_jobs() {
         Anime4kResampler::new(&device, STILL_IMAGE_ANIME4K_VARIANT)
     });
     emit(
-        serde_json::json!({"phase": "anime4k_new", "total_ms": total_ms, "steps": anime.creation_timings.perf_value()}),
+        serde_json::json!({"phase": "anime4k_new", "total_ms": total_ms, "steps": anime.creation_timings.perf_value().into_value()}),
     );
 }
 

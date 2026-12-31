@@ -853,7 +853,7 @@ impl SpreadShiftProcessOwner {
         }
         if let Some(handle) = self.handle.take() {
             if handle.join().is_err() {
-                crate::logger::log("spread shift writer panicked during exit");
+                crate::log!("spread shift writer panicked during exit");
             }
         }
         let mut portal = self._portal.state.lock().unwrap();
@@ -983,7 +983,7 @@ impl Drop for SpreadShiftMaintenanceLease {
                 });
             let result = sent.and_then(|()| rx.recv().map_err(|error| error.to_string())?);
             if let Err(error) = result {
-                crate::logger::log(format!("spread shift maintenance end failed: {error}"));
+                crate::log!("spread shift maintenance end failed: {error}");
             }
         }
         self.portal.state.lock().unwrap().lease = PortalLease::Idle;
@@ -1008,7 +1008,7 @@ fn open_snapshot(
     let (connection, rows, status) = match loaded {
         Ok((connection, rows)) => (connection, rows, Ok(())),
         Err(error) => {
-            crate::logger::log(format!("spread shift load failed: {error}"));
+            crate::log!("spread shift load failed: {error}");
             (None, BTreeMap::new(), Err(error))
         }
     };
@@ -1165,7 +1165,7 @@ fn run_worker(
                         (changed, Ok(()))
                     }
                     Err(error) => {
-                        crate::logger::log(format!("spread shift write failed: {error}"));
+                        crate::log!("spread shift write failed: {error}");
                         state.status = Err(error.clone());
                         (false, Err(error))
                     }
@@ -1230,7 +1230,7 @@ fn run_worker(
                         (removed, Ok(()), keys)
                     }
                     Err(error) => {
-                        crate::logger::log(format!("spread shift clear all failed: {error}"));
+                        crate::log!("spread shift clear all failed: {error}");
                         state.status = Err(error.clone());
                         (0, Err(error), Vec::new())
                     }
@@ -1307,7 +1307,7 @@ fn run_worker(
                 );
                 connection = opened;
                 if let Err(error) = &result {
-                    crate::logger::log(format!("spread shift book maintenance failed: {error}"));
+                    crate::log!("spread shift book maintenance failed: {error}");
                     Arc::make_mut(&mut snapshot).status = Err(error.clone());
                 }
                 let changed = changed_keys(&previous, &snapshot);
@@ -1409,9 +1409,9 @@ fn run_worker(
                 request,
                 "spread shift service exited during maintenance".into(),
             ),
-            _ => crate::logger::log(
-                "spread shift worker exited with unprocessed maintenance dependencies",
-            ),
+            _ => {
+                crate::log!("spread shift worker exited with unprocessed maintenance dependencies")
+            }
         }
         shared.pending.fetch_sub(1, Ordering::Release);
     }

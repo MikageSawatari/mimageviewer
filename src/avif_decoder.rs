@@ -20,6 +20,17 @@ impl Workload {
 
 pub use libavif_sys::{Error, Stage};
 
+fn stage_word(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Read => "Read",
+        Stage::Parse => "Parse",
+        Stage::Dimensions => "Dimensions",
+        Stage::Budget => "Budget",
+        Stage::Decode => "Decode",
+        Stage::Conversion => "Conversion",
+    }
+}
+
 pub fn decode_path(path: &Path, workload: Workload) -> Result<image::DynamicImage, Error> {
     decode_path_bounded(path, workload, u64::MAX)
 }
@@ -52,34 +63,27 @@ fn report(
     started: std::time::Instant,
 ) -> Result<image::DynamicImage, Error> {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "decode",
             "backend",
-            None,
-            0,
-            &[
-                ("decoder", "libavif".into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("threads", workload.threads().into()),
-                ("success", result.is_ok().into()),
-                (
-                    "stage",
-                    result
-                        .as_ref()
-                        .err()
-                        .map(|e| format!("{:?}", e.stage))
-                        .into(),
-                ),
-                ("code", result.as_ref().err().and_then(|e| e.code).into()),
-                (
-                    "error",
-                    result.as_ref().err().map(ToString::to_string).into(),
-                ),
-            ],
+            {
+                "decoder": "libavif",
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "threads": workload.threads(),
+                "success": result.is_ok(),
+                "stage": result.as_ref().err().map(|e| stage_word(e.stage)),
+                "code": result.as_ref().err().and_then(|e| e.code),
+                "error": result.as_ref().err().map(ToString::to_string),
+            },
         );
     }
     if let Err(error) = &result {
-        crate::logger::log(error.to_string());
+        crate::log!(
+            "libavif stage={} code={:?}: {}",
+            stage_word(error.stage),
+            error.code,
+            error.message
+        );
     }
     result
 }

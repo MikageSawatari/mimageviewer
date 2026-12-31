@@ -1,4 +1,3 @@
-use std::io::{BufRead, BufReader};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -9,7 +8,7 @@ use std::time::Duration;
 const REMOTE_EXE_NAME: &str = "mimageviewer-remote.exe";
 const MANAGED_BY_CORE_ARG: &str = "--managed-by-core";
 const AUTH_FILE_NAME: &str = "remote-web-auth.json";
-const LOG_FILE_NAME: &str = "remote-web-log.jsonl";
+const LOG_FILE_NAME: &str = "remote-web-log-v2.jsonl";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RemoteServicePaths {
@@ -375,7 +374,7 @@ fn start_owned_process(
     match RemoteServiceProcess::start(paths, status.clone()) {
         Ok(child) => *process = Some(child),
         Err(error) => {
-            crate::logger::log(format!("remote_service: startup failed: {error}"));
+            crate::log!("remote_service: startup failed: {error}");
             status.set_error(error);
         }
     }
@@ -399,7 +398,7 @@ impl RemoteServiceProcess {
             Ok(Some(_)) => true,
             Ok(None) => false,
             Err(error) => {
-                crate::logger::log(format!("remote_service: status check failed: {error}"));
+                crate::log!("remote_service: status check failed: {error}");
                 true
             }
         }
@@ -494,14 +493,71 @@ fn spawn_process(
 }
 
 fn monitor_stderr(stderr: impl std::io::Read, status: RemoteServiceStatus) {
-    for line in BufReader::new(stderr).lines() {
-        let Ok(line) = line else { break };
-        let line = line.trim();
-        if !line.is_empty() {
-            crate::logger::log(format!("remote_service: {line}"));
-            status.set_error(line.to_owned());
-        }
-    }
+    const PATTERNS: [&str; 4] = [
+        "プロトコル版が一致しません",
+        "不明な引数です: --managed-by-core",
+        "IPC へ接続できません",
+        "HTTP bind に失敗しました",
+    ];
+    let overlap = PATTERNS.iter().map(|p| p.len()).max().unwrap_or(1) - 1;
+    let mut tail = Vec::new();
+    let mut found = [false; 4];
+    let mut nonblank = false;
+    let mut utf8_pending = Vec::new();
+    crate::child_stderr::ChildStderr::read(
+        stderr,
+        "remote-service",
+        |chunk, end| {
+            tail.extend_from_slice(chunk);
+            utf8_pending.extend_from_slice(chunk);
+            match std::str::from_utf8(&utf8_pending) {
+                Ok(text) => {
+                    nonblank |= !text.trim().is_empty();
+                    utf8_pending.clear();
+                }
+                Err(error) if error.error_len().is_none() && !end => {
+                    let valid = error.valid_up_to();
+                    nonblank |= !std::str::from_utf8(&utf8_pending[..valid])
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty();
+                    utf8_pending.drain(..valid);
+                }
+                Err(_) => {
+                    nonblank = true;
+                    utf8_pending.clear();
+                }
+            }
+            for (index, pattern) in PATTERNS.iter().enumerate() {
+                found[index] |= tail
+                    .windows(pattern.len())
+                    .any(|bytes| bytes == pattern.as_bytes());
+            }
+            if !end {
+                let start = tail.len().saturating_sub(overlap);
+                tail.drain(..start);
+                return None;
+            }
+            let (label, diagnostic) = if found[0] || found[1] {
+                ("version-mismatch", PATTERNS[0])
+            } else if found[2] {
+                ("starting", PATTERNS[2])
+            } else if found[3] {
+                ("bind-failed", PATTERNS[3])
+            } else {
+                ("error", "unknown")
+            };
+            let result = nonblank.then(|| {
+                status.set(classify_remote_service_stderr(diagnostic));
+                label
+            });
+            found = [false; 4];
+            tail.clear();
+            nonblank = false;
+            result
+        },
+        crate::logger::write,
+    );
 }
 
 impl Drop for RemoteServiceProcess {
@@ -761,7 +817,7 @@ mod tests {
                 "--auth-file",
                 r"C:\isolated data\remote-web-auth.json",
                 "--log",
-                r"C:\local\mimageviewer\remote\remote-web-log.jsonl",
+                r"C:\local\mimageviewer\remote\remote-web-log-v2.jsonl",
                 "--port",
                 "8787",
                 MANAGED_BY_CORE_ARG,

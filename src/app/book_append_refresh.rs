@@ -411,16 +411,16 @@ impl App {
                 &summary.folder,
                 summary.added,
             ) {
-                crate::logger::log(format!("[book-order] Append cache update: {error}"));
+                crate::log!("[book-order] Append cache update: {error}");
                 self.show_feedback_warning(format!("本棚一覧を更新できません: {error}"));
             }
         }
-        crate::logger::log(format!(
+        crate::log!(
             "book append: {} added={} folder={}",
             summary.book_name,
             summary.added,
             summary.folder.display()
-        ));
+        );
         let mut message = format!(
             "「{}」に {} ページ追加しました",
             summary.book_name, summary.added
@@ -531,7 +531,7 @@ impl App {
                 self.book_op_pending.as_mut().expect("Append owner").rx = rx;
             }
             Err(error) => {
-                crate::logger::log(format!("book append refresh worker: {error}"));
+                crate::log!("book append refresh worker: {error}");
                 let mut fallback = payload
                     .lock()
                     .unwrap()

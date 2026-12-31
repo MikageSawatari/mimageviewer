@@ -167,7 +167,7 @@ mod windows_impl {
                 Some(name) => NamePromptOutcome::Accepted(name),
                 // OK was pressed but the EDIT text could not be read back.
                 None => {
-                    crate::logger::log("native_name_dialog: accepted but text read failed");
+                    crate::log!("native_name_dialog: accepted but text read failed");
                     NamePromptOutcome::Failed
                 }
             }
@@ -177,11 +177,11 @@ mod windows_impl {
             // -1 means the dialog could not be created; 0 means an invalid owner.
             // A malformed template would otherwise silently disable the caller.
             let error = unsafe { GetLastError() };
-            crate::logger::log(format!(
+            crate::log!(
                 "native_name_dialog: DialogBoxIndirectParamW returned {dialog_result} \
                  (GetLastError={:#x})",
                 error.0
-            ));
+            );
             NamePromptOutcome::Failed
         }
     }

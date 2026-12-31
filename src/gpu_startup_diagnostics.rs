@@ -24,7 +24,7 @@ pub(crate) fn capturing() -> bool {
 
 pub(crate) fn begin(request: GpuBackendRequest) {
     *OWNER.lock().unwrap() = Some(Diagnostics::new(request));
-    miv_startup::record_detail("gpu.request", request.as_str());
+    miv_startup::record_detail("gpu.request", crate::safe_format!("{}", request.as_str()));
 }
 
 pub(crate) fn error_line(line: &str) {
@@ -44,8 +44,8 @@ pub(crate) fn observe(event: &Event) {
     // Dependency logger also acquires OWNER: enqueue only after releasing it.
     if let Some(lines) = lines {
         for (key, value, log_line) in lines {
-            miv_startup::record_detail(key, &value);
-            crate::logger::log(log_line);
+            miv_startup::record_detail(key, value);
+            crate::logger::write(log_line);
         }
     }
 }
@@ -246,7 +246,14 @@ impl Diagnostics {
         }
         self.lines.push(short(line, 512));
     }
-    fn observe(&mut self, event: &Event) -> Vec<(&'static str, String, String)> {
+    fn observe(
+        &mut self,
+        event: &Event,
+    ) -> Vec<(
+        &'static str,
+        mimageviewer_safe_log::SafeText,
+        mimageviewer_safe_log::SafeText,
+    )> {
         if !self.active || std::thread::current().id() != self.thread {
             return Vec::new();
         }
@@ -269,23 +276,18 @@ impl Diagnostics {
                     result: result.clone(),
                     lines,
                 });
-                let detail = format!(
-                    "{} {:?} {:?} vendor={} device={} driver={} driver_info={}",
-                    info.name,
-                    info.backend,
-                    info.device_type,
-                    info.vendor,
-                    info.device,
-                    info.driver,
-                    info.driver_info
-                );
+                let detail =
+                    crate::safe_format!("{}", mimageviewer_safe_log::GpuAdapterInfo::new(info));
                 let outcome = match result {
-                    Ok(()) => "ok".into(),
-                    Err(e) => format!("error stage=DeviceRequest error={e}"),
+                    Ok(()) => crate::safe_format!("ok"),
+                    Err(e) => crate::safe_format!("error stage=DeviceRequest error={e}"),
                 };
                 let (result_name, error) = match result {
-                    Ok(()) => ("ok", String::new()),
-                    Err(error) => ("error", format!(" error={error}")),
+                    Ok(()) => (crate::safe_format!("ok"), crate::safe_format!("")),
+                    Err(error) => (
+                        crate::safe_format!("error"),
+                        crate::safe_format!(" error={error}"),
+                    ),
                 };
                 // Root policy has at most one candidate for each of two APIs.
                 let (adapter_key, attempt_key) = if *attempt == 1 {
@@ -297,22 +299,13 @@ impl Diagnostics {
                     (
                         adapter_key,
                         detail.clone(),
-                        short(
-                            &format!("gpu adapter attempt={attempt} {detail}"),
-                            usize::MAX,
-                        ),
+                        crate::safe_format!("gpu adapter attempt={attempt} {detail}"),
                     ),
                     (
                         attempt_key,
                         outcome.clone(),
-                        short(
-                            &format!(
-                                "gpu attempt={attempt} backend={} adapter={} driver={} result={result_name} stage=DeviceRequest{error}",
-                                backend_name(info.backend),
-                                info.name,
-                                driver(info)
-                            ),
-                            usize::MAX,
+                        crate::safe_format!(
+                            "gpu attempt={attempt} adapter={detail} result={result_name} stage=DeviceRequest{error}",
                         ),
                     ),
                 ];
@@ -320,15 +313,15 @@ impl Diagnostics {
                     self.snapshot.stage = None;
                     records.push((
                         "gpu.selected",
-                        format!(
+                        crate::safe_format!(
                             "{} request={}",
                             backend_name(info.backend),
                             self.snapshot.request.as_str()
                         ),
-                        format!(
-                            "gpu selected backend={} request={}",
+                        crate::safe_format!(
+                            "gpu selected backend={} request={} attempt={attempt} adapter={detail}",
                             backend_name(info.backend),
-                            self.snapshot.request.as_str()
+                            self.snapshot.request.as_str(),
                         ),
                     ));
                 }
@@ -457,7 +450,39 @@ mod tests {
             info: info(wgpu::Backend::Vulkan),
             result: Err("second".into()),
         });
-        assert!(records.iter().any(|(_, _, l)| l.contains("error=second")));
+        assert_eq!(records.len(), 2);
+        assert!(records[0].2.as_str().contains("gpu adapter attempt=2 name=Test GPU backend=Vulkan device_type=DiscreteGpu vendor=1 device=2"));
+        assert!(
+            records[1]
+                .2
+                .as_str()
+                .contains("result=error stage=DeviceRequest error=<s ")
+        );
+        assert!(!records[1].2.as_str().contains("second"));
+        assert!(
+            records[1]
+                .1
+                .as_str()
+                .starts_with("error stage=DeviceRequest error=<s ")
+        );
+        assert!(!records[1].1.as_str().contains("second"));
+        let success = Diagnostics::new(GpuBackendRequest::Auto).observe(&Event::DeviceAttempt {
+            attempt: 1,
+            info: info(wgpu::Backend::Dx12),
+            result: Ok(()),
+        });
+        assert!(
+            success[1]
+                .2
+                .as_str()
+                .contains("result=ok stage=DeviceRequest")
+        );
+        assert!(
+            success[2]
+                .2
+                .as_str()
+                .contains("gpu selected backend=DX12 request=auto")
+        );
         assert_eq!(d.snapshot.attempts[0].lines[0], "second");
         assert_eq!(d.snapshot.attempts[1].lines, ["vulkan line"]);
     }

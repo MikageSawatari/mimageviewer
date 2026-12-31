@@ -5,6 +5,16 @@ $source = Join-Path $PSScriptRoot "check-idle-health.ps1"
 $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -ne 0) { throw ($parseErrors | Out-String) }
+foreach ($checkpoint in @("StartCheckpoint", "EndCheckpoint")) {
+    $assignment = $ast.FindAll({ param($node)
+        $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -eq ('$' + $checkpoint)
+    }, $true) | Where-Object { $_.Right.Extent.Text -like '*Get-DeliveryCheckpoint*' }
+    if (@($assignment).Count -ne 1 -or
+        $assignment.Right.Extent.Text -notmatch '-RequestId\s+\(\[guid\]::NewGuid\(\)\.ToString\("D"\)\)') {
+        throw "$checkpoint must send a hyphenated GUID"
+    }
+}
 $typeBlock = $ast.FindAll({ param($node)
     $node -is [System.Management.Automation.Language.IfStatementAst] -and
     $node.Extent.Text.StartsWith('if (-not ("MivLogDelivery1"')
@@ -65,12 +75,14 @@ function Assert-Rejected { param([scriptblock]$Action, [string]$Message)
 }
 $session = [pscustomobject]@{ log_delivery_schema = 1; session_id = "test-session"; pid = 4294000; process_start_unix_ms = 1234 }
 $name = "mimageviewer-log-$($session.pid)-$($session.process_start_unix_ms)"
-$ack = [ordered]@{ schema = 1; session_id = "test-session"; pid = 4294000; process_start_unix_ms = 1234; request_id = "test-nonce" }
+$requestId = [guid]::NewGuid().ToString("D")
+$ack = [ordered]@{ schema = 1; session_id = "test-session"; pid = 4294000; process_start_unix_ms = 1234; request_id = $requestId }
 $server = [FakeLogControl1]::Serve($name, ($ack | ConvertTo-Json -Compress))
-$result = Get-DeliveryCheckpoint -Session $session -RequestId "test-nonce"
+$result = Get-DeliveryCheckpoint -Session $session -RequestId $requestId
 Assert-True ($server.Wait(3000)) "fake server did not complete"
 $request = $server.Result | ConvertFrom-Json
-Assert-True ($request.schema -eq 1 -and $request.request_id -eq "test-nonce" -and $result.session_id -eq "test-session") "framing or request/ACK mismatch"
+Assert-True ($request.schema -eq 1 -and $request.request_id -eq $requestId -and $result.session_id -eq "test-session") "framing or request/ACK mismatch"
+Assert-True ($request.request_id -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') "request_id is not a hyphenated GUID"
 
 $ack.request_id = "wrong-nonce"
 $server = [FakeLogControl1]::Serve($name, ($ack | ConvertTo-Json -Compress))

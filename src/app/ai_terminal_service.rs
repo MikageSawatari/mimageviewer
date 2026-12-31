@@ -72,19 +72,21 @@ impl App {
                     },
                 );
                 let action = if retained_stored { "stored" } else { "skipped" };
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI] Final AI orphan result {action} for retained cache only idx={} \
                      source={}x{} job_id={job_id}",
-                    key.edit_key.idx, source_size[0], source_size[1]
-                ));
+                    key.edit_key.idx,
+                    source_size[0],
+                    source_size[1]
+                );
             }
             FinalAiResult::Cancelled { .. } => diagnostic_stage(&diagnostic, JobStage::Discarded),
             FinalAiResult::Failed { error, .. } => {
                 diagnostic_stage(&diagnostic, JobStage::Failed);
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI] Final AI orphan failed idx={} job_id={job_id} error={error}",
                     key.edit_key.idx
-                ));
+                );
             }
         }
         Ok(())

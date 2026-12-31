@@ -287,20 +287,16 @@ impl VideoCvdPipeline {
                 texture,
                 view.ok_or("CVD source view was null")?,
             ));
-            crate::perf::event(
+            crate::perf_event!(
                 "video_cvd",
                 "intermediate",
-                None,
-                0,
-                &[
-                    ("width", serde_json::Value::from(width)),
-                    ("height", serde_json::Value::from(height)),
-                    ("count", serde_json::Value::from(1)),
-                    (
-                        "bytes",
-                        serde_json::Value::from(u64::from(width) * u64::from(height) * 4),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "width": width,
+                    "height": height,
+                    "count": 1,
+                    "bytes": u64::from(width) * u64::from(height) * 4,
+                },
             );
         }
         Ok(self.intermediate.as_ref().expect("created above").2.clone())

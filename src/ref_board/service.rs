@@ -293,7 +293,7 @@ impl MainWindowTarget {
             self.hwnd,
             &self.placement,
             &self.context,
-            "[RefBoard] open manager",
+            "refboard_open_manager",
         );
         #[cfg(windows)]
         unsafe {
@@ -528,11 +528,11 @@ impl RefBoardService {
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
-                        crate::logger::log(format!("[RefBoard] board stopped: {error}"));
+                        crate::log!("[RefBoard] board stopped: {error}");
                         service.unavailable();
                     }
                     Err(_) => {
-                        crate::logger::log("[RefBoard] board thread panicked");
+                        crate::log!("[RefBoard] board thread panicked");
                         service.unavailable();
                     }
                 }
@@ -541,7 +541,7 @@ impl RefBoardService {
         match spawn {
             Ok(thread) => admission.board = Some(thread),
             Err(error) => {
-                crate::logger::log(format!("[RefBoard] cannot start board: {error}"));
+                crate::log!("[RefBoard] cannot start board: {error}");
                 admission.lifecycle = Lifecycle::Unavailable;
                 self.mark_unavailable();
             }
@@ -654,14 +654,14 @@ impl RefBoardService {
     ) {
         let target = self.0.main_target.lock().unwrap().clone();
         let Some(target) = target else {
-            crate::logger::log("[RefBoard] cannot open board dialog: main window not registered");
+            crate::log!("[RefBoard] cannot open board dialog: main window not registered");
             return;
         };
         // Native restoration can wake App. Publish first; hold no mutex across it.
         self.0.open_main.store(kind as u8, Ordering::Release);
         if !activate(&target) {
-            crate::logger::log(
-                "[RefBoard] open board dialog: main window still hidden after activation; request cancelled",
+            crate::log!(
+                "[RefBoard] open board dialog: main window still hidden after activation; request cancelled"
             );
             self.cancel_open_main_request();
         }
@@ -1508,7 +1508,7 @@ impl RefBoardProcessOwner {
                 }
             }
             Err(error) => {
-                crate::logger::log(format!("[RefBoard] cannot start store: {error}"));
+                crate::log!("[RefBoard] cannot start store: {error}");
                 let service = RefBoardService::inert();
                 service.set_notification_duration(notification_duration);
                 service.unavailable();

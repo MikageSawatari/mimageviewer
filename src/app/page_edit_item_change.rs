@@ -25,10 +25,10 @@ impl App {
         let started = std::time::Instant::now();
         let conceal_save = self.conceal_mode && self.commit_conceal_page_for_exit();
         let text_save = self.commit_text_page_for_exit();
-        crate::logger::log(format!(
+        crate::log!(
             "page_edit: open edit save reason=process_exit ms={} conceal_save_called={conceal_save} text_save_called={text_save}",
             started.elapsed().as_millis()
-        ));
+        );
     }
 
     pub(crate) fn end_page_edit_tools_for_viewer_item_change(&mut self, reason: &'static str) {
@@ -124,7 +124,7 @@ impl App {
         // Local layers normally restore on the next frame; the old index space ends now.
         self.reconcile_page_edit_spread_pivots();
         if was_editing {
-            crate::logger::log(format!("page_edit: ended outgoing tools reason={reason}"));
+            crate::log!("page_edit: ended outgoing tools reason={reason}");
         }
     }
 }

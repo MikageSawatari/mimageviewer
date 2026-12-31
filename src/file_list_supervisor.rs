@@ -341,7 +341,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
         }
     }
     fn failure(&mut self, place: &Place, error: rusqlite::Error) {
-        crate::logger::log(format!("file_list[{}]: {error}", place.root));
+        crate::log!("file_list[{}]: {error}", place.path.as_path());
         let db = self.db.expect("list database");
         if let Some(path) = db.path() {
             crate::file_list_db::mark_for_rebuild(path, &error);
@@ -359,7 +359,7 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             }
         }
         if let Err(e) = db.clear_walked(&place.path) {
-            crate::logger::log(format!("file_list clearing mark: {e}"));
+            crate::log!("file_list clearing mark: {e}");
             if let Some(path) = db.path() {
                 crate::file_list_db::mark_for_rebuild(path, &e);
             }
@@ -574,7 +574,10 @@ impl<'a, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, F, C, I> {
             match db.needs_body_recheck(&key) {
                 Ok(false) => {}
                 Ok(true) => {
-                    crate::logger::log(format!("file_list: body recheck could not observe {key}"));
+                    crate::log!(
+                        "file_list: body recheck could not observe {}",
+                        std::path::Path::new(&key)
+                    );
                 }
                 Err(error) => self.failure(&plan, error),
             }
@@ -1355,7 +1358,7 @@ fn spawn_using(
             match FileListDb::open_at(&db_path) {
                 Ok(db) => Some(db),
                 Err(error) => {
-                    crate::logger::log(format!("file_list open: {error}"));
+                    crate::log!("file_list open: {error}");
                     crate::file_list_db::mark_for_rebuild(&db_path, &error);
                     sink.event(PlaceEvent::WriteFailed { place: config.watch.path.clone(), error: error.to_string() });
                     unavailable = unavailable_lists(&mut config);

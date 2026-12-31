@@ -407,7 +407,7 @@ impl CompareGpuResources {
                 .map(|(_, pair)| rgba8_texture_bytes(pair.width, pair.height, true) * 2)
                 .sum();
             let gpu_textures = self.pairs.iter().flatten().count() * 2;
-            crate::logger::log(format!(
+            crate::log!(
                 "[compare-memory] stage=gpu-ready target={}x{} cpu_total_bytes={} cpu_buffers={} gpu_total_bytes={} gpu_textures={} gpu_mips=full released_gpu_bytes={} old_pair_release=before_new_alloc",
                 callback.width,
                 callback.height,
@@ -416,7 +416,7 @@ impl CompareGpuResources {
                 gpu_bytes,
                 gpu_textures,
                 released_gpu_bytes,
-            ));
+            );
         }
         if let Some((key, pair)) = self.pairs[variant_slot].as_ref()
             && *key == callback.key
@@ -444,9 +444,9 @@ pub fn clear_gpu_pair(callback_resources: &mut egui_wgpu::CallbackResources) {
             .sum();
         resources.owner_key = None;
         if released > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[compare-memory] stage=gpu-clear released_gpu_bytes={released} gpu_total_bytes=0 gpu_mips=full",
-            ));
+            );
         }
     }
 }

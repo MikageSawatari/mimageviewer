@@ -125,7 +125,7 @@ impl App {
         if self.capture_fetch_service.is_none() {
             self.capture_fetch_service =
                 crate::clipboard_capture::fetch::CaptureFetchService::new(crate::data_dir::get())
-                    .map_err(|error| crate::logger::log(format!("clipboard_capture: {error}")))
+                    .map_err(|error| crate::log!("clipboard_capture: {error}"))
                     .ok();
         }
         let Some(service) = &self.capture_fetch_service else {

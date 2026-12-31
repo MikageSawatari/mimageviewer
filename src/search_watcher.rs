@@ -228,7 +228,7 @@ fn debounce_loop(
                     path: PathBuf::from(OVERFLOW_MARKER_PATH),
                     kind: ChangeKind::Upsert,
                 });
-                crate::logger::log(format!("fs-watcher[{favorite_id}]: notify error: {e}"));
+                crate::log!("fs-watcher[{favorite_id}]: notify error: {e}");
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 // flush チェック

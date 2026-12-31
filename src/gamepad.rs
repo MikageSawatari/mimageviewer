@@ -385,7 +385,7 @@ impl GamepadRuntime {
         self.reader = desired;
         #[cfg(any(test, feature = "test-script"))]
         if desired == GamepadReader::Script {
-            crate::logger::log("[gamepad] script reader: gilrs thread disabled");
+            crate::log!("[gamepad] script reader: gilrs thread disabled");
             return;
         }
         #[cfg(test)]
@@ -405,7 +405,7 @@ impl GamepadRuntime {
                 let mut gilrs = match Gilrs::new() {
                     Ok(gilrs) => gilrs,
                     Err(err) => {
-                        crate::logger::log(format!("[gamepad] gilrs init failed: {err}"));
+                        crate::log!("[gamepad] gilrs init failed: {err}");
                         return;
                     }
                 };
@@ -427,7 +427,7 @@ impl GamepadRuntime {
                 }
             })
             .map_err(|err| {
-                crate::logger::log(format!("[gamepad] thread spawn failed: {err}"));
+                crate::log!("[gamepad] thread spawn failed: {err}");
                 err
             })
             .ok();

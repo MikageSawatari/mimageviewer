@@ -1011,12 +1011,12 @@ impl ClocklessTranscodeControl {
             }
             if state.phase == AheadPhase::Finishing {
                 if state.waiting_for_capacity {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote-stream clockless generation resumed: generation={} reason=finishing produced_segments={} released_segments={}",
                         self.diagnostic_generation(),
                         state.produced_segments,
                         state.released_segments,
-                    ));
+                    );
                 }
                 state.waiting_for_capacity = false;
                 return Ok(());
@@ -1029,25 +1029,25 @@ impl ClocklessTranscodeControl {
             // terminal fragment then has no URL that a browser could fetch to release capacity.
             if ahead <= self.inner.capacity {
                 if state.waiting_for_capacity {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote-stream clockless generation resumed: generation={} produced_segments={} released_segments={} ahead_segments={ahead}",
                         self.diagnostic_generation(),
                         state.produced_segments,
                         state.released_segments,
-                    ));
+                    );
                 }
                 state.waiting_for_capacity = false;
                 return Ok(());
             }
             if !state.waiting_for_capacity {
                 state.waiting_for_capacity = true;
-                crate::logger::log(format!(
+                crate::log!(
                     "remote-stream clockless generation parked: generation={} produced_segments={} released_segments={} ahead_segments={ahead} target_segments={}",
                     self.diagnostic_generation(),
                     state.produced_segments,
                     state.released_segments,
                     self.inner.capacity,
-                ));
+                );
             }
             state = self.inner.wake.wait(state).unwrap();
         }
@@ -1454,9 +1454,9 @@ impl ClocklessLatencyReconciler {
             } else {
                 "none (pending adjustment cancelled)"
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "remote-stream applied latency reconciliation: old_samples={previous} new_samples={total_latency_samples} delta_samples={delta} action={action}"
-            ));
+            );
         }
         self.previous_total_latency_samples = Some(total_latency_samples);
 
@@ -1529,7 +1529,7 @@ impl ClocklessAudioProcessor {
                     return Err("clockless transcode cancelled".to_owned());
                 }
                 Err(HandoffWaitError::TimedOut) => {
-                    crate::logger::log("remote DSP handoff timeout; continuing without DSP");
+                    crate::log!("remote DSP handoff timeout; continuing without DSP");
                     if let Some(chain) = config.vst3.take() {
                         chain.status.mark_handoff_timeout();
                     }
@@ -1599,7 +1599,7 @@ impl ClocklessAudioProcessor {
             if let Some(error) = user_reset_failure
                 && let Some(chain) = config.vst3.as_ref()
             {
-                crate::logger::log(format!("remote user-chain handoff reset failed: {error}"));
+                crate::log!("remote user-chain handoff reset failed: {error}");
                 chain
                     .processor
                     .report_process_failure(format!("handoff reset: {error}"));
@@ -1609,7 +1609,7 @@ impl ClocklessAudioProcessor {
             if let Some(error) = effetune_reset_failure
                 && let Some(chain) = config.effetune.as_ref()
             {
-                crate::logger::log(format!("remote EffeTune handoff reset failed: {error}"));
+                crate::log!("remote EffeTune handoff reset failed: {error}");
                 chain
                     .processor
                     .report_process_failure(format!("handoff reset: {error}"));
@@ -1693,7 +1693,7 @@ impl ClocklessAudioProcessor {
                     sample_rate,
                 )
             {
-                crate::logger::log(format!("remote-stream EffeTune reset failed: {error}"));
+                crate::log!("remote-stream EffeTune reset failed: {error}");
                 chain.status.mark_effetune_processing_failed();
                 effetune = None;
             }
@@ -1776,9 +1776,9 @@ impl ClocklessAudioProcessor {
                     Ok(false) => {}
                     Err(error) => {
                         if self.vst3_health.failed() && !chain.failed.swap(true, Ordering::AcqRel) {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "remote-stream VST3 process failed; continuing dry: {error}"
-                            ));
+                            );
                             chain.processor.report_process_failure(error);
                             chain.status.mark_processing_failed();
                         }
@@ -1818,9 +1818,7 @@ impl ClocklessAudioProcessor {
                 {
                     Err(total) => {
                         if !chain.failed.swap(true, Ordering::AcqRel) {
-                            crate::logger::log(format!(
-                                "remote-stream EffeTune latency exceeded: {total:.3}s"
-                            ));
+                            crate::log!("remote-stream EffeTune latency exceeded: {total:.3}s");
                             chain.status.mark_latency_exceeded(total);
                         }
                     }
@@ -1847,9 +1845,9 @@ impl ClocklessAudioProcessor {
                                 if self.effetune_health.failed()
                                     && !chain.failed.swap(true, Ordering::AcqRel)
                                 {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "remote-stream EffeTune process failed; keeping user-chain output: {error}"
-                                    ));
+                                    );
                                     chain.processor.report_process_failure(error);
                                     chain.status.mark_effetune_processing_failed();
                                 }
@@ -1948,9 +1946,7 @@ impl ClocklessAudioProcessor {
                         applied
                     }
                     Err(error) => {
-                        crate::logger::log(format!(
-                            "remote-stream EffeTune EOS tail process failed: {error}"
-                        ));
+                        crate::log!("remote-stream EffeTune EOS tail process failed: {error}");
                         if health.failed() && !chain.failed.swap(true, Ordering::AcqRel) {
                             chain.processor.report_process_failure(error);
                             chain.status.mark_effetune_processing_failed();
@@ -2247,12 +2243,12 @@ pub(crate) fn run_clockless_stream(
 ) -> Result<ClocklessTranscodeReport, String> {
     control.set_diagnostic_generation(options.diagnostic_generation);
     let generation = control.diagnostic_generation();
-    crate::logger::log(format!(
+    crate::log!(
         "remote-stream clockless generation start: generation={generation} origin_secs={:.3} prefetch_target_secs={:.3} segment_capacity={}",
         options.source_origin_secs,
         options.segment_capacity as f64 * f64::from(SEGMENT_DURATION_SECS),
         options.segment_capacity,
-    ));
+    );
     let result =
         run_clockless_stream_inner(options, control, stream_output, audio_processing, on_ready);
     let reason = match &result {
@@ -2260,9 +2256,9 @@ pub(crate) fn run_clockless_stream(
         Err(error) if error == "clockless transcode cancelled" => "cancel".to_owned(),
         Err(error) => format!("error error={error}"),
     };
-    crate::logger::log(format!(
+    crate::log!(
         "remote-stream clockless generation stopped: generation={generation} reason={reason}"
-    ));
+    );
     result
 }
 
@@ -2537,11 +2533,11 @@ fn run_clockless_stream_inner(
                             continue;
                         }
                         if state.video_frames == 0 {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "remote-stream clockless first video frame: generation={} origin_secs={source_origin_secs:.3} frame_pts_secs={pts:.3} delta_secs={:.3}",
                                 state.control.diagnostic_generation(),
                                 pts - source_origin_secs,
-                            ));
+                            );
                         }
                         state.push_video_frame(&frame, pts)?;
                     }
@@ -2564,9 +2560,9 @@ fn run_clockless_stream_inner(
             state.times.audio_decode_resample_secs += send_started.elapsed().as_secs_f64();
             if let Err(error) = send_result {
                 if audio_startup.skip_invalid_packet(error) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote-stream clockless audio send_packet: {error}; skipping incomplete TS/PS startup packet"
-                    ));
+                    );
                     continue;
                 }
                 return Err(format!("audio send_packet: {error}"));
@@ -2608,13 +2604,13 @@ fn run_clockless_stream_inner(
     // Once EOF is known, the remaining codec delay and final fragment are bounded and use the
     // ring's reserved terminal capacity after the bounded working fragment.
     let ahead = state.control.snapshot();
-    crate::logger::log(format!(
+    crate::log!(
         "remote-stream clockless {} reached: generation={} transition=Producing->Finishing produced_segments={} released_segments={}",
         if reached_limit { "source limit" } else { "EOF" },
         state.control.diagnostic_generation(),
         ahead.produced_segments,
         ahead.released_segments,
-    ));
+    );
     state.control.begin_finishing();
 
     if !reached_limit {
@@ -2749,13 +2745,16 @@ fn finish_transcode(
     }
     state.observe_segments();
     let final_metrics = state.output.metrics();
-    crate::logger::log(format!(
+    crate::log!(
         "remote-stream clockless final fragment published: generation={} terminal_sequence={} generated_end_secs={:.3} ended={}",
         state.control.diagnostic_generation(),
-        terminal_sequence.map_or_else(|| "none".to_owned(), |sequence| sequence.to_string()),
+        terminal_sequence.map_or_else(
+            || crate::safe_format!("none"),
+            |sequence| crate::safe_format!("{sequence}")
+        ),
         final_metrics.generated_end_secs,
         final_metrics.ended,
-    ));
+    );
 
     let wall_secs = wall_started.elapsed().as_secs_f64();
     let source_secs_processed = (state.max_source_pts - source_start_secs).max(0.0);

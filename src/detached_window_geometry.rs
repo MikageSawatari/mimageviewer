@@ -471,13 +471,11 @@ pub fn apply_outer_rect(
 ) -> Result<PlacementApplied, PlacementMismatch> {
     let result = apply_outer_rect_with(&mut native::Native, hwnd, target);
     match &result {
-        Ok(applied) => crate::logger::log(format!(
+        Ok(applied) => crate::log!(
             "[detached-placement] hwnd={hwnd:#x} target={target:?} moved={} outcome=Exact",
             applied.moved
-        )),
-        Err(error) => crate::logger::log(format!(
-            "[detached-placement] hwnd={hwnd:#x} outcome=Mismatch {error:?}"
-        )),
+        ),
+        Err(error) => crate::log!("[detached-placement] hwnd={hwnd:#x} outcome=Mismatch {error:?}"),
     }
     result
 }

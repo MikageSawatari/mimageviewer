@@ -106,17 +106,14 @@ pub(crate) fn mark_for_rebuild(path: &Path, error: &rusqlite::Error) {
         return;
     }
     let marker = rebuild_marker(path);
-    crate::logger::log(format!("file_list corruption {}: {error}", path.display()));
+    crate::log!("file_list corruption {}: {error}", path.display());
     if let Err(error) = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&marker)
     {
         if error.kind() != std::io::ErrorKind::AlreadyExists {
-            crate::logger::log(format!(
-                "file_list rebuild marker {}: {error}",
-                marker.display()
-            ));
+            crate::log!("file_list rebuild marker {}: {error}", marker.display());
         }
     }
 }
@@ -149,15 +146,12 @@ impl FileListDb {
     ) -> Result<Self, String> {
         let marker = rebuild_marker(path);
         if marker.exists() {
-            crate::logger::log(format!(
-                "file_list: rebuild marker found: {}",
-                marker.display()
-            ));
+            crate::log!("file_list: rebuild marker found: {}", marker.display());
         } else {
             match Self::open_at(path) {
                 Ok(db) => return Ok(db),
                 Err(error) => {
-                    crate::logger::log(format!("file_list: open failed: {error}"));
+                    crate::log!("file_list: open failed: {error}");
                     mark_for_rebuild(path, &error);
                 }
             }
@@ -184,15 +178,15 @@ impl FileListDb {
             Self::open_at(path).map_err(|e| e.to_string())
         };
         let db = recreate().inspect_err(|e| {
-            crate::logger::log(format!("file_list: recreation failed: {e}"));
+            crate::log!("file_list: recreation failed: {e}");
             notify("ファイル一覧を作成できませんでした。次回の起動時に確認し直します。");
         })?;
         if let Err(error) = std::fs::remove_file(&marker) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                crate::logger::log(format!(
+                crate::log!(
                     "file_list remove rebuild marker {}: {error}",
                     marker.display()
-                ));
+                );
             }
         }
         Ok(db)

@@ -254,10 +254,10 @@ impl AutoTags {
             .as_mut()
             .map_or(Ok(()), |session| session.release(&resources.model));
         drop(resources);
-        crate::logger::log(format!(
+        crate::log!(
             "idle_prepare: AutoTag release {} ms",
             started.elapsed().as_millis()
-        ));
+        );
         result
     }
     fn probe_model(&mut self, cancel: &AtomicBool) -> Option<PathBuf> {
@@ -314,7 +314,7 @@ impl AutoTags {
 impl Drop for AutoTags {
     fn drop(&mut self) {
         if let Err(error) = self.release_resources() {
-            crate::logger::log(format!("idle_prepare: release tags: {error:?}"));
+            crate::log!("idle_prepare: release tags: {error:?}");
         }
     }
 }

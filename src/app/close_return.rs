@@ -463,9 +463,7 @@ impl App {
         };
         if is_zip_return {
             self.pending_return_to_parent.clear();
-            crate::logger::log(
-                "archive list return retired: new reader accepted in owning context",
-            );
+            crate::log!("archive list return retired: new reader accepted in owning context");
         }
     }
 

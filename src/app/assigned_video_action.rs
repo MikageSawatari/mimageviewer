@@ -711,10 +711,7 @@ impl App {
         };
         let action = press.action;
         if super::super::operation_script_runtime::script_slot_number(action).is_some() {
-            crate::logger::log(format!(
-                "Noncanonical assigned script: {}",
-                action.ini_name()
-            ));
+            crate::log!("Noncanonical assigned script: {}", action.ini_name());
             return AssignedOutcome::Rejected("noncanonical script");
         }
         if press.surface != AssignedSurface::NativeVideo

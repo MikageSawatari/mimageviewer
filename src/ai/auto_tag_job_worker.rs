@@ -45,6 +45,22 @@ pub(crate) enum AutoTagOutcome {
     Cancelled,
 }
 
+impl AutoTagOutcome {
+    fn log_word(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::AlreadyCreated => "AlreadyCreated",
+            Self::Missing => "Missing",
+            Self::Unconverted => "Unconverted",
+            Self::PasswordRequired => "PasswordRequired",
+            Self::VideoCover => "VideoCover",
+            Self::Failed => "Failed",
+            Self::Discarded => "Discarded",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
 pub(crate) enum AutoTagEvent {
     Changed { item_key: String },
     ItemDone(AutoTagOutcome),
@@ -120,7 +136,7 @@ pub(crate) fn spawn(
             };
             drop(hold);
             if let Err(error) = &result {
-                crate::logger::log(format!("auto_tag_job: {error}"));
+                crate::log!("auto_tag_job: {error}");
             }
             send(&events_tx, &repaint, AutoTagEvent::Finished(result));
         })?;
@@ -138,15 +154,13 @@ fn send(tx: &Sender<AutoTagEvent>, repaint: &egui::Context, event: AutoTagEvent)
 }
 
 fn stage(config: &AutoTagWorkerConfig, kind: &str, started: Instant) {
-    crate::perf::event(
+    crate::perf_event!(
         "auto_tag",
         kind,
-        None,
-        config.input_seq,
-        &[(
-            "ms",
-            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-        )],
+        seq = config.input_seq,
+        {
+            "ms": started.elapsed().as_secs_f64() * 1000.0,
+        },
     );
 }
 
@@ -203,7 +217,7 @@ fn run(
         },
         || {
             if let Err(error) = runtime.release_external_session(&config.model_path) {
-                crate::logger::log(format!("auto_tag_job: release tagger session: {error}"));
+                crate::log!("auto_tag_job: release tagger session: {error}");
             }
         },
     )
@@ -239,7 +253,7 @@ pub(super) fn receive_commands(
                 break;
             }
             let sent = send(events, repaint, AutoTagEvent::ItemDone(result));
-            timing.done(&format!("{result:?}"), received_at, Instant::now());
+            timing.done(result.log_word(), received_at, Instant::now());
             if !sent {
                 break;
             }
@@ -427,7 +441,7 @@ pub(crate) fn process_target(
     let image = match decoded {
         Ok(image) => image,
         Err(error) => {
-            crate::logger::log(format!("auto_tag_job: image decode: {error}"));
+            crate::log!("auto_tag_job: image decode: {error}");
             return Ok(AutoTagOutcome::Failed);
         }
     };
@@ -465,7 +479,7 @@ fn save_with_notice(
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if signature(&source.signature_path) != Some(source.signature) {
-        crate::logger::log("auto_tag_job: discarded changed source");
+        crate::log!("auto_tag_job: discarded changed source");
         return Ok(AutoTagOutcome::Discarded);
     }
     if cancel.load(Ordering::Acquire) {
@@ -520,6 +534,61 @@ fn save_with_notice(
     }
     tx.commit()?;
     Ok(AutoTagOutcome::Created)
+}
+
+#[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, marker: &str) {
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let config = AutoTagWorkerConfig {
+        model_path: root.join("unused.onnx"),
+        metadata_path: root.join("unused.json"),
+        tags_db_path: root.join("tags.db"),
+        rotation_db_path: root.join("rotation.db"),
+        raw: crate::raw::RawDecodeContext::new(
+            Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+            Default::default(),
+        ),
+        book_cover_env: BookCoverEnv::default(),
+        input_seq: 0,
+    };
+    let mut db = crate::tags_db::TagsDb::open_at(&config.tags_db_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = crate::log_privacy_tests::content_stage("auto_tag", || {
+        process_target(
+            &config,
+            db.connection_mut(),
+            None,
+            &cancel,
+            &CaptionTarget::Image(path.to_owned()),
+            1,
+            false,
+            None,
+            &mut |_| {
+                Ok(TaggerOutput {
+                    ratings: [0.1, 0.2, 0.3, 0.4],
+                    tags: vec![super::tagger::TaggerTag {
+                        tag: marker.to_owned(),
+                        category: super::tagger::TaggerCategory::General,
+                        score: 0.8,
+                    }],
+                })
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(result, AutoTagOutcome::Created);
+    assert_eq!(
+        db.connection()
+            .query_row("SELECT COUNT(*) FROM auto_tag_items", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let saved: String = db
+        .connection()
+        .query_row("SELECT tag FROM auto_tag_terms", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(saved, marker);
 }
 
 #[cfg(test)]

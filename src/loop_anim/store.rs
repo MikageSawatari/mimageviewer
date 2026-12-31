@@ -293,13 +293,7 @@ impl LoopAnimIndex {
             let started = std::time::Instant::now();
             let result = load_keys(&data_dir);
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "loop_anim",
-                    "index",
-                    None,
-                    0,
-                    &[("ms", (started.elapsed().as_secs_f64() * 1000.).into())],
-                );
+                crate::perf_event!("loop_anim", "index", seq = 0, {"ms": (started.elapsed().as_secs_f64() * 1000.)});
             }
             let _ = tx.send((generation, result));
             worker_ctx.request_repaint();
@@ -354,7 +348,7 @@ impl LoopAnimIndex {
                 None
             }
             Err(error) => {
-                crate::logger::log(format!("loop animation index load failed: {error}"));
+                crate::log!("loop animation index load failed: {error}");
                 Some(error)
             }
         }

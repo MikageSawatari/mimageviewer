@@ -782,7 +782,7 @@ impl BookCompositionProcessOwner {
         if let Some(handle) = self.handle.take()
             && handle.join().is_err()
         {
-            crate::logger::log("composition writer panicked during exit");
+            crate::log!("composition writer panicked during exit");
         }
         let mut portal = self._portal.state.lock().unwrap();
         if portal
@@ -869,7 +869,7 @@ impl Drop for BookCompositionMaintenanceLease {
                 .map_err(|error| error.to_string())
                 .and_then(|()| rx.recv().map_err(|error| error.to_string())?);
             if let Err(error) = result {
-                crate::logger::log(format!("composition maintenance reload failed: {error}"));
+                crate::log!("composition maintenance reload failed: {error}");
             }
         }
         self.portal.state.lock().unwrap().lease_generation = None;
@@ -1283,7 +1283,7 @@ fn run_worker(
                         }
                     }
                     Err(error) => {
-                        crate::logger::log(format!("composition write failed: {error}"));
+                        crate::log!("composition write failed: {error}");
                         publish(&shared, &state, Vec::new(), Some(error.clone()));
                         (false, Err(error))
                     }

@@ -6,6 +6,7 @@ mod diagnostics;
 mod http;
 mod image_support;
 mod ipc_client;
+mod log_schema;
 mod path_guard;
 mod store;
 mod web_assets;

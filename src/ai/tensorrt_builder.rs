@@ -260,7 +260,7 @@ mod exit_tests {
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(code), "{:?}", output);
-            let log = std::fs::read_dir(directory.path().join("mimageviewer/startup-logs"))
+            let log = std::fs::read_dir(directory.path().join("mimageviewer/startup-logs/v2"))
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
                 .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
@@ -287,7 +287,10 @@ mod exit_tests {
         let mode = std::env::var("MIV_BUILDER_EXIT_TEST").unwrap();
         miv_startup::init_process(miv_startup::Role::Core, env!("CARGO_PKG_VERSION"), false);
         for _ in 0..512 {
-            miv_startup::record_detail("exit-fixture", "builder-pending-before-exit");
+            miv_startup::record_detail(
+                "exit-fixture",
+                crate::safe_format!("builder-pending-before-exit"),
+            );
         }
         let mut args = vec!["test-worker".to_owned(), super::TRT_BUILD_ARG.to_owned()];
         match mode.as_str() {

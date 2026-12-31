@@ -1,5 +1,6 @@
 //! Receive Windows session-end broadcasts independently of the GUI event loop.
 
+use mimageviewer_safe_log::SafeText;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
@@ -15,13 +16,12 @@ use crate::previous_run_diagnostics::SessionEndingHandle;
 const WAIT_LIMIT: Duration = Duration::from_millis(4500);
 const WINDOW_CLASS: windows::core::PCWSTR = w!("mImageViewer.SessionEnd");
 
-fn log(message: impl AsRef<str>) {
-    let message = message.as_ref();
+fn log(message: SafeText) {
     // Admission precedes the normal logger's initialization.
     if crate::log_writer::publication(crate::log_writer::Sink::Normal).is_none() {
-        miv_startup::record_detail("session_end", message);
+        miv_startup::record_detail("session_end", message.clone());
     }
-    crate::logger::log(message);
+    crate::logger::write(message);
 }
 
 trait Actions {
@@ -46,7 +46,9 @@ impl<'a> SessionEnd<'a> {
 
     fn end_session(&self, ending: bool) {
         if !ending {
-            log("session_end: Windows session end cancelled");
+            log(crate::safe_format!(
+                "session_end: Windows session end cancelled"
+            ));
             return;
         }
         let deadline = match self.deadline.get() {
@@ -54,15 +56,19 @@ impl<'a> SessionEnd<'a> {
             None => {
                 let deadline = self.actions.now() + WAIT_LIMIT;
                 self.deadline.set(Some(deadline));
-                log("session_end: Windows session end received");
+                log(crate::safe_format!(
+                    "session_end: Windows session end received"
+                ));
                 self.actions.mark();
                 let signaled = self.actions.signal();
-                log(format!("session_end: shutdown event signaled={signaled}"));
+                log(crate::safe_format!(
+                    "session_end: shutdown event signaled={signaled}"
+                ));
                 deadline
             }
         };
         self.actions.wait_until(deadline);
-        log("session_end: exit wait timed out");
+        log(crate::safe_format!("session_end: exit wait timed out"));
     }
 }
 
@@ -93,7 +99,9 @@ pub(crate) fn start(record: Option<SessionEndingHandle>) {
     // This window comes before winit's, on another thread: fix the default first.
     crate::monitor::establish_process_dpi_awareness();
     if let Err(error) = unsafe { SetProcessShutdownParameters(0x300, 0) } {
-        log(format!("session_end: shutdown priority failed: {error}"));
+        log(crate::safe_format!(
+            "session_end: shutdown priority failed: {error}"
+        ));
     }
     if let Err(error) = std::thread::Builder::new()
         .name("mimv-session-end".into())
@@ -101,11 +109,15 @@ pub(crate) fn start(record: Option<SessionEndingHandle>) {
             let actions = ProcessActions(record);
             let handler = SessionEnd::new(&actions);
             if let Err(error) = with_window(&handler, |_| message_loop()) {
-                log(format!("session_end: window unavailable: {error}"));
+                log(crate::safe_format!(
+                    "session_end: window unavailable: {error}"
+                ));
             }
         })
     {
-        log(format!("session_end: thread unavailable: {error}"));
+        log(crate::safe_format!(
+            "session_end: thread unavailable: {error}"
+        ));
     }
 }
 
@@ -164,11 +176,15 @@ impl Drop for SessionWindow {
             if IsWindow(Some(self.hwnd)).as_bool() {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 if let Err(error) = DestroyWindow(self.hwnd) {
-                    log(format!("session_end: DestroyWindow failed: {error}"));
+                    log(crate::safe_format!(
+                        "session_end: DestroyWindow failed: {error}"
+                    ));
                 }
             }
             if let Err(error) = UnregisterClassW(WINDOW_CLASS, Some(self.instance)) {
-                log(format!("session_end: UnregisterClassW failed: {error}"));
+                log(crate::safe_format!(
+                    "session_end: UnregisterClassW failed: {error}"
+                ));
             }
         }
     }
@@ -204,7 +220,7 @@ unsafe extern "system" fn window_proc(
                 if SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) == 0
                     && GetLastError() != ERROR_SUCCESS
                 {
-                    log("session_end: SetWindowLongPtrW failed");
+                    log(crate::safe_format!("session_end: SetWindowLongPtrW failed"));
                     return LRESULT(0);
                 }
             }

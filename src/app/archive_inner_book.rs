@@ -295,7 +295,7 @@ impl App {
                 ActionAdmission::Accepted,
             )
         } else {
-            crate::logger::log("archive book open: accepted level has no index continuation");
+            crate::log!("archive book open: accepted level has no index continuation");
             self.show_feedback_warning(
                 "本の準備を開始できませんでした。一覧を再読み込みしてください".into(),
             );
@@ -333,7 +333,7 @@ impl App {
 
     pub(super) fn finalize_archive_book_open_outcome(&mut self, outcome: ArchiveBookOpenOutcome) {
         use ArchiveBookOpenOutcome::*;
-        crate::logger::log(format!("detached archive book open: {outcome:?}"));
+        crate::log!("detached archive book open: {outcome:?}");
         let message = match outcome {
             Opened | Waiting | Stale => return,
             ScopeMissing | ScopeChanged => {
@@ -421,25 +421,25 @@ impl App {
 
     pub(super) fn apply_zip_list_return(&mut self, request: ZipListReturnRequest) {
         if self.projected_viewer_context_id() != self.viewer_context_main() {
-            crate::logger::log("archive list return dropped: foreign context");
+            crate::log!("archive list return dropped: foreign context");
             return;
         }
         let (ticket, needs_close) = match request {
             ZipListReturnRequest::Live { ticket } => (ticket, true),
             ZipListReturnRequest::Terminal { ticket } => (ticket, false),
             ZipListReturnRequest::PreparedLive(_) | ZipListReturnRequest::PreparedTerminal(_) => {
-                crate::logger::log("archive list return dropped: unissued request");
+                crate::log!("archive list return dropped: unissued request");
                 return;
             }
         };
         // Reader acceptance retires this context's authority even when rows,
         // prefix and Chosen are unchanged. Consume it once, including stale plans.
         let Some(plan) = self.consume_issued_zip_list_return(&ticket) else {
-            crate::logger::log("archive list return dropped: delivery lifetime ended");
+            crate::log!("archive list return dropped: delivery lifetime ended");
             return;
         };
         if let Some(reason) = self.zip_list_return_stale_reason(&plan) {
-            crate::logger::log(format!("archive list return destination dropped: {reason}"));
+            crate::log!("archive list return destination dropped: {reason}");
             if needs_close && self.fullscreen_idx.is_some() {
                 self.accept_current_page_list_request();
                 self.finish_main_fullscreen_list_return(FullscreenCloseDestination::CurrentList);
@@ -455,7 +455,7 @@ impl App {
             return;
         };
         if !nav.apply_list_return_plan(&plan) {
-            crate::logger::log("archive list return dropped after teardown: stale choice");
+            crate::log!("archive list return dropped after teardown: stale choice");
             return;
         }
         self.accept_zip_level_navigation();

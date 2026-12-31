@@ -26,7 +26,9 @@ fn stalled_output(
         let (services, guard) = Persistence::start(None).unwrap();
         services
             .tx
-            .send(Command::Log("stalled writer primer".into()))
+            .send(Command::Log(mimageviewer_safe_log::safe_format!(
+                "stalled writer primer"
+            )))
             .unwrap();
         let (done_tx, done_rx) = mpsc::channel();
         let handler = std::thread::spawn(move || {
@@ -87,7 +89,7 @@ fn app(services: Persistence) -> MusicVideoLabApp {
 fn p4c_review_save_failure_returns_with_stalled_output() {
     stalled_output(
         "app::diagnostics_tests::p4c_review_save_failure_returns_with_stalled_output",
-        &["stalled save failure"],
+        &["project save failed: <s "],
         None,
         |services| {
             let temp = tempfile::tempdir().unwrap();
@@ -114,7 +116,7 @@ fn p4c_review_save_failure_returns_with_stalled_output() {
 fn p4c_review_mp4_failure_returns_with_stalled_output() {
     stalled_output(
         "app::diagnostics_tests::p4c_review_mp4_failure_returns_with_stalled_output",
-        &["stalled MP4 failure"],
+        &["MP4 export failed: io-error"],
         None,
         |services| {
             let temp = tempfile::tempdir().unwrap();
@@ -212,7 +214,10 @@ fn p4c_review_preview_benchmark_returns_with_stalled_stdout() {
 fn p4c_review_gui_bootstrap_errors_return_with_stalled_output() {
     stalled_output(
         "app::diagnostics_tests::p4c_review_gui_bootstrap_errors_return_with_stalled_output",
-        &["フォントを読み込めません", "stalled GUI creation failure"],
+        &[
+            "フォントを読み込めません",
+            "音楽ビデオエディタを起動できません",
+        ],
         None,
         |services| {
             let font = crate::project::FontData {

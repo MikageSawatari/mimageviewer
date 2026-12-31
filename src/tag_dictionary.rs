@@ -152,20 +152,19 @@ impl TagDictionary {
             Ok(dictionary) => (dictionary, None),
             Err(error) => {
                 let warning = format!("AI タグの上書き辞書を読み込めませんでした: {error}");
-                crate::logger::log(&warning);
+                crate::log!("AI タグの上書き辞書を読み込めませんでした: {error}");
                 (Self::bundled(version), Some(warning))
             }
         };
-        crate::perf::event(
+        crate::perf_event!(
             "auto_tags",
             "dictionary_load",
-            None,
-            version,
-            &[
-                ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ("override_failed", warning.is_some().into()),
-                ("entries", dictionary.entries.len().into()),
-            ],
+            seq = version,
+            {
+                "ms": (start.elapsed().as_secs_f64() * 1000.0),
+                "override_failed": warning.is_some(),
+                "entries": dictionary.entries.len(),
+            },
         );
         DictionaryLoad {
             dictionary: Arc::new(dictionary),

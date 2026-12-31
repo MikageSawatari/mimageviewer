@@ -148,7 +148,7 @@ impl AutoTagSuggestionCache {
         let (choices, warning) = match value {
             Ok(choices) => (choices, None),
             Err(error) => {
-                crate::logger::log(format!("auto_tag suggestions: {error}"));
+                crate::log!("auto_tag suggestions: {error}");
                 (Vec::new(), Some(error))
             }
         };
@@ -212,15 +212,13 @@ fn read_choices(request: &Request) -> Result<Vec<AutoTagSuggestion>, String> {
             })
             .collect())
     })();
-    crate::perf::event(
+    crate::perf_event!(
         "auto_tag",
         "suggestions",
-        None,
-        request.key.version,
-        &[(
-            "ms",
-            serde_json::json!(start.elapsed().as_secs_f64() * 1000.0),
-        )],
+        seq = request.key.version,
+        {
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+        },
     );
     result
 }

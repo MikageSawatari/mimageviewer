@@ -518,7 +518,7 @@ impl DepthViewState {
             self.source = match result.and_then(|(input, guide)| submit(key, input, guide)) {
                 Ok(pending) => DepthSourcePhase::Estimating { key, pending },
                 Err(reason) => {
-                    crate::logger::log(format!("[Depth] {reason}"));
+                    crate::log!("[Depth] {reason}");
                     DepthSourcePhase::Failed { key, reason }
                 }
             };
@@ -557,7 +557,7 @@ impl DepthViewState {
                     }
                 }
                 Err(reason) => {
-                    crate::logger::log(format!("[Depth] {reason}"));
+                    crate::log!("[Depth] {reason}");
                     self.source = DepthSourcePhase::Failed { key, reason };
                 }
             }
@@ -586,7 +586,7 @@ impl DepthViewState {
                 readback: gpu.readback(device, queue, &color),
             },
             Err(reason) => {
-                crate::logger::log(format!("[Depth next] {reason}"));
+                crate::log!("[Depth next] {reason}");
                 DepthNextPhase::Failed { reason }
             }
         };
@@ -632,7 +632,7 @@ impl DepthViewState {
             slot.phase = match result.and_then(|(input, guide)| submit(slot.key, input, guide)) {
                 Ok(pending) => DepthNextPhase::Estimating { pending },
                 Err(reason) => {
-                    crate::logger::log(format!("[Depth next] {reason}"));
+                    crate::log!("[Depth next] {reason}");
                     DepthNextPhase::Failed { reason }
                 }
             };
@@ -664,7 +664,7 @@ impl DepthViewState {
                     self.next = None;
                 }
                 Err(reason) => {
-                    crate::logger::log(format!("[Depth next] {reason}"));
+                    crate::log!("[Depth next] {reason}");
                     slot.phase = DepthNextPhase::Failed { reason };
                 }
             }
@@ -704,20 +704,16 @@ pub(crate) fn record_next_event(
     input_seq: u64,
     started: Instant,
 ) {
-    crate::perf::event(
+    crate::perf_event!(
         "depth",
         "next_prefetch",
-        None,
-        input_seq,
-        &[
-            ("stage", stage.into()),
-            ("idx", target.idx.into()),
-            ("key", format!("{:?}", key.texture_id).into()),
-            (
-                "elapsed_ms",
-                (started.elapsed().as_secs_f64() * 1000.0).into(),
-            ),
-        ],
+        seq = input_seq,
+        {
+            "stage": stage,
+            "idx": target.idx,
+            "key": crate::log_words::texture_id(key.texture_id),
+            "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0),
+        },
     );
 }
 impl Drop for DepthViewState {

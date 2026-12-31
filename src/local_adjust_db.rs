@@ -388,9 +388,7 @@ pub fn repack_legacy_masks(path: &Path) -> RepackReport {
                 report.bytes_after += packed.len() as u64;
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "local_adjust: mask repack failed for {key}: {error}"
-                ));
+                crate::log!("local_adjust: mask repack failed for {key}: {error}");
             }
         }
     }
@@ -407,7 +405,7 @@ pub fn repack_legacy_masks(path: &Path) -> RepackReport {
                     std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
             }
             Err(error) => {
-                crate::logger::log(format!("local_adjust: VACUUM after repack failed: {error}"));
+                crate::log!("local_adjust: VACUUM after repack failed: {error}");
             }
         }
     }

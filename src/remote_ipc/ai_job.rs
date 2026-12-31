@@ -398,9 +398,9 @@ impl RemoteAiJobRegistry {
                             None,
                         ),
                         Err(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "remote_ipc: remote AI completion publication failed: {error}"
-                            ));
+                            );
                             (
                                 RemoteAiExecutionOutcome::Failed(
                                     "AI 処理結果を公開できませんでした".to_owned(),
@@ -421,9 +421,7 @@ impl RemoteAiJobRegistry {
             self.complete(
                 &job_id,
                 RemoteAiExecutionOutcome::Failed({
-                    crate::logger::log(format!(
-                        "remote_ipc: remote AI thread start failed: {error}"
-                    ));
+                    crate::log!("remote_ipc: remote AI thread start failed: {error}");
                     "AI 処理を開始できませんでした".to_owned()
                 }),
             );

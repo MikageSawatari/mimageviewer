@@ -313,32 +313,65 @@ pub trait Connection: Read + Write {
     fn server_pid(&mut self) -> io::Result<u32>;
     fn allow_foreground(&mut self, pid: u32) -> io::Result<()>;
 }
+/// A foreground grant diagnostic retains its OS error before formatting.
+pub enum ForegroundDiagnostic {
+    ChildGrant(io::Error),
+    ServerGrant(io::Error),
+    ServerPidUnavailable(Option<io::Error>),
+}
+impl ForegroundDiagnostic {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::ChildGrant(_) => "child-foreground-grant-failed",
+            Self::ServerGrant(_) => "server-foreground-grant-failed",
+            Self::ServerPidUnavailable(_) => "server-pid-unavailable",
+        }
+    }
+    pub fn os_error(&self) -> Option<i32> {
+        match self {
+            Self::ChildGrant(error) | Self::ServerGrant(error) => error.raw_os_error(),
+            Self::ServerPidUnavailable(error) => error.as_ref().and_then(io::Error::raw_os_error),
+        }
+    }
+}
+impl std::fmt::Display for ForegroundDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ChildGrant(error) => {
+                write!(f, "browser_view: child foreground grant failed: {error}")
+            }
+            Self::ServerGrant(error) => {
+                write!(f, "browser_view: server foreground grant failed: {error}")
+            }
+            Self::ServerPidUnavailable(_) => {
+                f.write_str("browser_view: server PID unavailable; foreground grant skipped")
+            }
+        }
+    }
+}
 pub fn grant_child_foreground(
     pid: u32,
     grant: impl FnOnce(u32) -> io::Result<()>,
-    mut log: impl FnMut(&str),
+    mut log: impl FnMut(ForegroundDiagnostic),
 ) {
     if let Err(error) = grant(pid) {
-        log(&format!(
-            "browser_view: child foreground grant failed: {error}"
-        ));
+        log(ForegroundDiagnostic::ChildGrant(error));
     }
 }
 pub fn deliver(
     stream: &mut impl Connection,
     request: &Request,
-    mut log: impl FnMut(&str),
+    mut log: impl FnMut(ForegroundDiagnostic),
 ) -> io::Result<()> {
     request.validate()?;
     match stream.server_pid() {
         Ok(pid) if pid != 0 => {
             if let Err(error) = stream.allow_foreground(pid) {
-                log(&format!(
-                    "browser_view: server foreground grant failed: {error}"
-                ));
+                log(ForegroundDiagnostic::ServerGrant(error));
             }
         }
-        _ => log("browser_view: server PID unavailable; foreground grant skipped"),
+        Ok(_) => log(ForegroundDiagnostic::ServerPidUnavailable(None)),
+        Err(error) => log(ForegroundDiagnostic::ServerPidUnavailable(Some(error))),
     }
     write_frame(stream, request)?;
     let response: Response = read_frame(stream)?;

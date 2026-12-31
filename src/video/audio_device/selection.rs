@@ -91,7 +91,7 @@ pub(super) fn enumerate() -> Result<Vec<OutputDeviceInfo>, String> {
             match super::exclusive::device_info(&id.to_string()) {
                 Ok(info) => info,
                 Err(error) => {
-                    crate::logger::log(format!("audio exclusive capabilities {id}: {error}"));
+                    crate::log!("audio exclusive capabilities {id}: {error}");
                     (None, Vec::new())
                 }
             };

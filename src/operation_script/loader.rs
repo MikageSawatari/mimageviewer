@@ -218,7 +218,7 @@ impl OperationScriptLoader {
             data_dir,
             ctx,
         ) {
-            crate::logger::log(format!("operation script: {error}"));
+            crate::log!("operation script: {error}");
             self.state = OperationScriptState::Failed(error);
         }
     }
@@ -325,7 +325,7 @@ impl OperationScriptLoader {
                 Err(TryRecvError::Disconnected) => {
                     if matches!(self.state, OperationScriptState::Loading(_)) {
                         let error = "読み込みworkerが結果を返さず終了しました".to_owned();
-                        crate::logger::log(format!("operation script: {error}"));
+                        crate::log!("operation script: {error}");
                         self.state = OperationScriptState::Failed(error);
                     }
                     break;

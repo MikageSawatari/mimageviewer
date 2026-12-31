@@ -637,20 +637,16 @@ impl AudioOutput {
         // (= overlay / analyzer は体感 A/V offset 未確定として扱う)。
         self.diagnostics.clear_audio_position();
         if let Some((processed, raw_pending, tx_queued, now_at_clear)) = snapshot_for_log {
-            crate::perf::event(
+            crate::perf_event!(
                 "audio_out",
                 "buffer_clear",
-                None,
-                0,
-                &[
-                    ("processed_secs_before", serde_json::Value::from(processed)),
-                    (
-                        "raw_pending_secs_before",
-                        serde_json::Value::from(raw_pending),
-                    ),
-                    ("audio_tx_queued_before", serde_json::Value::from(tx_queued)),
-                    ("now_secs_at_clear", serde_json::Value::from(now_at_clear)),
-                ],
+                seq = 0,
+                {
+                    "processed_secs_before": processed,
+                    "raw_pending_secs_before": raw_pending,
+                    "audio_tx_queued_before": tx_queued,
+                    "now_secs_at_clear": now_at_clear,
+                },
             );
         }
     }
@@ -685,7 +681,7 @@ pub fn warm_up_default_output_device() {
             .build_output_stream(
                 shared_stream_config(rate),
                 |out: &mut [f32], _| out.fill(0.0),
-                |e| crate::logger::log(format!("audio warm-up: {e}")),
+                |e| crate::log!("audio warm-up: {e}"),
                 None,
             )
             .map_err(|e| e.to_string())?;
@@ -758,7 +754,7 @@ impl Drop for SharedStream {
                 "stream_end",
                 self.opened_request_id,
                 self.stream_id,
-                &[("backend", "SharedCpal".into())],
+                &[("backend", crate::perf_value!("SharedCpal"))],
             );
         }
     }
@@ -1207,22 +1203,17 @@ fn trace_handoff_reset(
     stage: &str,
 ) -> Result<(), String> {
     let result = bridge.try_reset_plugins_sync();
-    let fields = [
-        ("pump_instance", serde_json::Value::from(pump_instance)),
-        ("stage", serde_json::Value::from(stage)),
-        (
-            "latency_frames",
-            serde_json::Value::from(bridge.total_latency_samples()),
-        ),
-        ("acknowledged", serde_json::Value::from(result.is_ok())),
-    ];
-    crate::logger::log(format!(
+    let latency_frames = bridge.total_latency_samples();
+    crate::log!(
         "[audio-dsp] handoff_reset: pump_instance={pump_instance} stage={stage} latency_frames={} acknowledged={}",
-        bridge.total_latency_samples(),
+        latency_frames,
         result.is_ok()
-    ));
+    );
     if crate::perf::is_enabled() {
-        crate::perf::event("audio_dsp", "handoff_reset", None, 0, &fields);
+        crate::perf_event!("audio_dsp", "handoff_reset", {
+            "pump_instance": pump_instance, "stage": stage,
+            "latency_frames": latency_frames, "acknowledged": result.is_ok(),
+        });
     }
     result
 }
@@ -1248,36 +1239,35 @@ impl AudioEpochTrace {
                 &[
                     (
                         "stage",
-                        serde_json::Value::from(
-                            ["decoded", "user_vst", "effetune", "prepared_output"][stage],
+                        crate::perf_value!(
+                            ["decoded", "user_vst", "effetune", "prepared_output"][stage]
                         ),
                     ),
                     (
                         "pts",
-                        serde_json::Value::from(
-                            pts + (index / 2) as f64 / rate as f64 * source_rate,
-                        ),
+                        crate::perf_value!(pts + (index / 2) as f64 / rate as f64 * source_rate),
                     ),
-                    ("sample_rate", serde_json::Value::from(rate)),
+                    ("sample_rate", crate::perf_value!(rate)),
                 ],
             );
         }
     }
 }
 
-fn audio_epoch_event(name: &str, serial: u64, fields: &[(&str, serde_json::Value)]) {
-    crate::logger::log(format!(
-        "[audio-epoch] {name}: serial={serial} {}",
-        fields
-            .iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    ));
+fn audio_epoch_event(
+    name: &'static str,
+    serial: u64,
+    fields: &[(&'static str, mimageviewer_safe_log::SafeValue)],
+) {
+    let mut line = crate::safe_format!("[audio-epoch] {name}: serial={serial}");
+    for (key, value) in fields {
+        line.push(&crate::safe_format!(" {key}={value}"));
+    }
+    crate::log!("{}", line);
     if crate::perf::is_enabled() {
-        let mut fields = fields.to_vec();
-        fields.push(("seek_serial", serde_json::Value::from(serial)));
-        crate::perf::event("audio_epoch", name, None, 0, &fields);
+        let mut fields = mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned());
+        fields.insert("seek_serial", crate::perf_value!(serial));
+        crate::perf_event!("audio_epoch", name, seq = 0, fields);
     }
 }
 
@@ -1870,22 +1860,21 @@ pub(crate) fn start(
                             .unwrap_or((false, 0));
                         #[cfg(not(windows))]
                         let (vst_enabled, vst_active_slots) = (false, 0usize);
-                        crate::perf::event(
+                        crate::perf_event!(
                             "audio_out",
                             "stream_open",
-                            None,
-                            0,
-                            &[
-                                ("stream_id", physical_id.into()),
-                                ("request_id", request_id.into()),
-                                ("device", device_name.clone().into()),
-                                ("sample_rate", sample_rate.into()),
-                                ("channels", 2.into()),
-                                ("buffer_size", "default".into()),
-                                ("normalize_gain_linear", clock.normalize_gain().into()),
-                                ("vst_enabled", vst_enabled.into()),
-                                ("vst_active_slots", (vst_active_slots as u64).into()),
-                            ],
+                            seq = 0,
+                            {
+                                "stream_id": physical_id,
+                                "request_id": request_id,
+                                "device": device_name.clone(),
+                                "sample_rate": sample_rate,
+                                "channels": 2,
+                                "buffer_size": "default",
+                                "normalize_gain_linear": clock.normalize_gain(),
+                                "vst_enabled": vst_enabled,
+                                "vst_active_slots": (vst_active_slots as u64),
+                            },
                         );
                     }
 
@@ -1917,26 +1906,16 @@ pub(crate) fn start(
             revoke_diagnostics.clear_audio_position();
         }
         if first_revoke && crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "audio_out",
                 "output_consumption",
-                None,
-                0,
-                &[
-                    ("request_id", request_id.into()),
-                    ("stream_id", revoke_diagnostics.stream_id().into()),
-                    (
-                        "first_ns",
-                        first
-                            .map(serde_json::Value::from)
-                            .unwrap_or(serde_json::Value::Null),
-                    ),
-                    (
-                        "last_ns",
-                        last.map(serde_json::Value::from)
-                            .unwrap_or(serde_json::Value::Null),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "request_id": request_id,
+                    "stream_id": revoke_diagnostics.stream_id(),
+                    "first_ns": first,
+                    "last_ns": last,
+                },
             );
         }
         revoke_cancel.store(true, Ordering::Release);
@@ -2041,7 +2020,7 @@ fn boost_audio_pump_priority() {
     unsafe {
         let h = GetCurrentThread();
         if SetThreadPriority(h, THREAD_PRIORITY_ABOVE_NORMAL).is_err() {
-            crate::logger::log("audio-pump: SetThreadPriority(AboveNormal) failed");
+            crate::log!("audio-pump: SetThreadPriority(AboveNormal) failed");
         }
     }
 }
@@ -2110,12 +2089,12 @@ fn reset_local_audio_effects(
             "plugin_reset",
             serial,
             &[
-                ("stage", serde_json::Value::from("user_vst")),
+                ("stage", crate::perf_value!("user_vst")),
                 (
                     "latency_frames",
-                    serde_json::Value::from(bridge.total_latency_samples()),
+                    crate::perf_value!(bridge.total_latency_samples()),
                 ),
-                ("acknowledged", serde_json::Value::from(result.is_ok())),
+                ("acknowledged", crate::perf_value!(result.is_ok())),
             ],
         );
         if let Err(error) = result {
@@ -2139,13 +2118,13 @@ fn reset_local_audio_effects(
             "plugin_reset",
             serial,
             &[
-                ("stage", serde_json::Value::from("effetune")),
-                ("generation", serde_json::Value::from(generation)),
+                ("stage", crate::perf_value!("effetune")),
+                ("generation", crate::perf_value!(generation)),
                 (
                     "latency_frames",
-                    serde_json::Value::from(bridge.total_latency_samples()),
+                    crate::perf_value!(bridge.total_latency_samples()),
                 ),
-                ("acknowledged", serde_json::Value::from(result.is_ok())),
+                ("acknowledged", crate::perf_value!(result.is_ok())),
             ],
         );
         if let Err(error) = result {
@@ -2410,9 +2389,9 @@ fn run_pump(
                         &cancel,
                     );
                     if let Some(error) = user_error {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
-                        ));
+                        );
                     }
                     if let Some((generation, error)) = sound_error {
                         effetune_reset_failed_serial = Some(frame_seek_serial);
@@ -2434,13 +2413,13 @@ fn run_pump(
                     "reset",
                     frame_seek_serial,
                     &[
-                        ("input_pts", serde_json::Value::from(frame.pts_secs)),
-                        ("sample_rate", serde_json::Value::from(sample_rate)),
+                        ("input_pts", crate::perf_value!(frame.pts_secs)),
+                        ("sample_rate", crate::perf_value!(sample_rate)),
                         (
                             "final_limiter_frames",
-                            serde_json::Value::from(safety_limiter.lookahead_frames),
+                            crate::perf_value!(safety_limiter.lookahead_frames),
                         ),
-                        ("pre_limiter_reset", serde_json::Value::from(true)),
+                        ("pre_limiter_reset", crate::perf_value!(true)),
                     ],
                 );
                 dsp_tail = AudioDspTail::Empty;
@@ -2468,33 +2447,23 @@ fn run_pump(
 
             if should_reset_plugins {
                 let state = engine_state.load(Ordering::Acquire);
-                crate::logger::log(format!(
+                crate::log!(
                     "[audio-pump] audio_tx consumer active: serial={frame_seek_serial} pts={:.3} remaining_audio_tx_len={} engine_state={}",
                     frame.pts_secs,
                     rx.len(),
                     super::engine_state_code_name(state)
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "audio_pump",
                         "audio_tx_consumer_active",
-                        None,
-                        0,
-                        &[
-                            (
-                                "seek_serial",
-                                serde_json::Value::from(frame_seek_serial as i64),
-                            ),
-                            ("pts", serde_json::Value::from(frame.pts_secs)),
-                            (
-                                "remaining_audio_tx_len",
-                                serde_json::Value::from(rx.len() as i64),
-                            ),
-                            (
-                                "engine_state",
-                                serde_json::Value::from(super::engine_state_code_name(state)),
-                            ),
-                        ],
+                        seq = 0,
+                        {
+                            "seek_serial": frame_seek_serial as i64,
+                            "pts": frame.pts_secs,
+                            "remaining_audio_tx_len": rx.len() as i64,
+                            "engine_state": super::engine_state_code_name(state),
+                        },
                     );
                 }
             }
@@ -2546,10 +2515,11 @@ fn run_pump(
                     Some(t) => now.duration_since(t).as_secs() >= 5,
                 };
                 if should_log {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[audio-pump] raw_pending high water ({:.1}s > {:.1}s warning)",
-                        raw_total_secs, RAW_WARNING_SECS,
-                    ));
+                        raw_total_secs,
+                        RAW_WARNING_SECS,
+                    );
                     last_warning_at = Some(now);
                 }
             }
@@ -2615,7 +2585,7 @@ fn run_pump(
                     || last_stale_drain_log_serial != Some(cur_clock_serial);
                 if should_log {
                     last_stale_drain_log_serial = Some(cur_clock_serial);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[audio-pump] stale drain on seek: old_serial={} live_serial={} dropped={} deferred_serial={:?} rx_len={} hit_limit={} disconnected={}",
                         old_serial,
                         cur_clock_serial,
@@ -2624,37 +2594,18 @@ fn run_pump(
                         drain_result.remaining_rx_len,
                         drain_result.hit_limit,
                         drain_result.disconnected
-                    ));
+                    );
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
-                            "audio_pump",
-                            "stale_drain_on_seek",
-                            None,
-                            0,
-                            &[
-                                ("old_serial", serde_json::Value::from(old_serial as i64)),
-                                (
-                                    "live_serial",
-                                    serde_json::Value::from(cur_clock_serial as i64),
-                                ),
-                                (
-                                    "dropped",
-                                    serde_json::Value::from(drain_result.dropped as i64),
-                                ),
-                                (
-                                    "deferred_serial",
-                                    drain_result
-                                        .deferred_serial
-                                        .map(|s| serde_json::Value::from(s as i64))
-                                        .unwrap_or(serde_json::Value::Null),
-                                ),
-                                (
-                                    "remaining_rx_len",
-                                    serde_json::Value::from(drain_result.remaining_rx_len as i64),
-                                ),
-                                ("hit_limit", serde_json::Value::from(drain_result.hit_limit)),
-                            ],
-                        );
+                        {
+                            let fields = crate::perf_fields!(    "old_serial": old_serial as i64,
+    "live_serial": cur_clock_serial as i64,
+    "dropped": drain_result.dropped as i64,
+    "deferred_serial": drain_result
+                                        .deferred_serial.map(|s| s as i64),
+    "remaining_rx_len": drain_result.remaining_rx_len as i64,
+    "hit_limit": drain_result.hit_limit);
+                            crate::perf_event!("audio_pump", "stale_drain_on_seek", seq = 0, fields)
+                        };
                     }
                 }
                 continue;
@@ -2761,9 +2712,9 @@ fn run_pump(
                             &cancel,
                         );
                         if let Some(error) = user_error {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[VST3] CRITICAL: reset_plugins_sync failed: {error}; effects restore reset failed; old effect history may remain briefly"
-                            ));
+                            );
                         }
                         if let Some((generation, error)) = sound_error {
                             effetune_reset_failed_serial = Some(raw.seek_serial);
@@ -2840,11 +2791,12 @@ fn run_pump(
                             // ログ rate-limit: 最初の失敗と 10 回ごとに出す
                             if vst3_consecutive_failures == 1 || vst3_consecutive_failures % 10 == 0
                             {
-                                crate::logger::log(format!(
+                                let error = process_result.unwrap_err();
+                                crate::log!(
                                     "vst3 process_block failed (consecutive #{}): {}",
                                     vst3_consecutive_failures,
-                                    process_result.unwrap_err()
-                                ));
+                                    error
+                                );
                             }
                             // T07 (v0.9.0) Codex P1 round 3 反映: 閾値 trigger は `>=` を使う +
                             // chain が現に enabled なときだけ disable を呼ぶ + 呼んだら counter を
@@ -2859,11 +2811,11 @@ fn run_pump(
                             if vst3_consecutive_failures >= VST3_CONSECUTIVE_FAILURE_DISABLE
                                 && b.is_enabled()
                             {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "vst3 process_block has failed {} consecutive times; \
                                  auto-disabling VST3 chain for this session",
                                     vst3_consecutive_failures
-                                ));
+                                );
                                 b.disable_with_reason(Some(format!(
                                 "VST3 chain wedged after {} consecutive process_block failures; auto-disabled for this session",
                                 vst3_consecutive_failures
@@ -2975,10 +2927,10 @@ fn run_pump(
                                             let threshold_reached = effetune_health.failed();
                                             let failures = effetune_health.failure_count();
                                             if failures == 1 || failures % 10 == 0 {
-                                                crate::logger::log(format!(
+                                                crate::log!(
                                                     "EffeTune process_block failed (consecutive #{}): {error}",
                                                     failures
-                                                ));
+                                                );
                                             }
                                             if threshold_reached {
                                                 slot.report_failure_once(
@@ -3115,7 +3067,7 @@ fn run_pump(
                         audio_epoch_event(
                             "drain_begin",
                             eos_serial,
-                            &[("sample_rate", serde_json::Value::from(sample_rate))],
+                            &[("sample_rate", crate::perf_value!(sample_rate))],
                         );
                     }
                 }
@@ -3171,9 +3123,7 @@ fn run_pump(
                                 }
                                 Err(error) => {
                                     let threshold_reached = effetune_health.failed();
-                                    crate::logger::log(format!(
-                                        "EffeTune EOS tail process failed: {error}"
-                                    ));
+                                    crate::log!("EffeTune EOS tail process failed: {error}");
                                     if threshold_reached {
                                         slot.report_failure_once(
                                             generation,
@@ -3201,9 +3151,9 @@ fn run_pump(
                                 &[
                                     (
                                         "drained_frames",
-                                        serde_json::Value::from(epoch_trace.drained_frames),
+                                        crate::perf_value!(epoch_trace.drained_frames),
                                     ),
-                                    ("sample_rate", serde_json::Value::from(sample_rate)),
+                                    ("sample_rate", crate::perf_value!(sample_rate)),
                                 ],
                             );
                         }
@@ -3356,18 +3306,18 @@ fn run_pump(
                 continue;
             }
             if let Some((processed_secs, chunk_secs)) = cap_exceeded {
-                crate::logger::log(format!(
+                crate::log!(
                     "[audio-pump] processed cap exceeded: {processed_secs:.3}s + {chunk_secs:.3}s > {:.3}s target \
                      (chunk too large to fit; EQ latency briefly elevated)",
                     TARGET_PROCESSED_SECS,
-                ));
+                );
             }
             if let Some((old_latency, new_latency)) = latency_change {
-                crate::logger::log(format!(
+                crate::log!(
                     "Audio latency changed: {:.3}ms -> {:.3}ms source-time",
                     old_latency * 1000.0,
                     new_latency * 1000.0
-                ));
+                );
             }
         }
 
@@ -3491,10 +3441,10 @@ fn run_pump(
                 "first_device_output",
                 serial,
                 &[
-                    ("pts", serde_json::Value::from(pts)),
-                    ("stream_id", diagnostics.stream_id().into()),
-                    ("request_id", diagnostics.request_id().into()),
-                    ("sample_rate", serde_json::Value::from(sample_rate)),
+                    ("pts", crate::perf_value!(pts)),
+                    ("stream_id", crate::perf_value!(diagnostics.stream_id())),
+                    ("request_id", crate::perf_value!(diagnostics.request_id())),
+                    ("sample_rate", crate::perf_value!(sample_rate)),
                 ],
             );
         }
@@ -3533,103 +3483,91 @@ fn run_pump(
                 let (interval_max_ns, late_max_ns, lock_wait_max_ns, fill_max_ns) =
                     diagnostics.take_interval_maxima_ns();
                 let mut fields = vec![
-                    ("underrun_active", serde_json::Value::from(cur_underrun)),
-                    (
-                        "silence_ms_last_sec",
-                        serde_json::Value::from(silence_delta_ms),
-                    ),
-                    ("processed_secs", serde_json::Value::from(processed_secs)),
+                    ("underrun_active", crate::perf_value!(cur_underrun)),
+                    ("silence_ms_last_sec", crate::perf_value!(silence_delta_ms)),
+                    ("processed_secs", crate::perf_value!(processed_secs)),
                     (
                         "raw_pending_secs",
-                        serde_json::Value::from(clock.audio_raw_pending_secs()),
+                        crate::perf_value!(clock.audio_raw_pending_secs()),
                     ),
                     (
                         "audio_tx_queued_secs",
-                        serde_json::Value::from(clock.audio_tx_queued_secs()),
+                        crate::perf_value!(clock.audio_tx_queued_secs()),
                     ),
-                    ("callback_count", serde_json::Value::from(callback_count)),
+                    ("callback_count", crate::perf_value!(callback_count)),
                     (
                         "callback_count_delta",
-                        serde_json::Value::from(callback_count_delta),
+                        crate::perf_value!(callback_count_delta),
                     ),
                     (
                         "callback_late_count",
-                        serde_json::Value::from(callback_late_count),
+                        crate::perf_value!(callback_late_count),
                     ),
                     (
                         "callback_late_count_delta",
-                        serde_json::Value::from(callback_late_count_delta),
+                        crate::perf_value!(callback_late_count_delta),
                     ),
                     (
                         "callback_expected_period_ms",
-                        serde_json::Value::from(
+                        crate::perf_value!(
                             diagnostics
                                 .callback_expected_period_ns
                                 .load(Ordering::Acquire) as f64
-                                / 1.0e6,
+                                / 1.0e6
                         ),
                     ),
                     (
                         "callback_interval_ms_latest",
-                        serde_json::Value::from(
+                        crate::perf_value!(
                             diagnostics
                                 .callback_interval_latest_ns
                                 .load(Ordering::Acquire) as f64
-                                / 1.0e6,
+                                / 1.0e6
                         ),
                     ),
                     (
                         "callback_latest_wall_ns",
-                        serde_json::Value::from(
-                            diagnostics.callback_latest_wall_ns.load(Ordering::Acquire),
+                        crate::perf_value!(
+                            diagnostics.callback_latest_wall_ns.load(Ordering::Acquire)
                         ),
                     ),
                     (
                         "callback_interval_ms_max",
-                        serde_json::Value::from(interval_max_ns as f64 / 1.0e6),
+                        crate::perf_value!(interval_max_ns as f64 / 1.0e6),
                     ),
                     (
                         "callback_late_ms_max",
-                        serde_json::Value::from(late_max_ns as f64 / 1.0e6),
+                        crate::perf_value!(late_max_ns as f64 / 1.0e6),
                     ),
                     (
                         "buffer_lock_wait_ms_max",
-                        serde_json::Value::from(lock_wait_max_ns as f64 / 1.0e6),
+                        crate::perf_value!(lock_wait_max_ns as f64 / 1.0e6),
                     ),
                     (
                         "fill_ms_max",
-                        serde_json::Value::from(fill_max_ns as f64 / 1.0e6),
+                        crate::perf_value!(fill_max_ns as f64 / 1.0e6),
                     ),
                     (
                         "seek_serial",
-                        serde_json::Value::from(
-                            diagnostics.callback_seek_serial.load(Ordering::Acquire),
+                        crate::perf_value!(
+                            diagnostics.callback_seek_serial.load(Ordering::Acquire)
                         ),
                     ),
                     (
                         "engine_state",
-                        serde_json::Value::from(
-                            diagnostics.callback_engine_state.load(Ordering::Acquire),
+                        crate::perf_value!(
+                            diagnostics.callback_engine_state.load(Ordering::Acquire)
                         ),
                     ),
-                    ("stream_id", diagnostics.stream_id().into()),
-                    ("request_id", diagnostics.request_id().into()),
-                    (
-                        "underrun_begin_seq",
-                        serde_json::Value::from(underrun_begin_seq),
-                    ),
+                    ("stream_id", crate::perf_value!(diagnostics.stream_id())),
+                    ("request_id", crate::perf_value!(diagnostics.request_id())),
+                    ("underrun_begin_seq", crate::perf_value!(underrun_begin_seq)),
                     (
                         "underrun_begin_delta",
-                        serde_json::Value::from(underrun_begin_delta),
+                        crate::perf_value!(underrun_begin_delta),
                     ),
-                    (
-                        "underrun_end_seq",
-                        serde_json::Value::from(underrun_end_seq),
-                    ),
-                    (
-                        "underrun_end_delta",
-                        serde_json::Value::from(underrun_end_delta),
-                    ),
+                    ("underrun_end_seq", crate::perf_value!(underrun_end_seq)),
+                    ("underrun_end_delta", crate::perf_value!(underrun_end_delta)),
                 ];
                 let written = diagnostics
                     .exclusive_written_frames_total
@@ -3641,13 +3579,16 @@ fn run_pump(
                 }) {
                     fields.push((
                         "written_frames_delta",
-                        serde_json::Value::from(
-                            written.saturating_sub(last_exclusive_written_frames),
-                        ),
+                        crate::perf_value!(written.saturating_sub(last_exclusive_written_frames)),
                     ));
                 }
                 last_exclusive_written_frames = written;
-                crate::perf::event("audio_out", "snapshot", None, 0, &fields);
+                crate::perf_event!(
+                    "audio_out",
+                    "snapshot",
+                    seq = 0,
+                    mimageviewer_safe_log::SafeFields::from_pairs(fields)
+                );
                 last_diag_log_at = log_now;
             }
 
@@ -3662,31 +3603,20 @@ fn run_pump(
                     .load(Ordering::Acquire);
                 let edge_age_ms =
                     ((diagnostics.wall_ns_now().saturating_sub(wall_ns)) as f64) / 1.0e6;
-                crate::perf::event(
+                crate::perf_event!(
                     "audio_out",
                     "underrun_begin",
-                    None,
-                    0,
-                    &[
-                        ("stream_id", stream_id.into()),
-                        ("request_id", request_id.into()),
-                        ("count", serde_json::Value::from(cur_begin_seq)),
-                        ("delta", serde_json::Value::from(edge_delta)),
-                        (
-                            "seek_serial",
-                            serde_json::Value::from(
-                                diagnostics.callback_seek_serial.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "engine_state",
-                            serde_json::Value::from(
-                                diagnostics.callback_engine_state.load(Ordering::Acquire),
-                            ),
-                        ),
-                        ("edge_wall_ns", serde_json::Value::from(wall_ns as i64)),
-                        ("edge_age_ms", serde_json::Value::from(edge_age_ms)),
-                    ],
+                    seq = 0,
+                    {
+                        "stream_id": stream_id,
+                        "request_id": request_id,
+                        "count": cur_begin_seq,
+                        "delta": edge_delta,
+                        "seek_serial": diagnostics.callback_seek_serial.load(Ordering::Acquire),
+                        "engine_state": diagnostics.callback_engine_state.load(Ordering::Acquire),
+                        "edge_wall_ns": wall_ns as i64,
+                        "edge_age_ms": edge_age_ms,
+                    },
                 );
             }
             let cur_end_seq = diagnostics.audio_underrun_end_seq.load(Ordering::Acquire);
@@ -3698,31 +3628,20 @@ fn run_pump(
                     .load(Ordering::Acquire);
                 let edge_age_ms =
                     ((diagnostics.wall_ns_now().saturating_sub(wall_ns)) as f64) / 1.0e6;
-                crate::perf::event(
+                crate::perf_event!(
                     "audio_out",
                     "underrun_end",
-                    None,
-                    0,
-                    &[
-                        ("stream_id", stream_id.into()),
-                        ("request_id", request_id.into()),
-                        ("count", serde_json::Value::from(cur_end_seq)),
-                        ("delta", serde_json::Value::from(edge_delta)),
-                        (
-                            "seek_serial",
-                            serde_json::Value::from(
-                                diagnostics.callback_seek_serial.load(Ordering::Acquire),
-                            ),
-                        ),
-                        (
-                            "engine_state",
-                            serde_json::Value::from(
-                                diagnostics.callback_engine_state.load(Ordering::Acquire),
-                            ),
-                        ),
-                        ("edge_wall_ns", serde_json::Value::from(wall_ns as i64)),
-                        ("edge_age_ms", serde_json::Value::from(edge_age_ms)),
-                    ],
+                    seq = 0,
+                    {
+                        "stream_id": stream_id,
+                        "request_id": request_id,
+                        "count": cur_end_seq,
+                        "delta": edge_delta,
+                        "seek_serial": diagnostics.callback_seek_serial.load(Ordering::Acquire),
+                        "engine_state": diagnostics.callback_engine_state.load(Ordering::Acquire),
+                        "edge_wall_ns": wall_ns as i64,
+                        "edge_age_ms": edge_age_ms,
+                    },
                 );
             }
 
@@ -3751,27 +3670,23 @@ fn run_pump(
                 let applied_delta_ms = (after - prev) * 1000.0;
                 let edge_age_ms =
                     ((diagnostics.wall_ns_now().saturating_sub(wall_ns)) as f64) / 1.0e6;
-                crate::perf::event(
+                crate::perf_event!(
                     "audio_out",
                     "audio_pts_jump",
-                    None,
-                    0,
-                    &[
-                        ("stream_id", stream_id.into()),
-                        ("request_id", request_id.into()),
-                        ("count", serde_json::Value::from(cur_jump_seq)),
-                        ("delta", serde_json::Value::from(edge_delta)),
-                        ("requested_pts", serde_json::Value::from(req)),
-                        ("prev_now", serde_json::Value::from(prev)),
-                        ("after_now", serde_json::Value::from(after)),
-                        ("requested_delta_ms", serde_json::Value::from(req_delta_ms)),
-                        (
-                            "applied_delta_ms",
-                            serde_json::Value::from(applied_delta_ms),
-                        ),
-                        ("edge_wall_ns", serde_json::Value::from(wall_ns as i64)),
-                        ("edge_age_ms", serde_json::Value::from(edge_age_ms)),
-                    ],
+                    seq = 0,
+                    {
+                        "stream_id": stream_id,
+                        "request_id": request_id,
+                        "count": cur_jump_seq,
+                        "delta": edge_delta,
+                        "requested_pts": req,
+                        "prev_now": prev,
+                        "after_now": after,
+                        "requested_delta_ms": req_delta_ms,
+                        "applied_delta_ms": applied_delta_ms,
+                        "edge_wall_ns": wall_ns as i64,
+                        "edge_age_ms": edge_age_ms,
+                    },
                 );
             }
         }
@@ -3781,34 +3696,25 @@ fn run_pump(
             let delta = device_errors.saturating_sub(last_seen_device_error_count);
             last_seen_device_error_count = device_errors;
             let category = diagnostics.device_error_category.load(Ordering::Acquire);
-            crate::logger::log(format!(
+            crate::log!(
                 "cpal output stream error: category={} count={} delta={}",
                 device_error_category_label(category),
                 device_errors,
                 delta
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "audio_out",
                     "device_error",
-                    None,
-                    0,
-                    &[
-                        ("stream_id", diagnostics.stream_id().into()),
-                        ("request_id", diagnostics.request_id().into()),
-                        (
-                            "category",
-                            serde_json::Value::from(device_error_category_label(category)),
-                        ),
-                        ("count", serde_json::Value::from(device_errors)),
-                        ("delta", serde_json::Value::from(delta)),
-                        (
-                            "edge_wall_ns",
-                            serde_json::Value::from(
-                                diagnostics.device_error_wall_ns.load(Ordering::Acquire),
-                            ),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "stream_id": diagnostics.stream_id(),
+                        "request_id": diagnostics.request_id(),
+                        "category": device_error_category_label(category),
+                        "count": device_errors,
+                        "delta": delta,
+                        "edge_wall_ns": diagnostics.device_error_wall_ns.load(Ordering::Acquire),
+                    },
                 );
             }
         }
@@ -3828,28 +3734,24 @@ fn run_pump(
                     .stale_clear_raw_pending_secs_bits
                     .load(Ordering::Acquire),
             );
-            crate::logger::log(format!(
+            crate::log!(
                 "[audio-out] fill_output stale clear: count={stale_seq} delta={stale_delta} pump_serial={pump_serial} live_serial={live_serial} processed_secs={processed_secs:.3} raw_pending_secs={raw_pending_secs:.3}"
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "audio_out",
                     "fill_output_stale_clear",
-                    None,
-                    0,
-                    &[
-                        ("stream_id", diagnostics.stream_id().into()),
-                        ("request_id", diagnostics.request_id().into()),
-                        ("count", serde_json::Value::from(stale_seq)),
-                        ("delta", serde_json::Value::from(stale_delta)),
-                        ("pump_serial", serde_json::Value::from(pump_serial)),
-                        ("live_serial", serde_json::Value::from(live_serial)),
-                        ("processed_secs", serde_json::Value::from(processed_secs)),
-                        (
-                            "raw_pending_secs",
-                            serde_json::Value::from(raw_pending_secs),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "stream_id": diagnostics.stream_id(),
+                        "request_id": diagnostics.request_id(),
+                        "count": stale_seq,
+                        "delta": stale_delta,
+                        "pump_serial": pump_serial,
+                        "live_serial": live_serial,
+                        "processed_secs": processed_secs,
+                        "raw_pending_secs": raw_pending_secs,
+                    },
                 );
             }
         }
@@ -3864,25 +3766,24 @@ fn run_pump(
             );
             let pts_secs =
                 f64::from_bits(diagnostics.pdc_change_pts_secs_bits.load(Ordering::Acquire));
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3 PDC] fill_output: count={pdc_seq} delta={pdc_delta} chunk latency change ({:+.1}ms) -> jump video clock to {:.3}s",
                 delta_secs * 1000.0,
                 pts_secs
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "audio_out",
                     "pdc_change",
-                    None,
-                    0,
-                    &[
-                        ("stream_id", diagnostics.stream_id().into()),
-                        ("request_id", diagnostics.request_id().into()),
-                        ("count", serde_json::Value::from(pdc_seq)),
-                        ("delta", serde_json::Value::from(pdc_delta)),
-                        ("delta_ms", serde_json::Value::from(delta_secs * 1000.0)),
-                        ("pts", serde_json::Value::from(pts_secs)),
-                    ],
+                    seq = 0,
+                    {
+                        "stream_id": diagnostics.stream_id(),
+                        "request_id": diagnostics.request_id(),
+                        "count": pdc_seq,
+                        "delta": pdc_delta,
+                        "delta_ms": delta_secs * 1000.0,
+                        "pts": pts_secs,
+                    },
                 );
             }
         }
@@ -3953,7 +3854,7 @@ fn run_pump(
             .coordinator
             .end_local_pump(control.pump_instance);
     }
-    crate::logger::log("audio-pump terminated");
+    crate::log!("audio-pump terminated");
 }
 
 fn processed_chunk_matches_live_seek(

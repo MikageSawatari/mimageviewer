@@ -642,31 +642,21 @@ impl App {
             #[cfg(test)]
             tests::record_pressure_owner_visit(owner);
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "fs",
-                    "final_prepare_cpu_pressure",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("context", owner.serial().into()),
-                        ("requester_context", requester.context.serial().into()),
-                        ("requester_unit", format!("{:?}", requester.pages).into()),
-                        (
-                            "reserved_units",
-                            format!(
-                                "{:?}",
-                                units
-                                    .iter()
-                                    .filter(|unit| unit.context == owner)
-                                    .collect::<Vec<_>>()
-                            )
-                            .into(),
-                        ),
-                        ("demand_position", "unknown".into()),
-                        ("requested_position", "unknown".into()),
-                        ("reason", "owner_visit".into()),
-                    ],
-                );
+                {
+                    let fields = crate::perf_fields!(    "context": owner.serial(),
+    "requester_context": requester.context.serial(),
+    "requester_unit": mimageviewer_safe_log::SafeValue::array(requester.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value())),
+    "reserved_units": mimageviewer_safe_log::SafeValue::array(units.iter().filter(|unit| unit.context == owner).map(|unit| crate::perf_fields!("context": unit.context.serial(), "items_generation": unit.items_generation, "pages": mimageviewer_safe_log::SafeValue::array(unit.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value()))).into_safe_value())),
+    "demand_position": "unknown",
+    "requested_position": "unknown",
+    "reason": "owner_visit");
+                    crate::perf_event!(
+                        "fs",
+                        "final_prepare_cpu_pressure",
+                        seq = self.input_seq,
+                        fields
+                    )
+                };
             }
             let _ = self.with_viewer_context_state(owner, |app| {
                 let keys: Vec<_> = app.final_effect_pending.keys().copied().collect();
@@ -713,29 +703,16 @@ impl App {
         request: (u64, &'static str),
     ) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "fs",
-                "final_prepare_cpu_pressure",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "context",
-                        self.projected_viewer_context_id().serial().into(),
-                    ),
-                    ("idx", key.edit_key.idx.into()),
-                    ("request_id", request.0.into()),
-                    ("requested_position", request.1.into()),
-                    (
-                        "demand_position",
-                        self.final_prepare_key_position(key)
-                            .map_or("unknown", FinalUnitPosition::as_str)
-                            .into(),
-                    ),
-                    ("reason", reason.into()),
-                    ("location", location.into()),
-                ],
-            );
+            crate::perf_event!("fs", "final_prepare_cpu_pressure", seq = self.input_seq, {
+                "context": self.projected_viewer_context_id().serial(),
+                "idx": key.edit_key.idx,
+                "request_id": request.0,
+                "requested_position": request.1,
+                "demand_position": self.final_prepare_key_position(key)
+                    .map_or("unknown", FinalUnitPosition::as_str),
+                "reason": reason,
+                "location": location,
+            });
         }
     }
 
@@ -928,24 +905,20 @@ impl App {
             tests::record_pressure_admission(key.edit_key.idx);
             admission = self.final_prepare_cpu.try_start(unit.clone(), bytes, wake);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "fs",
                     "final_prepare_cpu_pressure",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("context", unit.context.serial().into()),
-                        ("idx", key.edit_key.idx.into()),
-                        ("demand_position", "next".into()),
-                        ("requested_position", "next".into()),
-                        ("reason", "retry_result".into()),
-                        ("reserved_before", reserved.into()),
-                        (
-                            "reserved_after",
-                            self.final_prepare_cpu.reserved_bytes().into(),
-                        ),
-                        ("admitted", admission.is_ok().into()),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "context": unit.context.serial(),
+                        "idx": key.edit_key.idx,
+                        "demand_position": "next",
+                        "requested_position": "next",
+                        "reason": "retry_result",
+                        "reserved_before": reserved,
+                        "reserved_after": self.final_prepare_cpu.reserved_bytes(),
+                        "admitted": admission.is_ok(),
+                    },
                 );
             }
         }
@@ -996,23 +969,19 @@ impl App {
                 impl Drop for Finished {
                     fn drop(&mut self) {
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "fs",
                                 "final_prepare_worker_finished",
-                                None,
-                                0,
-                                &[
-                                    ("request_id", self.id.into()),
-                                    ("context", self.context.into()),
-                                    ("idx", self.idx.into()),
-                                    ("demand_position", "unknown".into()),
-                                    ("requested_position", self.requested.into()),
-                                    ("cancelled", self.cancel.load(Ordering::Relaxed).into()),
-                                    (
-                                        "worker_ms",
-                                        (self.started.elapsed().as_secs_f64() * 1000.0).into(),
-                                    ),
-                                ],
+                                seq = 0,
+                                {
+                                    "request_id": self.id,
+                                    "context": self.context,
+                                    "idx": self.idx,
+                                    "demand_position": "unknown",
+                                    "requested_position": self.requested,
+                                    "cancelled": self.cancel.load(Ordering::Relaxed),
+                                    "worker_ms": (self.started.elapsed().as_secs_f64() * 1000.0),
+                                },
                             );
                         }
                     }
@@ -1041,18 +1010,19 @@ impl App {
                 } = execute_final_composite(source, plan, &worker_cancel)
                 {
                     if finishing && crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "ai_colorize",
                             "finish",
-                            None,
-                            0,
-                            &sana_colorize::ai_colorize_finish_fields(
-                                worker_ai_colorize_priority.as_ref(),
-                                key.edit_key.idx,
-                                finish_display,
-                                elapsed_ms,
-                                pixels.pixels().len(),
-                            ),
+                            seq = 0,
+                            mimageviewer_safe_log::SafeFields::from_pairs(
+                                sana_colorize::ai_colorize_finish_fields(
+                                    worker_ai_colorize_priority.as_ref(),
+                                    key.edit_key.idx,
+                                    finish_display,
+                                    elapsed_ms,
+                                    pixels.pixels().len(),
+                                )
+                            )
                         );
                     }
                     let started = std::time::Instant::now();
@@ -1072,28 +1042,26 @@ impl App {
                             reservation: worker_reservation,
                         });
                         if sent.is_ok() && crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "fs",
                                 "final_prepare_cpu_ready",
-                                None,
-                                0,
-                                &[
-                                    ("request_id", request_id.into()),
-                                    ("params_hash", key.params_hash.into()),
-                                    ("requested_position", requested_position.into()),
-                                    ("demand_position", "unknown".into()),
-                                    ("context", context.into()),
-                                    ("idx", key.edit_key.idx.into()),
-                                    ("items_generation", key.edit_key.items_generation.into()),
-                                    ("source_generation", key.edit_key.source_gen.into()),
-                                    ("worker_ms", (elapsed_ms + clamp_ms).into()),
-                                    ("clamp_ms", clamp_ms.into()),
-                                    ("w", size[0].into()),
-                                    ("h", size[1].into()),
-                                    ("upload_w", upload_size[0].into()),
-                                    ("upload_h", upload_size[1].into()),
-                                    ("reservation_bytes", bytes.into()),
-                                ],
+                                seq = 0,
+                                {
+                                    "request_id": request_id,
+                                    "requested_position": requested_position,
+                                    "demand_position": "unknown",
+                                    "context": context,
+                                    "idx": key.edit_key.idx,
+                                    "items_generation": key.edit_key.items_generation,
+                                    "source_generation": key.edit_key.source_gen,
+                                    "worker_ms": (elapsed_ms + clamp_ms),
+                                    "clamp_ms": clamp_ms,
+                                    "w": size[0],
+                                    "h": size[1],
+                                    "upload_w": upload_size[0],
+                                    "upload_h": upload_size[1],
+                                    "reservation_bytes": bytes,
+                                },
                             );
                         }
                     }
@@ -1102,23 +1070,21 @@ impl App {
         match spawn {
             Ok(_) => {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "fs",
                         "final_prepare_cpu_started",
-                        None,
-                        self.input_seq,
-                        &[
-                            ("request_id", request_id.into()),
-                            ("context", unit.context.serial().into()),
-                            ("idx", key.edit_key.idx.into()),
-                            ("items_generation", unit.items_generation.into()),
-                            ("params_hash", key.params_hash.into()),
-                            ("source_generation", key.edit_key.source_gen.into()),
-                            ("demand_position", requested_position.into()),
-                            ("requested_position", requested_position.into()),
-                            ("unit_pages", format!("{:?}", unit.pages).into()),
-                            ("reservation_bytes", bytes.into()),
-                        ],
+                        seq = self.input_seq,
+                        {
+                            "request_id": request_id,
+                            "context": unit.context.serial(),
+                            "idx": key.edit_key.idx,
+                            "items_generation": unit.items_generation,
+                            "source_generation": key.edit_key.source_gen,
+                            "demand_position": requested_position,
+                            "requested_position": requested_position,
+                            "unit_pages": mimageviewer_safe_log::SafeValue::array(unit.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value())),
+                            "reservation_bytes": bytes,
+                        },
                     );
                 }
                 self.final_effect_pending.insert(
@@ -1156,10 +1122,10 @@ impl App {
                 {
                     owner.record_page_complete("failed", Some("final_prepare_worker_spawn_failed"));
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[final-prepare] worker spawn failed idx={} error={error}",
                     key.edit_key.idx
-                ));
+                );
                 false
             }
         }

@@ -276,9 +276,9 @@ fn p4c_save_success_remembers_and_recent_write_failure_does_not_undo_save() {
     assert!(!app.document.is_dirty(&app.project));
     assert_eq!(load_project(&path).unwrap().display_gain_db, 3.0);
     assert!(
-        std::fs::read_to_string(temp.path().join("logs/musicvideo.log"))
+        std::fs::read_to_string(temp.path().join("logs/v2/musicvideo.log"))
             .unwrap()
-            .contains("最近使ったプロジェクトを保存できません")
+            .contains("最近使ったプロジェクト write failed: file io::")
     );
 }
 
@@ -316,7 +316,9 @@ fn p4c_worker_disconnect_is_notified_and_status_logging_is_queued() {
     assert_eq!(
         commands
             .try_iter()
-            .filter(|cmd| matches!(cmd, Command::Log(text) if text == "queued diagnostic"))
+            .filter(
+                |cmd| matches!(cmd, Command::Log(text) if text.as_str().starts_with("status=<s "))
+            )
             .count(),
         1
     );

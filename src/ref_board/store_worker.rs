@@ -239,7 +239,7 @@ impl StoreWorker {
         self.client.retire();
         if let Some(thread) = self.thread.take() {
             if thread.join().is_err() {
-                crate::logger::log("[RefBoard] store worker terminated unexpectedly");
+                crate::log!("[RefBoard] store worker terminated unexpectedly");
             }
         }
     }
@@ -277,7 +277,7 @@ impl Session {
             }
         };
         if let Err(error) = &result {
-            crate::logger::log(&format!("[RefBoard] store request failed: {error}"));
+            crate::log!("[RefBoard] store request failed: {error}");
             // Normal refusals are AddItemResult, not errors. Codec/validation failures
             // before a DB write do not activate the persistent-write failure policy.
             if mutation && matches!(error, StoreError::Database(_)) {
@@ -286,7 +286,7 @@ impl Session {
                 {
                     *self = Self::ChangesStopped(store);
                 }
-                crate::logger::log("[RefBoard] 付箋ボードの変更を止めています");
+                crate::log!("[RefBoard] 付箋ボードの変更を止めています");
             }
         }
         result.map_err(WorkerError::Store)
@@ -307,12 +307,12 @@ fn run(
     })) {
         Ok(Ok(store)) => Session::Writable(store),
         Ok(Err(error)) => {
-            crate::logger::log(&format!("[RefBoard] cannot open store: {error}"));
+            crate::log!("[RefBoard] cannot open store: {error}");
             Session::Unavailable(WorkerError::Store(error))
         }
         Err(_) => {
-            crate::logger::log(
-                "[RefBoard] store worker panicked while opening; unavailable for this session",
+            crate::log!(
+                "[RefBoard] store worker panicked while opening; unavailable for this session"
             );
             Session::Unavailable(WorkerError::Unavailable)
         }
@@ -330,9 +330,7 @@ fn run(
         })) {
             Ok(result) => result,
             Err(_) => {
-                crate::logger::log(
-                    "[RefBoard] store worker panicked; unavailable for this session",
-                );
+                crate::log!("[RefBoard] store worker panicked; unavailable for this session");
                 session = Session::Unavailable(WorkerError::Unavailable);
                 Err(WorkerError::Unavailable)
             }
@@ -340,9 +338,7 @@ fn run(
         let _ = reply.send(result);
         // A disconnected recipient doesn't prevent draining or require an ACK.
         if catch_unwind(AssertUnwindSafe(wake)).is_err() {
-            crate::logger::log(
-                "[RefBoard] store wake callback panicked; unavailable for this session",
-            );
+            crate::log!("[RefBoard] store wake callback panicked; unavailable for this session");
             session = Session::Unavailable(WorkerError::Unavailable);
         }
     }
@@ -493,7 +489,7 @@ fn spawn_clipboard_write(rgba: RgbaImage, seq: u64) -> StoreResult<()> {
             }))
             .is_err()
             {
-                crate::logger::log("[RefBoard] clipboard worker panicked");
+                crate::log!("[RefBoard] clipboard worker panicked");
             }
         })
         .map_err(|error| StoreError::Image(format!("cannot start clipboard worker: {error}")))?;

@@ -250,10 +250,10 @@ impl App {
                 .unwrap_or_default();
             let write_owner = owners.len() == 1;
             if owners.len() > 1 {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-PARK] multiple sidecar owners for {}; renamed memory only, existing dirty state preserved",
                     parent.display()
-                ));
+                );
             }
             for folder in owners {
                 let sidecar = self.sidecars.get_mut(&folder).unwrap();
@@ -267,7 +267,7 @@ impl App {
         self.apply_content_identity_store_mutations(result.report.migration.store_mutations);
         if !result.report.migration.errors.is_empty() {
             for error in &result.report.migration.errors {
-                crate::logger::log(format!("[RENAME-PARK] {error}"));
+                crate::log!("[RENAME-PARK] {error}");
             }
             self.show_feedback_warning("名前変更の準備に一部失敗しました".to_owned());
         }
@@ -315,25 +315,15 @@ impl App {
         if sidecars_changed {
             self.flush_all_sidecars();
         }
-        crate::perf::event(
+        crate::perf_event!(
             "rename",
             "adopt_stale_destination",
-            None,
-            0,
-            &[
-                (
-                    "elapsed_ms",
-                    serde_json::json!(started.elapsed().as_millis()),
-                ),
-                (
-                    "range",
-                    serde_json::json!(format!("{:?}", result.report.range)),
-                ),
-                (
-                    "archives",
-                    serde_json::json!(result.report.cache_pairs.len()),
-                ),
-            ],
+            seq = 0,
+            {
+                "elapsed_ms": started.elapsed().as_millis(),
+                "range": result.report.range,
+                "archives": result.report.cache_pairs.len(),
+            },
         );
     }
 

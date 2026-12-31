@@ -58,7 +58,7 @@ impl MainWindowObserver {
         };
         if !ok {
             unsafe { drop(Arc::from_raw(state)) };
-            crate::logger::log("[EffeTune] main window observer install failed");
+            crate::log!("[EffeTune] main window observer install failed");
         }
     }
 

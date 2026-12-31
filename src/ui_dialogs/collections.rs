@@ -215,29 +215,19 @@ fn collection_ui_actor_rtt(
     outcome: &'static str,
     start: Instant,
 ) {
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "actor_rtt",
-        None,
-        0,
-        &[
-            ("source", serde_json::Value::from("manager")),
-            ("operation", serde_json::Value::from(operation)),
-            (
-                "collection_id",
-                serde_json::Value::from(collection_id.map(|id| id.as_uuid().to_string())),
-            ),
-            (
-                "minimum_revision",
-                serde_json::Value::from(minimum_revision),
-            ),
-            ("entries", serde_json::Value::from(entries)),
-            (
-                "ms",
-                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-            ),
-            ("outcome", serde_json::Value::from(outcome)),
-        ],
+        seq = 0,
+        {
+            "source": "manager",
+            "operation": operation,
+            "collection_id": collection_id.map(|id| id.as_uuid()),
+            "minimum_revision": minimum_revision,
+            "entries": entries,
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+            "outcome": outcome,
+        },
     );
 }
 
@@ -2573,9 +2563,7 @@ impl App {
         };
         for collection_id in retired {
             if let Err(error) = cache.retire(collection_id) {
-                crate::logger::log(format!(
-                    "collection auto-aspect cache retirement failed: {error}"
-                ));
+                crate::log!("collection auto-aspect cache retirement failed: {error}");
             }
         }
     }
@@ -2584,9 +2572,7 @@ impl App {
         if let Some(cache) = self.collection_auto_aspect_cache.as_mut()
             && let Err(error) = cache.retire(collection_id)
         {
-            crate::logger::log(format!(
-                "collection auto-aspect cache retirement failed: {error}"
-            ));
+            crate::log!("collection auto-aspect cache retirement failed: {error}");
         }
     }
 
@@ -3750,32 +3736,22 @@ impl App {
                 write_collection_export_atomic(&worker_destination, contents.as_bytes(), &cancel)
             })();
             if let Some(start) = perf_start {
-                crate::perf::event(
-                    "collection",
-                    "export",
-                    None,
-                    0,
-                    &[
-                        (
-                            "collection_id",
-                            serde_json::Value::from(collection_id.as_uuid().to_string()),
-                        ),
-                        ("revision", serde_json::Value::from(collection_revision)),
-                        ("entries", serde_json::Value::from(snapshot.entries.len())),
-                        (
-                            "ms",
-                            serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        (
-                            "outcome",
-                            serde_json::Value::from(match &result {
-                                Ok(_) => "ok",
-                                Err(CollectionPrepareError::Cancelled) => "cancelled",
-                                Err(_) => "error",
-                            }),
-                        ),
-                    ],
-                );
+                crate::perf_event!(
+                                   "collection",
+                                   "export",
+                                   seq = 0,
+                                   {
+                                       "collection_id": collection_id.as_uuid(),
+                                       "revision": collection_revision,
+                                       "entries": snapshot.entries.len(),
+                                       "ms": start.elapsed().as_secs_f64() * 1000.0,
+                                       "outcome": match &result {
+                                               Ok(_) => crate::safe_format!("ok"),
+                Err(CollectionPrepareError::Cancelled) => crate::safe_format!("cancelled"),
+                Err(_) => crate::safe_format!("error"),
+                                           },
+                                   },
+                               );
             }
             result
         });
@@ -4278,40 +4254,21 @@ impl App {
                 parse_collection_text(&text, &worker_path).map_err(|error| error.to_string())
             })();
             if let Some(start) = perf_start {
-                crate::perf::event(
-                    "collection",
-                    "import_parse",
-                    None,
-                    0,
-                    &[
-                        (
-                            "collection_id",
-                            serde_json::Value::from(collection_id.as_uuid().to_string()),
-                        ),
-                        ("revision", serde_json::Value::from(expected_revision)),
-                        ("bytes", serde_json::Value::from(bytes)),
-                        (
-                            "lines",
-                            serde_json::Value::from(
-                                result.as_ref().map_or(0, |preview| preview.lines().len()),
-                            ),
-                        ),
-                        (
-                            "ms",
-                            serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        (
-                            "outcome",
-                            serde_json::Value::from(if cancel.load(Ordering::Acquire) {
-                                "cancelled"
-                            } else if result.is_ok() {
-                                "ok"
-                            } else {
-                                "error"
-                            }),
-                        ),
-                    ],
-                );
+                {
+                    let fields = crate::perf_fields!(    "collection_id": collection_id.as_uuid(),
+                    "revision": expected_revision,
+                    "bytes": mimageviewer_safe_log::RoundedBytes::new(bytes as u64),
+                    "lines": result.as_ref().map_or(0, |preview| preview.lines().len()),
+                    "ms": start.elapsed().as_secs_f64() * 1000.0,
+                    "outcome": if cancel.load(Ordering::Acquire) {
+                                                crate::safe_format!("cancelled")
+                                            } else if result.is_ok() {
+                                                crate::safe_format!("ok")
+                                            } else {
+                                                crate::safe_format!("error")
+                                            });
+                    crate::perf_event!("collection", "import_parse", seq = 0, fields)
+                };
             }
             result
         }) {
@@ -4365,32 +4322,22 @@ impl App {
                 worker_progress.1.store(total, Ordering::Release);
             });
             if let Some(start) = perf_start {
-                crate::perf::event(
+                crate::perf_event!(
                     "collection",
                     "import_classify",
-                    None,
-                    0,
-                    &[
-                        (
-                            "collection_id",
-                            serde_json::Value::from(collection_id.as_uuid().to_string()),
-                        ),
-                        ("revision", serde_json::Value::from(revision)),
-                        ("candidates", serde_json::Value::from(paths.len())),
-                        ("completed", serde_json::Value::from(prepared.len())),
-                        (
-                            "ms",
-                            serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        (
-                            "outcome",
-                            serde_json::Value::from(if cancel.load(Ordering::Acquire) {
-                                "cancelled"
+                    seq = 0,
+                    {
+                        "collection_id": collection_id.as_uuid(),
+                        "revision": revision,
+                        "candidates": paths.len(),
+                        "completed": prepared.len(),
+                        "ms": start.elapsed().as_secs_f64() * 1000.0,
+                        "outcome": if cancel.load(Ordering::Acquire) {
+                                crate::safe_format!("cancelled")
                             } else {
-                                "ok"
-                            }),
-                        ),
-                    ],
+                                crate::safe_format!("ok")
+                            },
+                    },
                 );
             }
             ClassificationResult {

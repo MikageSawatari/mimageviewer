@@ -612,12 +612,14 @@ impl App {
             .submit_with_origin(target.page_key.clone(), layers.clone(), origin.clone());
         match submitted {
             Ok(generation) => {
-                crate::perf::event(
+                crate::perf_event!(
                     "local_adjust",
                     "save_enqueue",
-                    Some(&target.page_key),
-                    generation,
-                    &[("layers", serde_json::Value::from(layer_count))],
+                    optional_key = Some(&target.page_key),
+                    seq = generation,
+                    {
+                        "layers": layer_count,
+                    },
                 );
                 self.local_adjust_write_pending.insert(
                     target.page_key.clone(),

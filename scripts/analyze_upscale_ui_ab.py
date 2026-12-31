@@ -1,7 +1,7 @@
 """Analyse the sub-PC2 UI responsiveness A/B runs of section 1.926 stage 1.
 
 Usage: python analyze_ui926.py <results folder> [...]
-Each run folder holds run.json and logs/perf_events.jsonl.
+Each run folder holds run.json and logs/v2/perf_events.jsonl.
 """
 import json
 import os
@@ -42,7 +42,7 @@ def steps(events):
 
 def analyse(run_dir):
     meta = json.load(open(os.path.join(run_dir, "run.json"), encoding="utf-8-sig"))
-    perf = os.path.join(run_dir, "logs", "perf_events.jsonl")
+    perf = os.path.join(run_dir, "logs", "v2", "perf_events.jsonl")
     if not os.path.exists(perf):
         return meta, None
     ev = load(perf)

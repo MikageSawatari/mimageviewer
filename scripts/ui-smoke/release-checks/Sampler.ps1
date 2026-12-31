@@ -32,8 +32,8 @@ if($preflight.exit_code -ne 0){
     [Console]::Error.WriteLine(('ReleaseChecks sampler SKIPPED: '+$preflight.environment_error))
     exit 2
 }
-$perf = Join-Path $data 'logs\perf_events.jsonl'
-$app = Join-Path $data 'logs\mimageviewer.log'
+$perf = Join-Path $data 'logs\names\perf_events.jsonl'
+$app = Join-Path $data 'logs\names\mimageviewer.log'
 $thresholds = Get-Content -LiteralPath (Join-Path $scripts 'idle_health_thresholds.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 $reportPath = Join-Path $OutputDirectory 'sampler.json'
 $report = [ordered]@{ schema_version=1; case_id=$CaseId; expected_pid=$ProcessId; verdict='SKIPPED'; exit_code=2; failures=@(); failure_kinds=@(); environment_errors=@(); warnings=@(); thresholds=$thresholds }

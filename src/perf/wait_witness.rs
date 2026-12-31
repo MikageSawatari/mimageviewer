@@ -8,35 +8,28 @@ pub(super) fn install() {
     INSTALL.call_once(|| {
         witness::install(Box::new(|record| {
             let extras = fields(record, program_start());
-            event("eventloop", "wait", None, 0, &extras);
+            crate::perf_event!("eventloop", "wait", extras);
         }));
     });
 }
 
-fn fields(record: WaitRecord, origin: Option<Instant>) -> [(&'static str, Value); 5] {
+fn fields(record: WaitRecord, origin: Option<Instant>) -> mimageviewer_safe_log::SafeFields {
     let seconds = |instant: Instant| {
         origin
             .and_then(|start| instant.checked_duration_since(start))
-            .and_then(|duration| serde_json::Number::from_f64(duration.as_secs_f64()))
-            .map_or(Value::Null, Value::Number)
+            .map(|duration| duration.as_secs_f64())
     };
-    [
-        (
-            "cause",
+    crate::perf_fields!(
+            "cause":
             match record.cause {
                 WaitCause::Cancelled => "cancelled",
                 WaitCause::ResumeTimeReached => "resume_time_reached",
-            }
-            .into(),
-        ),
-        ("wait_start_t", seconds(record.start)),
-        ("wait_end_t", seconds(record.end)),
-        (
-            "requested_resume_t",
-            record.requested_resume.map_or(Value::Null, seconds),
-        ),
-        ("callback_during_wait", record.callback_during_wait.into()),
-    ]
+            },
+        "wait_start_t": seconds(record.start),
+        "wait_end_t": seconds(record.end),
+        "requested_resume_t": record.requested_resume.and_then(seconds),
+        "callback_during_wait": record.callback_during_wait,
+    )
 }
 
 #[cfg(test)]
@@ -53,10 +46,9 @@ mod tests {
             requested_resume: None,
             callback_during_wait: false,
         };
-        let values: serde_json::Map<_, _> = fields(record, Some(origin))
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect();
+        let fields = fields(record, Some(origin));
+        let values = fields.as_value();
+        assert_eq!(values.as_object().unwrap().len(), 5);
         assert_eq!(values["wait_start_t"], 0.123456789);
         assert_eq!(values["wait_end_t"], 0.234567891);
         assert_eq!(values["requested_resume_t"], Value::Null);
@@ -75,14 +67,17 @@ mod tests {
             requested_resume: Some(origin + Duration::from_secs(2)),
             callback_during_wait: true,
         };
-        let values = fields(record, Some(origin));
-        assert_eq!(values[0].1, "resume_time_reached");
-        assert_eq!(values[1].1, Value::Null);
-        assert_eq!(values[2].1, 0.0);
-        assert_eq!(values[3].1, 2.0);
-        assert_eq!(values[4].1, true);
-        for (_, value) in &fields(record, None)[1..4] {
-            assert_eq!(*value, Value::Null);
+        let actual = fields(record, Some(origin));
+        let values = actual.as_value();
+        assert_eq!(values.as_object().unwrap().len(), 5);
+        assert_eq!(values["cause"], "resume_time_reached");
+        assert_eq!(values["wait_start_t"], Value::Null);
+        assert_eq!(values["wait_end_t"], 0.0);
+        assert_eq!(values["requested_resume_t"], 2.0);
+        assert_eq!(values["callback_during_wait"], true);
+        let missing = fields(record, None);
+        for name in ["wait_start_t", "wait_end_t", "requested_resume_t"] {
+            assert_eq!(missing.as_value().get(name), Some(&Value::Null));
         }
     }
 }

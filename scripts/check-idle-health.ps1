@@ -389,7 +389,7 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
-$LogDirectory = Join-Path $env:APPDATA "mimageviewer\logs"
+$LogDirectory = Join-Path $env:APPDATA "mimageviewer\logs\v2"
 $PerfLog = Join-Path $LogDirectory "perf_events.jsonl"
 $AppLog = Join-Path $LogDirectory "mimageviewer.log"
 $Launched = $false
@@ -555,7 +555,7 @@ try {
         $null -eq $MeasuredSession.PSObject.Properties["wall_t"]) {
         throw "perf monotonic/wall anchor is missing"
     }
-    $StartCheckpoint = Get-DeliveryCheckpoint -Session $MeasuredSession -RequestId ([guid]::NewGuid().ToString("N"))
+    $StartCheckpoint = Get-DeliveryCheckpoint -Session $MeasuredSession -RequestId ([guid]::NewGuid().ToString("D"))
 }
 catch { $DeliveryFailures.Add("before measurement: " + $_.Exception.Message) }
 $Process = Get-LiveProcess -Id $Process.Id
@@ -599,7 +599,7 @@ $ProcessReportPath = Join-Path $OutputDirectory "$Timestamp-$SafeScenario-proces
 $PerfPrefixPath = Join-Path $OutputDirectory "$Timestamp-$SafeScenario-prefix.jsonl"
 $DeliveryAckPath = Join-Path $OutputDirectory "$Timestamp-$SafeScenario-checkpoint.json"
 try {
-    $EndCheckpoint = Get-DeliveryCheckpoint -Session $MeasuredSession -RequestId ([guid]::NewGuid().ToString("N"))
+    $EndCheckpoint = Get-DeliveryCheckpoint -Session $MeasuredSession -RequestId ([guid]::NewGuid().ToString("D"))
     if ($EndCheckpoint.coverage_t -lt $EndProcessElapsed) { throw "checkpoint coverage does not reach measurement end" }
     Save-DeliveryPrefix -Ack $EndCheckpoint -Destination $PerfPrefixPath
     $LogGrowth = Get-DeliveredLogGrowth -Start $StartCheckpoint -End $EndCheckpoint

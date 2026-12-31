@@ -171,9 +171,7 @@ impl FtsWriterDispatcher {
         if let Some(reporter) = &self.reporter {
             reporter.report(origin, error);
         } else {
-            crate::logger::log(format!(
-                "{LOG_PREFIX} {origin} failed: {error}; detail={error:?}"
-            ));
+            crate::log!("{LOG_PREFIX} {origin} failed: {error}; detail={error:?}");
         }
     }
 
@@ -404,14 +402,14 @@ fn run_dispatcher(
     fts: Arc<FtsIndex>,
     reporter: Option<Arc<crate::fts_integrity::FailureReporter>>,
 ) {
-    crate::logger::log(format!("{LOG_PREFIX} started"));
+    crate::log!("{LOG_PREFIX} started");
     loop {
         let job = {
             let (mtx, cv) = &*queue;
             let mut q = mtx.lock().unwrap();
             loop {
                 if q.stop_requested && q.interactive.is_empty() && q.background.is_empty() {
-                    crate::logger::log(format!("{LOG_PREFIX} shutdown clean"));
+                    crate::log!("{LOG_PREFIX} shutdown clean");
                     return;
                 }
                 if let Some(j) = q.interactive.pop_front() {
@@ -438,7 +436,9 @@ fn observe<T>(
         if let Some(reporter) = reporter {
             reporter.report(&origin, error);
         } else {
-            crate::logger::log(format!("{origin} failed: {error}; detail={error:?}"));
+            crate::log!(
+                "[fts-dispatcher] {context} phase={phase} failed: {error}; detail={error:?}"
+            );
         }
     }
     result

@@ -75,10 +75,10 @@ fn pack_base_url() -> String {
     {
         if let Ok(v) = std::env::var(PACK_BASE_URL_ENV) {
             if !v.trim().is_empty() {
-                crate::logger::log(format!(
-                    "[editing pack] ignoring {PACK_BASE_URL_ENV}={v:?} in release build \
+                crate::log!(
+                    "[editing pack] ignoring {PACK_BASE_URL_ENV} in release build \
                      (security: only the embedded https URL is accepted)"
-                ));
+                );
             }
         }
     }
@@ -231,9 +231,7 @@ pub fn start_install() -> InstallHandle {
     let join = match spawn_result {
         Ok(join) => Some(join),
         Err(e) => {
-            crate::logger::log(format!(
-                "[editing pack] failed to spawn installer thread: {e}"
-            ));
+            crate::log!("[editing pack] failed to spawn installer thread: {e}");
             let _ = tx_for_spawn_error.send(InstallProgress::Error {
                 message: format!("編集用追加パックの導入 worker を開始できません: {e}"),
             });
@@ -394,12 +392,12 @@ fn download_zip(
         .enumerate()
     {
         if backoff_ms > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[editing pack] {} 再試行 (attempt={}, prev error: {})",
                 entry.zip_name,
                 attempt,
                 last_err.as_deref().unwrap_or("?")
-            ));
+            );
             let start = Instant::now();
             while start.elapsed() < std::time::Duration::from_millis(backoff_ms) {
                 check_cancel(cancel)?;
@@ -714,10 +712,7 @@ fn prune_unmanifested(manifest: &PackManifest, staging: &Path) -> Result<(), Str
         let key = rel.replace('\\', "/").to_ascii_lowercase();
         if !allowed.contains(&key) {
             let full = staging.join(&rel);
-            crate::logger::log(format!(
-                "[editing pack] manifest 外のファイルを除外: {}",
-                rel
-            ));
+            crate::log!("[editing pack] manifest 外のファイルを除外: {}", rel);
             let _ = fs::remove_file(&full);
         }
     }
@@ -753,10 +748,10 @@ fn install_staging_at(root: &Path, staging: &Path, version: &str) -> Result<(), 
     write_active_pointer(root, version)?;
     if let Some(backup) = backup {
         if let Err(error) = editing_addon::remove_pack_files(&backup) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[editing pack] Keeping backup {}: {error}",
                 backup.display()
-            ));
+            );
         } else {
             crate::owned_files::remove_empty_root("editing pack", &backup);
         }

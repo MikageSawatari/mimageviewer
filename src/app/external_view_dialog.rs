@@ -20,7 +20,7 @@ impl App {
             return true;
         }
         if let (Some(hwnd), Some(slot)) = (self.main_hwnd, self.placement_slot.as_ref()) {
-            crate::window_activation::activate_main_window(hwnd, slot, ctx, "main context dialog");
+            crate::window_activation::activate_main_window(hwnd, slot, ctx, "main_context_dialog");
         }
         false
     }

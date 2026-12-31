@@ -48,10 +48,10 @@ impl<T> LateCreatedReadOnlyDb<T> {
             // The opener checks existence once and never creates the DB. Do not
             // add a second stat here or retry an actual open failure.
             *state = (self.open)(&self.path).map_err(|error| {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: {} DB read-only open failed: {error}",
                     self.label
-                ));
+                );
                 error.to_string()
             });
         }

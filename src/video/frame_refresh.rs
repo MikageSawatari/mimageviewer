@@ -224,16 +224,16 @@ pub(super) fn handle_native_frame_visual_command(
                                 frame_output
                                     .retire_completed(presenter.copy_fence_completed_value());
                             }
-                            Some(Err(error)) => crate::logger::log(format!(
-                                "[native-video] grade refresh present failed: {error}"
-                            )),
+                            Some(Err(error)) => {
+                                crate::log!("[native-video] grade refresh present failed: {error}")
+                            }
                             None => {}
                         }
                     }
                 }
-                Err(error) => crate::logger::log(format!(
-                    "[native-video] Creative LUT shader update failed: {error}"
-                )),
+                Err(error) => {
+                    crate::log!("[native-video] Creative LUT shader update failed: {error}")
+                }
             }
         }
         NativeVideoOutputCommand::SetPanoramaPose { panorama_pose } => {
@@ -262,16 +262,14 @@ pub(super) fn handle_native_frame_visual_command(
                                 frame_output
                                     .retire_completed(presenter.copy_fence_completed_value());
                             }
-                            Some(Err(error)) => crate::logger::log(format!(
+                            Some(Err(error)) => crate::log!(
                                 "[native-video] panorama refresh present failed: {error}"
-                            )),
+                            ),
                             None => {}
                         }
                     }
                 }
-                Err(error) => crate::logger::log(format!(
-                    "[native-video] panorama pose update failed: {error}"
-                )),
+                Err(error) => crate::log!("[native-video] panorama pose update failed: {error}"),
             }
         }
         NativeVideoOutputCommand::SetVideoZoomState { state } => {
@@ -300,15 +298,15 @@ pub(super) fn handle_native_frame_visual_command(
                                 frame_output
                                     .retire_completed(presenter.copy_fence_completed_value());
                             }
-                            Some(Err(error)) => crate::logger::log(format!(
-                                "[native-video] zoom refresh present failed: {error}"
-                            )),
+                            Some(Err(error)) => {
+                                crate::log!("[native-video] zoom refresh present failed: {error}")
+                            }
                             None => {}
                         }
                     }
                 }
                 Err(error) => {
-                    crate::logger::log(format!("[native-video] zoom state update failed: {error}"))
+                    crate::log!("[native-video] zoom state update failed: {error}")
                 }
             }
         }
@@ -336,16 +334,14 @@ pub(super) fn handle_native_frame_visual_command(
                                 frame_output
                                     .retire_completed(presenter.copy_fence_completed_value());
                             }
-                            Some(Err(error)) => crate::logger::log(format!(
+                            Some(Err(error)) => crate::log!(
                                 "[native-video] display mirror refresh present failed: {error}"
-                            )),
+                            ),
                             None => {}
                         }
                     }
                 }
-                Err(error) => crate::logger::log(format!(
-                    "[native-video] display mirror update failed: {error}"
-                )),
+                Err(error) => crate::log!("[native-video] display mirror update failed: {error}"),
             }
         }
         NativeVideoOutputCommand::SetVideoSourceRotation {
@@ -378,16 +374,14 @@ pub(super) fn handle_native_frame_visual_command(
                                 frame_output
                                     .retire_completed(presenter.copy_fence_completed_value());
                             }
-                            Some(Err(error)) => crate::logger::log(format!(
+                            Some(Err(error)) => crate::log!(
                                 "[native-video] source rotation refresh present failed: {error}"
-                            )),
+                            ),
                             None => {}
                         }
                     }
                 }
-                Err(error) => crate::logger::log(format!(
-                    "[native-video] source rotation update failed: {error}"
-                )),
+                Err(error) => crate::log!("[native-video] source rotation update failed: {error}"),
             }
         }
         NativeVideoOutputCommand::SetVideoCanvasColor { color } => {
@@ -406,16 +400,14 @@ pub(super) fn handle_native_frame_visual_command(
                                 frame_output
                                     .retire_completed(presenter.copy_fence_completed_value());
                             }
-                            Some(Err(error)) => crate::logger::log(format!(
+                            Some(Err(error)) => crate::log!(
                                 "[native-video] canvas color refresh present failed: {error}"
-                            )),
+                            ),
                             None => {}
                         }
                     }
                 }
-                Err(error) => crate::logger::log(format!(
-                    "[native-video] canvas color update failed: {error}"
-                )),
+                Err(error) => crate::log!("[native-video] canvas color update failed: {error}"),
             }
         }
         _ => unreachable!("only frame visual commands are routed here"),
@@ -471,7 +463,7 @@ pub(super) fn handle_native_frame_visibility_command(
                     presented = Some(outcome);
                 }
                 Err(err) => {
-                    crate::logger::log(format!("[native-video] hidden-show present failed: {err}"));
+                    crate::log!("[native-video] hidden-show present failed: {err}");
                     frame_output.clear_current();
                 }
             }

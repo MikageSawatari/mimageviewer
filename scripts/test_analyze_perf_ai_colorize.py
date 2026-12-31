@@ -59,6 +59,15 @@ def color_output(t=.5, **fields):
 
 
 class AiColorizeAnalysisTests(unittest.TestCase):
+    def test_numeric_context_and_texture_join_the_draw_receipt(self):
+        rows = adopted_page(context=0, texture=42)
+        rows[-1]["texture_kind"] = "managed"
+        report = analyze_ai_colorize([session()] + rows + [draw(2, context=0)])
+        self.assertEqual(report["pages"][0]["first_display_t"], 2)
+        rows[-1]["texture_kind"] = "user"
+        report = analyze_ai_colorize([session()] + rows + [draw(2, context=0)])
+        self.assertIsNone(report["pages"][0]["first_display_t"])
+
     def test_remaining_color_jsonl_preserves_unknown_zero_and_stage_observations(self):
         rows = [session()] + adopted_page() + [
             dict(t=.3, cat="fs", kind="final_effect_worker", idx=7),

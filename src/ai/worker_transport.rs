@@ -1,11 +1,9 @@
 //! VLM / ASR 共通のプロセス、実行ファイルと length-framed IPC。
 use crate::job_process::{self, JobChild, KillHandle, StdinMode};
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 #[cfg(not(feature = "portable"))]
 #[path = "vlm_worker_extract.rs"]
 mod extract;
@@ -17,6 +15,18 @@ pub enum WorkerError {
     Fatal(String),
     Protocol(String),
     Io(String),
+}
+
+impl WorkerError {
+    pub(crate) fn log_kind(&self) -> &'static str {
+        match self {
+            Self::Timeout => "Timeout",
+            Self::Unavailable => "Unavailable",
+            Self::Fatal(_) => "Fatal",
+            Self::Protocol(_) => "Protocol",
+            Self::Io(_) => "IO-error",
+        }
+    }
 }
 
 impl std::fmt::Display for WorkerError {
@@ -146,261 +156,6 @@ pub(crate) fn spawn_pipes(
     Ok((child, kill, stdin, stdout))
 }
 
-const MAX_STDERR_SHAPES: usize = 4096;
-const STDERR_TAIL_LINES: usize = 64;
-
-fn drain_stderr(reader: impl Read, role: &str) {
-    let mut reader = BufReader::new(reader);
-    let numbers = regex::Regex::new(
-        r"[+-]?(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)",
-    )
-    .unwrap();
-    let mut shapes = HashSet::new();
-    let mut omitted = 0u64;
-    let mut tail = VecDeque::with_capacity(STDERR_TAIL_LINES);
-    let started_at = Instant::now();
-    loop {
-        let mut chunk = Vec::new();
-        match reader.by_ref().take(8192).read_until(b'\n', &mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let received_at = started_at.elapsed();
-                let text = String::from_utf8_lossy(&chunk);
-                let line = text.trim_end_matches(['\r', '\n']);
-                if line.trim().is_empty() {
-                    continue;
-                }
-                // Keep even suppressed lines so the final diagnostics retain their original values.
-                if tail.len() == STDERR_TAIL_LINES {
-                    let _ = tail.pop_front();
-                }
-                tail.push_back((received_at, line.to_owned()));
-                let shape = numbers
-                    .replace_all(line, "#")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if shapes.contains(&shape) {
-                    omitted += 1;
-                    continue;
-                }
-                // At capacity, keep logging new shapes without remembering them.
-                if shapes.len() < MAX_STDERR_SHAPES {
-                    shapes.insert(shape);
-                }
-                crate::logger::log(format!("{role}_worker: {line}"));
-            }
-        }
-    }
-    if omitted != 0 {
-        crate::logger::log(format!(
-            "{role}_worker: omitted {omitted} repeated log lines"
-        ));
-        crate::logger::log(format!(
-            "{role}_worker: last {} lines received (repeated below with their times):",
-            tail.len()
-        ));
-        for (received_at, line) in tail {
-            crate::logger::log(format!(
-                "{role}_worker: [+{:.3}s] {line}",
-                received_at.as_secs_f64()
-            ));
-        }
-    }
-}
-
-#[cfg(test)]
-mod stderr_tests {
-    use super::*;
-
-    fn assert_stderr_tail(lines: &[String], role: &str, expected: &[impl AsRef<str>]) {
-        assert_eq!(lines.len(), expected.len() + 1);
-        assert_eq!(
-            lines[0],
-            format!(
-                "{role}_worker: last {} lines received (repeated below with their times):",
-                expected.len()
-            )
-        );
-        let prefix = format!("{role}_worker: ");
-        let timestamp = regex::Regex::new(r"^\[\+[0-9]+\.[0-9]{3}s\] ").unwrap();
-        for (actual, expected) in lines[1..].iter().zip(expected) {
-            let text = actual.strip_prefix(prefix.as_str()).unwrap();
-            let time = timestamp.find(text).expect("elapsed time prefix");
-            assert_eq!(&text[time.end()..], expected.as_ref());
-        }
-    }
-
-    #[test]
-    fn worker_stderr_deduplicates_shapes_and_reports_omitted_lines() {
-        let input = concat!(
-            " \t tensor 12 offset 0xAa size 3.25\t \r\n",
-            "tensor 99 offset 0XFF size 4.5\n",
-            "tensor\t12  offset 0xAa size 3.25\n",
-            "tensor -7 offset 0x3 size +4\n",
-            "tensor 5 offset 0xFF size 1.5e+2\n",
-            "\n \t\r\n",
-            "error: load failed at 5\n",
-            "error: load failed at 6\n",
-            "summary: done\n",
-        );
-        for role in ["vlm", "asr", "chat"] {
-            let (_, lines) = crate::logger::capture_for_test(|| {
-                drain_stderr(input.as_bytes(), role);
-            });
-            assert_eq!(
-                &lines[..4],
-                &[
-                    format!("{role}_worker:  \t tensor 12 offset 0xAa size 3.25\t "),
-                    format!("{role}_worker: error: load failed at 5"),
-                    format!("{role}_worker: summary: done"),
-                    format!("{role}_worker: omitted 5 repeated log lines"),
-                ]
-            );
-            assert_stderr_tail(
-                &lines[4..],
-                role,
-                &[
-                    " \t tensor 12 offset 0xAa size 3.25\t ",
-                    "tensor 99 offset 0XFF size 4.5",
-                    "tensor\t12  offset 0xAa size 3.25",
-                    "tensor -7 offset 0x3 size +4",
-                    "tensor 5 offset 0xFF size 1.5e+2",
-                    "error: load failed at 5",
-                    "error: load failed at 6",
-                    "summary: done",
-                ],
-            );
-        }
-    }
-
-    #[test]
-    fn worker_stderr_ignores_blank_lines_without_counting_them() {
-        let (_, lines) = crate::logger::capture_for_test(|| {
-            drain_stderr(&b"\n\r\n \t\r\n"[..], "vlm");
-        });
-        assert!(lines.is_empty());
-    }
-
-    #[test]
-    fn worker_stderr_keeps_new_shapes_after_limit() {
-        let mut input = String::new();
-        let mut expected = Vec::new();
-        for index in 0..MAX_STDERR_SHAPES {
-            // Use letters so the numeric normalization cannot merge these shapes.
-            let name = format!("{index:b}").replace('0', "a").replace('1', "b");
-            let line = format!("shape {name}");
-            input.push_str(&line);
-            input.push('\n');
-            expected.push(format!("vlm_worker: {line}"));
-        }
-        input.push_str("late error 10\nlate error 20\nshape a\n");
-        expected.extend([
-            "vlm_worker: late error 10".to_owned(),
-            "vlm_worker: late error 20".to_owned(),
-            "vlm_worker: omitted 1 repeated log lines".to_owned(),
-        ]);
-        let (_, lines) = crate::logger::capture_for_test(|| {
-            drain_stderr(input.as_bytes(), "vlm");
-        });
-        assert_eq!(&lines[..expected.len()], expected.as_slice());
-        let expected_tail: Vec<_> = input
-            .lines()
-            .skip(MAX_STDERR_SHAPES + 3 - STDERR_TAIL_LINES)
-            .collect();
-        assert_stderr_tail(&lines[expected.len()..], "vlm", &expected_tail);
-    }
-
-    #[test]
-    fn worker_stderr_replays_only_last_64_nonempty_lines_in_order() {
-        let mut received: Vec<_> = (0..70)
-            .map(|index| format!(" \taddress 0x{index:04x} step {index}\t "))
-            .collect();
-        received.push("summary: done".into());
-        let input = format!("{}\r\n\r\n", received.join("\r\n \t\r\n"));
-        let (_, lines) = crate::logger::capture_for_test(|| {
-            drain_stderr(input.as_bytes(), "vlm");
-        });
-        assert_eq!(
-            &lines[..3],
-            &[
-                format!("vlm_worker: {}", received[0]),
-                "vlm_worker: summary: done".to_owned(),
-                "vlm_worker: omitted 69 repeated log lines".to_owned(),
-            ]
-        );
-        assert_stderr_tail(&lines[3..], "vlm", &received[7..]);
-    }
-
-    #[test]
-    fn worker_stderr_replays_tail_on_read_error() {
-        struct FailingReader;
-        impl Read for FailingReader {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::other("test read error"))
-            }
-        }
-        let reader = (&b"address 0xA\naddress 0xB\n"[..]).chain(FailingReader);
-        let (_, lines) = crate::logger::capture_for_test(|| {
-            drain_stderr(reader, "vlm");
-        });
-        assert_eq!(
-            &lines[..2],
-            &[
-                "vlm_worker: address 0xA",
-                "vlm_worker: omitted 1 repeated log lines",
-            ]
-        );
-        assert_stderr_tail(&lines[2..], "vlm", &["address 0xA", "address 0xB"]);
-    }
-
-    #[test]
-    fn worker_stderr_resets_shapes_for_each_reader() {
-        let (_, lines) = crate::logger::capture_for_test(|| {
-            for _ in 0..2 {
-                drain_stderr(&b"load 1\nload 2\n"[..], "vlm");
-            }
-        });
-        // Each reader emits its first line, omission count, and two-line tail.
-        assert_eq!(lines.len(), 10);
-        for batch in lines.chunks_exact(5) {
-            assert_eq!(
-                &batch[..2],
-                &[
-                    "vlm_worker: load 1",
-                    "vlm_worker: omitted 1 repeated log lines",
-                ]
-            );
-            assert_stderr_tail(&batch[2..], "vlm", &["load 1", "load 2"]);
-        }
-    }
-
-    #[test]
-    fn worker_stderr_preserves_the_existing_chunk_limit() {
-        let first = "x".repeat(8192);
-        let input = format!("{first}tail\n");
-        let (_, lines) = crate::logger::capture_for_test(|| {
-            drain_stderr(input.as_bytes(), "vlm");
-        });
-        assert_eq!(
-            lines,
-            [
-                format!("vlm_worker: {first}"),
-                "vlm_worker: tail".to_owned()
-            ]
-        );
-    }
-
-    #[test]
-    fn chat_stderr_capture_observes_reader_thread_output() {
-        let lines = std::thread::spawn(|| {
-            crate::logger::capture_for_test(|| {
-                drain_stderr(std::io::Cursor::new(b"STDERR_OBSERVER_MARKER\n"), "chat");
-            })
-            .1
-        })
-        .join()
-        .unwrap();
-        assert_eq!(lines, ["chat_worker: STDERR_OBSERVER_MARKER"]);
-    }
+fn drain_stderr(reader: impl Read, role: &'static str) {
+    crate::child_stderr::ChildStderr::drain(reader, role);
 }

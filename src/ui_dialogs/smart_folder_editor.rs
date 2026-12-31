@@ -262,9 +262,7 @@ impl App {
             Err(message) => {
                 self.smart_folder_editor_draft = Some(draft);
                 self.smart_folder_editor_name_error = Some(message.to_string());
-                crate::logger::log(format!(
-                    "smart-folder editor draft was not persisted: {message}"
-                ));
+                crate::log!("smart-folder editor draft was not persisted: {message}");
                 false
             }
         }

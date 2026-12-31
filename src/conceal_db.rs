@@ -674,17 +674,16 @@ pub(crate) fn composite_for_image(
 }
 
 pub(crate) fn perf_mask(stage: &'static str, size: [usize; 2], start: std::time::Instant) {
-    crate::perf::event(
+    crate::perf_event!(
         "mask",
         stage,
-        None,
-        0,
-        &[
-            ("tool", "conceal".into()),
-            ("width", size[0].into()),
-            ("height", size[1].into()),
-            ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-        ],
+        seq = 0,
+        {
+            "tool": "conceal",
+            "width": size[0],
+            "height": size[1],
+            "ms": (start.elapsed().as_secs_f64() * 1000.0),
+        },
     );
 }
 
