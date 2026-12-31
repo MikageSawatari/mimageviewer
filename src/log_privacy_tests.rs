@@ -1484,16 +1484,17 @@ fn versioned_log_routes_child() {
             );
         }
     }
-    // The App fixture starts a database backup on its own thread. Its rows were
-    // checked above and may land inside any section compared below.
-    let without_backup = |text: &str, own: &str| -> String {
+    // The App fixture's database backup and the log writer's slow-I/O notes run
+    // on their own threads. Their rows were checked above and depend on timing,
+    // so they may land inside any section compared below.
+    let without_timed_rows = |text: &str, sources: [&str; 2]| -> String {
         text.lines()
-            .filter(|line| !line.contains(own))
+            .filter(|line| !sources.iter().any(|source| line.contains(source)))
             .map(|line| format!("{line}\n"))
             .collect()
     };
-    let normal = without_backup(&normal, "] db_backup: ");
-    let perf = without_backup(&perf, r#""cat":"db_backup""#);
+    let normal = without_timed_rows(&normal, ["] db_backup: ", "] [async-log] "]);
+    let perf = without_timed_rows(&perf, [r#""cat":"db_backup""#, r#""cat":"log""#]);
     let mut normal_sections = Vec::new();
     let mut section = None;
     for line in normal.lines() {

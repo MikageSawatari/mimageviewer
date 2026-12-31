@@ -77498,7 +77498,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut result = None;
             let (_, lines) = crate::logger::capture_for_test(|| {
-                let _ = ctx.run_pass(
+                let mut output = ctx.run_pass(
                     egui::RawInput {
                         events: vec![egui::Event::Key {
                             key,
@@ -77516,6 +77516,7 @@ mod tests {
                             FS_VIDEO_ACTIVE_SCOPES,
                             text_input,
                         );
+                        output.textures_delta.clear();
                         if let Some(summary) = &result {
                             for source in ["fullscreen", "native-backdrop", "root"] {
                                 log_fullscreen_shortcut_summary(ctx, source, summary);
