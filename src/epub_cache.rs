@@ -1591,7 +1591,7 @@ fn unlock(_file: &File) -> io::Result<()> {
 
 fn startup_gate_operation<T>(
     stage: miv_startup::Stage,
-    detail: &str,
+    detail: mimageviewer_safe_log::SafeText,
     operation: impl FnOnce() -> Result<T, GateReason>,
 ) -> Result<T, GateReason> {
     let operation_span = miv_startup::span(miv_startup::Lane::Core, stage)
@@ -1630,7 +1630,7 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
         }
         let file = startup_gate_operation(
             miv_startup::Stage::EpubLock,
-            &format!("alive-file-open path={}", alive_path.display()),
+            crate::safe_format!("alive-file-open path={}", alive_path.display()),
             || options.open(alive_path).map_err(GateReason::Lock),
         )?;
         let exclusive_span =
@@ -1638,7 +1638,7 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
                 .watched_optional(miv_startup::watch_handle(
                     miv_startup::WatchSlot::CoreStartup,
                 ))
-                .detail("alive-exclusive-lock immediate=true");
+                .detail(crate::safe_format!("alive-exclusive-lock immediate=true"));
         let exclusive = lock(&file, true, true).is_ok();
         exclusive_span.finish(if exclusive {
             miv_startup::Outcome::Ok
@@ -1650,12 +1650,12 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
             let cleanup = (|| -> Result<(), GateReason> {
                 let mut db = startup_gate_operation(
                     miv_startup::Stage::EpubGate,
-                    "cache-library-open-schema",
+                    crate::safe_format!("cache-library-open-schema"),
                     || EpubCache::open_at(&data_dir).map_err(GateReason::Schema),
                 )?;
                 startup_gate_operation(
                     miv_startup::Stage::EpubGate,
-                    "startup-cache-library-cleanup",
+                    crate::safe_format!("startup-cache-library-cleanup"),
                     || {
                         db.collect_retired().map_err(GateReason::Cleanup)?;
                         db.collect_pending().map_err(GateReason::Cleanup)?;
@@ -1677,14 +1677,14 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
             })();
             startup_gate_operation(
                 miv_startup::Stage::EpubLock,
-                "alive-exclusive-unlock",
+                crate::safe_format!("alive-exclusive-unlock"),
                 || unlock(&file).map_err(GateReason::Lock),
             )?;
             cleanup?;
         }
         startup_gate_operation(
             miv_startup::Stage::EpubLock,
-            "alive-shared-lock immediate=false",
+            crate::safe_format!("alive-shared-lock immediate=false"),
             || lock(&file, false, false).map_err(GateReason::Lock),
         )?;
         if !exclusive {
@@ -1693,7 +1693,7 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
             if !db_path.exists() {
                 let _ = startup_gate_operation(
                     miv_startup::Stage::EpubLock,
-                    "alive-shared-unlock-schema-missing",
+                    crate::safe_format!("alive-shared-unlock-schema-missing"),
                     || unlock(&file).map_err(GateReason::Lock),
                 );
                 return Err(GateReason::Schema(CacheError::InvalidState(
@@ -1702,7 +1702,7 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
             }
             let conn = startup_gate_operation(
                 miv_startup::Stage::EpubGate,
-                "cache-library-read-only-open",
+                crate::safe_format!("cache-library-read-only-open"),
                 || {
                     Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                         .map_err(|e| GateReason::Schema(e.into()))
@@ -1710,7 +1710,7 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
             )?;
             startup_gate_operation(
                 miv_startup::Stage::EpubGate,
-                "cache-library-read-only-schema",
+                crate::safe_format!("cache-library-read-only-schema"),
                 || validate_schema(&conn).map_err(GateReason::Schema),
             )?;
         }

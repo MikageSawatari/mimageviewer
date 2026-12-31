@@ -10181,8 +10181,9 @@ impl RefBoardPreferencesSaveJob {
         let rotate = !BACKUP_DONE_THIS_SESSION.swap(true, Ordering::Relaxed);
         crate::settings_db::with_db_result(|db| {
             if rotate && let Err(error) = db.rotate_backups(&self.data_dir) {
-                settings_diag_log(&format!(
-                    "settings: rotate_backups failed (continuing with board hotkey save): {error}"
+                settings_diag_log(&crate::safe_format!(
+                    "settings: rotate_backups failed (continuing with board hotkey save): {error}",
+                    error = error.log_detail()
                 ));
             }
             db.save_ref_board_preferences(&self.preferences)
@@ -10210,8 +10211,9 @@ pub(crate) fn save_browser_integration_worker(
     let rotate = !BACKUP_DONE_THIS_SESSION.swap(true, Ordering::Relaxed);
     crate::settings_db::with_db_result(|db| {
         if rotate && let Err(error) = db.rotate_backups(&data_dir) {
-            settings_diag_log(&format!(
-                "settings: rotate_backups failed (continuing with browser save): {error}"
+            settings_diag_log(&crate::safe_format!(
+                "settings: rotate_backups failed (continuing with browser save): {error}",
+                error = error.log_detail()
             ));
         }
         db.save_browser_integration(enabled, output)
@@ -10244,8 +10246,9 @@ pub(crate) fn save_agent_permission_worker(
     let rotate = !BACKUP_DONE_THIS_SESSION.swap(true, Ordering::Relaxed);
     crate::settings_db::with_db_result(|db| {
         if rotate && let Err(error) = db.rotate_backups(&data_dir) {
-            settings_diag_log(&format!(
-                "settings: rotate_backups failed (continuing with agent permission save): {error}"
+            settings_diag_log(&crate::safe_format!(
+                "settings: rotate_backups failed (continuing with agent permission save): {error}",
+                error = error.log_detail()
             ));
         }
         db.save_agent_permission(snapshot)
@@ -10356,14 +10359,18 @@ fn try_parse_settings_file(path: &Path) -> LoadFileResult {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LoadFileResult::NotFound,
         Err(e) => {
-            settings_diag_log(&format!("settings: read failed {}: {}", path.display(), e));
+            settings_diag_log(&crate::safe_format!(
+                "settings: read failed {}: {}",
+                path.display(),
+                e
+            ));
             return LoadFileResult::IoError;
         }
     };
     let text = match std::str::from_utf8(&bytes) {
         Ok(s) => s,
         Err(e) => {
-            settings_diag_log(&format!(
+            settings_diag_log(&crate::safe_format!(
                 "settings: UTF-8 decode failed {}: {}",
                 path.display(),
                 e
@@ -10388,7 +10395,7 @@ fn try_parse_settings_file(path: &Path) -> LoadFileResult {
     match parsed {
         Ok(s) => LoadFileResult::Ok(s),
         Err(e) => {
-            settings_diag_log(&format!(
+            settings_diag_log(&crate::safe_format!(
                 "settings: JSON parse failed {}: {}",
                 path.display(),
                 e
@@ -10445,7 +10452,7 @@ pub(crate) fn read_settings_json_for_migration(main: &Path) -> MigrationReadResu
     match try_parse_settings_file(main) {
         LoadFileResult::Ok(s) => return MigrationReadResult::Loaded(s),
         LoadFileResult::IoError => {
-            settings_diag_log(&format!(
+            settings_diag_log(&crate::safe_format!(
                 "settings: migration: main {} unreadable (I/O error); aborting migration",
                 main.display()
             ));
@@ -10456,14 +10463,14 @@ pub(crate) fn read_settings_json_for_migration(main: &Path) -> MigrationReadResu
             // 一度の `read` が `NotFound` を返してきても、read_dir で main が見えれば
             // transient と判定して `MainUnreadable` 扱いにする。
             if !path_really_absent_via_readdir(main) {
-                settings_diag_log(&format!(
+                settings_diag_log(&crate::safe_format!(
                     "settings: migration: main {} reports NotFound but read_dir sees it; \
                      treating as transient and aborting migration",
                     main.display()
                 ));
                 return MigrationReadResult::MainUnreadable;
             }
-            settings_diag_log(&format!(
+            settings_diag_log(&crate::safe_format!(
                 "settings: migration: main {} confirmed absent via read_dir; bak fallback ok",
                 main.display()
             ));
@@ -10475,8 +10482,8 @@ pub(crate) fn read_settings_json_for_migration(main: &Path) -> MigrationReadResu
     for n in 1..=BACKUP_COUNT {
         let bak = backup_path(main, n);
         if let LoadFileResult::Ok(s) = try_parse_settings_file(&bak) {
-            settings_diag_log(&format!(
-                "settings: migration: loaded {} for SQLite migration",
+            settings_diag_log(&crate::safe_format!(
+                "settings: migration: loaded bak{n} {} for SQLite migration",
                 bak.display()
             ));
             return MigrationReadResult::Loaded(s);
@@ -10543,8 +10550,9 @@ pub(crate) fn legacy_json_family_presence_with_retry(
         let presence = legacy_json_family_presence(data_dir);
         if presence != FamilyPresence::Ambiguous {
             if attempt > 0 {
-                crate::settings_db::log_diag(&format!(
-                    "settings: legacy_json family presence stabilized to {presence:?} on attempt {}",
+                crate::settings_db::log_diag(&crate::safe_format!(
+                    "settings: legacy_json family presence stabilized to {} on attempt {}",
+                    presence.log_kind(),
                     attempt + 1
                 ));
             }
@@ -10739,12 +10747,12 @@ fn try_load_with_recovery(main: &Path) -> LoadOutcome {
     if main_quarantined {
         let q = quarantine_path(main);
         match std::fs::rename(main, &q) {
-            Ok(_) => settings_diag_log(&format!(
+            Ok(_) => settings_diag_log(&crate::safe_format!(
                 "settings: quarantined corrupt {} -> {}",
                 main.display(),
                 q.display()
             )),
-            Err(e) => settings_diag_log(&format!(
+            Err(e) => settings_diag_log(&crate::safe_format!(
                 "settings: quarantine failed {} -> {}: {}",
                 main.display(),
                 q.display(),
@@ -10757,12 +10765,15 @@ fn try_load_with_recovery(main: &Path) -> LoadOutcome {
         let bak = backup_path(main, n);
         match try_parse_settings_file(&bak) {
             LoadFileResult::Ok(s) => {
-                settings_diag_log(&format!("settings: recovered from {}", bak.display()));
+                settings_diag_log(&crate::safe_format!(
+                    "settings: recovered from bak{n} {}",
+                    bak.display()
+                ));
                 // 退避が走ったときのみ main に書き戻す。I/O エラーで main を残した
                 // ケースは触らない (= ロックが解けたら元の main をまた読める)。
                 if main_quarantined {
                     if let Err(e) = std::fs::copy(&bak, main) {
-                        settings_diag_log(&format!(
+                        settings_diag_log(&crate::safe_format!(
                             "settings: failed to write recovered content back to {}: {}",
                             main.display(),
                             e
@@ -10802,19 +10813,19 @@ fn try_load_with_recovery(main: &Path) -> LoadOutcome {
 /// ```
 #[allow(dead_code)] // Phase 3: 旧 JSON load 経路、残置
 fn log_disk_snapshot(main: &Path) {
-    settings_diag_log("settings: load disk snapshot:");
-    log_one_file_snapshot("main settings.json", main);
+    settings_diag_log(&crate::safe_format!("settings: load disk snapshot:"));
+    log_one_file_snapshot(&crate::safe_format!("main settings.json"), main);
     for n in 1..=BACKUP_COUNT {
-        log_one_file_snapshot(&format!("bak{n}"), &backup_path(main, n));
+        log_one_file_snapshot(&crate::safe_format!("bak{n}"), &backup_path(main, n));
     }
 }
 
 #[allow(dead_code)] // Phase 3: 旧 JSON load 経路、残置
-fn log_one_file_snapshot(label: &str, path: &Path) {
+fn log_one_file_snapshot(label: &mimageviewer_safe_log::SafeText, path: &Path) {
     let meta = std::fs::metadata(path);
     let read_kind = match std::fs::File::open(path) {
-        Ok(_) => "Ok".to_string(),
-        Err(e) => format!("Err({:?})", e.kind()),
+        Ok(_) => crate::safe_format!("Ok"),
+        Err(e) => crate::safe_format!("Err({e})"),
     };
     match meta {
         Ok(m) => {
@@ -10824,17 +10835,17 @@ fn log_one_file_snapshot(label: &str, path: &Path) {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(-1);
-            settings_diag_log(&format!(
+            settings_diag_log(&crate::safe_format!(
                 "settings:   {label}: size={} mtime_unix={} read={read_kind}",
-                m.len(),
+                mimageviewer_safe_log::RoundedBytes::new(m.len()),
                 mtime
             ));
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            settings_diag_log(&format!("settings:   {label}: missing"));
+            settings_diag_log(&crate::safe_format!("settings:   {label}: missing"));
         }
         Err(e) => {
-            settings_diag_log(&format!(
+            settings_diag_log(&crate::safe_format!(
                 "settings:   {label}: metadata Err({:?}) read={read_kind}",
                 e.kind()
             ));
@@ -10880,8 +10891,9 @@ fn rotate_backups(main: &Path) {
         let to = backup_path(main, n + 1);
         if from.exists() {
             if let Err(e) = std::fs::rename(&from, &to) {
-                settings_diag_log(&format!(
-                    "settings: rotate {} -> {} failed: {}",
+                settings_diag_log(&crate::safe_format!(
+                    "settings: rotate bak{n} -> bak{} {} -> {} failed: {}",
+                    n + 1,
                     from.display(),
                     to.display(),
                     e
@@ -10894,8 +10906,8 @@ fn rotate_backups(main: &Path) {
     let bak1 = backup_path(main, 1);
     if main.exists() {
         if let Err(e) = std::fs::rename(main, &bak1) {
-            settings_diag_log(&format!(
-                "settings: rotate {} -> {} failed: {}",
+            settings_diag_log(&crate::safe_format!(
+                "settings: rotate main -> bak1 {} -> {} failed: {}",
                 main.display(),
                 bak1.display(),
                 e
@@ -10947,11 +10959,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 ///      (= release ビルドでも `--log` 不要で診断履歴が残る)
 ///
 /// `panic.log` と同じ「常時 ON の診断ログ」枠の扱い。
-fn settings_diag_log(msg: &str) {
+fn settings_diag_log(msg: &mimageviewer_safe_log::SafeText) {
     use std::io::Write;
 
     // dev / `--log` 起動時はメインの logger にも残しておく。
-    crate::logger::log(msg);
+    crate::logger::write(msg.clone());
 
     // <data_dir>/logs/settings.log は常に append する (init 不要の独立 sink)。
     let path = crate::data_dir::logs_dir().join("settings.log");
@@ -10962,12 +10974,12 @@ fn settings_diag_log(msg: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let line = format!("[{timestamp}] {msg}\n");
+    let line = crate::safe_format!("[{timestamp}] {msg}\n");
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+        .and_then(|mut f| f.write_all(line.as_str().as_bytes()));
 }
 
 #[cfg(test)]
@@ -11661,9 +11673,10 @@ impl Settings {
             // 抑止する (= 旧 MAIN_UNREADABLE_THIS_SESSION セマンティクスを継承)。
             // settings_db 側でも `SAVE_SUPPRESSED` が立っているので二重防御。
             MAIN_UNREADABLE_THIS_SESSION.store(true, Ordering::Relaxed);
-            settings_diag_log(&format!(
-                "settings: boot returned no DB handle ({source:?}); \
-                 save() suppressed for this session"
+            settings_diag_log(&crate::safe_format!(
+                "settings: boot returned no DB handle ({source}); \
+                 save() suppressed for this session",
+                source = source.log_kind()
             ));
         }
         let mut settings = outcome.settings;
@@ -11734,10 +11747,14 @@ impl Settings {
             },
         );
         if legacy_keymap_import.imported {
-            settings_diag_log("settings: legacy keymap.ini imported into settings; backup pending");
+            settings_diag_log(&crate::safe_format!(
+                "settings: legacy keymap.ini imported into settings; backup pending"
+            ));
         }
         for warning in &legacy_keymap_import.warnings {
-            settings_diag_log(&format!("settings: legacy keymap.ini import: {warning}"));
+            settings_diag_log(&crate::safe_format!(
+                "settings: legacy keymap.ini import: {warning}"
+            ));
         }
         let mouse_nav_upgrade_prompt_pending = matches!(
             source,
@@ -11805,7 +11822,7 @@ impl Settings {
                 let result = crate::settings_db::with_db_result(|db| db.backup_to(&pre_path));
                 match result {
                     Ok(()) => {
-                        settings_diag_log(&format!(
+                        settings_diag_log(&crate::safe_format!(
                             "settings: pre-upgrade snapshot saved {} (prev v{})",
                             pre_path.display(),
                             prev_label
@@ -11815,11 +11832,11 @@ impl Settings {
                         crate::db_backup::prune_backup_groups(
                             &data_dir,
                             crate::db_backup::RETAINED_UNROTATED_BACKUPS,
-                            &|msg| settings_diag_log(&format!("settings: {msg}")),
+                            &|msg| settings_diag_log(&crate::safe_format!("settings: {msg}")),
                             &|name| crate::db_backup::preupgrade_group_of("settings.db", name),
                         );
                     }
-                    Err(e) => settings_diag_log(&format!(
+                    Err(e) => settings_diag_log(&crate::safe_format!(
                         "settings: pre-upgrade snapshot failed {}: {}",
                         pre_path.display(),
                         e
@@ -11841,10 +11858,11 @@ impl Settings {
             settings.last_seen_version = Some(current_version.to_string());
         }
 
-        settings_diag_log(&format!(
-            "settings: boot source = {source:?}, favorites={}, save_enabled={}",
+        settings_diag_log(&crate::safe_format!(
+            "settings: boot source = {source}, favorites={}, save_enabled={}",
             settings.favorites.len(),
-            db_loaded && !MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed)
+            db_loaded && !MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed),
+            source = source.log_kind()
         ));
 
         // 何かしら値が変わったなら書き戻して永続化する。db_loaded == false なら
@@ -11903,13 +11921,15 @@ impl Settings {
                 miv_startup::Outcome::Error
             });
             if let Some(path) = legacy_keymap_backup.backup_path.as_ref() {
-                settings_diag_log(&format!(
+                settings_diag_log(&crate::safe_format!(
                     "settings: legacy keymap.ini backup saved {}",
                     path.display()
                 ));
             }
             for warning in &legacy_keymap_backup.warnings {
-                settings_diag_log(&format!("settings: legacy keymap.ini import: {warning}"));
+                settings_diag_log(&crate::safe_format!(
+                    "settings: legacy keymap.ini import: {warning}"
+                ));
             }
             if legacy_keymap_backup.changed {
                 settings.save_internal_no_rotation();
@@ -13123,7 +13143,7 @@ impl Settings {
         #[cfg(test)]
         SAVE_ATTEMPTS_FOR_TEST.with(|attempts| attempts.set(attempts.get() + 1));
         let Ok(_write) = SETTINGS_WRITE_GATE.lock() else {
-            settings_diag_log("settings: write gate poisoned");
+            settings_diag_log(&crate::safe_format!("settings: write gate poisoned"));
             return false;
         };
         let landed = self.save_internal_attempt(allow_rotation);
@@ -13139,7 +13159,9 @@ impl Settings {
         // - `settings_db::save_suppressed()`: settings_db 側の抑止 (Phase 2 で追加)
         // どちらか一つでも立っていたら書込まない。
         if session_save_suppressed() {
-            settings_diag_log("settings: save suppressed (session-wide flag set)");
+            settings_diag_log(&crate::safe_format!(
+                "settings: save suppressed (session-wide flag set)"
+            ));
             return false;
         }
         // 保存直前に旧フィールドを新フィールドから導出する。
@@ -13176,8 +13198,9 @@ impl Settings {
                 // 失敗してもアプリの動作は継続するため log のみで吸収し、後続の
                 // save_full は実行する (= "bak ロテで失敗しても本体は保存" のセマンティクス)。
                 if let Err(e) = db.rotate_backups(&data_dir) {
-                    settings_diag_log(&format!(
-                        "settings: rotate_backups failed (continuing with save_full): {e}"
+                    settings_diag_log(&crate::safe_format!(
+                        "settings: rotate_backups failed (continuing with save_full): {e}",
+                        e = e.log_detail()
                     ));
                 }
             }
@@ -13186,7 +13209,7 @@ impl Settings {
 
         match result {
             Ok(()) => {
-                settings_diag_log(&format!(
+                settings_diag_log(&crate::safe_format!(
                     "settings: save ok: favorites={} rotated={did_rotate}",
                     snapshot.favorites.len(),
                 ));
@@ -13197,8 +13220,9 @@ impl Settings {
                 // boot 経路の Failed 状態に当たったケース)。verbose 化しない。
                 if !matches!(e, crate::settings_db::SettingsDbError::SaveSuppressed) {
                     eprintln!("settings save failed: {e}");
-                    settings_diag_log(&format!(
-                        "settings: save failed: {e} (rotated={did_rotate})"
+                    settings_diag_log(&crate::safe_format!(
+                        "settings: save failed: {e} (rotated={did_rotate})",
+                        e = e.log_detail()
                     ));
                 }
                 false
@@ -23524,6 +23548,29 @@ mod tests {
             _tmp: tmp,
             _lock: lock,
         }
+    }
+
+    #[test]
+    fn settings_diagnostic_files_do_not_contain_names() {
+        let _env = setup_backup_env();
+        let marker = "日本語 空白🙂 2024.jpg cafe".to_owned();
+        settings_diag_log(&crate::safe_format!(
+            "settings fixture generation=2 name={marker}"
+        ));
+        crate::settings_db::log_diag(&crate::safe_format!(
+            "settings_db fixture generation=3 name={marker}"
+        ));
+        let text =
+            std::fs::read_to_string(crate::data_dir::logs_dir().join("settings.log")).unwrap();
+        assert!(text.contains("settings fixture generation=2 name=<s "));
+        assert!(text.contains("settings_db fixture generation=3 name=<s "));
+        for name in ["日本語", "空白", "🙂", "2024.jpg"] {
+            assert!(!text.contains(name));
+        }
+        let stripped = regex::Regex::new(r"<s [^>]+>")
+            .unwrap()
+            .replace_all(&text, "");
+        assert!(!stripped.contains("cafe"));
     }
 
     fn settings_with_favorite(name: &str) -> Settings {

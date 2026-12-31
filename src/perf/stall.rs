@@ -206,15 +206,6 @@ struct SlowIo {
     auxiliary_ms: f64,
 }
 
-fn site_tag(site: &Location<'_>) -> String {
-    let file = site
-        .file()
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(site.file());
-    format!("{file}:{}", site.line())
-}
-
 pub(crate) fn seconds(at: Instant) -> f64 {
     super::START
         .get()
@@ -223,25 +214,27 @@ pub(crate) fn seconds(at: Instant) -> f64 {
 }
 
 impl SlowIo {
-    fn json(&self) -> Value {
+    fn json(&self) -> mimageviewer_safe_log::SafeFields {
         let p = &self.probe;
-        serde_json::json!({
+        crate::perf_fields!(
             "cat": "log", "kind": "slow_io",
             "io_owner": "writer", "t": seconds(self.ended), "tid": p.tid,
-            "logger": p.logger, "operation": p.operation, "call_site": site_tag(p.site),
+            "logger": p.logger, "operation": p.operation, "call_site": mimageviewer_safe_log::source_location(p.site, false),
             "start_t": seconds(p.started), "acquired_t": seconds(p.acquired), "end_t": seconds(self.ended),
             "wait_ms": self.wait_ms, "hold_ms": self.hold_ms,
             "write_ms": self.write_ms, "flush_ms": self.flush_ms,
             "auxiliary_ms": self.auxiliary_ms,
-            "holder_tid": p.holder.map(|h| h.0), "holder_site": p.holder.map(|h| site_tag(h.1)),
+            "holder_tid": p.holder.map(|h| h.0), "holder_site": p.holder.map(|h| mimageviewer_safe_log::source_location(h.1, false)),
             "holder_snapshot": "at_wait_start_best_effort"
-        })
+        )
     }
 }
 
 /// Already under the perf file guard. Bounded work, raw write path, no event()/flush()
 /// recursion. Its time is included in the caller's hold and auxiliary_ms witness.
-pub(crate) fn drain(writer: &mut impl Write) -> std::io::Result<()> {
+pub(crate) fn drain(
+    writer: impl FnMut(mimageviewer_safe_log::SafeText) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let Some(queue) = DIAGNOSTICS.get() else {
         return Ok(());
     };
@@ -260,22 +253,19 @@ pub(crate) fn dropped_total() -> u64 {
         .map_or(0, |q| q.dropped_total.load(Ordering::Relaxed))
 }
 
-fn drain_queue(writer: &mut impl Write, queue: &DiagnosticQueue) -> std::io::Result<()> {
+fn drain_queue(
+    mut writer: impl FnMut(mimageviewer_safe_log::SafeText) -> std::io::Result<()>,
+    queue: &DiagnosticQueue,
+) -> std::io::Result<()> {
     // take() releases the queue guard before serialization or any file write.
     if let Some(batch) = queue.take() {
         for record in batch.records.into_iter().take(batch.len).flatten() {
-            writeln!(writer, "{}", record.json())?;
+            writer(record.json().json_line())?;
         }
     }
     let dropped = queue.dropped.swap(0, Ordering::Relaxed);
     if dropped != 0 {
-        writeln!(
-            writer,
-            "{}",
-            serde_json::json!({
-                "t": seconds(Instant::now()), "cat": "log", "kind": "diagnostic_dropped", "count": dropped
-            })
-        )?;
+        writer(crate::perf_fields!("t": seconds(Instant::now()), "cat": "log", "kind": "diagnostic_dropped", "count": dropped).json_line())?;
     }
     Ok(())
 }
@@ -550,7 +540,7 @@ mod tests {
             .unwrap();
         assert_eq!(record.wait_ms, 800.0);
         assert_eq!(record.hold_ms, 2.0);
-        let json = record.json();
+        let json = record.json().into_value();
         assert_eq!(json["logger"], "perf");
         assert_eq!(json["operation"], "flush");
         assert_eq!(json["auxiliary_ms"], 0.5);
@@ -586,7 +576,7 @@ mod tests {
         assert_eq!(queue.dropped.load(Ordering::Relaxed), 1);
         let batch = queue.take().unwrap();
         assert_eq!(batch.len, QUEUE_CAPACITY);
-        let json = batch.records[0].as_ref().unwrap().json();
+        let json = batch.records[0].as_ref().unwrap().json().into_value();
         assert_eq!(json["tid"], 7);
         assert_eq!(json["holder_tid"], 9);
         assert_eq!(json["wait_ms"], 800.0);
@@ -603,7 +593,14 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let mut out = Vec::new();
-            drain_queue(&mut out, &other).unwrap();
+            drain_queue(
+                |line| {
+                    out.push(line);
+                    Ok(())
+                },
+                &other,
+            )
+            .unwrap();
             assert!(
                 out.is_empty(),
                 "drain contention must preserve the queued record"
@@ -634,7 +631,11 @@ mod tests {
         }
         let queue = DiagnosticQueue::new();
         queue.enqueue(test_record());
-        drain_queue(&mut Writer(&queue), &queue).unwrap();
+        drain_queue(
+            |line| Writer(&queue).write_all(line.as_str().as_bytes()),
+            &queue,
+        )
+        .unwrap();
         assert!(queue.take().is_none());
     }
     #[test]

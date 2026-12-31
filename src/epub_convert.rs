@@ -823,12 +823,7 @@ fn run_worker_to_part<S: WorkerSpawner>(
     let progress_tx = progress.clone();
     let stdout_thread = std::thread::spawn(move || read_events(stdout, &progress_tx));
     let stderr_thread = std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines() {
-            match line {
-                Ok(line) => crate::logger::log(format!("epub_worker: {line}")),
-                Err(_) => break,
-            }
-        }
+        crate::child_stderr::ChildStderr::drain(stderr, "epub-worker");
     });
     let waited = child.wait(cancel, Duration::from_secs(timeout_secs as u64 + 10));
     drop(child); // Job handle closes on every exit path.

@@ -3799,7 +3799,6 @@ pub fn open_recycle_bin_async() {
 
 /// URL をデフォルトブラウザで開く。
 pub fn open_url(url: &str) {
-    crate::logger::log(format!("open_url: {url}"));
     let _ = crate::external_links::open_url(url);
 }
 

@@ -28,6 +28,51 @@ pub(crate) fn classify_panic(payload: &(dyn Any + Send)) -> PanicKind {
     }
 }
 
+/// The persistent fatal classification stays unchanged; the detailed log uses fixed categories.
+pub(crate) fn classify_log_panic(payload: &(dyn Any + Send)) -> mimageviewer_safe_log::SafeText {
+    use crate::safe_format;
+    match classify_panic(payload) {
+        PanicKind::GraphicsOutOfMemory => return safe_format!("graphics-out-of-memory"),
+        PanicKind::GraphicsValidation => return safe_format!("graphics-validation"),
+        PanicKind::GraphicsInternal => return safe_format!("graphics-internal"),
+        PanicKind::Rust => {}
+    }
+    let Some(text) = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+    else {
+        return safe_format!("panic-any");
+    };
+    if let Some(rest) = text.strip_prefix("index out of bounds: the len is ") {
+        if let Some((len, index)) = rest.split_once(" but the index is ") {
+            if let (Ok(len), Ok(index)) = (len.parse::<usize>(), index.parse::<usize>()) {
+                return safe_format!("index-out-of-bounds len={len} index={index}");
+            }
+        }
+        return safe_format!("index-out-of-bounds");
+    }
+    if text.starts_with("called `Option::unwrap()`")
+        || text.starts_with("called `Result::unwrap()`")
+    {
+        safe_format!("unwrap")
+    } else if text.starts_with("called `Option::expect()`")
+        || text.starts_with("called `Result::expect()`")
+    {
+        safe_format!("expect")
+    } else if text.contains("already borrowed") || text.contains("already mutably borrowed") {
+        safe_format!("refcell-borrow")
+    } else if text.starts_with("attempt to divide by zero")
+        || text.starts_with("attempt to calculate the remainder with a divisor of zero")
+    {
+        safe_format!("division-by-zero")
+    } else if text.starts_with("attempt to ") && text.ends_with(" with overflow") {
+        safe_format!("arithmetic-overflow")
+    } else {
+        safe_format!("rust-panic")
+    }
+}
+
 /// Runs at the successful root device boundary, before renderer allocation.
 /// Excluded modes retain fatal error handling, with their small sink unprepared.
 pub(crate) fn install_root_device(device: &wgpu::Device, publisher: Option<&CheckpointPublisher>) {
@@ -68,6 +113,29 @@ mod tests {
         }
     }
     impl std::error::Error for NoFormatting {}
+
+    #[test]
+    fn detailed_panic_classification_does_not_format_payload() {
+        for payload in [
+            &"日本語 空白🙂 2024.jpg cafe" as &(dyn Any + Send),
+            &NoFormatting,
+        ] {
+            let text = classify_log_panic(payload);
+            assert!(matches!(text.as_str(), "rust-panic" | "panic-any"));
+        }
+        let dynamic = format!(
+            "index out of bounds: the len is {} but the index is {}",
+            3, 9
+        );
+        assert_eq!(
+            classify_log_panic(&dynamic).as_str(),
+            "index-out-of-bounds len=3 index=9"
+        );
+        assert_eq!(
+            classify_log_panic(&"called `Option::unwrap()` on a `None` value").as_str(),
+            "unwrap"
+        );
+    }
 
     #[test]
     fn diagnostic_panic_classifier_uses_only_typed_error_variants() {
@@ -117,7 +185,10 @@ mod tests {
             return;
         };
         let kind = std::env::var(CHILD_KIND).unwrap();
-        assert!(matches!(kind.as_str(), "rust" | "validation"));
+        assert!(matches!(
+            kind.as_str(),
+            "rust" | "validation" | "fixed" | "any"
+        ));
         let _lock = crate::data_dir::test_override_lock();
         crate::data_dir::set_test_override(Some(directory.clone().into()));
         crate::previous_run_diagnostics::test_support::prepare_panic_sink(Path::new(&directory));
@@ -127,6 +198,10 @@ mod tests {
                 source: Box::new(std::io::Error::other("injected validation source")),
                 description: PRIVATE_TEXT.to_owned(),
             });
+        } else if kind == "fixed" {
+            panic!("日本語 空白🙂 2024.jpg cafe");
+        } else if kind == "any" {
+            std::panic::panic_any(NoFormatting);
         } else {
             panic!("{PRIVATE_TEXT}");
         }
@@ -136,6 +211,8 @@ mod tests {
     fn diagnostic_real_panic_hook_keeps_private_details_only_in_existing_log() {
         for (kind, expected) in [
             ("rust", PanicKind::Rust),
+            ("fixed", PanicKind::Rust),
+            ("any", PanicKind::Rust),
             ("validation", PanicKind::GraphicsValidation),
         ] {
             let directory = tempfile::tempdir().unwrap();
@@ -177,9 +254,15 @@ mod tests {
             assert!(!small.contains("secret.png"));
             let detailed =
                 std::fs::read_to_string(directory.path().join("logs/panic.log")).unwrap();
-            assert!(detailed.contains(PRIVATE_TEXT));
-            if kind == "validation" {
-                assert!(detailed.contains(&format!("wgpu error: {PRIVATE_TEXT}\n")));
+            assert!(!detailed.contains("PRIVATE_RENDER_SENTINEL"));
+            assert!(!detailed.contains("secret.png"));
+            assert!(detailed.contains(match kind {
+                "validation" => "graphics-validation",
+                "any" => "panic-any",
+                _ => "rust-panic",
+            }));
+            for marker in ["日本語", "空白", "🙂", "2024.jpg"] {
+                assert!(!detailed.contains(marker));
             }
         }
     }

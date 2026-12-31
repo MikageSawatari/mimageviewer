@@ -746,3 +746,18 @@ fn adapter_info_is_bounded_and_single_line() {
         "R8Unorm"
     );
 }
+
+#[test]
+fn arrays_accept_only_sanitized_values() {
+    use mimageviewer_safe_log::{SafeValue, perf_fields, perf_value};
+    let names = "日本語 空白🙂 2024.jpg cafe".to_owned();
+    let values = SafeValue::array([
+        perf_value!(7u32),
+        perf_value!(names),
+        perf_fields!("kind": "Text").into_safe_value(),
+    ]);
+    let value = values.into_value();
+    assert_eq!(value[0], 7);
+    assert!(value[1].as_str().unwrap().starts_with("<s "));
+    assert_eq!(value[2]["kind"], "Text");
+}

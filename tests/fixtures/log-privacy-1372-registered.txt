@@ -45,6 +45,8 @@ sensitive!(uuid::Uuid, value => redact::text(&value.to_string()));
 impl sealed::Sealed for RoundedBytes {
 impl Known for RoundedBytes {
 sensitive!(crate::ScriptMarker<'_>, value => value.0.to_owned());
+impl sealed::Sealed for SafeValue {
+impl Known for SafeValue {
 impl sealed::Sealed for SafeText {
 impl Known for SafeText {
 impl<T: RegisteredWord + ?Sized> RegisteredWord for &T {

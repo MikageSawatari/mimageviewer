@@ -1685,7 +1685,7 @@ impl DspBridge {
                 let gui_signal_wake = self.gui_result_wake.lock().unwrap().clone();
                 let mut bridge = Bridge::spawn_with_gui_signal_wake(
                     exe,
-                    |line| crate::logger::log(format!("[vst3-bridge] {line}")),
+                    crate::logger::write,
                     gui_signal_wake,
                     &self.environment,
                 )

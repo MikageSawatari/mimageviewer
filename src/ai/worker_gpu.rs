@@ -4,7 +4,7 @@ use crate::job_process::{self, StdinMode};
 use serde::Deserialize;
 use serde_json::Value;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -319,17 +319,7 @@ pub(crate) fn probe_inventory(executable: &Path, timeout: Duration) -> Result<Va
     std::thread::Builder::new()
         .name("vlm-device-stderr".into())
         .spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            loop {
-                let mut chunk = Vec::new();
-                match reader.by_ref().take(8192).read_until(b'\n', &mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => crate::logger::log(format!(
-                        "vlm_device: {}",
-                        String::from_utf8_lossy(&chunk).trim_end()
-                    )),
-                }
-            }
+            crate::child_stderr::ChildStderr::drain(stderr, "vlm-device");
         })?;
     let bytes = rx.recv_timeout(timeout).map_err(|e| match e {
         mpsc::RecvTimeoutError::Timeout => WorkerError::Timeout,

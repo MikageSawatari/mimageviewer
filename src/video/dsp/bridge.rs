@@ -902,7 +902,7 @@ impl Bridge {
     /// を合流させる。バックグラウンドスレッドが子プロセス終了まで動き続ける。
     pub fn spawn<F>(exe_path: &std::path::Path, stderr_cb: F) -> std::io::Result<Self>
     where
-        F: Fn(String) + Send + 'static,
+        F: Fn(mimageviewer_safe_log::SafeText) + Send + 'static,
     {
         Self::spawn_with_gui_signal_wake(
             exe_path,
@@ -919,7 +919,7 @@ impl Bridge {
         environment: &super::BridgeEnvironment,
     ) -> std::io::Result<Self>
     where
-        F: Fn(String) + Send + 'static,
+        F: Fn(mimageviewer_safe_log::SafeText) + Send + 'static,
     {
         let mut command = Command::new(exe_path);
         environment.apply(&mut command);
@@ -949,11 +949,12 @@ impl Bridge {
         std::thread::Builder::new()
             .name("bridge-stderr-pump".into())
             .spawn(move || {
-                use std::io::BufRead;
-                let reader = std::io::BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    stderr_cb(line);
-                }
+                crate::child_stderr::ChildStderr::read(
+                    stderr,
+                    "vst3-bridge",
+                    |_, _| None,
+                    stderr_cb,
+                );
             })
             .ok(); // spawn 失敗しても致命ではない (= ログが流れないだけ)
 

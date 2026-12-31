@@ -5771,7 +5771,10 @@ fn retire_pending_startup_result(pending: StartupInitPending) {
             }
         }
         Err(error) => {
-            miv_startup::record_detail("indexer.disposal.unavailable", &error.to_string());
+            miv_startup::record_detail(
+                "indexer.disposal.unavailable",
+                crate::safe_format!("{}", error),
+            );
             std::mem::forget(pending);
         }
     }
@@ -22699,7 +22702,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_rotation_keys");
+                .detail(crate::safe_format!("db_load_rotation_keys"));
         let rotation_page_keys = rotation_db
             .as_ref()
             .map(crate::rotation_db::RotationDb::load_rotated_keys)
@@ -22738,9 +22741,9 @@ impl App {
         miv_startup::record_detail(
             "app.db_migration.folder_thumb",
             if migration_ran == Some(true) {
-                "migration completed"
+                crate::safe_format!("migration completed")
             } else {
-                "migration not required or unavailable"
+                crate::safe_format!("migration not required or unavailable")
             },
         );
         if crate::perf::is_enabled() {
@@ -22901,7 +22904,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("pdf_passwords_load");
+                .detail(crate::safe_format!("pdf_passwords_load"));
         let pdf_passwords = crate::pdf_passwords::PdfPasswordStore::load();
         db_read_trace.finish(miv_startup::Outcome::Ok);
         crate::perf::emit_ms("startup", "pdf_passwords_load", 0, t);
@@ -22917,7 +22920,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_adjusted_page_keys");
+                .detail(crate::safe_format!("db_load_adjusted_page_keys"));
         let adjusted_page_keys = adjustment_db
             .as_ref()
             .map(crate::adjustment_db::AdjustmentDb::load_page_param_keys)
@@ -22936,7 +22939,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_local_adjust_keys");
+                .detail(crate::safe_format!("db_load_local_adjust_keys"));
         let local_adjust_page_keys = local_adjust_db
             .as_ref()
             .map(crate::local_adjust_db::LocalAdjustDb::load_all_layer_keys)
@@ -22981,7 +22984,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_export_crop_keys");
+                .detail(crate::safe_format!("db_load_export_crop_keys"));
         let export_crop_page_keys = export_crop_db
             .as_ref()
             .map(crate::export_crop::CropDb::load_all_keys)
@@ -22999,7 +23002,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_mask_keys");
+                .detail(crate::safe_format!("db_load_mask_keys"));
         let mask_page_keys = mask_db
             .as_ref()
             .map(crate::mask_db::MaskDb::load_all_mask_keys)
@@ -23017,7 +23020,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_conceal_keys");
+                .detail(crate::safe_format!("db_load_conceal_keys"));
         let conceal_page_keys = conceal_db
             .as_ref()
             .map(crate::conceal_db::ConcealDb::load_all_conceal_keys)
@@ -23035,7 +23038,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_comic_keys");
+                .detail(crate::safe_format!("db_load_comic_keys"));
         let comic_page_keys = comic_db
             .as_ref()
             .map(crate::comic_db::ComicDb::load_all_comic_keys)
@@ -38657,14 +38660,17 @@ impl App {
             self.sync_idle_prepare_reasons();
             let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
             crate::set_ui_heartbeat_suspended(
-                        !keep_heartbeat_alive,
-                        if keep_heartbeat_alive {
-                            "App::update heartbeat kept alive for active viewer session after external window hide"
-                        } else {
-                            "App::update heartbeat suspended after external window hide"
-                        }
-                        .to_string(),
-                    );
+                !keep_heartbeat_alive,
+                if keep_heartbeat_alive {
+                    crate::safe_format!(
+                        "App::update heartbeat kept alive for active viewer session after external window hide"
+                    )
+                } else {
+                    crate::safe_format!(
+                        "App::update heartbeat suspended after external window hide"
+                    )
+                },
+            );
         }
     }
 
@@ -72136,7 +72142,7 @@ impl App {
         crate::startup_windows_diag::mark(
             "app.deferred_initial_size.command",
             self.main_hwnd.unwrap_or(0) as usize,
-            || serde_json::json!({"viewport_size": [viewport_size.x, viewport_size.y], "command": "InnerSize"}),
+            || crate::perf_fields!("viewport_size": [viewport_size.x, viewport_size.y], "command": "InnerSize"),
         );
     }
 
@@ -72283,7 +72289,7 @@ impl App {
             crate::startup_windows_diag::mark(
                 "app.startup_maximize.command",
                 self.main_hwnd.unwrap_or(0) as usize,
-                || serde_json::json!({"command": "Maximized(true)", "visible_commit_completed": true}),
+                || crate::perf_fields!("command": "Maximized(true)", "visible_commit_completed": true),
             );
         }
     }
@@ -114815,7 +114821,7 @@ impl App {
         if now.saturating_duration_since(self.last_ui_heartbeat_log)
             >= std::time::Duration::from_secs(1)
         {
-            let heartbeat = format!(
+            let heartbeat = crate::safe_format!(
                 "[heartbeat] app_update fullscreen={:?} native_main_backdrop={} \
                  native_main_cloaked={} main_hwnd={:?}",
                 self.fullscreen_idx,
@@ -114842,7 +114848,7 @@ impl App {
                 self.main_hwnd
             );
             crate::record_ui_heartbeat_detail(heartbeat.clone());
-            crate::logger::log(heartbeat);
+            crate::logger::write(heartbeat);
             self.last_ui_heartbeat_log = now;
         }
         self.service_edit_completions(ctx, now);

@@ -178,7 +178,7 @@ fn rotation_stall_and_snapshot_handle_preserve_saved_prefix() {
         panic!("normal unavailable")
     };
     normal.set_test_retention(16, 1);
-    worker.raw(Sink::Normal, "saved-prefix\n");
+    worker.raw(Sink::Normal, &safe_format!("saved-prefix\n"));
     worker.flush(false);
     let saved = snapshot(&directory.path().join("mimageviewer.log")).unwrap();
     let unrelated = directory.path().join("settings.db");
@@ -672,7 +672,7 @@ fn late_perf_enable_retains_inflight_barrier_absolute_coverage_boundary() {
         events
             .iter()
             .any(|event| event["kind"] == "drain_checkpoint"
-                && event["request_id"] == "before-perf-enabled"
+                && event["request_id"] == "invalid-guid"
                 && event["coverage_t"] == 0.0)
     );
     thread.join().unwrap();
@@ -904,8 +904,8 @@ fn export_fails_when_marker_rotates_away_before_snapshot() {
     let request = std::thread::spawn(move || request_service.snapshot());
     pause.entered();
     assert!(worker.batch()); // includes this request's accepted markers
-    worker.raw(Sink::Normal, &format!("{}\n", "x".repeat(256)));
-    worker.raw(Sink::Normal, &format!("{}\n", "y".repeat(256)));
+    worker.raw(Sink::Normal, &safe_format!("{:0256}\n", 0));
+    worker.raw(Sink::Normal, &safe_format!("{:0256}\n", 1));
     let run = std::thread::spawn(move || worker.run());
     drop(pause);
     assert!(matches!(request.join().unwrap(), Err(error) if error.contains("marker")));
@@ -947,7 +947,7 @@ fn perf_flush_probe_child() {
     if mode == "normal" {
         let normal_io = test_support::pause_service(&service, "normal-write-io");
         let write = std::thread::spawn(move || {
-            worker.raw(Sink::Normal, "slow normal tail\n");
+            worker.raw(Sink::Normal, &safe_format!("slow normal tail\n"));
             worker
         });
         normal_io.entered();
@@ -1009,9 +1009,15 @@ fn completed_byte_watermarks_include_buffered_tail_and_do_not_reset_on_rotation(
     let original_len = std::fs::metadata(directory.path().join("perf_events.jsonl"))
         .unwrap()
         .len();
-    worker.raw(Sink::Normal, "first output that will rotate away\n");
-    worker.raw(Sink::Normal, "tail\n");
-    worker.raw(Sink::Perf, "{\"kind\":\"buffered-tail\"}\n");
+    worker.raw(
+        Sink::Normal,
+        &safe_format!("first output that will rotate away\n"),
+    );
+    worker.raw(Sink::Normal, &safe_format!("tail\n"));
+    worker.raw(
+        Sink::Perf,
+        &safe_format!("{{\"kind\":\"buffered-tail\"}}\n"),
+    );
     assert_eq!(
         std::fs::metadata(directory.path().join("perf_events.jsonl"))
             .unwrap()
@@ -1102,11 +1108,12 @@ fn perf_rotation_worker(root: &Path, rotate: bool) -> Worker {
     worker
 }
 
-fn perf_rotation_line(sequence: usize) -> String {
-    format!(
-        "{}\n",
-        json!({"cat":"test","kind":"row","seq":sequence,"payload":"あ".repeat(240)})
-    )
+fn perf_rotation_line(sequence: usize) -> SafeText {
+    let mut payload = safe_format!("");
+    for _ in 0..240 {
+        payload.push(&safe_format!("あ"));
+    }
+    perf_fields!("cat": "test", "kind": "row", "seq": sequence, "payload": payload).json_line()
 }
 
 #[test]
@@ -1184,15 +1191,15 @@ fn perf_rotation_formatted_diagnostics_are_complete_lines() {
     let FileSink::Ready(perf) = &mut worker.perf else {
         panic!("perf unavailable")
     };
-    let event = json!({"cat":"log","kind":"slow_io","payload":"x".repeat(700)});
-    // stall::drain uses this formatted Write entry, whose Display can write the
-    // JSON in many fragments. They must be sized and rotated as one record.
-    writeln!(perf, "{event}").unwrap();
+    let event =
+        perf_fields!("cat": "log", "kind": "slow_io", "payload": safe_format!("{:0700}", 0));
+    // Diagnostic records are sized and rotated as a single checked JSON line.
+    perf.write_line(&event.json_line()).unwrap();
     perf.flush().unwrap();
     let current = rows(&directory.path().join("perf_events.jsonl"));
     assert_eq!(current.len(), 2);
     assert_eq!(current[0]["kind"], "rotated");
-    assert_eq!(current[1], event);
+    assert_eq!(current[1], event.into_value());
     let old = rows(&directory.path().join("perf_events.1.jsonl"));
     assert_eq!(old.len(), 2);
     assert_eq!(old[1]["seq"], 0);
@@ -1224,7 +1231,10 @@ fn perf_rotation_exact_limit_keeps_the_line_in_current_file() {
         panic!("perf unavailable")
     };
     assert_eq!(perf.file_bytes, limit);
-    worker.raw(Sink::Perf, "{\"cat\":\"test\",\"kind\":\"next\"}\n");
+    worker.raw(
+        Sink::Perf,
+        &safe_format!("{{\"cat\":\"test\",\"kind\":\"next\"}}\n"),
+    );
     let FileSink::Ready(perf) = &mut worker.perf else {
         panic!("perf unavailable")
     };
@@ -1283,7 +1293,7 @@ fn perf_rotation_failure_disables_only_perf_without_retry() {
     assert!(worker.service.take_error().is_none());
     assert!(!root.join("perf_events.1.jsonl").exists());
     assert_eq!(rows(&root.join("perf_events.jsonl"))[1]["seq"], 0);
-    worker.raw(Sink::Normal, "normal sink continues\n");
+    worker.raw(Sink::Normal, &safe_format!("normal sink continues\n"));
     worker.flush(false);
     assert!(
         std::fs::read_to_string(root.join("mimageviewer.log"))
@@ -1320,10 +1330,9 @@ fn perf_rotation_checkpoint_uses_file_limit_without_counting_itself() {
         panic!("perf unavailable")
     };
     perf.max_bytes = Some(4096);
-    let filler = format!(
-        "{}\n",
-        json!({"cat":"test","kind":"filler","payload":"x".repeat(3500)})
-    );
+    let filler =
+        perf_fields!("cat": "test", "kind": "filler", "payload": safe_format!("{:03500}", 0))
+            .json_line();
     worker.raw(Sink::Perf, &filler);
     let FileSink::Ready(perf) = &worker.perf else {
         panic!("perf unavailable")
@@ -1345,7 +1354,7 @@ fn perf_rotation_checkpoint_uses_file_limit_without_counting_itself() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["kind"], "rotated");
     assert_eq!(events[1]["kind"], "drain_checkpoint");
-    assert_eq!(events[1]["request_id"], "rotate-checkpoint");
+    assert_eq!(events[1]["request_id"], "invalid-guid");
     assert_eq!(
         rows(&directory.path().join("perf_events.1.jsonl"))[1]["kind"],
         "filler"
@@ -1425,4 +1434,25 @@ fn perf_publication_cutoff_child() {
         assert!(event["t"].as_f64().unwrap() + 0.001 >= before_submit);
     }
     assert!(writer.shutdown());
+}
+
+#[test]
+fn request_id_privacy_is_applied_to_the_written_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = configured(directory.path(), 64, 65536);
+    service.start();
+    let valid = "01234567-89ab-4def-8123-456789abcdef";
+    let good = service.barrier(valid.into(), "measurement").unwrap();
+    assert_eq!(good.checkpoint.request_id, valid);
+    let bad = service
+        .barrier("日本語 空白🙂 2024.jpg cafe".into(), "measurement")
+        .unwrap();
+    assert_eq!(bad.checkpoint.request_id, "invalid-guid");
+    assert!(service.shutdown(Instant::now() + BARRIER_WAIT));
+    let text = std::fs::read_to_string(directory.path().join("perf_events.jsonl")).unwrap();
+    assert!(text.contains(valid));
+    assert!(text.contains("invalid-guid"));
+    for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
+        assert!(!text.contains(marker));
+    }
 }

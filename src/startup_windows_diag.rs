@@ -1,7 +1,9 @@
 //! Opt-in, observation-only startup HWND diagnostics. Never used for placement decisions.
 
-use serde::Serialize;
-use serde_json::{Value, json};
+use crate::{perf_fields, perf_value, safe_format};
+use mimageviewer_safe_log::{SafeFields, SafeText, SafeValue};
+#[cfg(test)]
+use serde_json::Value;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -198,17 +200,17 @@ pub fn start() -> Option<Guard> {
     {
         return None;
     }
-    let header = json!({
+    let header = perf_fields!(
         "schema": 1, "event": "session", "pid": unsafe { GetCurrentProcessId() },
         "ui_thread_id": unsafe { GetCurrentThreadId() }, "qpc_frequency": frequency,
         "entry_qpc": entry_qpc, "process_creation_filetime": filetime(creation),
         "process_creation_known": creation_known, "entry_process_us_estimate": clock.process_age_us,
         "startup_dwFlags": info.dwFlags, "startup_wShowWindow": info.wShowWindow,
         "capture_limit_us": CAPTURE_US, "after_visible_us": AFTER_VISIBLE_US,
-        "time_contract": "qpc/entry_us exact; t_us estimated process-relative FILETIME calibration; WinEvent event_us_estimate has millisecond precision",
-        "paint_contract": "first_paint.call_returned is the first post_rendering boundary; a skipped paint/surface acquire can also reach it; it is not proof of successful presentation",
-        "observation_limit": "CBT/message hooks are notifications, not interception of all ShowWindow calls; CBT MINMAX cmd_show is the effective SW_ low word, not necessarily the caller argument; WinEvent snapshot is at delivery; foreground is process-filtered"
-    });
+        "time_contract": safe_format!("qpc/entry_us exact; t_us estimated process-relative FILETIME calibration; WinEvent event_us_estimate has millisecond precision"),
+        "paint_contract": safe_format!("first_paint.call_returned is the first post_rendering boundary; a skipped paint/surface acquire can also reach it; it is not proof of successful presentation"),
+        "observation_limit": safe_format!("CBT/message hooks are notifications, not interception of all ShowWindow calls; CBT MINMAX cmd_show is the effective SW_ low word, not necessarily the caller argument; WinEvent snapshot is at delivery; foreground is process-filtered")
+    );
     let (ready_tx, ready_rx) = mpsc::channel();
     let worker = match std::thread::Builder::new()
         .name("startup-window-diag".into())
@@ -266,7 +268,7 @@ pub fn start() -> Option<Guard> {
     mark(
         "hooks.ui.ready",
         0,
-        || json!({"cbt_error": cbt_error, "message_error": message_error}),
+        || perf_fields!("cbt_error": cbt_error, "message_error": message_error),
     );
     eframe::startup_window_observer::install(eframe_milestone);
     Some(Guard(Some(worker)))
@@ -286,7 +288,7 @@ fn send(item: Record, _recording: &Recording<'_>) {
 }
 
 /// Detail construction and all native calls are skipped when disabled/finished.
-pub fn mark(event: &'static str, hwnd: usize, detail: impl FnOnce() -> Value) {
+pub fn mark(event: &'static str, hwnd: usize, detail: impl FnOnce() -> SafeFields) {
     if let Some(recording) = recording() {
         send(
             record("milestone", event, hwnd, detail(), false),
@@ -296,7 +298,7 @@ pub fn mark(event: &'static str, hwnd: usize, detail: impl FnOnce() -> Value) {
 }
 
 fn eframe_milestone(event: &'static str, hwnd: usize) {
-    mark(event, hwnd, || json!({"requested_visible": true}));
+    mark(event, hwnd, || perf_fields!("requested_visible": true));
     if event == "eframe.set_visible.complete"
         && let Some(session) = SESSION.get()
     {
@@ -313,13 +315,13 @@ pub fn set_log_dir(path: PathBuf) {
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone)]
 struct Snapshot {
     sample_qpc: i64,
     valid: bool,
     top_level: bool,
-    class: String,
-    title: Option<String>,
+    class: SafeText,
+    title: Option<SafeValue>,
     rect: Option<[i32; 4]>,
     style: u32,
     exstyle: u32,
@@ -332,7 +334,7 @@ struct Snapshot {
     dpi: u32,
     owner_thread_id: u32,
     owner_pid: u32,
-    foreground_hwnd: String,
+    foreground_hwnd: SafeText,
 }
 
 // Never hold a lock/RefCell borrow across USER32 or DWM calls: hooks may reenter.
@@ -364,9 +366,9 @@ fn snapshot(hwnd: usize, enrich: bool, query_title: bool) -> Snapshot {
                 &mut result,
             ) != 0
             {
-                Some(String::from_utf16_lossy(
+                Some(perf_value!(String::from_utf16_lossy(
                     &title[..(result as usize).min(title.len() - 1)],
-                ))
+                )))
             } else {
                 None
             }
@@ -390,7 +392,7 @@ fn snapshot(hwnd: usize, enrich: bool, query_title: bool) -> Snapshot {
                 && own_process
                 && style & WS_CHILD == 0
                 && GetParent(hwnd) != HWND_MESSAGE,
-            class: String::from_utf16_lossy(&class[..class_len]),
+            class: safe_class(String::from_utf16_lossy(&class[..class_len]), own_process),
             title,
             rect: (GetWindowRect(hwnd, &mut rect) != 0).then_some([
                 rect.left,
@@ -409,34 +411,88 @@ fn snapshot(hwnd: usize, enrich: bool, query_title: bool) -> Snapshot {
             dpi: GetDpiForWindow(hwnd),
             owner_thread_id,
             owner_pid,
-            foreground_hwnd: format!("{:#x}", GetForegroundWindow() as usize),
+            foreground_hwnd: safe_format!("{:#x}", GetForegroundWindow() as usize),
         }
     }
 }
 
-#[derive(Serialize)]
 struct Record {
     qpc: i64,
     t_us: i64,
     entry_us: i64,
     source: &'static str,
     event: &'static str,
-    hwnd: String,
+    hwnd: SafeText,
     thread_id: u32,
-    detail: Value,
+    detail: SafeFields,
     snapshot: Option<Snapshot>,
     delivery_snapshot: Option<Snapshot>,
     cached_identity: Option<Snapshot>,
     native_generation: Option<u64>,
-    #[serde(skip)]
     raw_hwnd: usize,
+}
+
+fn safe_class(class: String, own_process: bool) -> SafeText {
+    if own_process {
+        match class.as_str() {
+            "Window Class" => return safe_format!("Window Class"),
+            "Winit Thread Event Target" => return safe_format!("Winit Thread Event Target"),
+            _ => {}
+        }
+    }
+    safe_format!("{class}")
+}
+
+impl Snapshot {
+    fn fields(&self) -> SafeValue {
+        perf_fields!(
+            "sample_qpc": &self.sample_qpc,
+            "valid": &self.valid,
+            "top_level": &self.top_level,
+            "class": &self.class,
+            "title": &self.title,
+            "rect": &self.rect,
+            "style": &self.style,
+            "exstyle": &self.exstyle,
+            "ws_visible": &self.ws_visible,
+            "ws_maximize": &self.ws_maximize,
+            "layered": &self.layered,
+            "toolwindow": &self.toolwindow,
+            "visible": &self.visible,
+            "cloaked": &self.cloaked,
+            "dpi": &self.dpi,
+            "owner_thread_id": &self.owner_thread_id,
+            "owner_pid": &self.owner_pid,
+            "foreground_hwnd": &self.foreground_hwnd,
+        )
+        .into_safe_value()
+    }
+}
+
+impl Record {
+    fn fields(&self) -> SafeFields {
+        perf_fields!(
+            "qpc": &self.qpc,
+            "t_us": &self.t_us,
+            "entry_us": &self.entry_us,
+            "source": &self.source,
+            "event": &self.event,
+            "hwnd": &self.hwnd,
+            "thread_id": &self.thread_id,
+            "native_generation": &self.native_generation,
+            "detail": self.detail.clone().into_safe_value(),
+            "snapshot": self.snapshot.as_ref().map(Snapshot::fields),
+            "delivery_snapshot": self.delivery_snapshot.as_ref().map(Snapshot::fields),
+            "cached_identity": self.cached_identity.as_ref().map(Snapshot::fields),
+        )
+    }
 }
 
 fn record(
     source: &'static str,
     event: &'static str,
     hwnd: usize,
-    detail: Value,
+    detail: SafeFields,
     enrich: bool,
 ) -> Record {
     let time = qpc();
@@ -447,7 +503,7 @@ fn record(
         entry_us: clock.entry_us(time),
         source,
         event,
-        hwnd: format!("{hwnd:#x}"),
+        hwnd: safe_format!("{hwnd:#x}"),
         thread_id: unsafe { GetCurrentThreadId() },
         detail,
         snapshot: (hwnd != 0).then(|| snapshot(hwnd, enrich, enrich)),
@@ -458,7 +514,7 @@ fn record(
     }
 }
 
-unsafe fn create_detail(cs: &CREATESTRUCTW, unicode: bool) -> Value {
+unsafe fn create_detail(cs: &CREATESTRUCTW, unicode: bool) -> SafeFields {
     // CREATESTRUCT strings may be integer atoms; don't dereference those.
     let title = if unicode && cs.lpszName as usize > 0xffff {
         let mut length = 0;
@@ -471,10 +527,10 @@ unsafe fn create_detail(cs: &CREATESTRUCTW, unicode: bool) -> Value {
     } else {
         None
     };
-    json!({"creation_style": cs.style as u32, "creation_exstyle": cs.dwExStyle,
-        "creation_parent": format!("{:#x}", cs.hwndParent as usize),
+    perf_fields!("creation_style": cs.style as u32, "creation_exstyle": cs.dwExStyle,
+        "creation_parent": safe_format!("{:#x}", cs.hwndParent as usize),
         "creation_xywh": [cs.x, cs.y, cs.cx, cs.cy], "creation_title": title,
-        "geometry_contract": "creation request; parent/position/size not final"})
+        "geometry_contract": safe_format!("creation request; parent/position/size not final"))
 }
 
 unsafe extern "system" fn cbt_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -497,9 +553,9 @@ unsafe extern "system" fn cbt_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 }
                 unsafe { create_detail(cs, IsWindowUnicode(wp as HWND) != 0) }
             } else if code as u32 == HCBT_MINMAX {
-                json!({"cmd_show": (lp as u32) & 0xffff, "contract": "effective SW_ notification, not intercepted caller argument"})
+                perf_fields!("cmd_show": (lp as u32) & 0xffff, "contract": safe_format!("effective SW_ notification, not intercepted caller argument"))
             } else {
-                json!({})
+                perf_fields!()
             };
             let item = record("cbt.before", event, wp, detail, false);
             if code as u32 == HCBT_CREATEWND || item.snapshot.as_ref().is_some_and(|s| s.top_level)
@@ -537,11 +593,11 @@ unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                 },
                 WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED if msg.lParam != 0 => {
                     let pos = unsafe { &*(msg.lParam as *const WINDOWPOS) };
-                    json!({"xywh": [pos.x, pos.y, pos.cx, pos.cy], "flags": pos.flags,
+                    perf_fields!("xywh": [pos.x, pos.y, pos.cx, pos.cy], "flags": pos.flags,
                         "show_window": pos.flags & SWP_SHOWWINDOW != 0, "hide_window": pos.flags & SWP_HIDEWINDOW != 0,
-                        "no_activate": pos.flags & SWP_NOACTIVATE != 0})
+                        "no_activate": pos.flags & SWP_NOACTIVATE != 0)
                 }
-                _ => json!({"wparam": msg.wParam, "lparam": msg.lParam}),
+                _ => perf_fields!("wparam": msg.wParam, "lparam": msg.lParam),
             };
             let item = record("wndproc.before", event, msg.hwnd as usize, detail, false);
             if item.snapshot.as_ref().is_some_and(|s| s.top_level) {
@@ -581,13 +637,16 @@ unsafe extern "system" fn win_event(
         "winevent.delivery",
         name,
         hwnd as usize,
-        json!({
+        perf_fields!(
             "event_thread_id": event_thread, "event_tick_ms": tick, "delivery_age_ms_estimate": event_age_ms,
-            "snapshot_contract": "current at asynchronous delivery; not historical event state"
-        }),
+            "snapshot_contract": safe_format!("current at asynchronous delivery; not historical event state")
+        ),
         false,
     );
-    item.detail["event_us_estimate"] = json!(item.t_us - event_age_ms as i64 * 1000);
+    item.detail.insert(
+        "event_us_estimate",
+        perf_value!(item.t_us - event_age_ms as i64 * 1000),
+    );
     send(item, &recording);
 }
 
@@ -653,11 +712,11 @@ impl Collector {
             if item.source == "winevent.delivery" {
                 // Short-lived worker windows can be gone/reused before all their
                 // notifications arrive. Keep bare process-filtered evidence.
-                item.detail["scope_contract"] = json!(if current.top_level {
-                    "top-level at callback delivery; historical scope not proven"
+                item.detail.insert("scope_contract", perf_value!(if current.top_level {
+                    safe_format!("top-level at callback delivery; historical scope not proven")
                 } else {
-                    "event scope unknown at delivery (destroyed/reused/child); bare own-process OBJID_WINDOW notification"
-                });
+                    safe_format!("event scope unknown at delivery (destroyed/reused/child); bare own-process OBJID_WINDOW notification")
+                }));
             }
             item.native_generation = self.generations.observe(item.source, item.event, id);
             if item.event == "HCBT_CREATEWND" {
@@ -670,16 +729,12 @@ impl Collector {
                 .or_else(|| self.delivery.get(&id))
                 .cloned();
             if item.source == "winevent.delivery" {
-                item.detail["identity_contract"] = json!(
+                item.detail.insert("identity_contract", perf_value!(safe_format!(
                     "event generation unknown; snapshot is current at delivery; cached identity is last observed, not historical proof"
-                );
+                )));
             }
             if enrich {
-                let needs_title = item
-                    .detail
-                    .get("creation_title")
-                    .and_then(Value::as_str)
-                    .is_none()
+                let needs_title = item.detail.get("creation_title").is_none()
                     && item
                         .cached_identity
                         .as_ref()
@@ -698,8 +753,6 @@ impl Collector {
                 identity.title = item
                     .detail
                     .get("creation_title")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
                     .or_else(|| self.native.get(&id).and_then(|s| s.title.clone()));
                 self.native.insert(id, identity);
             }
@@ -708,7 +761,7 @@ impl Collector {
     }
 }
 
-fn worker(rx: Receiver<Record>, ready: mpsc::Sender<()>, header: Value) {
+fn worker(rx: Receiver<Record>, ready: mpsc::Sender<()>, header: SafeFields) {
     let session = SESSION.get().unwrap();
     let mut hooks = Vec::new();
     let mut hook_results = Vec::new();
@@ -727,7 +780,7 @@ fn worker(rx: Receiver<Record>, ready: mpsc::Sender<()>, header: Value) {
                 WINEVENT_OUTOFCONTEXT,
             )
         };
-        hook_results.push(json!({"min": min, "max": max, "error": if hook.is_null() { unsafe { GetLastError() } } else { 0 }}));
+        hook_results.push(perf_fields!("min": min, "max": max, "error": if hook.is_null() { unsafe { GetLastError() } } else { 0 }).into_safe_value());
         if !hook.is_null() {
             hooks.push(hook);
         }
@@ -738,7 +791,7 @@ fn worker(rx: Receiver<Record>, ready: mpsc::Sender<()>, header: Value) {
             "diagnostic",
             "hooks.winevent.ready",
             0,
-            json!({"hooks": hook_results}),
+            perf_fields!("hooks": SafeValue::array(hook_results)),
             false,
         ),
         false,
@@ -803,10 +856,10 @@ fn worker(rx: Receiver<Record>, ready: mpsc::Sender<()>, header: Value) {
     while let Ok(item) = rx.try_recv() {
         collector.push(item, false);
     }
-    let footer = json!({"event": "session.end", "t_us": session.clock.process_us(qpc()),
+    let footer = perf_fields!("event": "session.end", "t_us": session.clock.process_us(qpc()),
         "records": collector.records.len(), "dropped": session.dropped.load(Ordering::Relaxed),
         "main_visible_commit_recorded": session.visible_qpc.load(Ordering::Acquire) != 0,
-        "stop_reason": if session.stop.load(Ordering::Relaxed) { "core_returned" } else if session.visible_qpc.load(Ordering::Acquire) != 0 { "visible_commit_plus_one_second_or_cap" } else { "ten_second_cap" }});
+        "stop_reason": if session.stop.load(Ordering::Relaxed) { "core_returned" } else if session.visible_qpc.load(Ordering::Acquire) != 0 { "visible_commit_plus_one_second_or_cap" } else { "ten_second_cap" });
     if let Some(path) = session.log_path.get() {
         if let Err(error) = write_log(path, &header, &mut collector.records, &footer) {
             crate::logger::log(format!(
@@ -823,9 +876,9 @@ fn worker(rx: Receiver<Record>, ready: mpsc::Sender<()>, header: Value) {
 
 fn write_log(
     path: &std::path::Path,
-    header: &Value,
+    header: &SafeFields,
     records: &mut [Record],
-    footer: &Value,
+    footer: &SafeFields,
 ) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
@@ -833,15 +886,11 @@ fn write_log(
     }
     let mut output = std::io::BufWriter::new(std::fs::File::create(path)?);
     records.sort_by_key(|record| record.qpc);
-    for line in std::iter::once(serde_json::to_string(header)?)
-        .chain(
-            records
-                .iter()
-                .map(|record| serde_json::to_string(record).unwrap()),
-        )
-        .chain(std::iter::once(serde_json::to_string(footer)?))
+    for line in std::iter::once(header.json_line())
+        .chain(records.iter().map(|record| record.fields().json_line()))
+        .chain(std::iter::once(footer.json_line()))
     {
-        writeln!(output, "{line}")?;
+        output.write_all(line.as_str().as_bytes())?;
     }
     output.flush()
 }
@@ -978,10 +1027,29 @@ mod tests {
             entry_us: time,
             source: "cbt.before",
             event: "HCBT_CREATEWND",
-            hwnd: "0x123".into(),
+            hwnd: safe_format!("0x123"),
             thread_id: 7,
-            detail: json!({"creation_title": "日本語\n\"title\""}),
-            snapshot: None,
+            detail: perf_fields!("creation_title": "日本語 空白🙂 2024.jpg cafe".to_owned()),
+            snapshot: Some(Snapshot {
+                sample_qpc: time,
+                valid: true,
+                top_level: true,
+                class: safe_class("日本語 空白🙂 2024.jpg cafe".to_owned(), true),
+                title: Some(perf_value!("日本語 空白🙂 2024.jpg cafe".to_owned())),
+                rect: Some([0, 0, 100, 100]),
+                style: 0,
+                exstyle: 0,
+                ws_visible: true,
+                ws_maximize: false,
+                layered: false,
+                toolwindow: false,
+                visible: true,
+                cloaked: None,
+                dpi: 96,
+                owner_thread_id: 7,
+                owner_pid: 1,
+                foreground_hwnd: safe_format!("0x123"),
+            }),
             delivery_snapshot: None,
             cached_identity: None,
             native_generation: None,
@@ -990,9 +1058,9 @@ mod tests {
         let path = temp.path().join("logs/startup-windows.log");
         write_log(
             &path,
-            &json!({"event": "session"}),
+            &perf_fields!("event": "session"),
             &mut records,
-            &json!({"event": "session.end"}),
+            &perf_fields!("event": "session.end"),
         )
         .unwrap();
         let contents = std::fs::read_to_string(path).unwrap();
@@ -1002,7 +1070,40 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[1]["qpc"], 1);
-        assert_eq!(lines[2]["detail"]["creation_title"], "日本語\n\"title\"");
+        assert!(
+            lines[1]["snapshot"]["class"]
+                .as_str()
+                .unwrap()
+                .starts_with("<s ")
+        );
+        assert!(
+            lines[1]["snapshot"]["title"]
+                .as_str()
+                .unwrap()
+                .starts_with("<s ")
+        );
+        assert_eq!(
+            safe_class("Window Class".to_owned(), true).as_str(),
+            "Window Class"
+        );
+        assert!(
+            safe_class("Window Class".to_owned(), false)
+                .as_str()
+                .starts_with("<s ")
+        );
+        assert!(
+            lines[2]["detail"]["creation_title"]
+                .as_str()
+                .unwrap()
+                .starts_with("<s ")
+        );
+        for marker in ["日本語", "空白", "🙂", "2024.jpg"] {
+            assert!(!contents.contains(marker));
+        }
+        let stripped = regex::Regex::new(r"<s [^>]+>")
+            .unwrap()
+            .replace_all(&contents, "");
+        assert!(!stripped.contains("cafe"));
         assert!(lines[1].get("raw_hwnd").is_none());
     }
 }

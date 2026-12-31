@@ -6,7 +6,10 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::{perf_fields, perf_value, safe_format};
 use egui::{Context, Event, Id, PointerButton};
+use mimageviewer_safe_log::{SafeText, SafeValue};
+#[cfg(test)]
 use serde_json::{Value, json};
 
 use crate::keyboard_input::KeyboardOwner;
@@ -60,12 +63,12 @@ struct RootPass {
     number: u64,
     raw_focused: bool,
     interesting_input: bool,
-    events: Vec<Value>,
+    events: Vec<SafeValue>,
     focus_start: Option<Id>,
     owners: Vec<KeyboardOwner>,
-    primary_hits: Vec<Value>,
-    address_prev: Value,
-    address: Value,
+    primary_hits: Vec<SafeValue>,
+    address_prev: SafeValue,
+    address: SafeValue,
 }
 
 impl egui::Plugin for FocusTrace {
@@ -101,13 +104,14 @@ impl egui::Plugin for FocusTrace {
                 let widget = ctx.viewport(|viewport| {
                     id.and_then(|id| viewport.prev_pass.widgets.get(id).copied())
                 });
-                json!({
+                perf_fields!(
                     "pos": [pos.x, pos.y], "id": format_id(id), "allowed": allowed,
                     "enabled": widget.map(|widget| widget.enabled),
                     "sense_click": widget.map(|widget| widget.sense.senses_click()),
                     "rect": widget.map(|widget| format_rect(widget.rect)),
                     "interact_rect": widget.map(|widget| format_rect(widget.interact_rect)),
-                })
+                )
+                .into_safe_value()
             })
             .collect();
         let address_prev = ctx.viewport(|viewport| {
@@ -171,28 +175,30 @@ fn address_id() -> Id {
     Id::unique("folder_address_input")
 }
 
-fn format_id(id: Option<Id>) -> Option<String> {
-    id.map(|id| format!("0x{:016x}", id.value()))
+fn format_id(id: Option<Id>) -> Option<SafeText> {
+    id.map(|id| safe_format!("{}", format!("0x{:016x}", id.value())))
 }
 
 fn format_rect(rect: egui::Rect) -> [f32; 4] {
     [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
 }
 
-fn format_address(widget: Option<egui::WidgetRect>) -> Value {
-    json!({
+fn format_address(widget: Option<egui::WidgetRect>) -> SafeValue {
+    perf_fields!(
         "id": format_id(Some(address_id())), "drawn": widget.is_some(),
         "enabled": widget.map(|widget| widget.enabled),
         "rect": widget.map(|widget| format_rect(widget.rect)),
         "interact_rect": widget.map(|widget| format_rect(widget.interact_rect)),
-    })
+    )
+    .into_safe_value()
 }
 
-fn format_modifiers(modifiers: egui::Modifiers) -> Value {
-    json!({
+fn format_modifiers(modifiers: egui::Modifiers) -> SafeValue {
+    perf_fields!(
         "alt": modifiers.alt, "ctrl": modifiers.ctrl, "shift": modifiers.shift,
         "mac_cmd": modifiers.mac_cmd, "command": modifiers.command,
-    })
+    )
+    .into_safe_value()
 }
 
 fn non_printable_key(key: egui::Key) -> bool {
@@ -237,7 +243,114 @@ fn diagnostic_chord(key: egui::Key, modifiers: egui::Modifiers) -> bool {
         )
 }
 
-fn format_event(event: &Event) -> Value {
+fn key_label(key: egui::Key) -> SafeText {
+    match key {
+        egui::Key::A => safe_format!("A"),
+        egui::Key::C => safe_format!("C"),
+        egui::Key::V => safe_format!("V"),
+        egui::Key::X => safe_format!("X"),
+        egui::Key::Z => safe_format!("Z"),
+        egui::Key::Y => safe_format!("Y"),
+        egui::Key::F => safe_format!("F"),
+        egui::Key::L => safe_format!("L"),
+        egui::Key::F1 => safe_format!("F1"),
+        egui::Key::F2 => safe_format!("F2"),
+        egui::Key::F3 => safe_format!("F3"),
+        egui::Key::F4 => safe_format!("F4"),
+        egui::Key::F5 => safe_format!("F5"),
+        egui::Key::F6 => safe_format!("F6"),
+        egui::Key::F7 => safe_format!("F7"),
+        egui::Key::F8 => safe_format!("F8"),
+        egui::Key::F9 => safe_format!("F9"),
+        egui::Key::F10 => safe_format!("F10"),
+        egui::Key::F11 => safe_format!("F11"),
+        egui::Key::F12 => safe_format!("F12"),
+        egui::Key::F13 => safe_format!("F13"),
+        egui::Key::F14 => safe_format!("F14"),
+        egui::Key::F15 => safe_format!("F15"),
+        egui::Key::F16 => safe_format!("F16"),
+        egui::Key::F17 => safe_format!("F17"),
+        egui::Key::F18 => safe_format!("F18"),
+        egui::Key::F19 => safe_format!("F19"),
+        egui::Key::F20 => safe_format!("F20"),
+        egui::Key::F21 => safe_format!("F21"),
+        egui::Key::F22 => safe_format!("F22"),
+        egui::Key::F23 => safe_format!("F23"),
+        egui::Key::F24 => safe_format!("F24"),
+        egui::Key::F25 => safe_format!("F25"),
+        egui::Key::F26 => safe_format!("F26"),
+        egui::Key::F27 => safe_format!("F27"),
+        egui::Key::F28 => safe_format!("F28"),
+        egui::Key::F29 => safe_format!("F29"),
+        egui::Key::F30 => safe_format!("F30"),
+        egui::Key::F31 => safe_format!("F31"),
+        egui::Key::F32 => safe_format!("F32"),
+        egui::Key::F33 => safe_format!("F33"),
+        egui::Key::F34 => safe_format!("F34"),
+        egui::Key::F35 => safe_format!("F35"),
+        egui::Key::ArrowLeft => safe_format!("ArrowLeft"),
+        egui::Key::ArrowRight => safe_format!("ArrowRight"),
+        egui::Key::ArrowUp => safe_format!("ArrowUp"),
+        egui::Key::ArrowDown => safe_format!("ArrowDown"),
+        other => safe_format!("{}", other.name()),
+    }
+}
+
+fn button_label(button: PointerButton) -> &'static str {
+    match button {
+        PointerButton::Primary => "Primary",
+        PointerButton::Secondary => "Secondary",
+        PointerButton::Middle => "Middle",
+        PointerButton::Extra1 => "Extra1",
+        PointerButton::Extra2 => "Extra2",
+    }
+}
+
+fn owner_label(owner: &KeyboardOwner) -> SafeValue {
+    let label = match owner {
+        KeyboardOwner::Modal => safe_format!("Modal"),
+        KeyboardOwner::MainPopup { viewport } => {
+            safe_format!("MainPopup viewport={}", format!("{viewport:?}"))
+        }
+        KeyboardOwner::TextInput {
+            viewport,
+            widget_id,
+            phase,
+        } => safe_format!(
+            "TextInput viewport={} widget_id={} phase={}",
+            format!("{viewport:?}"),
+            format_id(Some(*widget_id)).unwrap_or_else(|| safe_format!("none")),
+            match phase {
+                crate::keyboard_input::TextInputPhase::Focused => "Focused",
+                crate::keyboard_input::TextInputPhase::PendingFocus => "PendingFocus",
+                crate::keyboard_input::TextInputPhase::FocusRecovery => "FocusRecovery",
+                crate::keyboard_input::TextInputPhase::ImeComposing => "ImeComposing",
+            }
+        ),
+        KeyboardOwner::FocusedUi {
+            viewport,
+            widget_id,
+        } => safe_format!(
+            "FocusedUi viewport={} widget_id={}",
+            format!("{viewport:?}"),
+            format_id(Some(*widget_id)).unwrap_or_else(|| safe_format!("none"))
+        ),
+        KeyboardOwner::ApplicationShortcut { scope } => {
+            safe_format!(
+                "ApplicationShortcut viewport={} surface={}",
+                format!("{:?}", scope.viewport),
+                match scope.surface {
+                    crate::keyboard_input::ShortcutSurface::Main => "Main",
+                    crate::keyboard_input::ShortcutSurface::Fullscreen => "Fullscreen",
+                }
+            )
+        }
+        KeyboardOwner::Unclaimed => safe_format!("Unclaimed"),
+    };
+    perf_value!(label)
+}
+
+fn format_event(event: &Event) -> SafeValue {
     match event {
         Event::Key {
             key,
@@ -250,44 +363,52 @@ fn format_event(event: &Event) -> Value {
             // Only the explicit diagnostic chords may reveal printable keys.
             // Alt character entry and remapped physical keys stay redacted too.
             let key_name = if show_key {
-                format!("{key:?}")
+                key_label(*key)
             } else {
-                "printable".into()
+                safe_format!("printable")
             };
             let physical_name = physical_key.map(|physical| {
                 if show_key
                     && (non_printable_key(physical) || diagnostic_chord(physical, *modifiers))
                 {
-                    format!("{physical:?}")
+                    key_label(physical)
                 } else {
-                    "printable".into()
+                    safe_format!("printable")
                 }
             });
-            json!({
+            perf_fields!(
                 "kind": "Key", "key": key_name, "physical_key": physical_name,
                 "pressed": pressed, "repeat": repeat, "modifiers": format_modifiers(*modifiers),
-            })
+            )
+            .into_safe_value()
         }
         Event::PointerButton {
             pos,
             button,
             pressed,
             modifiers,
-        } => json!({
-            "kind": "PointerButton", "button": format!("{button:?}"), "pressed": pressed,
+        } => perf_fields!(
+            "kind": "PointerButton", "button": button_label(*button), "pressed": pressed,
             "pos": [pos.x, pos.y], "modifiers": format_modifiers(*modifiers),
-        }),
-        Event::PointerButtonReleased { button, modifiers } => json!({
-            "kind": "PointerButtonReleased", "button": format!("{button:?}"),
-            "pressed": false, "pos": null, "modifiers": format_modifiers(*modifiers),
-        }),
-        Event::PointerMoved(pos) => json!({ "kind": "PointerMoved", "pos": [pos.x, pos.y] }),
-        Event::ModifiersChanged(modifiers) => json!({
+        )
+        .into_safe_value(),
+        Event::PointerButtonReleased { button, modifiers } => perf_fields!(
+            "kind": "PointerButtonReleased", "button": button_label(*button),
+            "pressed": false, "pos": None::<u32>, "modifiers": format_modifiers(*modifiers),
+        )
+        .into_safe_value(),
+        Event::PointerMoved(pos) => {
+            perf_fields!( "kind": "PointerMoved", "pos": [pos.x, pos.y] ).into_safe_value()
+        }
+        Event::ModifiersChanged(modifiers) => perf_fields!(
             "kind": "ModifiersChanged", "modifiers": format_modifiers(*modifiers),
-        }),
-        Event::WindowFocused(focused) => json!({ "kind": "WindowFocused", "focused": focused }),
+        )
+        .into_safe_value(),
+        Event::WindowFocused(focused) => {
+            perf_fields!( "kind": "WindowFocused", "focused": focused ).into_safe_value()
+        }
         // Preserve order/kind without writing clipboard, text, or IME contents.
-        other => json!({ "kind": match other {
+        other => perf_fields!( "kind": match other {
             Event::Copy => "Copy",
             Event::Cut => "Cut",
             Event::Paste(_) => "Paste",
@@ -304,20 +425,21 @@ fn format_event(event: &Event) -> Value {
             Event::Touch { .. } => "Touch",
             Event::MouseWheel { .. } => "MouseWheel",
             _ => "Other",
-        }}),
+        })
+        .into_safe_value(),
     }
 }
 
-fn format_line(pass: &RootPass, focus_end: Option<Id>) -> String {
-    format!(
+fn format_line(pass: &RootPass, focus_end: Option<Id>) -> SafeText {
+    safe_format!(
         "[focus-trace] {}",
-        json!({
+        perf_fields!(
             "kind": "root_pass", "pass": pass.number, "raw_focused": pass.raw_focused,
-            "events": pass.events, "focus_start": format_id(pass.focus_start),
+            "events": SafeValue::array(pass.events.iter().cloned()), "focus_start": format_id(pass.focus_start),
             "focus_end": format_id(focus_end),
-            "keyboard_owners": pass.owners.iter().map(|owner| format!("{owner:?}")).collect::<Vec<_>>(),
-            "primary_hits": pass.primary_hits, "address_prev": pass.address_prev, "address": pass.address,
-        })
+            "keyboard_owners": SafeValue::array(pass.owners.iter().map(owner_label)),
+            "primary_hits": SafeValue::array(pass.primary_hits.iter().cloned()), "address_prev": pass.address_prev, "address": pass.address,
+        ).into_safe_value()
     )
 }
 
@@ -342,7 +464,7 @@ fn format_main_activation(
     wparam: usize,
     lparam: isize,
     result: isize,
-) -> String {
+) -> SafeText {
     let mouse_activate_result = (message == 0x0021).then(|| match result {
         1 => "MA_ACTIVATE",
         2 => "MA_ACTIVATEANDEAT",
@@ -350,26 +472,27 @@ fn format_main_activation(
         4 => "MA_NOACTIVATEANDEAT",
         _ => "unknown",
     });
-    format!(
+    safe_format!(
         "[focus-trace] {}",
-        json!({
+        perf_fields!(
             "kind": "win32_activation", "source": "main_key_input_subclass",
-            "hwnd": format!("0x{hwnd:x}"),
+            "hwnd": safe_format!("0x{hwnd:x}"),
             "message": if message == 0x0006 { "WM_ACTIVATE" } else { "WM_MOUSEACTIVATE" },
-            "wparam": format!("0x{wparam:x}"), "lparam": format!("0x{lparam:x}"),
+            "wparam": safe_format!("0x{wparam:x}"), "lparam": safe_format!("0x{lparam:x}"),
             "result": result, "mouse_activate_result": mouse_activate_result,
-        })
+        )
+        .into_safe_value()
     )
 }
 
-fn emit(line: String) {
+fn emit(line: SafeText) {
     match LINES.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
         (count < TRACE_LINE_LIMIT).then_some(count + 1)
     }) {
-        Ok(_) => crate::logger::log(line),
-        Err(_) if !CAP_REPORTED.swap(true, Ordering::AcqRel) => crate::logger::log(format!(
+        Ok(_) => crate::logger::write(line),
+        Err(_) if !CAP_REPORTED.swap(true, Ordering::AcqRel) => crate::log!(
             "[focus-trace] trace_capped data_line_limit={TRACE_LINE_LIMIT} further_records=dropped"
-        )),
+        ),
         Err(_) => {}
     }
 }
@@ -390,6 +513,7 @@ mod tests {
             repeat: false,
             modifiers,
         })
+        .into_value()
     }
 
     #[test]
@@ -407,7 +531,10 @@ mod tests {
                     assert_eq!(fields["key"], "printable");
                     assert_eq!(fields["physical_key"], "printable");
                     assert_eq!(fields["pressed"], true);
-                    assert_eq!(fields["modifiers"], format_modifiers(modifiers));
+                    assert_eq!(
+                        fields["modifiers"],
+                        format_modifiers(modifiers).into_value()
+                    );
                 }
                 let fields = key_fields(key, None, modifiers);
                 assert_eq!(fields["key"], "printable");
@@ -543,7 +670,8 @@ mod tests {
         ] {
             let line = format_main_activation(0x1234, 0x0021, 0x5678, 0x02010001, result);
             let fields: Value =
-                serde_json::from_str(line.strip_prefix("[focus-trace] ").unwrap()).unwrap();
+                serde_json::from_str(line.as_str().strip_prefix("[focus-trace] ").unwrap())
+                    .unwrap();
             assert_eq!(fields["message"], "WM_MOUSEACTIVATE");
             assert_eq!(fields["hwnd"], "0x1234");
             assert_eq!(fields["wparam"], "0x5678");
@@ -553,7 +681,7 @@ mod tests {
         }
         let line = format_main_activation(0x1234, 0x0006, 1, 0, 0);
         let fields: Value =
-            serde_json::from_str(line.strip_prefix("[focus-trace] ").unwrap()).unwrap();
+            serde_json::from_str(line.as_str().strip_prefix("[focus-trace] ").unwrap()).unwrap();
         assert_eq!(fields["message"], "WM_ACTIVATE");
         assert_eq!(fields["result"], 0);
         assert_eq!(fields["mouse_activate_result"], Value::Null);
@@ -604,21 +732,27 @@ mod tests {
             .collect(),
             focus_start: None,
             owners: vec![KeyboardOwner::Unclaimed],
-            primary_hits: vec![json!({ "id": format_id(Some(address_id())),
-                "enabled": false, "sense_click": true, "allowed": false, "pos": [500.0, 110.0] })],
+            primary_hits: vec![
+                perf_fields!("id": format_id(Some(address_id())),
+                "enabled": false, "sense_click": true, "allowed": false, "pos": [500.0f32, 110.0])
+                .into_safe_value(),
+            ],
             address_prev: format_address(None),
             address: format_address(Some(widget)),
         };
         let line = format_line(&pass, Some(address_id()));
-        assert!(!line.contains('\n'));
-        assert!(!line.contains("private"));
+        assert!(!line.as_str().contains('\n'));
+        assert!(!line.as_str().contains("private"));
         let fields: Value =
-            serde_json::from_str(line.strip_prefix("[focus-trace] ").unwrap()).unwrap();
+            serde_json::from_str(line.as_str().strip_prefix("[focus-trace] ").unwrap()).unwrap();
         assert_eq!(fields["kind"], "root_pass");
         assert_eq!(fields["pass"], 42);
         assert_eq!(fields["raw_focused"], true);
         assert_eq!(fields["focus_start"], Value::Null);
-        assert_eq!(fields["focus_end"], json!(format_id(Some(address_id()))));
+        assert_eq!(
+            fields["focus_end"],
+            json!(format_id(Some(address_id())).unwrap().as_str())
+        );
         assert_eq!(fields["keyboard_owners"], json!(["Unclaimed"]));
         assert_eq!(fields["events"][0]["kind"], "WindowFocused");
         assert_eq!(fields["events"][1]["kind"], "PointerButton");
@@ -630,12 +764,15 @@ mod tests {
         assert_eq!(fields["events"][2]["modifiers"]["command"], true);
         assert_eq!(fields["events"][3], json!({ "kind": "Paste" }));
         assert_eq!(fields["events"][4], json!({ "kind": "Text" }));
-        assert_eq!(fields["primary_hits"], json!(pass.primary_hits));
+        assert_eq!(
+            fields["primary_hits"],
+            SafeValue::array(pass.primary_hits.clone()).into_value()
+        );
         assert_eq!(fields["address_prev"]["drawn"], false);
         assert_eq!(fields["address"]["drawn"], true);
         assert_eq!(fields["address"]["enabled"], true);
         assert_eq!(fields["address"]["rect"], json!(format_rect(rect)));
         assert_eq!(fields["address"]["interact_rect"], json!(format_rect(rect)));
-        assert_eq!(fields["address"], pass.address);
+        assert_eq!(fields["address"], pass.address.into_value());
     }
 }

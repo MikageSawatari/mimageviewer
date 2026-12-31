@@ -1117,7 +1117,7 @@ fn rotate_collection_backup(conn: &Connection, path: &Path) -> Result<(), String
         path.parent().unwrap_or_else(|| Path::new(".")),
         db_file_name,
         crate::db_backup::MAX_GENERATIONS,
-        &|message| crate::logger::log(message),
+        &|message| crate::logger::write(message.clone()),
         &|destination| {
             conn.execute("VACUUM INTO ?1", [destination.to_string_lossy().as_ref()])
                 .map(|_| ())

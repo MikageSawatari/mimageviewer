@@ -179,11 +179,17 @@ pub(crate) trait ExitEffects {
 pub(crate) struct NativeExit;
 impl ExitEffects for NativeExit {
     fn suspend_watchdog(&mut self) {
-        crate::set_ui_heartbeat_suspended(true, "run_native returned; shutting down".into());
+        crate::set_ui_heartbeat_suspended(
+            true,
+            crate::safe_format!("run_native returned; shutting down"),
+        );
     }
     fn record(&mut self, report: &FailureReport) {
         crate::log!("{}", report.safe_log_detail);
-        miv_startup::record_detail("run_native.failure.kind", report.kind);
+        miv_startup::record_detail(
+            "run_native.failure.kind",
+            crate::safe_format!("{}", report.kind),
+        );
     }
     fn terminal(&mut self, outcome: miv_startup::Outcome) {
         miv_startup::terminal(outcome);

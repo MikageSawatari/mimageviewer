@@ -83,10 +83,11 @@ fn worker_exe_cached_path() -> PathBuf {
             #[cfg(not(feature = "portable"))]
             {
                 let extraction = extraction_span(miv_startup::Stage::SusieWorker)
-                    .detail("cached-susie-worker-extraction");
+                    .detail(crate::safe_format!("cached-susie-worker-extraction"));
                 let dir = crate::data_dir::get();
-                let mkdir = extraction_span(miv_startup::Stage::AssetWrite)
-                    .detail(&format!("susie-directory path={}", dir.display()));
+                let mkdir = extraction_span(miv_startup::Stage::AssetWrite).detail(
+                    crate::safe_format!("susie-directory path={}", dir.display()),
+                );
                 let result = std::fs::create_dir_all(&dir);
                 mkdir.finish(if result.is_ok() {
                     miv_startup::Outcome::Ok
@@ -112,11 +113,12 @@ fn worker_exe_cached_path() -> PathBuf {
                 // サイズ比較だけではアップデート時に同サイズ・別内容のバイナリを
                 // 取り違える可能性があるため、既存ファイル全体を読んで中身比較する。
                 // 169KB 程度なので起動時の 1 回読みは許容範囲。
-                let compare = extraction_span(miv_startup::Stage::AssetVerify).detail(&format!(
-                    "susie-content-compare bytes={} path={}",
-                    SUSIE_WORKER_BYTES.len(),
-                    exe_path.display()
-                ));
+                let compare =
+                    extraction_span(miv_startup::Stage::AssetVerify).detail(crate::safe_format!(
+                        "susie-content-compare bytes={} path={}",
+                        SUSIE_WORKER_BYTES.len(),
+                        exe_path.display()
+                    ));
                 let existing = std::fs::read(&exe_path);
                 let needs_extract = match &existing {
                     Ok(existing) => existing.as_slice() != SUSIE_WORKER_BYTES,
@@ -135,11 +137,13 @@ fn worker_exe_cached_path() -> PathBuf {
                     // 他プロセス (旧 mImageViewer インスタンス) がワーカーを起動中で
                     // ファイルをロックしている場合 write は失敗する。その場合は
                     // 古いバイナリのまま続行 (次回起動で書き換わる)。
-                    let write = extraction_span(miv_startup::Stage::AssetWrite).detail(&format!(
-                        "susie-worker bytes={} path={}",
-                        SUSIE_WORKER_BYTES.len(),
-                        exe_path.display()
-                    ));
+                    let write = extraction_span(miv_startup::Stage::AssetWrite).detail(
+                        crate::safe_format!(
+                            "susie-worker bytes={} path={}",
+                            SUSIE_WORKER_BYTES.len(),
+                            exe_path.display()
+                        ),
+                    );
                     let result = std::fs::write(&exe_path, SUSIE_WORKER_BYTES);
                     outcome = if result.is_ok() {
                         miv_startup::Outcome::Ok
@@ -165,9 +169,9 @@ fn worker_exe_cached_path() -> PathBuf {
                 }
                 extraction
                     .detail(if needs_extract {
-                        "extraction-attempted"
+                        crate::safe_format!("extraction-attempted")
                     } else {
-                        "reused-content-match"
+                        crate::safe_format!("reused-content-match")
                     })
                     .finish(outcome);
                 exe_path

@@ -39,7 +39,13 @@ pub(crate) fn startup_request(request: &ipc::Request) -> crate::app::ExplicitOpe
 #[cfg(windows)]
 pub(crate) fn forward(request: &ipc::Request) -> std::io::Result<()> {
     let mut pipe = ipc::transport::Stream::open(&process_names().browser_view_pipe)?;
-    ipc::deliver(&mut pipe, request, |line| crate::logger::log(line))
+    ipc::deliver(&mut pipe, request, |diagnostic| {
+        crate::log!(
+            "browser_view: {} os={:?}",
+            diagnostic.kind(),
+            diagnostic.os_error()
+        )
+    })
 }
 #[cfg(not(windows))]
 pub(crate) fn forward(_: &ipc::Request) -> std::io::Result<()> {

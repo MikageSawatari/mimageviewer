@@ -297,20 +297,7 @@ impl WorkerHandle {
         let stderr_join = match std::thread::Builder::new()
             .name("trt-worker-stderr-drain".to_string())
             .spawn(move || {
-                let mut reader = std::io::BufReader::new(stderr);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => break, // EOF
-                        Ok(_) => {
-                            // worker 由来 stderr は logger に流す (= デバッグ時に役立つ)。
-                            // logger は別ファイル open + Mutex 保護で thread-safe。
-                            crate::logger::log(format!("[TRT-worker stderr] {}", line.trim_end()));
-                        }
-                        Err(_) => break,
-                    }
-                }
+                crate::child_stderr::ChildStderr::drain(stderr, "trt-worker");
             }) {
             Ok(join) => join,
             Err(error) => {

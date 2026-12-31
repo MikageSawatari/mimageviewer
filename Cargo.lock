@@ -4248,6 +4248,7 @@ version = "6.9.0"
 dependencies = [
  "fs4",
  "mimageviewer-browser-view-ipc",
+ "mimageviewer-safe-log",
  "miv-startup",
  "sha2",
  "tempfile",
@@ -4389,6 +4390,7 @@ name = "miv-startup"
 version = "0.1.0"
 dependencies = [
  "fs4",
+ "mimageviewer-safe-log",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",

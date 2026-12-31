@@ -170,7 +170,7 @@ pub(crate) fn acquire_for_startup() -> Result<Option<SingleInstanceGuard>, &'sta
         if let Some(start) = wait_started {
             miv_startup::record_detail(
                 "instance_wait_ms",
-                &start.elapsed().as_millis().to_string(),
+                crate::safe_format!("{}", start.elapsed().as_millis()),
             );
         }
         result
@@ -190,7 +190,7 @@ fn probe_existing_instance(
 
     // CreateMutexW has already reported an existing instance.
     instance::probe(mutex, event).unwrap_or_else(|error| {
-        miv_startup::record_detail("instance_probe", &error.to_string());
+        miv_startup::record_detail("instance_probe", crate::safe_format!("{}", error));
         InstanceState::Running
     })
 }

@@ -4826,7 +4826,7 @@ impl crate::app::App {
                 {
                     miv_startup::record_detail(
                         "initial-navigation.remote-return",
-                        "default-target-redispatch-timeline-only",
+                        crate::safe_format!("default-target-redispatch-timeline-only"),
                     );
                     self.default_startup_target_pending = true;
                 }

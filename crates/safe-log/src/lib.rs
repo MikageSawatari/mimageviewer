@@ -102,12 +102,54 @@ impl SafeText {
         &self.0
     }
 
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn push(&mut self, text: &SafeText) {
         self.0.push_str(text.as_str());
     }
 
     pub fn into_string(self) -> String {
         self.0
+    }
+}
+
+/// Fixed-capacity storage for text that has already passed the privacy boundary.
+#[derive(Clone, Copy)]
+pub struct SafeTextBuffer<const N: usize> {
+    bytes: [u8; N],
+    len: u16,
+}
+
+impl<const N: usize> SafeTextBuffer<N> {
+    pub const fn empty() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+
+    pub fn from_text(text: &SafeText) -> Self {
+        let mut buffer = Self::empty();
+        let mut len = text.len().min(N).min(u16::MAX as usize);
+        while !text.as_str().is_char_boundary(len) {
+            len -= 1;
+        }
+        buffer.bytes[..len].copy_from_slice(&text.as_str().as_bytes()[..len]);
+        buffer.len = len as u16;
+        buffer
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("")
+    }
+
+    pub fn to_safe_text(&self) -> SafeText {
+        SafeText(self.as_str().to_owned())
     }
 }
 
@@ -141,6 +183,21 @@ impl<'a> GpuAdapterInfo<'a> {
 pub struct SafeValue(Value);
 
 impl SafeValue {
+    /// Build an array only from already sanitized values.
+    /// ```compile_fail
+    /// use mimageviewer_safe_log::SafeValue;
+    /// let _ = SafeValue::array([serde_json::json!("secret")]);
+    /// ```
+    /// ```compile_fail
+    /// use mimageviewer_safe_log::SafeValue;
+    /// let _ = SafeValue::array(["secret"]);
+    /// ```
+    pub fn array(values: impl IntoIterator<Item = SafeValue>) -> Self {
+        Self(Value::Array(
+            values.into_iter().map(|value| value.0).collect(),
+        ))
+    }
+
     pub fn as_value(&self) -> &Value {
         &self.0
     }
@@ -163,6 +220,14 @@ impl SafeFields {
             .as_object_mut()
             .expect("safe fields object")
             .insert(redact::perf_name(name), value.0);
+    }
+
+    pub fn get(&self, name: &str) -> Option<SafeValue> {
+        self.0
+            .get(name)
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(SafeValue)
     }
 
     pub fn insert_time(&mut self, t: f64) {
@@ -192,6 +257,10 @@ impl SafeFields {
         if seq != 0 {
             map.insert("seq".into(), seq.into());
         }
+    }
+
+    pub fn json_text(&self) -> SafeText {
+        SafeText(self.0.to_string())
     }
 
     pub fn json_line(&self) -> SafeText {
@@ -230,6 +299,85 @@ pub fn dependency_message(args: fmt::Arguments<'_>) -> SafeText {
 
 pub fn dependency_length(chars: usize) -> SafeText {
     SafeText(format!("<v n{chars}>"))
+}
+
+/// Only a canonical GUID-shaped request identifier may be written.
+pub fn request_guid(value: &str) -> SafeText {
+    if value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+    {
+        SafeText(value.to_owned())
+    } else {
+        SafeText("invalid-guid".to_owned())
+    }
+}
+
+/// Source locations come from the compiler, never a caller-supplied path.
+pub fn source_file(site: &Location<'_>) -> SafeText {
+    let filename = site.file().rsplit(['/', '\\']).next().unwrap_or("");
+    literal_with_sections(filename, sections::sections())
+}
+
+pub fn source_location(site: &Location<'_>, column: bool) -> SafeText {
+    let filename = site.file().rsplit(['/', '\\']).next().unwrap_or("");
+    let filename = literal_with_sections(filename, sections::sections());
+    if column {
+        SafeText(format!("{filename}:{}:{}", site.line(), site.column()))
+    } else {
+        SafeText(format!("{filename}:{}", site.line()))
+    }
+}
+
+/// Limit a captured backtrace to symbol and source coordinates.
+pub fn panic_backtrace(trace: &std::backtrace::Backtrace) -> SafeText {
+    parse_backtrace_text(&trace.to_string())
+}
+
+fn parse_backtrace_text(text: &str) -> SafeText {
+    let mut out = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(source) = line.strip_prefix("at ") {
+            let Some((before, last)) = source.rsplit_once(':') else {
+                continue;
+            };
+            let Ok(last) = last.parse::<u32>() else {
+                continue;
+            };
+            let (path, row) = match before.rsplit_once(':') {
+                Some((path, row)) if row.parse::<u32>().is_ok() => {
+                    (path, row.parse::<u32>().unwrap_or(last))
+                }
+                _ => (before, last),
+            };
+            let file = path.rsplit(['/', '\\']).next().unwrap_or("");
+            if !file.is_empty()
+                && file
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                use std::fmt::Write;
+                let _ = writeln!(out, "             at {file}:{row}");
+            }
+        } else if let Some((index, symbol)) = line.split_once(": ") {
+            if index.parse::<u32>().is_ok()
+                && !symbol.is_empty()
+                && symbol
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_:.<>$ ,&*[]();-{}'".contains(&b))
+            {
+                use std::fmt::Write;
+                let _ = writeln!(out, "{index}: {symbol}");
+            }
+        }
+    }
+    SafeText(out)
 }
 
 pub fn legacy_text(site: &Location<'_>, len: usize) -> SafeText {

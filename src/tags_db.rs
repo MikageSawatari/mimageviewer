@@ -414,7 +414,7 @@ impl TagsDb {
             data_dir,
             "tags.db",
             TAGS_DB_BACKUP_GENERATIONS,
-            &|msg| crate::logger::log(format!("tags_db: {msg}")),
+            &|msg| crate::log!("tags_db: {msg}"),
             &|tmp| self.backup_to(tmp).map_err(|e| e.to_string()),
         )
         .map_err(|msg| io_sqlite_error("rotate tags.db backups", std::io::Error::other(msg)))

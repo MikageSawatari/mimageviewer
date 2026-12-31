@@ -140,6 +140,27 @@ pub enum SettingsDbError {
     Poisoned,
 }
 
+impl SettingsDbError {
+    pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
+        use crate::safe_format;
+        match self {
+            Self::Transient(error) => safe_format!("Transient {error}"),
+            Self::Permission(error) => safe_format!("Permission {error}"),
+            Self::Rusqlite(error) => safe_format!("Rusqlite {error}"),
+            Self::Corrupted(_) => safe_format!("Corrupted"),
+            Self::Incompatible(_) => safe_format!("Incompatible"),
+            Self::AlreadyBootstrapped => safe_format!("AlreadyBootstrapped"),
+            Self::AmbiguousFamilyPresence => safe_format!("AmbiguousFamilyPresence"),
+            Self::SaveSuppressed => safe_format!("SaveSuppressed"),
+            Self::SettingsFamilyQuiescing => safe_format!("SettingsFamilyQuiescing"),
+            Self::Serde(error) => {
+                safe_format!("Serde line={} column={}", error.line(), error.column())
+            }
+            Self::Poisoned => safe_format!("Poisoned"),
+        }
+    }
+}
+
 impl std::fmt::Display for SettingsDbError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -231,12 +252,13 @@ pub fn classify_open_error(e: &rusqlite::Error) -> OpenFailureKind {
 /// (= `SystemIoFailure` などの内訳を後追いで特定可能にするため、spec §5.1 / P3 対応)。
 fn classify_rusqlite_error_for_open(e: rusqlite::Error, where_: &str) -> SettingsDbError {
     if let rusqlite::Error::SqliteFailure(err, _) = &e {
-        log_diag(&format!(
+        log_diag(&crate::safe_format!(
             "settings_db: {where_} sqlite error: primary={:?} extended={}",
-            err.code, err.extended_code
+            err.code,
+            err.extended_code
         ));
     } else {
-        log_diag(&format!("settings_db: {where_} error: {e}"));
+        log_diag(&crate::safe_format!("settings_db: {where_} error: {e}"));
     }
     match classify_open_error(&e) {
         OpenFailureKind::Corrupted => SettingsDbError::Corrupted(format!("{where_}: {e}")),
@@ -257,9 +279,9 @@ fn is_transient_error(e: &SettingsDbError) -> bool {
 /// settings.rs の関数を pub にすると lib との二重定義になる + Phase 6 で
 /// 削除予定の経路が増えるため、ここでは独立した実装を持つ (両者が同じ
 /// settings.log に append するのは意図的)。
-pub(crate) fn log_diag(msg: &str) {
+pub(crate) fn log_diag(msg: &mimageviewer_safe_log::SafeText) {
     use std::io::Write;
-    crate::logger::log(msg);
+    crate::logger::write(msg.clone());
     let path = crate::data_dir::logs_dir().join("settings.log");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -268,12 +290,12 @@ pub(crate) fn log_diag(msg: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let line = format!("[{timestamp}] {msg}\n");
+    let line = crate::safe_format!("[{timestamp}] {msg}\n");
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+        .and_then(|mut f| f.write_all(line.as_str().as_bytes()));
 }
 
 // ---------------------------------------------------------------------------
@@ -592,17 +614,17 @@ impl SettingsDb {
         // sync の transient ノイズで `settings.db` を defaults で上書きする事故を防ぐ。
         match settings_db_family_presence(data_dir) {
             FamilyPresence::Present => {
-                log_diag(
+                log_diag(&crate::safe_format!(
                     "settings_db: create_new pre-check: family is visible; \
-                     refusing to clobber existing setup",
-                );
+                     refusing to clobber existing setup"
+                ));
                 return Err(SettingsDbError::AlreadyBootstrapped);
             }
             FamilyPresence::Ambiguous => {
-                log_diag(
+                log_diag(&crate::safe_format!(
                     "settings_db: create_new pre-check: family presence ambiguous \
-                     (metadata or read_dir transient failure); refusing to bootstrap",
-                );
+                     (metadata or read_dir transient failure); refusing to bootstrap"
+                ));
                 return Err(SettingsDbError::AmbiguousFamilyPresence);
             }
             FamilyPresence::ConfirmedAbsent => {}
@@ -642,8 +664,8 @@ impl SettingsDb {
 
         let mut last_err: Option<SettingsDbError> = None;
         for attempt in 0..OPEN_RETRY_ATTEMPTS {
-            let attempt_span =
-                startup_span(Stage::SettingsOpen).detail(&format!("attempt={}", attempt + 1));
+            let attempt_span = startup_span(Stage::SettingsOpen)
+                .detail(crate::safe_format!("attempt={}", attempt + 1));
             let attempt_result = Self::try_open_once(&path, mode);
             attempt_span.finish(if attempt_result.is_ok() {
                 Outcome::Ok
@@ -653,7 +675,7 @@ impl SettingsDb {
             match attempt_result {
                 Ok(db) => {
                     if attempt > 0 {
-                        log_diag(&format!(
+                        log_diag(&crate::safe_format!(
                             "settings_db: open succeeded on attempt {} after transient failure",
                             attempt + 1
                         ));
@@ -661,9 +683,10 @@ impl SettingsDb {
                     return Ok(db);
                 }
                 Err(e) if is_transient_error(&e) => {
-                    log_diag(&format!(
+                    log_diag(&crate::safe_format!(
                         "settings_db: open attempt {} failed (transient): {e}",
-                        attempt + 1
+                        attempt + 1,
+                        e = e.log_detail()
                     ));
                     last_err = Some(e);
                     if attempt + 1 < OPEN_RETRY_ATTEMPTS {
@@ -723,10 +746,10 @@ impl SettingsDb {
         // を返し、Phase 2 caller に「もう `save_full` を呼ぶな、別経路で recover しろ」と
         // 伝える。
         if mode == OpenMode::CreateNew && existing_bootstrap_marker_present(&conn)? {
-            log_diag(
+            log_diag(&crate::safe_format!(
                 "settings_db: create_new called on already-bootstrapped DB; \
-                 refusing to clobber (Codex P2 v7)",
-            );
+                 refusing to clobber (Codex P2 v7)"
+            ));
             return Err(SettingsDbError::AlreadyBootstrapped);
         }
         init_schema(&conn).map_err(|e| classify_rusqlite_error_for_open(e, "init_schema"))?;
@@ -763,40 +786,48 @@ impl SettingsDb {
         // load で再試行できる。ここで Err を返すと健全な DB を quarantine 経路へ落とす
         // 危険がある (`migrate_folder_thumb_sort_default_v2` と同じ方針)。
         match migrate_external_tools_from_custom_open_with(&inner.conn) {
-            Ok(true) => {
-                log_diag("settings_db: migrated custom open-with applications to external tools")
-            }
+            Ok(true) => log_diag(&crate::safe_format!(
+                "settings_db: migrated custom open-with applications to external tools"
+            )),
             Ok(false) => {}
             Err(e @ SettingsDbError::Incompatible(_)) => return Err(e),
-            Err(e) => log_diag(&format!(
-                "settings_db: external tool migration failed; retrying on the next load: {e}"
+            Err(e) => log_diag(&crate::safe_format!(
+                "settings_db: external tool migration failed; retrying on the next load: {e}",
+                e = e.log_detail()
             )),
         }
         match migrate_recent_open_with_launch(&inner.conn) {
-            Ok(true) => log_diag("settings_db: classified recent open-with launch kinds"),
+            Ok(true) => log_diag(&crate::safe_format!(
+                "settings_db: classified recent open-with launch kinds"
+            )),
             Ok(false) => {}
             Err(e @ SettingsDbError::Incompatible(_)) => return Err(e),
-            Err(e) => log_diag(&format!(
-                "settings_db: recent open-with launch migration failed; retrying on the next load: {e}"
+            Err(e) => log_diag(&crate::safe_format!(
+                "settings_db: recent open-with launch migration failed; retrying on the next load: {e}",
+                e = e.log_detail()
             )),
         }
         // 既定値だけを揃える移行なので、書き込み失敗は設定ロード全体を失敗させない。
         // transaction rollback により旧値のまま + marker 無しとなり、次の load で再試行する。
         match migrate_folder_thumb_sort_default_v2(&inner.conn) {
-            Ok(true) => log_diag(
-                "settings_db: migrated folder thumbnail sort default from Numeric to FileName",
-            ),
+            Ok(true) => log_diag(&crate::safe_format!(
+                "settings_db: migrated folder thumbnail sort default from Numeric to FileName"
+            )),
             Ok(false) => {}
-            Err(e) => log_diag(&format!(
+            Err(e) => log_diag(&crate::safe_format!(
                 "settings_db: folder thumbnail sort default migration failed; \
-                 continuing with stored settings and retrying on the next load: {e}"
+                 continuing with stored settings and retrying on the next load: {e}",
+                e = e.log_detail()
             )),
         }
         match migrate_singleton_spread_endpoints(&inner.conn) {
-            Ok(true) => log_diag("settings_db: migrated singleton spread endpoint settings"),
+            Ok(true) => log_diag(&crate::safe_format!(
+                "settings_db: migrated singleton spread endpoint settings"
+            )),
             Ok(false) => {}
-            Err(e) => log_diag(&format!(
-                "settings_db: singleton endpoint migration failed; projecting legacy value and suppressing save until retry: {e}"
+            Err(e) => log_diag(&crate::safe_format!(
+                "settings_db: singleton endpoint migration failed; projecting legacy value and suppressing save until retry: {e}",
+                e = e.log_detail()
             )),
         }
         let settings = build_settings_from_db(&inner.conn)?;
@@ -1512,7 +1543,7 @@ impl SettingsDb {
             data_dir,
             "settings.db",
             crate::db_backup::MAX_GENERATIONS,
-            &|msg| log_diag(&format!("settings_db: {msg}")),
+            &|msg| log_diag(&crate::safe_format!("settings_db: {msg}")),
             &|tmp| self.backup_to(tmp).map_err(|e| e.to_string()),
         )
         .map_err(|msg| {
@@ -1565,8 +1596,9 @@ pub fn settings_db_family_presence_with_retry(data_dir: &Path) -> FamilyPresence
         let presence = settings_db_family_presence(data_dir);
         if presence != FamilyPresence::Ambiguous {
             if attempt > 0 {
-                log_diag(&format!(
-                    "settings_db: family presence stabilized to {presence:?} on attempt {}",
+                log_diag(&crate::safe_format!(
+                    "settings_db: family presence stabilized to {} on attempt {}",
+                    presence.log_kind(),
                     attempt + 1
                 ));
             }
@@ -1595,6 +1627,16 @@ pub enum FamilyPresence {
     /// 自体が失敗 / iterator が途中で error を返したケース。判定不能なので
     /// 上層は save 抑止 + 既存データ保護に倒す。
     Ambiguous,
+}
+
+impl FamilyPresence {
+    pub(crate) fn log_kind(self) -> &'static str {
+        match self {
+            Self::Present => "Present",
+            Self::ConfirmedAbsent => "ConfirmedAbsent",
+            Self::Ambiguous => "Ambiguous",
+        }
+    }
 }
 
 /// `settings.db` family (本体 + WAL/SHM + bak1..bak10) の存在を tri-state で判定する
@@ -1799,9 +1841,9 @@ fn ensure_existing_db_initialized(conn: &Connection) -> Result<(), SettingsDbErr
         })
         .map_err(|e| classify_rusqlite_error_for_open(e, "ensure_existing_db_initialized:table"))?;
     if !table_exists {
-        log_diag(
-            "settings_db: RequireExisting open: schema_meta table missing (empty or partial DB)",
-        );
+        log_diag(&crate::safe_format!(
+            "settings_db: RequireExisting open: schema_meta table missing (empty or partial DB)"
+        ));
         return Err(SettingsDbError::Corrupted(
             "RequireExisting: schema_meta table missing".to_string(),
         ));
@@ -1821,7 +1863,9 @@ fn ensure_existing_db_initialized(conn: &Connection) -> Result<(), SettingsDbErr
             classify_rusqlite_error_for_open(e, "ensure_existing_db_initialized:version")
         })?;
     if !has_version {
-        log_diag("settings_db: RequireExisting open: schema_version row missing");
+        log_diag(&crate::safe_format!(
+            "settings_db: RequireExisting open: schema_version row missing"
+        ));
         return Err(SettingsDbError::Corrupted(
             "RequireExisting: schema_version row missing".to_string(),
         ));
@@ -1843,10 +1887,10 @@ fn ensure_existing_db_initialized(conn: &Connection) -> Result<(), SettingsDbErr
             classify_rusqlite_error_for_open(e, "ensure_existing_db_initialized:bootstrap")
         })?;
     if !has_bootstrap {
-        log_diag(
+        log_diag(&crate::safe_format!(
             "settings_db: RequireExisting open: bootstrap_complete marker missing \
-             (init_schema ran but no save_full committed)",
-        );
+             (init_schema ran but no save_full committed)"
+        ));
         return Err(SettingsDbError::Corrupted(
             "RequireExisting: bootstrap_complete marker missing".to_string(),
         ));
@@ -1867,7 +1911,7 @@ fn ensure_existing_db_initialized(conn: &Connection) -> Result<(), SettingsDbErr
                 classify_rusqlite_error_for_open(e, "ensure_existing_db_initialized:table_check")
             })?;
         if !exists {
-            log_diag(&format!(
+            log_diag(&crate::safe_format!(
                 "settings_db: RequireExisting open: required table '{table}' missing"
             ));
             return Err(SettingsDbError::Corrupted(format!(
@@ -1907,9 +1951,9 @@ fn ensure_existing_db_initialized(conn: &Connection) -> Result<(), SettingsDbErr
                 )
             })?;
         if !exists {
-            log_diag(
-                "settings_db: RequireExisting open: authoritative external_tools table missing",
-            );
+            log_diag(&crate::safe_format!(
+                "settings_db: RequireExisting open: authoritative external_tools table missing"
+            ));
             return Err(SettingsDbError::Corrupted(
                 "RequireExisting: required table 'external_tools' missing".to_string(),
             ));
@@ -1967,7 +2011,7 @@ fn check_integrity_classified_inner(conn: &Connection) -> Result<(), SettingsDbE
     if result.eq_ignore_ascii_case("ok") {
         Ok(())
     } else {
-        log_diag(&format!(
+        log_diag(&crate::safe_format!(
             "settings_db: integrity_check returned non-ok: {result}"
         ));
         Err(SettingsDbError::Corrupted(format!(
@@ -3809,17 +3853,17 @@ fn cleanup_orphan_db_after_failed_bootstrap(data_dir: &Path) {
             // safe to delete
         }
         BootstrapMarkerProbe::Present => {
-            log_diag(
+            log_diag(&crate::safe_format!(
                 "settings_db: skipping orphan cleanup: bootstrap_complete marker present \
-                 (pre-check likely missed a real DB; preserving it for next boot)",
-            );
+                 (pre-check likely missed a real DB; preserving it for next boot)"
+            ));
             return;
         }
         BootstrapMarkerProbe::Unknown => {
-            log_diag(
+            log_diag(&crate::safe_format!(
                 "settings_db: skipping orphan cleanup: bootstrap marker readback failed; \
-                 preserving files for next boot to classify (quarantine if truly Corrupted)",
-            );
+                 preserving files for next boot to classify (quarantine if truly Corrupted)"
+            ));
             return;
         }
     }
@@ -3836,14 +3880,14 @@ fn cleanup_orphan_db_after_failed_bootstrap(data_dir: &Path) {
     for name in ["settings.db-wal", "settings.db-shm"] {
         let p = data_dir.join(name);
         match std::fs::remove_file(&p) {
-            Ok(_) => log_diag(&format!(
+            Ok(_) => log_diag(&crate::safe_format!(
                 "settings_db: removed orphan {} after failed bootstrap",
                 p.display()
             )),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 sidecar_failure = true;
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: failed to remove orphan sidecar {}: {e} \
                      (keeping main file too so next boot can classify and quarantine)",
                     p.display()
@@ -3856,12 +3900,12 @@ fn cleanup_orphan_db_after_failed_bootstrap(data_dir: &Path) {
     }
     let main = settings_db_path(data_dir);
     match std::fs::remove_file(&main) {
-        Ok(_) => log_diag(&format!(
+        Ok(_) => log_diag(&crate::safe_format!(
             "settings_db: removed orphan {} after failed bootstrap",
             main.display()
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => log_diag(&format!(
+        Err(e) => log_diag(&crate::safe_format!(
             "settings_db: failed to remove orphan {}: {e} (next boot may quarantine it)",
             main.display()
         )),
@@ -3952,7 +3996,7 @@ pub(crate) fn quarantine_with_suffix(data_dir: &Path, suffix: &str) -> Quarantin
         let dst = data_dir.join(format!("{name}.corrupted-{suffix}"));
         match std::fs::rename(&src, &dst) {
             Ok(_) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: quarantined {} -> {}",
                     src.display(),
                     dst.display()
@@ -3963,7 +4007,7 @@ pub(crate) fn quarantine_with_suffix(data_dir: &Path, suffix: &str) -> Quarantin
                 // 元から無い: no-op、moved_pairs に積まない (undo の対象でもない)
             }
             Err(e) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: quarantine rename failed at {}: {e}; rolling back \
                      {} successful rename(s) to restore original family state",
                     src.display(),
@@ -3972,11 +4016,11 @@ pub(crate) fn quarantine_with_suffix(data_dir: &Path, suffix: &str) -> Quarantin
                 // 逆順で undo: dst → src へ rename し直す (best-effort)
                 for (orig_src, orig_dst) in moved_pairs.iter().rev() {
                     match std::fs::rename(orig_dst, orig_src) {
-                        Ok(_) => log_diag(&format!(
+                        Ok(_) => log_diag(&crate::safe_format!(
                             "settings_db: quarantine rollback restored {}",
                             orig_src.display()
                         )),
-                        Err(rollback_err) => log_diag(&format!(
+                        Err(rollback_err) => log_diag(&crate::safe_format!(
                             "settings_db: PERSISTENT-DISK-INCONSISTENCY: quarantine rollback FAILED \
                              {} -> {}: {rollback_err}. Family is now in partial-move state. \
                              Save will be suppressed; next boot will retry. If the problem \
@@ -3999,7 +4043,7 @@ pub(crate) fn quarantine_with_suffix(data_dir: &Path, suffix: &str) -> Quarantin
     crate::db_backup::prune_backup_groups(
         data_dir,
         crate::db_backup::RETAINED_UNROTATED_BACKUPS,
-        &|msg| log_diag(&format!("settings_db: {msg}")),
+        &|msg| log_diag(&crate::safe_format!("settings_db: {msg}")),
         &|name| crate::db_backup::quarantine_group_of("settings.db", name),
     );
     QuarantineResult {
@@ -4042,7 +4086,7 @@ fn rename_legacy_json_files(data_dir: &Path) -> usize {
         let dst = src.with_file_name(name);
         match std::fs::rename(&src, &dst) {
             Ok(_) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: migrated json renamed {} -> {}",
                     src.display(),
                     dst.display()
@@ -4050,7 +4094,7 @@ fn rename_legacy_json_files(data_dir: &Path) -> usize {
                 moved += 1;
             }
             Err(e) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: migrate rename failed {} -> {}: {e}",
                     src.display(),
                     dst.display()
@@ -4092,10 +4136,10 @@ fn migrate_from_settings_json_inner(
             // Codex P1 v11 (2026-05-14): main が transient I/O 失敗で読めないだけのケースは
             // **絶対に bak から migrate しない**。Transient で上層に伝えて save 抑止に倒す。
             // 上層 (boot_settings_db_inner) はこれを FailedFallbackDefault に変換する。
-            log_diag(
+            log_diag(&crate::safe_format!(
                 "settings_db: migrate_from_settings_json: main settings.json transient I/O; \
-                 aborting migration",
-            );
+                 aborting migration"
+            ));
             // 専用の SettingsDbError variant を新設しない代わりに、Transient で表現する。
             // ただし rusqlite::Error は要らないので、ダミー Error を入れる。
             return Err(SettingsDbError::Transient(
@@ -4103,7 +4147,9 @@ fn migrate_from_settings_json_inner(
             ));
         }
         crate::settings::MigrationReadResult::AllFailed => {
-            log_diag("settings_db: migrate_from_settings_json: no readable JSON found");
+            log_diag(&crate::safe_format!(
+                "settings_db: migrate_from_settings_json: no readable JSON found"
+            ));
             return Err(SettingsDbError::Corrupted(
                 "no readable settings.json (or bak) for migration".to_string(),
             ));
@@ -4145,13 +4191,13 @@ fn migrate_from_settings_json_inner(
     let moved = match db.checkpoint_truncate() {
         Ok(()) => rename_legacy_json_files(data_dir),
         Err(e) => {
-            log_diag(&format!(
+            log_diag(&crate::safe_format!(
                 "settings_db: migrate checkpoint failed ({e:?}); keeping legacy JSON as fallback"
             ));
             0
         }
     };
-    log_diag(&format!(
+    log_diag(&crate::safe_format!(
         "settings_db: migrate_from_settings_json: bootstrap complete, {moved} legacy file(s) renamed"
     ));
     Ok((db, loaded))
@@ -4178,7 +4224,7 @@ fn migrate_from_settings_json_inner(
 pub fn boot_settings_db(data_dir: &Path) -> BootOutcome {
     let stage = startup_span(Stage::Settings);
     let result = boot_settings_db_observed(data_dir);
-    let stage = stage.detail(&format!("source={:?}", result.source));
+    let stage = stage.detail(crate::safe_format!("source={}", result.source.log_kind()));
     stage.finish(if result.db.is_some() {
         Outcome::Ok
     } else {
@@ -4204,10 +4250,10 @@ fn boot_settings_db_observed(data_dir: &Path) -> BootOutcome {
     if let Some(arc) = preexisting {
         match arc.load_into_settings() {
             Ok(settings) => {
-                log_diag(
+                log_diag(&crate::safe_format!(
                     "settings_db: boot: GLOBAL_DB already populated; \
-                     returning LoadedExistingDb on fast path",
-                );
+                     returning LoadedExistingDb on fast path"
+                ));
                 // T45 (Codex P2 / 2026-05-16): slow path は `set_global_db` 経由で
                 // SAVE_SUPPRESSED をクリアするが fast-path は GLOBAL_DB 更新だけで
                 // クリアフラグが残る不整合 (前回 session が SaveSuppressed で抜けた
@@ -4223,9 +4269,10 @@ fn boot_settings_db_observed(data_dir: &Path) -> BootOutcome {
             Err(e) => {
                 // Should be extremely rare (DB went bad between boots in the same
                 // process). Fall through to the full decision tree.
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: boot fast-path load_into_settings failed: {e}; \
-                     falling back to full decision tree"
+                     falling back to full decision tree",
+                    e = e.log_detail()
                 ));
             }
         }
@@ -4278,6 +4325,19 @@ pub enum BootSource {
     FailedFallbackDefault,
 }
 
+impl BootSource {
+    pub(crate) fn log_kind(self) -> &'static str {
+        match self {
+            Self::LoadedExistingDb => "LoadedExistingDb",
+            Self::RestoredFromDbBackup => "RestoredFromDbBackup",
+            Self::MigratedFromJson => "MigratedFromJson",
+            Self::CleanInstall => "CleanInstall",
+            Self::IncompatibleSettings => "IncompatibleSettings",
+            Self::FailedFallbackDefault => "FailedFallbackDefault",
+        }
+    }
+}
+
 fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
     // T06 (v0.9.0): tri-state で family を判定する。`Ambiguous` (metadata の non-NotFound
     // エラーや read_dir 自体の失敗) は **decision tree を一切進めず** save 抑止に倒す。
@@ -4288,10 +4348,10 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
     // (3 回試行 + 80ms backoff)。
     let db_presence = settings_db_family_presence_with_retry(data_dir);
     if db_presence == FamilyPresence::Ambiguous {
-        log_diag(
+        log_diag(&crate::safe_format!(
             "settings_db: boot: DB family presence ambiguous (metadata / read_dir transient \
-             failure); suppressing save this session to avoid clobbering existing user data",
-        );
+             failure); suppressing save this session to avoid clobbering existing user data"
+        ));
         return BootOutcome {
             settings: Settings::default(),
             db: None,
@@ -4302,7 +4362,9 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
         match SettingsDb::open(data_dir) {
             Ok(db) => match db.load_into_settings() {
                 Ok(settings) => {
-                    log_diag("settings_db: boot: loaded existing settings.db");
+                    log_diag(&crate::safe_format!(
+                        "settings_db: boot: loaded existing settings.db"
+                    ));
                     return BootOutcome {
                         settings,
                         db: Some(Arc::new(db)),
@@ -4317,13 +4379,13 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                     drop(db);
                     match e {
                         SettingsDbError::Corrupted(msg) => {
-                            log_diag(&format!(
+                            log_diag(&crate::safe_format!(
                                 "settings_db: boot: load_into_settings reports Corrupted ({msg}); attempting bak recovery"
                             ));
                             return boot_recover_from_bak(data_dir);
                         }
                         SettingsDbError::Incompatible(message) => {
-                            log_diag(&format!(
+                            log_diag(&crate::safe_format!(
                                 "settings_db: boot: settings are incompatible with this build ({message}); \
                                  leaving DB family untouched and suppressing save"
                             ));
@@ -4334,7 +4396,7 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                             };
                         }
                         other => {
-                            log_diag(&format!(
+                            log_diag(&crate::safe_format!(
                                 "settings_db: boot: load_into_settings non-corruption failure ({other}); \
                                  suppressing save this session (DB left untouched)"
                             ));
@@ -4348,13 +4410,13 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                 }
             },
             Err(SettingsDbError::Corrupted(msg)) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: boot: main DB corrupted ({msg}); attempting bak recovery"
                 ));
                 return boot_recover_from_bak(data_dir);
             }
             Err(SettingsDbError::Transient(e)) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: boot: main DB transient I/O failure after retries ({e}); \
                      suppressing save this session"
                 ));
@@ -4365,7 +4427,7 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                 };
             }
             Err(SettingsDbError::Permission(e)) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: boot: permission error opening main DB ({e}); \
                      suppressing save this session"
                 ));
@@ -4376,7 +4438,7 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                 };
             }
             Err(SettingsDbError::Incompatible(message)) => {
-                log_diag(&format!(
+                log_diag(&crate::safe_format!(
                     "settings_db: boot: settings were saved by a newer build ({message}); \
                      leaving DB family untouched and suppressing save"
                 ));
@@ -4387,8 +4449,9 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                 };
             }
             Err(other) => {
-                log_diag(&format!(
-                    "settings_db: boot: unexpected open error: {other}"
+                log_diag(&crate::safe_format!(
+                    "settings_db: boot: unexpected open error: {}",
+                    other.log_detail()
                 ));
                 return BootOutcome {
                     settings: Settings::default(),
@@ -4405,10 +4468,10 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
     //    倒すと、ユーザーの実設定が defaults で永久消失する。
     let json_presence = crate::settings::legacy_json_family_presence_with_retry(data_dir);
     if json_presence == FamilyPresence::Ambiguous {
-        log_diag(
+        log_diag(&crate::safe_format!(
             "settings_db: boot: legacy settings.json family presence ambiguous; \
-             suppressing save this session to avoid clobbering",
-        );
+             suppressing save this session to avoid clobbering"
+        ));
         return BootOutcome {
             settings: Settings::default(),
             db: None,
@@ -4418,7 +4481,9 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
     if json_presence == FamilyPresence::Present {
         match migrate_from_settings_json(data_dir) {
             Ok((db, settings)) => {
-                log_diag("settings_db: boot: migrated from settings.json");
+                log_diag(&crate::safe_format!(
+                    "settings_db: boot: migrated from settings.json"
+                ));
                 return BootOutcome {
                     settings,
                     db: Some(Arc::new(db)),
@@ -4429,7 +4494,10 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                 // Codex P1 v11 (2026-05-14): migration が Transient で abort したケースも
                 // ここに来る。両方とも FailedFallbackDefault に倒すが、log message で
                 // 区別できるようにする (Transient: main が次回読める可能性が高い)。
-                log_diag(&format!("settings_db: boot: JSON migration failed: {e}"));
+                log_diag(&crate::safe_format!(
+                    "settings_db: boot: JSON migration failed: {e}",
+                    e = e.log_detail()
+                ));
                 return BootOutcome {
                     settings: Settings::default(),
                     db: None,
@@ -4444,8 +4512,9 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
         Ok(db) => {
             let settings = Settings::default();
             if let Err(e) = db.save_full(&settings) {
-                log_diag(&format!(
-                    "settings_db: boot: clean install save_full failed: {e}; suppressing save"
+                log_diag(&crate::safe_format!(
+                    "settings_db: boot: clean install save_full failed: {e}; suppressing save",
+                    e = e.log_detail()
                 ));
                 // T06 (v0.9.0): save_full 失敗の orphan を掃除する。残すと次回起動で
                 // family=true に見えて quarantine 経由になり .corrupted-<ts> を生む。
@@ -4457,7 +4526,7 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
                     source: BootSource::FailedFallbackDefault,
                 };
             }
-            log_diag("settings_db: boot: clean install");
+            log_diag(&crate::safe_format!("settings_db: boot: clean install"));
             BootOutcome {
                 settings,
                 db: Some(Arc::new(db)),
@@ -4465,7 +4534,10 @@ fn boot_settings_db_inner(data_dir: &Path) -> BootOutcome {
             }
         }
         Err(e) => {
-            log_diag(&format!("settings_db: boot: clean install failed: {e}"));
+            log_diag(&crate::safe_format!(
+                "settings_db: boot: clean install failed: {e}",
+                e = e.log_detail()
+            ));
             BootOutcome {
                 settings: Settings::default(),
                 db: None,
@@ -4494,7 +4566,7 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
     // が残った stale -wal / -shm を読みに行って corruption を起こす危険がある。
     // 安全側に倒して bak 復旧を skip し、save 抑止のまま次回起動の retry に委ねる。
     if !result.complete {
-        log_diag(&format!(
+        log_diag(&crate::safe_format!(
             "settings_db: boot: quarantine incomplete ({moved} moved); \
              skipping bak restore to avoid mixing stale sidecars with restored main; \
              suppressing save this session",
@@ -4506,7 +4578,7 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
             source: BootSource::FailedFallbackDefault,
         };
     }
-    log_diag(&format!(
+    log_diag(&crate::safe_format!(
         "settings_db: boot: quarantined {moved} file(s); now scanning bak1..bak10",
         moved = result.moved
     ));
@@ -4520,13 +4592,13 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
         // 同じ bak をまた使いたい場合があるので copy で残す)。
         let main_path = settings_db_path(data_dir);
         if let Err(e) = std::fs::copy(&bak_path, &main_path) {
-            log_diag(&format!(
-                "settings_db: boot: failed to copy {bak_name} -> settings.db: {e}"
+            log_diag(&crate::safe_format!(
+                "settings_db: boot: failed to copy settings.db.bak{n} -> settings.db: {e}"
             ));
             continue;
         }
-        log_diag(&format!(
-            "settings_db: boot: restored from {bak_name}; opening"
+        log_diag(&crate::safe_format!(
+            "settings_db: boot: restored from settings.db.bak{n}; opening"
         ));
         match SettingsDb::open(data_dir) {
             Ok(db) => match db.load_into_settings() {
@@ -4544,8 +4616,8 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
                     drop(db);
                     match e {
                         SettingsDbError::Corrupted(msg) => {
-                            log_diag(&format!(
-                                "settings_db: boot: restored {bak_name} loads as Corrupted ({msg}); \
+                            log_diag(&crate::safe_format!(
+                                "settings_db: boot: restored settings.db.bak{n} loads as Corrupted ({msg}); \
                                  quarantining and trying next bak"
                             ));
                             let r = quarantine_db_files(data_dir);
@@ -4553,10 +4625,10 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
                                 // T06 Codex P2 round 5: quarantine incomplete でも次の bak に
                                 // 進むと、新 bak1 の copy が古い -wal / -shm と組み合わさる。
                                 // 安全側で abort。
-                                log_diag(
+                                log_diag(&crate::safe_format!(
                                     "settings_db: boot: quarantine incomplete during bak retry; \
-                                     aborting bak chain",
-                                );
+                                     aborting bak chain"
+                                ));
                                 return BootOutcome {
                                     settings: Settings::default(),
                                     db: None,
@@ -4566,8 +4638,8 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
                             continue;
                         }
                         SettingsDbError::Incompatible(message) => {
-                            log_diag(&format!(
-                                "settings_db: boot: restored {bak_name} is incompatible ({message}); \
+                            log_diag(&crate::safe_format!(
+                                "settings_db: boot: restored settings.db.bak{n} is incompatible ({message}); \
                                  aborting bak chain to preserve remaining backups"
                             ));
                             return BootOutcome {
@@ -4577,8 +4649,8 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
                             };
                         }
                         other => {
-                            log_diag(&format!(
-                                "settings_db: boot: restored {bak_name} loaded with non-corruption error ({other}); \
+                            log_diag(&crate::safe_format!(
+                                "settings_db: boot: restored settings.db.bak{n} loaded with non-corruption error ({other}); \
                                  aborting bak chain to preserve remaining backups"
                             ));
                             return BootOutcome {
@@ -4594,16 +4666,16 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
                 // Codex P2 v10 (2026-05-14): 同上。Corrupted のみ quarantine、その他は abort。
                 match e {
                     SettingsDbError::Corrupted(msg) => {
-                        log_diag(&format!(
-                            "settings_db: boot: restored {bak_name} open Corrupted ({msg}); \
+                        log_diag(&crate::safe_format!(
+                            "settings_db: boot: restored settings.db.bak{n} open Corrupted ({msg}); \
                              quarantining and trying next bak"
                         ));
                         let r = quarantine_db_files(data_dir);
                         if !r.complete {
-                            log_diag(
+                            log_diag(&crate::safe_format!(
                                 "settings_db: boot: quarantine incomplete during bak retry; \
-                                 aborting bak chain",
-                            );
+                                 aborting bak chain"
+                            ));
                             return BootOutcome {
                                 settings: Settings::default(),
                                 db: None,
@@ -4613,8 +4685,8 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
                         continue;
                     }
                     SettingsDbError::Incompatible(message) => {
-                        log_diag(&format!(
-                            "settings_db: boot: restored {bak_name} is incompatible ({message}); \
+                        log_diag(&crate::safe_format!(
+                            "settings_db: boot: restored settings.db.bak{n} is incompatible ({message}); \
                              aborting bak chain to preserve remaining backups"
                         ));
                         return BootOutcome {
@@ -4624,8 +4696,8 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
                         };
                     }
                     other => {
-                        log_diag(&format!(
-                            "settings_db: boot: restored {bak_name} open failed with non-corruption error ({other}); \
+                        log_diag(&crate::safe_format!(
+                            "settings_db: boot: restored settings.db.bak{n} open failed with non-corruption error ({other}); \
                              aborting bak chain to preserve remaining backups"
                         ));
                         return BootOutcome {
@@ -4638,7 +4710,9 @@ fn boot_recover_from_bak_inner(data_dir: &Path) -> BootOutcome {
             }
         }
     }
-    log_diag("settings_db: boot: bak recovery exhausted; suppressing save this session");
+    log_diag(&crate::safe_format!(
+        "settings_db: boot: bak recovery exhausted; suppressing save this session"
+    ));
     BootOutcome {
         settings: Settings::default(),
         db: None,
@@ -4947,7 +5021,7 @@ pub fn with_db<R>(f: impl FnOnce(&SettingsDb) -> R) -> Result<R, SettingsDbError
         if let Some(old_dir) = mismatched_old {
             // (c) data_dir が process 内で入れ替わった = 異常状態。
             // 詳細は関数 doc の "data_dir 変更検知" 節参照。
-            log_diag(&format!(
+            log_diag(&crate::safe_format!(
                 "settings_db: with_db: data_dir changed (was={}, new={}); \
                  refusing to re-route — set_save_suppressed and return SaveSuppressed",
                 old_dir.display(),

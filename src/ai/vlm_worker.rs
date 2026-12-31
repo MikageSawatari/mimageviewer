@@ -286,6 +286,7 @@ impl VlmWorkerClient {
     }
 
     fn fail<T>(&mut self, error: VlmError) -> Result<T, VlmError> {
+        crate::log!("vlm_worker failure kind={}", error.log_kind());
         self.state = State::Dead;
         let _ = self.kill.kill();
         self.writer.take();

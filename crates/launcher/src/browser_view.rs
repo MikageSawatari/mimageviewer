@@ -10,28 +10,43 @@ pub(crate) fn decide(
     let running = match settle() {
         Ok(state) => state == SettledState::Running,
         Err(SettleError::TimedOut) => {
-            log("browser_view: waiting for exiting instance timed out");
+            log(
+                "browser_view: waiting for exiting instance timed out",
+                mimageviewer_safe_log::safe_format!("instance-exit-timeout"),
+            );
             return Err(EXIT_TIMEOUT_MESSAGE.to_owned());
         }
         Err(SettleError::Probe(error)) => {
-            log(&format!("browser_view: instance probe failed: {error}"));
+            log(
+                &format!("browser_view: instance probe failed: {error}"),
+                mimageviewer_safe_log::safe_format!("instance-probe-failed {error}"),
+            );
             return Err(ipc::RESTART_MESSAGE.to_owned());
         }
     };
     ipc::route(running, forward).map_err(|error| {
-        log(&format!("browser_view: forwarding failed: {error}"));
+        log(
+            &format!("browser_view: forwarding failed: {error}"),
+            mimageviewer_safe_log::safe_format!("forwarding-failed {error}"),
+        );
         ipc::RESTART_MESSAGE.to_owned()
     })
 }
-pub(crate) fn log(line: &str) {
-    miv_startup::record_detail("browser_view", line);
+pub(crate) fn log(line: &str, detail: mimageviewer_safe_log::SafeText) {
+    miv_startup::record_detail("browser_view", detail);
     eprintln!("{line}");
+}
+pub(crate) fn foreground_log(diagnostic: ipc::ForegroundDiagnostic) {
+    log(
+        &diagnostic.to_string(),
+        mimageviewer_safe_log::safe_format!("{} os={:?}", diagnostic.kind(), diagnostic.os_error()),
+    );
 }
 #[cfg(windows)]
 pub(crate) fn try_existing(request: &ipc::Request) -> Result<ipc::StartupRoute, String> {
     decide(super::settle_existing, || {
         let mut stream = ipc::transport::Stream::open(ipc::PIPE_NAME)?;
-        ipc::deliver(&mut stream, request, log)
+        ipc::deliver(&mut stream, request, foreground_log)
     })
 }
 

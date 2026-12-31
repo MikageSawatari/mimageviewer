@@ -200,12 +200,15 @@ impl App {
                 crate::set_ui_heartbeat_suspended(
                     !self.window_visible && !keep_heartbeat_alive,
                     if !self.window_visible && keep_heartbeat_alive {
-                        "App::update heartbeat kept alive for active hidden viewer session"
-                            .to_string()
+                        crate::safe_format!(
+                            "App::update heartbeat kept alive for active hidden viewer session"
+                        )
                     } else if self.window_visible {
-                        "App::update heartbeat follows visible window".to_string()
+                        crate::safe_format!("App::update heartbeat follows visible window")
                     } else {
-                        "App::update heartbeat suspended for idle tray residency".to_string()
+                        crate::safe_format!(
+                            "App::update heartbeat suspended for idle tray residency"
+                        )
                     },
                 );
             }
@@ -344,11 +347,12 @@ impl App {
         crate::set_ui_heartbeat_suspended(
             !keep_heartbeat_alive,
             if keep_heartbeat_alive {
-                "App::update heartbeat kept alive for active viewer session while hidden to tray"
+                crate::safe_format!(
+                    "App::update heartbeat kept alive for active viewer session while hidden to tray"
+                )
             } else {
-                "App::update heartbeat suspended for idle tray residency"
-            }
-            .to_string(),
+                crate::safe_format!("App::update heartbeat suspended for idle tray residency")
+            },
         );
 
         if hide_window {
@@ -464,7 +468,7 @@ impl App {
         self.sync_idle_prepare_reasons();
         crate::set_ui_heartbeat_suspended(
             false,
-            "App::update heartbeat resumed after tray restore".to_string(),
+            crate::safe_format!("App::update heartbeat resumed after tray restore"),
         );
         if let Some(mgr) = self.indexer_init.as_ref() {
             mgr.set_io_throttled(false);

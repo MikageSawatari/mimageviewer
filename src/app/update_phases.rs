@@ -347,7 +347,7 @@ impl App {
                     crate::startup_windows_diag::mark(
                         "app.tray_main_hwnd.capture",
                         hwnd_raw as usize,
-                        || serde_json::json!({}),
+                        || crate::perf_fields!(),
                     );
                     crate::presentation_observer::register(
                         crate::presentation_observer::WindowRole::Main,

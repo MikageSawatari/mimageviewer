@@ -66,3 +66,14 @@ fn deterministic_keys_and_paths() {
         redact::path_with_key(r"C:\private\file.secret", Some(&first), false).contains(".other")
     );
 }
+
+#[test]
+fn backtrace_discards_unrecognized_lines_and_directories() {
+    let text = crate::parse_backtrace_text(
+        "garbage 日本語 空白🙂 2024.jpg cafe\n 0: core::panicking::panic\n at C:\\日本語 空白🙂 cafe\\example.rs:12:3\n",
+    );
+    assert_eq!(
+        text.as_str(),
+        "0: core::panicking::panic\n             at example.rs:12\n"
+    );
+}

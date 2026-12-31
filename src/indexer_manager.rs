@@ -114,7 +114,8 @@ pub struct StartupDiag {
 ///
 /// `IndexerManager::new` 内部で各 sub-step の前に呼ばれる。
 /// `None` を渡せば従来の挙動。`Some` の場合は文字列を Mutex に書き込む。
-pub type StartupProgressHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+pub type StartupProgressHook =
+    std::sync::Arc<dyn Fn(mimageviewer_safe_log::SafeText) + Send + Sync>;
 
 /// App の既存 startup completion channel に載せる typed outcome。状態を App field に
 /// 重複保持せず、store initialization failure の user message を poll owner が 1 回だけ通知する。
@@ -179,7 +180,9 @@ fn open_stores_with_rebuild_sync_using_probe(
     probe_fts: impl FnOnce(&std::path::Path) -> tantivy::Result<crate::fts_index::FtsIndexProbe>,
 ) -> Result<(Arc<FtsMetaDb>, Arc<FtsIndex>), StoreOpenFailure> {
     if let Some(p) = progress {
-        p("アイテム索引データベースを開いています…");
+        p(crate::safe_format!(
+            "アイテム索引データベースを開いています…"
+        ));
     }
     let meta_path = data_dir.join("fts_meta.db");
     let fts_dir = data_dir.join("fts_index");
@@ -215,7 +218,7 @@ fn open_stores_with_rebuild_sync_using_probe(
     rebuild_read.finish(Outcome::Ok);
     if !rebuild_pending {
         if let Some(p) = progress {
-            p("全文検索インデックスを開いています…");
+            p(crate::safe_format!("全文検索インデックスを開いています…"));
         }
     }
     let t_fts_open = std::time::Instant::now();
@@ -253,7 +256,7 @@ fn open_stores_with_rebuild_sync_using_probe(
             return Err(StoreOpenFailure::RebuildDeferred);
         }
         if let Some(p) = progress {
-            p("索引を作り直しています…");
+            p(crate::safe_format!("索引を作り直しています…"));
         }
         crate::logger::log(format!(
             "{log_tag}: inventory reset and durable pending committed → wiping Tantivy index dir {}",
@@ -274,7 +277,9 @@ fn open_stores_with_rebuild_sync_using_probe(
         wipe.finish(Outcome::Ok);
         crate::perf::emit_ms("startup", "fts_index_wipe", 0, t_wipe);
         if let Some(p) = progress {
-            p("全文検索インデックスを作り直しています…");
+            p(crate::safe_format!(
+                "全文検索インデックスを作り直しています…"
+            ));
         }
         let t_create = std::time::Instant::now();
         let index = match FtsIndex::create_at(&fts_dir) {
@@ -455,7 +460,7 @@ impl IndexerManager {
         // IndexWriter は dispatcher に owner として渡す (Tantivy は 1 Index 1 writer 制約)。
         // dispatcher が常駐スレッドで処理するので、reconciliation も submit ベースで行う。
         if let Some(p) = progress.as_ref() {
-            p("インデックスライターを初期化中…");
+            p(crate::safe_format!("インデックスライターを初期化中…"));
         }
         let t_writer = std::time::Instant::now();
         let raw_writer = match fts.writer() {
@@ -485,7 +490,7 @@ impl IndexerManager {
         // supervisor が走る前に status != ok の残留行を整理する。dispatcher 経由で
         // Interactive 優先度で submit する (起動直後で他ジョブはほぼ無い)。
         if let Some(p) = progress.as_ref() {
-            p("アイテム索引を整理中…");
+            p(crate::safe_format!("アイテム索引を整理中…"));
         }
         let derived_text_epoch = Arc::new(AtomicU64::new(0));
         let runtime_spawn = span(Lane::Indexer, Stage::IndexerMetadataSpawn);

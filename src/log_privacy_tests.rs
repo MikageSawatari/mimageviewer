@@ -197,7 +197,8 @@ fn gpu_adapter_info_constructors_are_fixed() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("src/gpu_startup_diagnostics.rs".to_owned(), 3),
+            ("src/gpu_startup_diagnostics.rs".to_owned(), 1),
+            ("src/lib.rs".to_owned(), 1),
             ("src/run_native_failure.rs".to_owned(), 2),
         ]),
         "GpuAdapterInfo::new inventory changed. 実際のアダプターから取った値だけを渡すこと"
@@ -919,4 +920,114 @@ fn script_markers_are_redacted_without_feature() {
     let (_, perf) = crate::perf::capture_for_test(|| crate::test_script::emit_perf_step(marker));
     let event: Value = serde_json::from_str(&perf[0]).unwrap();
     assert!(event["message"].as_str().unwrap().starts_with("<s "));
+}
+
+#[test]
+fn direct_log_file_names_are_fixed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let join = regex::Regex::new(
+        r#"(?:logs_dir\(\)|log_dir|logs)\s*\.join\(\s*"([^"]+\.(?:log(?:\.\d+|\.bak)?|jsonl))""#,
+    )
+    .unwrap();
+    let workers = regex::Regex::new(r#"init_for_worker\(\s*"([^"]+)""#).unwrap();
+    let mut paths = BTreeSet::new();
+    let mut kinds = BTreeSet::new();
+    for path in source_files() {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !(relative.starts_with("src/")
+            || relative.starts_with("crates/musicvideo-editor/src/")
+            || relative.starts_with("crates/launcher/src/")
+            || relative.starts_with("crates/startup-diagnostics/src/"))
+        {
+            continue;
+        }
+        if relative == "src/log_privacy_tests.rs" {
+            continue;
+        }
+        let source = std::fs::read_to_string(path).unwrap();
+        paths.extend(join.captures_iter(&source).map(|m| m[1].to_owned()));
+        kinds.extend(workers.captures_iter(&source).map(|m| m[1].to_owned()));
+    }
+    assert_eq!(
+        paths,
+        [
+            "mimageviewer.log",
+            "musicvideo-panic.log",
+            "musicvideo.log",
+            "musicvideo.log.1",
+            "native-exception.log",
+            "native-exception.log.bak",
+            "panic.log",
+            "perf_events.1.jsonl",
+            "perf_events.jsonl",
+            "settings.log"
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(
+        kinds,
+        ["browser-view", "miv-sound-migration-probe", "trt-worker"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+    assert!(
+        include_str!("startup_windows_diag.rs").contains(r#"path.join("startup-windows.log")"#)
+    );
+    assert!(
+        include_str!("remote_ipc/service.rs")
+            .contains(r#"const LOG_FILE_NAME: &str = "remote-web-log.jsonl""#)
+    );
+    assert!(
+        include_str!("../crates/startup-diagnostics/src/output.rs")
+            .contains("{:016x}-{role}-{}.jsonl")
+    );
+}
+
+#[test]
+fn console_output_inventory_is_fixed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut counts = BTreeMap::new();
+    for path in source_files() {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !(relative.starts_with("src/")
+            || relative.starts_with("crates/launcher/src/")
+            || relative.starts_with("crates/startup-diagnostics/src/"))
+        {
+            continue;
+        }
+        let source = std::fs::read_to_string(path).unwrap();
+        let tokens = source_tokens::tokens(&source);
+        let count = tokens
+            .windows(2)
+            .filter(|pair| {
+                (matches!(pair[0], "println" | "eprintln" | "dbg") && pair[1] == "!")
+                    || (pair[0].starts_with("OutputDebugString") && pair[1] == "(")
+            })
+            .count();
+        if count != 0 {
+            counts.insert(relative, count);
+        }
+    }
+    let actual = counts
+        .iter()
+        .map(|(path, count)| format!("{path}\t{count}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        actual,
+        include_str!("../tests/fixtures/log-privacy-1372-console.tsv")
+            .replace("\r\n", "\n")
+            .trim_end()
+    );
 }

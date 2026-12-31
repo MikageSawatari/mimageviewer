@@ -96,7 +96,7 @@ impl InitialNavigationTrace {
             dispatch: Some(
                 event_span(Lane::Navigation, Stage::InitialTargetResolve, 0)
                     .watched_optional(watch)
-                    .detail(boundary),
+                    .detail(crate::safe_format!("{boundary}")),
             ),
             watch,
         }
@@ -1458,7 +1458,7 @@ impl App {
         let adoption = correlation.map(|id| {
             event_span(Lane::Navigation, Stage::InitialTargetAdopt, id)
                 .watched_optional(watch)
-                .detail("resolver-result-ui-admission")
+                .detail(crate::safe_format!("resolver-result-ui-admission"))
         });
         let outcome = self.apply_startup_open_path_resolve_result(&owner, result, ctx, navigation);
         let trace_outcome = if matches!(outcome, StartupOpenApplyOutcome::Opened) {

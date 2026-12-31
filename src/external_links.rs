@@ -157,23 +157,19 @@ fn notify(result: ExternalOpenFailure, sink: Option<&FailureSink>) {
 
 fn report_failure(
     kind: &str,
-    error: &str,
+    os: Option<i32>,
     failure: Option<ExternalOpenFailure>,
     sink: Option<&FailureSink>,
 ) {
     // Opener errors may embed the target. GPS coordinates must never enter logs.
-    crate::logger::log(failure_log(kind, error));
+    crate::logger::write(failure_log(kind, os));
     if let Some(failure) = failure {
         notify(failure, sink);
     }
 }
 
-fn failure_log(kind: &str, error: &str) -> String {
-    if matches!(kind, "map" | "ai_app" | "ai_web") {
-        format!("external_open {kind} failed")
-    } else {
-        format!("external_open {kind} failed: {error}")
-    }
+fn failure_log(kind: &str, os: Option<i32>) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("external_open {kind} opened ok=false os={os:?}")
 }
 
 /// Validate on the caller, then submit once without waiting for Shell.
@@ -190,8 +186,8 @@ pub(crate) fn spawn_open(
         OpenTarget::AiApp(_) => Some(ExternalOpenFailure::ChatGptApp),
         _ => None,
     };
-    let target = target.normalize().inspect_err(|error| {
-        report_failure(kind, error, failure, on_failure.as_ref());
+    let target = target.normalize().inspect_err(|_| {
+        report_failure(kind, None, failure, on_failure.as_ref());
     })?;
     let opener = WorkerOpener::for_caller();
     let clipboard = WorkerClipboard::for_caller(&target);
@@ -239,14 +235,16 @@ pub(crate) fn spawn_open(
                     ],
                 );
             }
-            if let Err(error) = result {
-                report_failure(kind, &error, failure, worker_sink.as_ref());
+            match result {
+                Ok(()) => crate::log!("external_open {kind} opened ok=true"),
+                Err((_error, os)) => {
+                    report_failure(kind, os, failure, worker_sink.as_ref());
+                }
             }
         });
     spawn_result.map(|_| ()).map_err(|error| {
-        let error = format!("worker start failed: {error}");
-        report_failure(kind, &error, failure, on_failure.as_ref());
-        error
+        report_failure(kind, error.raw_os_error(), failure, on_failure.as_ref());
+        format!("worker start failed: {error}")
     })
 }
 
@@ -324,23 +322,36 @@ impl WorkerOpener {
         }
     }
 
-    fn open(self, target: &OpenTarget) -> Result<(), String> {
+    fn open(self, target: &OpenTarget) -> Result<(), (String, Option<i32>)> {
         #[cfg(windows)]
-        let _com = crate::open_with::initialize_com_sta()
-            .map_err(|error| format!("COM initialization failed: {error}"))?;
+        let _com = crate::open_with::initialize_com_sta().map_err(|error| {
+            (
+                format!("COM initialization failed: {error}"),
+                Some(error.code().0),
+            )
+        })?;
         #[cfg(test)]
         if let Some(opener) = self.opener {
-            return opener(target);
+            return opener(target).map_err(|error| (error, None));
         }
         let result = match target {
             OpenTarget::Url(url) | OpenTarget::Tweet(url) | OpenTarget::Map(url) => {
                 opener::open(url)
             }
             OpenTarget::Player(path) => opener::open(path),
-            OpenTarget::AiApp(link) => opener::open(link.url()?),
+            OpenTarget::AiApp(link) => opener::open(link.url().map_err(|error| (error, None))?),
             OpenTarget::AiWeb { site, .. } => opener::open(site.url()),
         };
-        result.map_err(|error| format!("open failed: {error}"))
+        result.map_err(|error| {
+            let os = match &error {
+                opener::OpenError::Io(error) | opener::OpenError::Spawn { source: error, .. } => {
+                    error.raw_os_error()
+                }
+                opener::OpenError::ExitStatus { status, .. } => status.code(),
+                _ => None,
+            };
+            (format!("open failed: {error}"), os)
+        })
     }
 }
 
@@ -551,9 +562,60 @@ mod tests {
         }
         for kind in ["ai_app", "ai_web"] {
             assert_eq!(
-                failure_log(kind, "claude://claude.ai/new?q=private prompt"),
-                format!("external_open {kind} failed")
+                failure_log(kind, None).as_str(),
+                format!("external_open {kind} opened ok=false os=None")
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated URL log writer"]
+    fn url_privacy_child() {
+        let directory = std::env::var_os("MIV_URL_PRIVACY_DIR").unwrap();
+        let _lock = crate::data_dir::test_override_lock();
+        crate::data_dir::set_test_override(Some(directory.clone().into()));
+        crate::logger::init();
+        let _opener = TestOpenerGuard::install(|target| {
+            let OpenTarget::Url(url) = target else {
+                panic!("URL expected")
+            };
+            Err(format!("open failed {url}"))
+        });
+        open_url("https://example.com/日本語 空白🙂 2024.jpg cafe").unwrap();
+        let path = std::path::PathBuf::from(directory).join("logs/mimageviewer.log");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if std::fs::read_to_string(&path)
+                .is_ok_and(|text| text.contains("external_open url opened ok=false os=None"))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "URL result was not written"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn url_diagnostic_file_has_only_result_and_os_code() {
+        let directory = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "external_links::tests::url_privacy_child",
+                "--ignored",
+            ])
+            .env("MIV_URL_PRIVACY_DIR", directory.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let output =
+            std::fs::read_to_string(directory.path().join("logs/mimageviewer.log")).unwrap();
+        assert!(output.contains("external_open url opened ok=false os=None"));
+        for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe", "example.com"] {
+            assert!(!output.contains(marker));
         }
     }
 

@@ -364,7 +364,11 @@ impl LogFile {
             retention: LogRetention::from_environment(),
         })
     }
-    pub(crate) fn write(&mut self, line: &[u8]) -> std::io::Result<()> {
+    pub(crate) fn write(
+        &mut self,
+        line: crate::log_writer::AcceptedLine<'_>,
+    ) -> std::io::Result<()> {
+        let line = line.as_bytes();
         self.rotate_if_needed(line.len())?;
         self.file
             .as_mut()

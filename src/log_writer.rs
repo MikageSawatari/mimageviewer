@@ -18,7 +18,6 @@ const BATCH: usize = 256;
 const PERF_FLUSH: Duration = Duration::from_millis(250);
 const BARRIER_WAIT: Duration = Duration::from_secs(2);
 static WRITER: OnceLock<Arc<Service>> = OnceLock::new();
-static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static HOLDER: crate::perf::stall::Holder = crate::perf::stall::Holder::new();
 
 #[derive(Clone, Copy)]
@@ -116,6 +115,12 @@ const REASONS: [&str; 4] = [
     "oversize",
     "journal_contended",
 ];
+pub(crate) struct AcceptedLine<'a>(&'a SafeText);
+impl AcceptedLine<'_> {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.as_str().as_bytes()
+    }
+}
 struct Record {
     sink: Sink,
     line: SafeText,
@@ -408,7 +413,7 @@ impl Service {
             .map_err(|_| "log delivery deadline exceeded".to_owned())?
     }
     fn snapshot(self: &Arc<Self>) -> Result<ExportSnapshot, String> {
-        let id = safe_format!("zip-{}", REQUEST_ID.fetch_add(1, Ordering::Relaxed));
+        let id = mimageviewer_safe_log::request_guid(&uuid::Uuid::new_v4().to_string());
         let Some(mark) = self.publication(Sink::Normal) else {
             return Err("export marker rejected".into());
         };
@@ -627,8 +632,7 @@ impl PerfFile {
             }
         }
         let header = config.session.json_line();
-        let header = header.as_str();
-        let file = Self::create_buffer(&config.path, header.as_bytes())?;
+        let file = Self::create_buffer(&config.path, &header)?;
         Ok(Self {
             path: config.path.clone(),
             file: Some(file),
@@ -639,11 +643,11 @@ impl PerfFile {
         })
     }
 
-    fn create_buffer(path: &Path, header: &[u8]) -> std::io::Result<BufWriter<File>> {
+    fn create_buffer(path: &Path, header: &SafeText) -> std::io::Result<BufWriter<File>> {
         let mut options = OpenOptions::new();
         options.create(true).write(true).truncate(true);
         crate::logger::allow_live_log_reading(&mut options);
-        initialize_perf_buffer(options.open(path)?, header)
+        initialize_perf_buffer(options.open(path)?, header.as_str().as_bytes())
     }
 
     fn rotate_if_needed(&mut self, incoming: usize) -> std::io::Result<()> {
@@ -662,20 +666,16 @@ impl PerfFile {
         }
         crate::perf::rotate_log_file(&self.path)?;
         let t = self.start.elapsed().as_secs_f64();
-        let header = format!(
-            "{}\n",
-            json!({"t":(t*1000.0).round()/1000.0,"tid":crate::logger::current_thread_id_num().unwrap_or(0),"cat":"perf","kind":"rotated","max_bytes":max_bytes})
-        );
-        self.file = Some(Self::create_buffer(&self.path, header.as_bytes())?);
+        let header = perf_fields!("t": (t*1000.0).round()/1000.0, "tid": crate::logger::current_thread_id_num().unwrap_or(0), "cat": "perf", "kind": "rotated", "max_bytes": max_bytes).json_line();
+        self.file = Some(Self::create_buffer(&self.path, &header)?);
         self.file_bytes = header.len() as u64;
         self.written_bytes += header.len() as u64;
         Ok(())
     }
 }
-impl Write for PerfFile {
-    // All callers supply complete JSONL records. write_fmt below also assembles
-    // stall::drain's formatted records before testing the size boundary.
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+impl PerfFile {
+    fn write_line(&mut self, line: &SafeText) -> std::io::Result<()> {
+        let bytes = line.as_str().as_bytes();
         self.rotate_if_needed(bytes.len())?;
         self.file
             .as_mut()
@@ -683,10 +683,7 @@ impl Write for PerfFile {
             .write_all(bytes)?;
         self.file_bytes += bytes.len() as u64;
         self.written_bytes += bytes.len() as u64;
-        Ok(bytes.len())
-    }
-    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
-        self.write_all(args.to_string().as_bytes())
+        Ok(())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.file
@@ -775,11 +772,11 @@ impl Worker {
         let start_t = started.saturating_duration_since(origin).as_secs_f64();
         let end_t = ended.saturating_duration_since(origin).as_secs_f64();
         let tid = crate::logger::current_thread_id_num().unwrap_or(0);
-        self.raw(Sink::Normal, &format!("[{end_t:>8.3}s][t{tid:>3}] [async-log] open sink={} start_t={start_t:.6} end_t={end_t:.6} elapsed_ms={hold_ms:.3} io_owner=writer\n", sink.name()));
+        self.raw(Sink::Normal, &safe_format!("[{end_t:>8.3}s][t{tid:>3}] [async-log] open sink={} start_t={start_t:.6} end_t={end_t:.6} elapsed_ms={hold_ms:.3} io_owner=writer\n", sink.name()));
         self.flush(false);
-        self.raw(Sink::Perf, &format!("{}\n", json!({"t":end_t,"tid":tid,"cat":"log","kind":"slow_io","io_owner":"writer","logger":sink.name(),"operation":"open","start_t":start_t,"acquired_t":start_t,"end_t":end_t,"wait_ms":0.0,"hold_ms":hold_ms,"write_ms":0.0,"flush_ms":0.0,"auxiliary_ms":hold_ms,"holder_tid":null,"holder_site":null,"holder_snapshot":"not_applicable_writer_owner","call_site":format!("{}:{}",file!(),line!())})));
+        self.raw(Sink::Perf, &perf_fields!("t":end_t,"tid":tid,"cat":"log","kind":"slow_io","io_owner":"writer","logger":sink.name(),"operation":"open","start_t":start_t,"acquired_t":start_t,"end_t":end_t,"wait_ms":0.0,"hold_ms":hold_ms,"write_ms":0.0,"flush_ms":0.0,"auxiliary_ms":hold_ms,"holder_tid":None::<u64>,"holder_site":None::<u64>,"holder_snapshot":"not_applicable_writer_owner","call_site":mimageviewer_safe_log::source_location(std::panic::Location::caller(), false)).json_line());
     }
-    fn raw(&mut self, sink: Sink, line: &str) {
+    fn raw(&mut self, sink: Sink, line: &SafeText) {
         #[cfg(test)]
         self.service.pause("write");
         #[cfg(test)]
@@ -799,13 +796,13 @@ impl Worker {
         let at = crate::perf::stall::timer(&probe);
         let result = match sink {
             Sink::Normal => match &mut self.normal {
-                FileSink::Ready(f) => f.write(line.as_bytes()),
+                FileSink::Ready(f) => f.write(AcceptedLine(line)),
                 _ => Ok(()),
             },
             Sink::Perf => match &mut self.perf {
                 FileSink::Ready(f) => {
                     self.perf_dirty = true;
-                    f.write_all(line.as_bytes())
+                    f.write_line(line)
                 }
                 _ => Ok(()),
             },
@@ -854,7 +851,9 @@ impl Worker {
         let at = crate::perf::stall::timer(&probe);
         let result = if perf {
             match &mut self.perf {
-                FileSink::Ready(f) => crate::perf::stall::drain(f).and_then(|()| f.flush()),
+                FileSink::Ready(f) => {
+                    crate::perf::stall::drain(|line| f.write_line(&line)).and_then(|()| f.flush())
+                }
                 _ => Ok(()),
             }
         } else {
@@ -873,7 +872,9 @@ impl Worker {
         // measuring the final drain/flush, so no recursive proof tail is created.
         let result = if perf {
             result.and_then(|()| match &mut self.perf {
-                FileSink::Ready(f) => crate::perf::stall::drain(f).and_then(|()| f.flush()),
+                FileSink::Ready(f) => {
+                    crate::perf::stall::drain(|line| f.write_line(&line)).and_then(|()| f.flush())
+                }
                 _ => Ok(()),
             })
         } else {
@@ -936,13 +937,13 @@ impl Worker {
                 }
             }
             let len = record.line.as_str().len();
-            self.raw(record.sink, record.line.as_str());
+            self.raw(record.sink, &record.line);
             self.service.bytes.fetch_sub(len, Ordering::AcqRel);
             self.service.records.fetch_sub(1, Ordering::AcqRel);
         }
         for (sink, delayed) in delayed.into_iter().enumerate() {
             if let Some((count, delay, producer_t, tid, site)) = delayed {
-                self.raw(Sink::Perf, &format!("{}\n", json!({"t":self.service.clock(),"cat":"log","kind":"queue_delay","count":count,"ms":delay*1000.0,"producer_t":producer_t,"producer_tid":tid,"producer_file":site.file(),"producer_line":site.line(),"sink":if sink == 0 {"normal"} else {"perf"},"io_owner":"writer"})));
+                self.raw(Sink::Perf, &perf_fields!("t":self.service.clock(),"cat":"log","kind":"queue_delay","count":count,"ms":delay*1000.0,"producer_t":producer_t,"producer_tid":tid,"producer_file":mimageviewer_safe_log::source_file(site),"producer_line":site.line(),"sink":if sink == 0 {"normal"} else {"perf"},"io_owner":"writer").json_line());
             }
         }
         if normal_written {
@@ -965,8 +966,8 @@ impl Worker {
                 self.reported[sink as usize][reason] = total;
                 let t = self.service.clock();
                 let tid = crate::logger::current_thread_id_num().unwrap_or(0);
-                self.raw(Sink::Normal, &format!("[{t:>8.3}s][t{tid:>3}] [async-log] dropped count={count} total={total} sink={} reason={name} first_t={first_t:.6} last_t={last_t:.6}\n", sink.name()));
-                self.raw(Sink::Perf, &format!("{}\n", json!({"t":t,"tid":tid,"cat":"log","kind":"records_dropped","count":count,"total":total,"sink":sink.name(),"reason":name,"first_t":first_t,"last_t":last_t})));
+                self.raw(Sink::Normal, &safe_format!("[{t:>8.3}s][t{tid:>3}] [async-log] dropped count={count} total={total} sink={} reason={name} first_t={first_t:.6} last_t={last_t:.6}\n", sink.name()));
+                self.raw(Sink::Perf, &perf_fields!("t":t,"tid":tid,"cat":"log","kind":"records_dropped","count":count,"total":total,"sink":sink.name(),"reason":name,"first_t":first_t,"last_t":last_t).json_line());
                 self.flush(false);
             }
         }
@@ -1010,7 +1011,7 @@ impl Worker {
             session_id: self.service.session_id.clone(),
             pid: std::process::id(),
             process_start_unix_ms: self.service.created,
-            request_id: control.request_id.clone(),
+            request_id: mimageviewer_safe_log::request_guid(&control.request_id).into_string(),
             purpose: control.purpose.clone(),
             coverage_t: control
                 .coverage_at
@@ -1039,16 +1040,36 @@ impl Worker {
             diagnostic_dropped_total: crate::perf::stall::dropped_total(),
             dropped_by_reason,
         };
-        let mut event = serde_json::to_value(&checkpoint).map_err(|e| e.to_string())?;
-        let map = event.as_object_mut().unwrap();
-        map.insert("cat".into(), "log".into());
-        map.insert("kind".into(), "drain_checkpoint".into());
-        map.insert("t".into(), self.service.clock().into());
+        let c = &checkpoint;
+        let mut reasons = SafeFields::empty();
+        for sink in [Sink::Normal, Sink::Perf] {
+            let mut counts = SafeFields::empty();
+            for reason in REASONS {
+                counts.insert(
+                    reason,
+                    perf_value!(c.dropped_by_reason[sink.name()][reason]),
+                );
+            }
+            reasons.insert(sink.name(), counts.into_safe_value());
+        }
+        let event = perf_fields!(
+            "cat": "log", "kind": "drain_checkpoint", "t": self.service.clock(),
+            "schema": c.schema, "session_id": safe_format!("{}-{}", c.pid, c.process_start_unix_ms),
+            "pid": c.pid, "process_start_unix_ms": c.process_start_unix_ms,
+            "request_id": mimageviewer_safe_log::request_guid(&control.request_id),
+            "purpose": match c.purpose.as_str() { "diagnostics" => "diagnostics", "measurement" => "measurement", "shutdown" => "shutdown", _ => "test" },
+            "coverage_t": c.coverage_t, "ticket_cutoff": c.ticket_cutoff,
+            "settled_watermark": c.settled_watermark, "written_watermark": c.written_watermark,
+            "normal_written_bytes": c.normal_written_bytes, "perf_written_bytes": c.perf_written_bytes,
+            "normal_status": c.normal_status, "perf_status": c.perf_status,
+            "normal_dropped_total": c.normal_dropped_total, "perf_dropped_total": c.perf_dropped_total,
+            "diagnostic_dropped_total": c.diagnostic_dropped_total, "dropped_by_reason": reasons.into_safe_value(),
+        );
         // The checkpoint is the final proof row. Do not recursively append the
         // act of saving this metadata after its own completion boundary.
         if let FileSink::Ready(file) = &mut self.perf {
-            let line = format!("{event}\n");
-            let result = file.write_all(line.as_bytes()).and_then(|()| {
+            let line = event.json_line();
+            let result = file.write_line(&line).and_then(|()| {
                 // Preserve the session counter contract: checkpoint rows are
                 // excluded, while their bytes still count towards file size.
                 file.written_bytes -= line.len() as u64;
@@ -1110,10 +1131,7 @@ impl Worker {
                 {
                     let (response, _) = mpsc::channel();
                     let control = Control {
-                        request_id: format!(
-                            "shutdown-{}",
-                            REQUEST_ID.fetch_add(1, Ordering::Relaxed)
-                        ),
+                        request_id: uuid::Uuid::new_v4().to_string(),
                         purpose: "shutdown".into(),
                         coverage_at: Instant::now(),
                         cutoff: self.service.epoch.load(Ordering::SeqCst),

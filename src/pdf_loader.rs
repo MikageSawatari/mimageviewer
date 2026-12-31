@@ -3023,24 +3023,10 @@ fn spawn_worker_process(
         .take()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "no stdout"))?;
     if let Some(stderr) = child.stderr.take() {
-        let pid = child.id();
         let _ = std::thread::Builder::new()
             .name(format!("pdf-worker-stderr-{worker_id}"))
             .spawn(move || {
-                use std::io::BufRead as _;
-                for line in std::io::BufReader::new(stderr).lines() {
-                    match line {
-                        Ok(line) => crate::logger::log(format!(
-                            "pdf-pool: worker {worker_id} stderr pid={pid}: {line}"
-                        )),
-                        Err(error) => {
-                            crate::logger::log(format!(
-                                "pdf-pool: worker {worker_id} stderr read failed pid={pid}: {error}"
-                            ));
-                            break;
-                        }
-                    }
-                }
+                crate::child_stderr::ChildStderr::drain(stderr, "pdf-worker");
             });
     }
 

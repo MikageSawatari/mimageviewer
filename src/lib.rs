@@ -407,6 +407,7 @@ pub mod app_icon;
     reason = "The shared palette ico_path field is consumed by both build scripts; this library inclusion uses embedded png_bytes"
 )]
 mod app_icon_palette;
+mod child_stderr;
 pub mod gpu_info;
 #[cfg(any(test, feature = "dev-tools"))]
 pub mod gpu_lanczos_spike;
@@ -797,7 +798,7 @@ struct UiHeartbeatState {
     last_ms: std::sync::atomic::AtomicU64,
     last_report_ms: std::sync::atomic::AtomicU64,
     suspended: AtomicBool,
-    detail: Mutex<String>,
+    detail: Mutex<mimageviewer_safe_log::SafeText>,
     /// メインウィンドウの HWND (Windows only)。watchdog から `IsHungAppWindow` を
     /// 呼ぶために共有する。0 の間は未捕捉 (early startup) を意味する。
     /// `App::update` が main_hwnd を捕捉した時点で書き込む。
@@ -933,26 +934,22 @@ fn install_panic_log_hook() {
         previous_run_diagnostics::fatal::record_panic(render_failure_diagnostics::classify_panic(
             info.payload(),
         ));
-        let payload = if let Some(render_panic) =
-            info.payload()
-                .downcast_ref::<render_failure_diagnostics::RenderPanic>()
-        {
-            // Keep the default wgpu handler's detailed text, after the small record.
-            format!("wgpu error: {}\n", render_panic.error)
-        } else if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "unknown payload".to_string()
-        };
+        let mut kind = render_failure_diagnostics::classify_log_panic(info.payload());
         let location = info
             .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "unknown location".to_string());
-        let bt = std::backtrace::Backtrace::force_capture();
-        let msg = format!("PANIC at {location}: {payload}\n{bt}");
-        write_critical_diagnostic(&msg, append_panic_log_entry, |message| logger::log(message));
+            .map(|site| mimageviewer_safe_log::source_location(site, true))
+            .unwrap_or_else(|| crate::safe_format!("unknown-location"));
+        let bt =
+            mimageviewer_safe_log::panic_backtrace(&std::backtrace::Backtrace::force_capture());
+        if kind.as_str() == "rust-panic"
+            && (bt.as_str().contains("::expect") || bt.as_str().contains("expect_failed"))
+        {
+            kind = crate::safe_format!("expect");
+        }
+        let msg = crate::safe_format!("PANIC at {location}: {kind}\n{bt}");
+        write_critical_diagnostic(&msg, append_panic_log_entry, |message| {
+            logger::write(message.clone())
+        });
     }));
 }
 
@@ -961,17 +958,21 @@ fn install_panic_log_hook() {
 /// 膨らみ得る。上限を超えたら 1 世代だけ `.bak` に退避して作り直す。
 const MAX_PANIC_LOG_BYTES: u64 = 4 * 1024 * 1024;
 
-fn append_panic_log_entry(msg: &str) {
+fn append_panic_log_entry(msg: &mimageviewer_safe_log::SafeText) {
     let log_dir = data_dir::logs_dir();
     append_panic_log_entry_in(&log_dir, msg);
 }
 
-fn write_critical_diagnostic(message: &str, direct: impl FnOnce(&str), normal: impl FnOnce(&str)) {
+fn write_critical_diagnostic(
+    message: &mimageviewer_safe_log::SafeText,
+    direct: impl FnOnce(&mimageviewer_safe_log::SafeText),
+    normal: impl FnOnce(&mimageviewer_safe_log::SafeText),
+) {
     direct(message);
     normal(message);
 }
 
-fn append_panic_log_entry_in(log_dir: &std::path::Path, msg: &str) {
+fn append_panic_log_entry_in(log_dir: &std::path::Path, msg: &mimageviewer_safe_log::SafeText) {
     let _ = std::fs::create_dir_all(&log_dir);
     let panic_log = log_dir.join("panic.log");
     // 追記前にサイズを確認し、上限超過なら panic.log -> panic.log.bak へ
@@ -989,7 +990,14 @@ fn append_panic_log_entry_in(log_dir: &std::path::Path, msg: &str) {
         .open(&panic_log)
     {
         use std::io::Write;
-        let _ = writeln!(f, "[{:?}] {msg}", std::time::SystemTime::now());
+        let intervals = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            / 100
+            + 116444736000000000;
+        let line = crate::safe_format!("[SystemTime {{ intervals: {intervals} }}] {msg}\n");
+        let _ = f.write_all(line.as_str().as_bytes());
     }
 }
 
@@ -1002,7 +1010,7 @@ fn install_ui_heartbeat_watchdog() {
                 last_ms: std::sync::atomic::AtomicU64::new(0),
                 last_report_ms: std::sync::atomic::AtomicU64::new(0),
                 suspended: AtomicBool::new(false),
-                detail: Mutex::new("no App::update heartbeat yet".to_owned()),
+                detail: Mutex::new(crate::safe_format!("no App::update heartbeat yet")),
                 main_hwnd: std::sync::atomic::AtomicU64::new(0),
             })
         })
@@ -1016,7 +1024,7 @@ fn install_ui_heartbeat_watchdog() {
                 #[cfg(windows)]
                 for message in crate::video::native_window_health::poll_native_window_watchdogs() {
                     write_critical_diagnostic(&message, append_panic_log_entry, |message| {
-                        crate::logger::log(message)
+                        crate::logger::write(message.clone())
                     });
                 }
                 let now_ms = state.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
@@ -1067,13 +1075,13 @@ fn install_ui_heartbeat_watchdog() {
                     .detail
                     .lock()
                     .map(|s| s.clone())
-                    .unwrap_or_else(|_| "<heartbeat detail mutex poisoned>".to_owned());
+                    .unwrap_or_else(|_| crate::safe_format!("heartbeat detail mutex poisoned"));
                 #[cfg(windows)]
                 let native_window_health =
                     crate::video::native_window_health::ui_hang_native_window_context();
                 #[cfg(not(windows))]
-                let native_window_health = "native_window_health=unsupported".to_string();
-                append_panic_log_entry(&format!(
+                let native_window_health = crate::safe_format!("native_window_health=unsupported");
+                append_panic_log_entry(&crate::safe_format!(
                     "UI THREAD HANG suspected: no App::update heartbeat for {age_ms}ms \
                  (last_ms={last_ms}, now_ms={now_ms}); last_detail={detail}; \
                  {native_window_health}"
@@ -1090,7 +1098,7 @@ pub(crate) fn record_ui_heartbeat_tick() {
     }
 }
 
-pub(crate) fn record_ui_heartbeat_detail(detail: String) {
+pub(crate) fn record_ui_heartbeat_detail(detail: mimageviewer_safe_log::SafeText) {
     if let Some(state) = UI_HEARTBEAT.get() {
         let now_ms = state.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         state.last_ms.store(now_ms, Ordering::Release);
@@ -1334,7 +1342,7 @@ pub(crate) fn install_mouse_nav_hook() {
 #[cfg(not(windows))]
 pub(crate) fn install_mouse_nav_hook() {}
 
-pub(crate) fn set_ui_heartbeat_suspended(suspended: bool, detail: String) {
+pub(crate) fn set_ui_heartbeat_suspended(suspended: bool, detail: mimageviewer_safe_log::SafeText) {
     if let Some(state) = UI_HEARTBEAT.get() {
         let now_ms = state.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         state.suspended.store(suspended, Ordering::Release);
@@ -1431,7 +1439,8 @@ pub(crate) fn startup_operation<T>(
     detail: &str,
     operation: impl FnOnce() -> T,
 ) -> T {
-    let span = miv_startup::span(miv_startup::Lane::Core, stage).detail(detail);
+    let span =
+        miv_startup::span(miv_startup::Lane::Core, stage).detail(crate::safe_format!("{detail}"));
     let span = if let Some(watch) = miv_startup::watch_handle(miv_startup::WatchSlot::CoreStartup) {
         span.watched(watch)
     } else {
@@ -1447,7 +1456,8 @@ pub(crate) fn startup_result<T, E>(
     detail: &str,
     operation: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-    let span = miv_startup::span(miv_startup::Lane::Core, stage).detail(detail);
+    let span =
+        miv_startup::span(miv_startup::Lane::Core, stage).detail(crate::safe_format!("{detail}"));
     let result = operation();
     span.finish(if result.is_ok() {
         miv_startup::Outcome::Ok
@@ -1602,7 +1612,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         Ok(request) => request,
         Err(error) => {
             let message = format!("Invalid external-view arguments: {error}");
-            miv_startup::record_detail("browser_view", &message);
+            miv_startup::record_detail(
+                "browser_view",
+                crate::safe_format!("invalid-external-view-arguments {error}"),
+            );
             entry_trace.finish(miv_startup::Outcome::Error);
             exit_startup_with_notice(2, session, Some(message));
         }
@@ -1616,7 +1629,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             maybe_handle_version_or_help,
         )
     {
-        miv_startup::record_detail("process.disposition", "help-or-version");
+        miv_startup::record_detail(
+            "process.disposition",
+            crate::safe_format!("help-or-version"),
+        );
         entry_trace.finish(miv_startup::Outcome::Ok);
         exit_gui_startup(0, session);
     }
@@ -1685,7 +1701,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         // 親が `--data-dir` を継承させる。worker 分岐は通常 GUI 初期化より前なので、
         // ここで明示的に初期化しないと既定 APPDATA の pdfium.dll を見てしまう。
         startup_operation(miv_startup::Stage::DataDir, "DataDir", || data_dir::init());
-        miv_startup::record_detail("process.disposition", "pdf-worker");
+        miv_startup::record_detail("process.disposition", crate::safe_format!("pdf-worker"));
         pdf_loader::run_worker_process();
         entry_trace.finish(miv_startup::Outcome::Ok);
         exit_gui_startup(0, session);
@@ -1697,9 +1713,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     if std::env::args().any(|a| a == ai::tensorrt_builder::TRT_BUILD_ARG) {
         // data_dir 初期化が必要 (engine cache path や DLL extract で使う)
         startup_operation(miv_startup::Stage::DataDir, "DataDir", || data_dir::init());
-        miv_startup::record_detail("process.disposition", "tensorrt-build-worker");
+        miv_startup::record_detail(
+            "process.disposition",
+            crate::safe_format!("tensorrt-build-worker"),
+        );
         entry_trace.finish(miv_startup::Outcome::Ok);
-        miv_startup::record_detail("process.disposition", "tensorrt-builder-handoff");
+        miv_startup::record_detail(
+            "process.disposition",
+            crate::safe_format!("tensorrt-builder-handoff"),
+        );
         miv_startup::terminal(miv_startup::Outcome::Ok);
         ai::tensorrt_builder::run_worker_process();
     }
@@ -1710,9 +1732,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     // ホットリロード時の再起動なしバックエンド切替を実現するための分離。
     if ai::trt_worker_runtime::is_worker_invocation() {
         startup_operation(miv_startup::Stage::DataDir, "DataDir", || data_dir::init());
-        miv_startup::record_detail("process.disposition", "tensorrt-infer-worker");
+        miv_startup::record_detail(
+            "process.disposition",
+            crate::safe_format!("tensorrt-infer-worker"),
+        );
         entry_trace.finish(miv_startup::Outcome::Ok);
-        miv_startup::record_detail("process.disposition", "tensorrt-inference-handoff");
+        miv_startup::record_detail(
+            "process.disposition",
+            crate::safe_format!("tensorrt-inference-handoff"),
+        );
         miv_startup::terminal(miv_startup::Outcome::Ok);
         ai::trt_worker_runtime::run_infer_worker();
     }
@@ -1723,7 +1751,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         startup_operation(miv_startup::Stage::DataDir, "DataDir", || data_dir::init());
         startup_operation(miv_startup::Stage::Logger, "Logger", || logger::init());
         entry_trace.finish(miv_startup::Outcome::Ok);
-        miv_startup::record_detail("process.disposition", "trt-smoke-handoff");
+        miv_startup::record_detail(
+            "process.disposition",
+            crate::safe_format!("trt-smoke-handoff"),
+        );
         miv_startup::terminal(miv_startup::Outcome::Ok);
         run_trt_smoke_test();
     }
@@ -1779,7 +1810,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         let guard = match admission {
             Ok(guard) => guard,
             Err(notice) => {
-                miv_startup::record_detail("process.disposition", "instance-exit-timeout");
+                miv_startup::record_detail(
+                    "process.disposition",
+                    crate::safe_format!("instance-exit-timeout"),
+                );
                 entry_trace.finish(miv_startup::Outcome::Error);
                 exit_startup_with_notice(1, session, Some(notice.to_owned()));
             }
@@ -1790,7 +1824,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 startup_open_path.is_some(),
             ) {
                 eprintln!("[tray-start] already running; exiting without activation");
-                miv_startup::record_detail("process.disposition", "second-instance-tray-start");
+                miv_startup::record_detail(
+                    "process.disposition",
+                    crate::safe_format!("second-instance-tray-start"),
+                );
                 entry_trace.finish(miv_startup::Outcome::Ok);
                 exit_gui_startup(0, session);
             }
@@ -1813,7 +1850,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                         )
                     }
                 };
-                miv_startup::record_detail("process.disposition", "second-instance-browser-view");
+                miv_startup::record_detail(
+                    "process.disposition",
+                    crate::safe_format!("second-instance-browser-view"),
+                );
                 entry_trace.finish(if code == 0 {
                     miv_startup::Outcome::Ok
                 } else {
@@ -1833,7 +1873,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 "activation-signal",
                 single_instance::signal_activate_existing,
             );
-            miv_startup::record_detail("process.disposition", "second-instance-activation");
+            miv_startup::record_detail(
+                "process.disposition",
+                crate::safe_format!("second-instance-activation"),
+            );
             eprintln!(
                 "mImageViewer is already running (path forwarded: {forwarded}, activate signaled: {signaled}). Exiting second instance."
             );
@@ -2236,14 +2279,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             ),
             Event::AdapterSelected(adapter) => miv_startup::record_detail(
                 "gpu.adapter",
-                &format!(
-                    "{} {:?} {:?} vendor={} device={}",
-                    adapter.name,
-                    adapter.backend,
-                    adapter.device_type,
-                    adapter.vendor,
-                    adapter.device
-                ),
+                crate::safe_format!("{}", mimageviewer_safe_log::GpuAdapterInfo::new(&adapter)),
             ),
             Event::RootPresented { normal, .. } => miv_startup::mark_present(normal),
             Event::DeviceAttempt { .. } => {}
@@ -2292,13 +2328,13 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     };
     #[cfg(windows)]
     startup_windows_diag::mark("app.native_options.decided", 0, || {
-        serde_json::json!({
+        crate::perf_fields!(
             "inner_size": [size[0], size[1]], "position": options.viewport.position.map(|p| [p.x, p.y]),
             "maximized": options.viewport.maximized.unwrap_or(false), "min_inner_size": MIN_INNER_SIZE,
             "maximize_after_visible_commit": startup_window_geometry.maximized_to_save(false),
             "requested_visible": options.viewport.visible,
             "effective_eframe_create_visible": false, "ui_scale_factor": saved.ui_scale_factor,
-        })
+        )
     });
 
     // Collection DBはproduction起動だけで開始する。actorのjoin権限はrun_native外のprocess
@@ -2483,7 +2519,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 }
             }
             #[cfg(windows)]
-            startup_windows_diag::mark("app.creator.start", 0, || serde_json::json!({}));
+            startup_windows_diag::mark("app.creator.start", 0, || crate::perf_fields!());
             #[cfg(windows)]
             cc.egui_ctx
                 .options_mut(|options| options.quit_shortcuts.clear());
@@ -3034,6 +3070,32 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn startup_privacy_option_inventory_matches_parser() {
+        let parser = include_str!("../crates/browser-view-ipc/src/lib.rs")
+            .split("pub fn option_takes_value")
+            .nth(1)
+            .unwrap()
+            .split("/// Arguments exclude argv[0]")
+            .next()
+            .unwrap();
+        let pattern = regex::Regex::new(r#""(--[a-z-]+)""#).unwrap();
+        let expected: std::collections::BTreeSet<_> = pattern
+            .captures_iter(parser)
+            .map(|capture| capture.get(1).unwrap().as_str())
+            .collect();
+        let actual: std::collections::BTreeSet<_> =
+            miv_startup::VALUE_OPTIONS.iter().copied().collect();
+        assert_eq!(expected, actual);
+        assert!(actual.iter().all(|flag| cli_flag_takes_value(flag)));
+        assert_eq!(
+            miv_startup::known_option("--start-in-tray")
+                .unwrap()
+                .as_str(),
+            "--start-in-tray"
+        );
+    }
+
+    #[test]
     fn section1463_cli_core_keeps_received_view_intent_and_ordinary_value_boundaries() {
         for flag in [
             "--view",
@@ -3194,7 +3256,7 @@ mod tests {
         let thread = std::thread::spawn(move || {
             let unwind = std::panic::catch_unwind(|| {
                 write_critical_diagnostic(
-                    "PANIC witness",
+                    &crate::safe_format!("PANIC witness"),
                     |message| append_panic_log_entry_in(&root, message),
                     |message| {
                         assert!(!producer.submit_normal(crate::safe_format!("{message}")));
@@ -3204,7 +3266,7 @@ mod tests {
             });
             assert!(unwind.is_err());
             // The UI-hang watchdog uses this direct sink without the general queue.
-            append_panic_log_entry_in(&root, "UI THREAD HANG witness");
+            append_panic_log_entry_in(&root, &crate::safe_format!("UI THREAD HANG witness"));
             finished.send(()).unwrap();
         });
         let complete = received

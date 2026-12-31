@@ -413,6 +413,16 @@ impl Known for RoundedBytes {
 #[cfg(feature = "test-script")]
 sensitive!(crate::ScriptMarker<'_>, value => value.0.to_owned());
 
+impl sealed::Sealed for SafeValue {}
+impl Known for SafeValue {
+    fn render(&self, spec: Spec<'_>) -> SafeText {
+        redacted(self.0.to_string(), spec)
+    }
+    fn value(&self) -> SafeValue {
+        self.clone()
+    }
+}
+
 impl sealed::Sealed for SafeText {}
 impl Known for SafeText {
     fn render(&self, spec: Spec<'_>) -> SafeText {

@@ -8,7 +8,6 @@ src/agent_ipc/pipe.rs	3	0
 src/agent_ipc/stack_script.rs	1	0
 src/agent_ipc/thumbnail.rs	1	0
 src/agent_registration.rs	1	0
-src/ai/asr_worker.rs	1	0
 src/ai/auto_tag_job_worker.rs	4	1
 src/ai/caption_job_worker.rs	10	1
 src/ai/denoise.rs	2	2
@@ -34,14 +33,13 @@ src/ai/tensorrt_pack.rs	4	0
 src/ai/transcript_audio.rs	0	1
 src/ai/transcript_job_worker.rs	5	2
 src/ai/trt_worker_lifecycle.rs	13	0
-src/ai/trt_worker_pool.rs	6	0
+src/ai/trt_worker_pool.rs	5	0
 src/ai/trt_worker_runtime.rs	10	0
 src/ai/upscale.rs	5	6
 src/ai/upscale_selection.rs	1	1
 src/ai/vlm_worker.rs	1	0
-src/ai/worker_gpu.rs	1	0
 src/ai_caption_db.rs	1	0
-src/app.rs	510	116
+src/app.rs	509	116
 src/app/agent_favorite.rs	2	0
 src/app/agent_operations.rs	2	3
 src/app/agent_settings.rs	2	1
@@ -171,7 +169,7 @@ src/clipboard_capture/fetch.rs	1	0
 src/clipboard_capture/mod.rs	2	0
 src/clipboard_capture/native.rs	11	0
 src/clipboard_capture/popup.rs	3	0
-src/collection_store/db.rs	5	2
+src/collection_store/db.rs	4	2
 src/collection_store/prepare.rs	0	2
 src/collection_store/read_lease.rs	0	1
 src/collection_store/runtime.rs	0	2
@@ -186,7 +184,7 @@ src/creative_lut.rs	3	0
 src/cut_clipboard.rs	13	0
 src/cvd_sim.rs	0	1
 src/data_dir.rs	1	0
-src/db_backup.rs	4	2
+src/db_backup.rs	3	2
 src/dcomp_presenter_test.rs	1	1
 src/delete_worker.rs	7	2
 src/depth_addon.rs	1	0
@@ -210,13 +208,13 @@ src/effetune/now_playing/position.rs	1	2
 src/effetune/sound_service.rs	5	1
 src/effetune/window.rs	1	0
 src/epub_cache.rs	8	0
-src/epub_convert.rs	7	1
+src/epub_convert.rs	6	1
 src/epub_cover_thumbnail.rs	4	1
 src/everything_ipc.rs	0	1
 src/everything_ipc/native.rs	2	1
 src/export_batch.rs	1	2
 src/export_dialog.rs	1	0
-src/external_links.rs	2	1
+src/external_links.rs	1	1
 src/external_metadata.rs	2	0
 src/external_tool.rs	6	1
 src/file_drag.rs	6	0
@@ -231,7 +229,6 @@ src/filename_stack_ui.rs	5	0
 src/final_composite.rs	1	1
 src/flipbook/export_worker.rs	1	1
 src/flipbook/worker.rs	4	2
-src/focus_debug.rs	2	0
 src/folder_order.rs	5	2
 src/folder_pane.rs	3	4
 src/folder_thumb_pins.rs	10	0
@@ -272,7 +269,7 @@ src/items_generation_cache.rs	1	0
 src/key_debug.rs	1	0
 src/key_input.rs	4	4
 src/keymap.rs	0	2
-src/lib.rs	26	3
+src/lib.rs	24	3
 src/light_v6_colorize_addon.rs	2	0
 src/local_adjust_db.rs	2	0
 src/local_adjust_write_worker.rs	2	1
@@ -306,7 +303,7 @@ src/native_exception_log.rs	2	0
 src/native_name_dialog.rs	2	0
 src/open_with.rs	9	0
 src/operation_script/loader.rs	2	0
-src/pdf_loader.rs	17	12
+src/pdf_loader.rs	15	12
 src/perf.rs	1	1
 src/perf/close_nav.rs	1	3
 src/perf/memory.rs	1	2
@@ -350,7 +347,7 @@ src/remote_ipc/mod.rs	2	0
 src/remote_ipc/persistent_collections.rs	0	3
 src/remote_ipc/pipe.rs	42	0
 src/remote_ipc/read_only_db.rs	1	0
-src/remote_ipc/service.rs	3	0
+src/remote_ipc/service.rs	2	0
 src/remote_ipc/session.rs	12	0
 src/remote_ipc/thumbnail.rs	5	0
 src/remote_ipc/ui.rs	26	0
@@ -366,8 +363,6 @@ src/scaler_pipeline_store.rs	4	1
 src/search_index_db.rs	7	0
 src/search_watcher.rs	1	0
 src/seekbar_wheel.rs	2	0
-src/settings.rs	1	0
-src/settings_db.rs	1	0
 src/shell_file_ops.rs	10	0
 src/shell_paste.rs	2	1
 src/sidecar.rs	11	0
@@ -375,7 +370,7 @@ src/similar_array_owner.rs	7	0
 src/similar_index.rs	19	5
 src/similar_preview.rs	3	0
 src/single_instance.rs	20	0
-src/single_instance/browser_view.rs	3	0
+src/single_instance/browser_view.rs	2	0
 src/spread_db.rs	1	0
 src/spread_shift/service.rs	7	0
 src/startup_registration.rs	1	0
@@ -389,7 +384,7 @@ src/tag_view/search_owner.rs	1	0
 src/tag_view/search_service.rs	4	1
 src/tag_write_worker.rs	10	0
 src/tagger_addon.rs	1	0
-src/tags_db.rs	4	1
+src/tags_db.rs	3	1
 src/test_script.rs	21	3
 src/test_script/capture.rs	9	0
 src/test_script/release_checks.rs	0	1
@@ -458,7 +453,7 @@ src/ui_fullscreen/assigned_image_action.rs	4	0
 src/ui_fullscreen/compare_original.rs	1	0
 src/ui_fullscreen/page_overview.rs	1	0
 src/ui_fullscreen/page_turn.rs	2	1
-src/ui_helpers.rs	6	0
+src/ui_helpers.rs	5	0
 src/ui_loop_anim.rs	4	4
 src/ui_loop_anim/exporting.rs	3	0
 src/ui_loop_anim/jobs.rs	1	0
@@ -486,8 +481,7 @@ src/video/dsp/bridge.rs	7	0
 src/video/dsp/forced_termination.rs	1	0
 src/video/dsp/foreground.rs	2	0
 src/video/dsp/gui.rs	6	0
-src/video/dsp/mod.rs	33	0
-src/video/dsp/scanner.rs	1	0
+src/video/dsp/mod.rs	32	0
 src/video/engine/actor.rs	1	1
 src/video/ffmpeg_loader.rs	2	0
 src/video/frame_jump.rs	1	1

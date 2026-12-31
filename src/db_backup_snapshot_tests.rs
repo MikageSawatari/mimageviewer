@@ -94,7 +94,7 @@ fn surplus_remove_failure_logs_and_continues_with_ok() {
     assert!(
         logs.borrow()
             .iter()
-            .any(|message| message.contains("tags.db.bak4") && message.contains("failed"))
+            .any(|message| message.contains("remove bak4") && message.contains("failed"))
     );
     for n in (3..=10).filter(|n| *n != 4) {
         assert!(!dir.path().join(format!("tags.db.bak{n}")).exists());
