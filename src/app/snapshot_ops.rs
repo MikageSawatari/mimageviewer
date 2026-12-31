@@ -6479,6 +6479,7 @@ mod tests {
         app.fs_cache.insert(
             1,
             crate::app::FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

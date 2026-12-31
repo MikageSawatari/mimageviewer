@@ -346,6 +346,7 @@ fn plain_folder_continuous_measurements_rotate_expire_and_relearn_without_permis
     app.fs_cache.insert(
         0,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex,
@@ -404,6 +405,7 @@ fn synthetic_large_folder(ctx: &egui::Context) -> crate::app::AppTestEnvForTest 
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

@@ -163,6 +163,7 @@ pub(in crate::ui_fullscreen) fn install_arriving_full(
     app.fs_cache.insert(
         idx,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: texture,
@@ -333,6 +334,7 @@ fn install_composition_switch_materials(app: &mut App, ctx: &egui::Context, land
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata,
                 tex,
@@ -1156,6 +1158,7 @@ fn initial_placement_r4_incomplete_final_retains_until_actual_completed_ai_mater
     app.fs_cache.insert(
         0,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: source_texture.clone(),

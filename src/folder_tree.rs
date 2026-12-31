@@ -106,7 +106,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "tiff", "tif",
     // LibRaw 経由 (カメラ RAW)。raw_format::RAW_EXTENSIONS と一致させる。
     "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "ptx",
-    "rwl", "iiq", "crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos",
+    "rwl", "iiq", "crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos", "psd", "psb", "clip",
+    "kra", "ora",
 ];
 pub const SUPPORTED_VIDEO_EXTENSIONS: &[&str] = &["mpg", "mpeg", "mp4", "avi", "mov", "mkv", "wmv"];
 
@@ -152,6 +153,19 @@ pub fn is_recognized_image_ext(ext_lower: &str) -> bool {
         return true;
     }
     crate::susie_loader::supports_extension(ext_lower)
+}
+
+/// Images admitted as members of archives or media-sidecar candidates.
+pub fn is_member_image_ext(ext_lower: &str) -> bool {
+    is_recognized_image_ext(ext_lower)
+        && (!crate::editor_format::is_editor_ext(ext_lower)
+            || crate::susie_loader::supports_extension(ext_lower))
+}
+
+pub(crate) fn is_member_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| is_member_image_ext(&ext.to_ascii_lowercase()))
 }
 
 // -----------------------------------------------------------------------

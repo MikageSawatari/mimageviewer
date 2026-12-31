@@ -1475,6 +1475,7 @@ fn read_landscape(input: &EditorSourceInput, items: &[GridItem]) -> Result<Vec<b
                     continue;
                 };
                 let head = if crate::raw_format::is_raw_path(Path::new(entry_name))
+                    || crate::editor_format::is_editor_path(Path::new(entry_name))
                     || Path::new(entry_name)
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("avif"))

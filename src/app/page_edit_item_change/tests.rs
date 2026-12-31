@@ -661,6 +661,7 @@ fn page_edit_920_foreground_exit_does_not_touch_parked_items_cache_generation_or
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

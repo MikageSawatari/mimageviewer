@@ -369,7 +369,9 @@ fn read_thumbnail(
         {
             crate::book_scope::validate_relative_reference(member)
                 .map_err(|_| error(ErrorCode::BadRequest, "項目の指定が正しくありません"))?;
-            if !supported(Path::new(member)) {
+            if !supported(Path::new(member))
+                || !crate::folder_tree::is_member_image_path(Path::new(member))
+            {
                 return Ok(unavailable(item, ThumbnailStatus::Unsupported));
             }
             let paths = super::input_path::edit_spellings(path)?;

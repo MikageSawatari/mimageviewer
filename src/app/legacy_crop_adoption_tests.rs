@@ -72,6 +72,7 @@ fn stale_window(app: &mut App) -> crate::app::viewer_context_registry::ViewerCon
         mounted.fs_cache.insert(
             IDX,
             crate::app::FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: page.0,

@@ -187,7 +187,7 @@ pub(crate) fn select_archive_samples(
             // such as book/.png (Path::extension treats that name differently).
             let image = name.rfind('.').is_some_and(|dot| {
                 dot >= name.rfind('/').map_or(0, |slash| slash + 1)
-                    && crate::folder_tree::is_recognized_image_ext(
+                    && crate::folder_tree::is_member_image_ext(
                         &name[dot + 1..].to_ascii_lowercase(),
                     )
             });
@@ -647,6 +647,22 @@ fn sample_folder_pages_typed(
         let mut slots = Vec::with_capacity(indices.len());
         for index in indices {
             let path = &paths[index];
+            if crate::editor_format::is_editor_path(path) {
+                check_cancel(cancel)?;
+                let dimensions = crate::image_decode::builtin_dimensions(
+                    crate::image_decode::Source::Path(path),
+                    crate::avif_decoder::Workload::Background,
+                )
+                .and_then(|result| result.ok());
+                if dimensions.is_some() {
+                    metrics.read += 1;
+                }
+                slots.push(dimensions.map(|(w, h)| {
+                    let key = crate::adjustment_db::normalize_path(path);
+                    aspect_after_rotation(f64::from(w), f64::from(h), lookup(&key))
+                }));
+                continue;
+            }
             let bytes = read_folder_prefix_typed(path, cancel).into_slot()?;
             if let Some(bytes) = &bytes {
                 metrics.read += 1;
@@ -682,6 +698,7 @@ fn folder_dimensions_from_prefix(
     // presence check; no second file read is needed for rexif.
     let (mut width, mut height) = dimensions_from_prefix(bytes, &path.to_string_lossy())?;
     if crate::raw_format::is_raw_path(path)
+        || crate::editor_format::is_editor_path(path)
         || path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -1294,5 +1311,20 @@ mod tests {
             dimensions_from_prefix(&bytes, "001.jpg"),
             Some((70.0, 100.0))
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_archive_cover_sample_support() {
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            let selected = select_archive_samples(
+                [("a.png".to_owned(), 100), ("x.psd".to_owned(), 100)],
+                "a.png",
+                None,
+            );
+            assert_eq!(selected.len(), usize::from(supported));
+        });
     }
 }

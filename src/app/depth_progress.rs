@@ -257,6 +257,7 @@ mod tests {
                 idx,
                 FsCacheEntry::Static {
                     pdf_metadata: None,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     tex,
                     pixels,
@@ -602,6 +603,7 @@ mod tests {
         app.fs_upload_backlog.push(FsUploadResult::new(
             1,
             FsLoadResult::Static {
+                preview: None,
                 ci: egui::ColorImage::filled([4, 4], egui::Color32::WHITE),
                 source_dims: [4, 4],
                 animation: crate::fs_animation::StaticAnimationState::Still,

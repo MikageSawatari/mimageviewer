@@ -629,3 +629,145 @@ fn editor_clip_chunk_pointer_and_fallback() {
     bytes[48..56].copy_from_slice(&u64::MAX.to_be_bytes());
     assert_eq!(pixels(&bytes, "clip"), [12, 34, 56, 255]);
 }
+
+#[test]
+fn editor_psd_needed_channels_ignore_trailing_bytes_and_truncated_extras() {
+    let expected = [12, 34, 56, 255];
+    for version in [1, 2] {
+        let raw = psd(version, [1, 1], 4, 8, 3, &[], &[], &[], &[0, 0, 12, 34, 56]);
+        assert_eq!(pixels(&raw, "psd"), expected);
+        let mut trailing = raw.clone();
+        trailing.extend([99, 88, 77]);
+        assert_eq!(pixels(&trailing, "psd"), expected);
+        let mut missing = raw;
+        missing.pop();
+        assert!(read(&missing, "psd").is_err());
+        let mut rle = vec![0, 1];
+        for n in [2, 2, 2, 500] {
+            if version == 1 {
+                u16be(&mut rle, n);
+            } else {
+                u32be(&mut rle, u32::from(n));
+            }
+        }
+        let incomplete_table = rle[..rle.len() - 1].to_vec();
+        assert!(
+            read(
+                &psd(version, [1, 1], 4, 8, 3, &[], &[], &[], &incomplete_table),
+                "psd"
+            )
+            .is_err()
+        );
+        rle.extend([0, 12, 0, 34, 0, 56]);
+        let image = psd(version, [1, 1], 4, 8, 3, &[], &[], &[], &rle);
+        assert_eq!(pixels(&image, "psd"), expected);
+        let mut trailing = image;
+        trailing.extend([7, 8]);
+        assert_eq!(pixels(&trailing, "psd"), expected);
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(&[12, 34, 56]).unwrap();
+        let payload = z.finish().unwrap();
+        for compression in [2, 3] {
+            let mut zip = vec![0, compression];
+            zip.extend(&payload);
+            zip.extend([99, 88]);
+            assert_eq!(
+                pixels(&psd(version, [1, 1], 4, 8, 3, &[], &[], &[], &zip), "psd"),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn editor_psd_resource_walk_keeps_known_records_and_accepts_foreign_signatures() {
+    let image =
+        |resources: &[u8]| psd(1, [1, 1], 3, 8, 3, &[], resources, &[], &[0, 0, 12, 34, 56]);
+    for sig in [b"MeSa", b"AgHg", b"PHUT", b"DCSR"] {
+        let mut foreign = resource(1057, &[0, 0, 0, 1, 0]);
+        foreign[..4].copy_from_slice(sig);
+        assert_eq!(pixels(&image(&foreign), "psd"), [12, 34, 56, 255]);
+        foreign.extend(resource(1057, &[0, 0, 0, 1, 0]));
+        assert!(matches!(
+            read(&image(&foreign), "psd"),
+            Err(Error::NoComposite)
+        ));
+    }
+    let mut known = resource(1057, &[0, 0, 0, 1, 0]);
+    known.pop();
+    assert!(matches!(
+        read(&image(&known), "psd"),
+        Err(Error::NoComposite)
+    ));
+    for malformed in [
+        b"????".as_slice(),
+        b"8BIM\x04\x21\0\0\xff\xff\xff\xff".as_slice(),
+    ] {
+        let mut known = resource(1057, &[0, 0, 0, 1, 0]);
+        known.extend(malformed);
+        assert!(matches!(
+            read(&image(&known), "psd"),
+            Err(Error::NoComposite)
+        ));
+        assert_eq!(pixels(&image(malformed), "psd"), [12, 34, 56, 255]);
+    }
+}
+#[test]
+fn editor_psd_jpeg_preview_uses_decoder_dimensions_and_bounded_resource_size() {
+    for claimed in [JPEG.len() as u32, JPEG.len() as u32 + 50] {
+        let mut thumb = Vec::new();
+        for n in [1, 99_999, 0, 0, 0, claimed] {
+            u32be(&mut thumb, n);
+        }
+        u16be(&mut thumb, 0);
+        u16be(&mut thumb, 0);
+        thumb.extend(JPEG);
+        if claimed == JPEG.len() as u32 {
+            thumb.extend([1, 2, 3]);
+        }
+        let data = psd(
+            1,
+            [100, 200],
+            3,
+            8,
+            3,
+            &[],
+            &resource(1036, &thumb),
+            &[],
+            &[],
+        );
+        let out = embedded_preview(
+            &mut Cursor::new(data),
+            "psd",
+            Limits::new(None),
+            Workload::Display,
+            None,
+        )
+        .unwrap();
+        assert_eq!((out.image.width(), out.image.height()), (1, 1));
+    }
+}
+#[test]
+fn editor_psd_tagged_layer_info_starts_with_signed_count() {
+    for (tag, depth, raw) in [
+        (b"Layr", 8, vec![128, 128]),
+        (b"Lr16", 16, vec![128, 128, 128, 128]),
+        (b"Lr32", 32, vec![0x3f, 0, 0, 0, 0x3f, 0, 0, 0]),
+    ] {
+        for version in [1, 2] {
+            for count in [1i16, -1] {
+                let mut layer = vec![0; if version == 1 { 8 } else { 12 }];
+                layer.extend(b"8BIM");
+                layer.extend(tag);
+                section(&mut layer, version, &count.to_be_bytes());
+                let mut body = vec![0, 0];
+                body.extend(&raw);
+                let out = pixels(
+                    &psd(version, [1, 1], 2, depth, 1, &[], &[], &layer, &body),
+                    "psd",
+                );
+                assert_eq!(out[3], if count < 0 { 128 } else { 255 });
+            }
+        }
+    }
+}

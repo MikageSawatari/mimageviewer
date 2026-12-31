@@ -18,6 +18,7 @@ pub(crate) fn install_still(app: &mut App, ctx: &egui::Context, idx: usize) {
             load_seq: 0,
             animation: crate::fs_animation::StaticAnimationState::Still,
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
         },
     );

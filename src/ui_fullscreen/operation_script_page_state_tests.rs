@@ -49,6 +49,7 @@ fn fixture(ctx: &egui::Context, mode: SpreadMode) -> crate::app::AppTestEnvForTe
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -239,6 +240,7 @@ fn script_997_continuous_fixture(
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -307,6 +309,7 @@ fn script_997_restore_source_assets(app: &mut App, sources: &[Script997Source]) 
                     pixels: Arc::clone(&source.pixels),
                     source_dims: source.dims,
                     load_seq: source.load_seq,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     animation: crate::fs_animation::StaticAnimationState::Still,
@@ -820,6 +823,7 @@ fn script_997_continuous_boundary_storage_is_independent_of_book_size() {
                     pixels: Arc::clone(&pixels),
                     source_dims: Some(dims),
                     load_seq: 1,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     animation: crate::fs_animation::StaticAnimationState::Still,

@@ -189,6 +189,7 @@ fn first_frame_only(
         idx,
         FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex,
             pixels,
@@ -812,6 +813,7 @@ fn anim_stream_1082_late_display_head_is_adopted_then_demoted_in_viewport_poll()
         1,
         FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex,
             pixels,

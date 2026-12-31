@@ -91,38 +91,53 @@ fn header(r: &mut (impl Read + Seek), composite: bool) -> Result<Header> {
         thumb: None,
     };
     while r.stream_position()? < res_end {
-        end_at(r.stream_position()?, 7, res_end)?;
-        if read_array::<4>(r)? != *b"8BIM" {
-            return Err(Error::Corrupt);
+        if end_at(r.stream_position()?, 7, res_end).is_err() {
+            break;
+        }
+        let signature = read_array::<4>(r)?;
+        if !matches!(&signature, b"8BIM" | b"MeSa" | b"AgHg" | b"PHUT" | b"DCSR") {
+            break;
         }
         let id = be16(r)?;
         let n = u64::from(read_array::<1>(r)?[0]);
+        if end_at(r.stream_position()?, n + (n + 1) % 2, res_end).is_err() {
+            break;
+        }
         skip(r, n + (n + 1) % 2, res_end)?;
-        end_at(r.stream_position()?, 4, res_end)?;
+        if end_at(r.stream_position()?, 4, res_end).is_err() {
+            break;
+        }
         let n = u64::from(be32(r)?);
         let pos = r.stream_position()?;
-        let end = end_at(pos, n + n % 2, res_end)?;
+        let Ok(data_end) = end_at(pos, n, res_end) else {
+            break;
+        };
+        let end = data_end.saturating_add(n % 2).min(res_end);
         let resource = Resource { pos, len: n };
-        match id {
-            1057 if n >= 5 => {
-                skip(r, 4, end)?;
-                result.real = read_array::<1>(r)?[0] != 0;
-            }
-            1047 if n >= 2 => {
-                result.transparent = Some(be16(r)?);
-            }
-            1039 if n <= MAX_ICC => {
-                result.icc = Some(resource);
-            }
-            1036 | 1033 if n >= 28 && n - 28 <= MAX_JPEG => {
-                if result.thumb.is_none() || id == 1036 {
-                    result.thumb = Some((resource, id == 1033));
+        // Other writers use the same resource framing with their own IDs.
+        if signature == *b"8BIM" {
+            match id {
+                1057 if n >= 5 => {
+                    skip(r, 4, end)?;
+                    result.real = read_array::<1>(r)?[0] != 0;
                 }
+                1047 if n >= 2 => {
+                    result.transparent = Some(be16(r)?);
+                }
+                1039 if n <= MAX_ICC => {
+                    result.icc = Some(resource);
+                }
+                1036 | 1033 if n >= 28 => {
+                    if result.thumb.is_none() || id == 1036 {
+                        result.thumb = Some((resource, id == 1033));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
         r.seek(SeekFrom::Start(end))?;
     }
+    r.seek(SeekFrom::Start(res_end))?;
     if !composite {
         return Ok(result);
     }
@@ -185,6 +200,9 @@ fn header(r: &mut (impl Read + Seek), composite: bool) -> Result<Header> {
                         result.alpha = true;
                     }
                     if matches!(&key, b"Lr16" | b"Lr32" | b"Layr") && n >= 2 {
+                        // Interpret the tagged body as the Layer info payload:
+                        // its outer tagged-block length already delimits it. The
+                        // first signed count is retained; an inner length is not assumed.
                         if let Ok(count) = be16(r) {
                             result.alpha |= (count as i16) < 0;
                         }
@@ -434,12 +452,11 @@ impl Rows<'_> {
         reader: &mut impl Read,
         compression: u16,
         lengths: Option<&[u32]>,
-        channels: usize,
     ) -> Result<()> {
         let w = self.h.dims[0] as usize;
         let height = self.h.dims[1] as usize;
         let mut row = buffer(self.h.row_len()?)?;
-        for c in 0..channels {
+        for c in 0..self.needed {
             for y in 0..height {
                 checkpoint(self.cancel)?;
                 if compression == 1 {
@@ -455,9 +472,6 @@ impl Rows<'_> {
                     )?;
                 } else {
                     reader.read_exact(&mut row)?;
-                }
-                if c >= self.needed {
-                    continue;
                 }
                 if compression == 3 {
                     prediction(&mut row, self.h.depth)?;
@@ -558,16 +572,9 @@ fn decode_with_icc(
     let channels = usize::from(h.channels);
     match compression {
         0 => {
-            let planes = h.row_len()? as u64 * height as u64 * channels as u64;
-            if end_at(r.stream_position()?, planes, h.len)? != h.len {
-                return Err(Error::Corrupt);
-            }
-            rows.read(r, 0, None, needed)?;
-            skip(
-                r,
-                h.row_len()? as u64 * height as u64 * (channels - needed) as u64,
-                h.len,
-            )?;
+            let planes = h.row_len()? as u64 * height as u64 * needed as u64;
+            end_at(r.stream_position()?, planes, h.len)?;
+            rows.read(r, 0, None)?;
         }
         1 => {
             let table_count = channels * height;
@@ -581,7 +588,6 @@ fn decode_with_icc(
                 .try_reserve_exact(needed * height)
                 .map_err(|_| Error::TooLarge)?;
             let mut total = 0u64;
-            let mut skipped = 0u64;
             for i in 0..table_count {
                 if i % height == 0 {
                     checkpoint(cancel)?;
@@ -591,26 +597,18 @@ fn decode_with_icc(
                 } else {
                     be32(r)?
                 };
-                total = total.checked_add(u64::from(n)).ok_or(Error::Corrupt)?;
                 if i < needed * height {
+                    total = total.checked_add(u64::from(n)).ok_or(Error::Corrupt)?;
                     lengths.push(n);
-                } else {
-                    skipped += u64::from(n);
                 }
             }
-            if end_at(r.stream_position()?, total, h.len)? != h.len {
-                return Err(Error::Corrupt);
-            }
-            rows.read(r, 1, Some(&lengths), needed)?;
-            skip(r, skipped, h.len)?;
+            end_at(r.stream_position()?, total, h.len)?;
+            rows.read(r, 1, Some(&lengths))?;
         }
         2 | 3 => {
             let compressed = h.len - r.stream_position()?;
             let mut reader = ZlibDecoder::new(r.take(compressed));
-            rows.read(&mut reader, compression, None, channels)?;
-            if reader.read(&mut [0])? != 0 || reader.total_in() != compressed {
-                return Err(Error::Corrupt);
-            }
+            rows.read(&mut reader, compression, None)?;
         }
         _ => return Err(Error::UnsupportedMode),
     }
@@ -646,26 +644,28 @@ pub(super) fn preview(
     let (res, bgr) = h.thumb.ok_or(Error::NoComposite)?;
     r.seek(SeekFrom::Start(res.pos))?;
     let format = be32(r)?;
-    let w = be32(r)?;
-    let height = be32(r)?;
+    let _w = be32(r)?;
+    let _height = be32(r)?;
     let _row = be32(r)?;
     let _total = be32(r)?;
     let compressed = u64::from(be32(r)?);
-    let bits = be16(r)?;
-    let planes = be16(r)?;
-    if format != 1 || bits != 24 || planes != 1 || compressed != res.len - 28 {
+    let _bits = be16(r)?;
+    let _planes = be16(r)?;
+    if format != 1 {
         return Err(Error::Corrupt);
     }
-    limits.size([w, height], JPEG_EDGE)?;
-    let _permit = GATE.acquire([w, height], workload, cancel)?;
+    let compressed = compressed.min(res.len - 28);
+    if compressed > MAX_JPEG {
+        return Err(Error::TooLarge);
+    }
     let mut bytes = buffer(compressed as usize)?;
     r.read_exact(&mut bytes)?;
     let mut image = catch_unwind(AssertUnwindSafe(|| -> Result<image::RgbaImage> {
         let decoder =
             image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).map_err(image_error)?;
-        if decoder.dimensions() != (w, height) {
-            return Err(Error::Corrupt);
-        }
+        let (w, height) = decoder.dimensions();
+        limits.size([w, height], JPEG_EDGE)?;
+        let _permit = GATE.acquire([w, height], workload, cancel)?;
         Ok(DynamicImage::from_decoder(decoder)
             .map_err(image_error)?
             .into_rgba8())

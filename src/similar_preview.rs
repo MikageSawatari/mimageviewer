@@ -1714,6 +1714,7 @@ pub(crate) fn load_similar_preview_pixels(
                     developed_dims,
                     ..
                 } => crate::canonical_image_loader::CanonicalStaticImage {
+                    preview: None,
                     image: preview.image,
                     source_dims: developed_dims,
                     animation: crate::canonical_image_loader::CanonicalStaticAnimation::Still,
@@ -1772,6 +1773,7 @@ pub(crate) fn load_similar_preview_pixels(
                     developed_dims,
                     ..
                 } => crate::canonical_image_loader::CanonicalStaticImage {
+                    preview: None,
                     image: preview.image,
                     source_dims: developed_dims,
                     animation: crate::canonical_image_loader::CanonicalStaticAnimation::Still,

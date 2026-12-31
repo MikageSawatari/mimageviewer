@@ -239,7 +239,7 @@ pub(super) fn read_with_media_context(
                         .and_then(|e| e.to_str())
                         .unwrap_or("")
                         .to_ascii_lowercase();
-                    if !crate::folder_tree::is_recognized_image_ext(&extension) {
+                    if !crate::folder_tree::is_member_image_ext(&extension) {
                         return Err(bad_item());
                     }
                     let zip = read_zip(path, &member, cancel);

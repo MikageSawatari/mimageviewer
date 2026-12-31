@@ -156,6 +156,7 @@ fn section1165_t5_handoff_adopt_preserves_passive_identity() {
         viewer.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -270,6 +271,7 @@ fn section1165_t5_always_new_rebind_resets_new_window_transients() {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

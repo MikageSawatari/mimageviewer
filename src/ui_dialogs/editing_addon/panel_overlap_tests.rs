@@ -112,6 +112,7 @@ fn fixture(ctx: &egui::Context, tool: Tool, spread: bool) -> AppTestEnvForTest {
             source_dims: None,
             load_seq: 0,
             animation: crate::fs_animation::StaticAnimationState::Still,
+            preview: None,
             pdf_rerender_failures: vec![],
             pdf_metadata: None,
         },

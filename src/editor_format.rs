@@ -29,3 +29,19 @@ mod tests {
         assert!(!is_editor_ext("xcf"));
     }
 }
+
+#[cfg(test)]
+#[test]
+fn editor_extension_lists_and_saved_priority_completion() {
+    use crate::folder_tree::SUPPORTED_EXTENSIONS;
+    assert_eq!(SUPPORTED_EXTENSIONS.len(), 40);
+    assert_eq!(&SUPPORTED_EXTENSIONS[35..], EDITOR_EXTENSIONS);
+    let defaults = crate::settings::default_image_ext_priority();
+    let mut saved = defaults[..35].to_vec();
+    saved.reverse();
+    let original = saved.clone();
+    assert!(crate::settings::normalize_image_ext_priority(&mut saved));
+    assert_eq!(&saved[..35], &original);
+    assert_eq!(&saved[35..], EDITOR_EXTENSIONS);
+    assert!(!crate::settings::normalize_image_ext_priority(&mut saved));
+}

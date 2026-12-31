@@ -31,6 +31,7 @@ fn setup(ctx: &egui::Context) -> (crate::app::AppTestEnvForTest, DisplayedImageT
         0,
         crate::fs_animation::FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex: ctx.load_texture("click-timing", pixels.clone(), Default::default()),
             pixels: Arc::new(pixels),

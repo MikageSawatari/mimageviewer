@@ -1868,6 +1868,7 @@ fn scanned_media_sidecars(
     }
     for entry in media {
         if entry.kind == ScanMediaKind::Image
+            && crate::folder_tree::is_member_image_path(&entry.path)
             && let Some(videos) = sources.get(&super::stem_lower(&entry.path))
         {
             sidecars.extend(
@@ -3452,6 +3453,74 @@ mod page_count_tests {
             image_folder_page_count(nested.path(), &options(false)).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn editor_folder_page_count_and_priority() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        for name in ["cover.png", "cover.psd", "page.psd"] {
+            std::fs::write(temp.path().join(name), b"data").unwrap();
+        }
+        assert_eq!(
+            image_folder_page_count(temp.path(), &options(false)).unwrap(),
+            Some(3)
+        );
+        assert_eq!(
+            image_folder_page_count(temp.path(), &options(true)).unwrap(),
+            Some(2)
+        );
+        let mut scan =
+            scan_directory_with_convertible_archives(temp.path(), true, true, false).unwrap();
+        filter_image_ext_duplicates(
+            &mut scan.all_media,
+            &crate::settings::default_image_ext_priority(),
+        );
+        assert!(
+            scan.all_media
+                .iter()
+                .any(|entry| entry.path.ends_with("cover.png"))
+        );
+        assert!(
+            scan.all_media
+                .iter()
+                .any(|entry| entry.path.ends_with("page.psd"))
+        );
+        assert!(
+            !scan
+                .all_media
+                .iter()
+                .any(|entry| entry.path.ends_with("cover.psd"))
+        );
+    }
+    #[test]
+    fn editor_scanned_media_sidecar_support() {
+        for supported in [false, true] {
+            crate::susie_loader::with_editor_test_support(supported, || {
+                for (kind, ext) in [(ScanMediaKind::Audio, "mp3"), (ScanMediaKind::Video, "mp4")] {
+                    let source = PathBuf::from(format!("album/x.{ext}"));
+                    let media = [
+                        ScannedMediaEntry {
+                            path: source.clone(),
+                            kind,
+                            mtime: 1,
+                            file_size: 5,
+                            sort_meta: crate::settings::ListingSortMetadata::new(1, Some(5)),
+                        },
+                        ScannedMediaEntry {
+                            path: source.with_extension("psd"),
+                            kind: ScanMediaKind::Image,
+                            mtime: 1,
+                            file_size: 5,
+                            sort_meta: crate::settings::ListingSortMetadata::new(1, Some(5)),
+                        },
+                    ];
+                    assert_eq!(
+                        discover_scanned_video_sidecars(&media).len(),
+                        usize::from(supported)
+                    );
+                }
+            });
+        }
     }
 
     #[test]

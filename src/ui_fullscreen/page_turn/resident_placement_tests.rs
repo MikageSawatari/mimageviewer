@@ -322,6 +322,7 @@ fn initial_placement_offered_incomplete_final_retains_until_completed_material_i
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture.clone(),

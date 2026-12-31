@@ -176,6 +176,7 @@ impl CanonicalAnimatedFormat {
 }
 
 pub struct CanonicalStaticImage {
+    pub preview: Option<crate::image_decode::EmbeddedPreview>,
     /// EXIF orientation 適用済み、GPU clamp 前の native image。
     pub image: image::DynamicImage,
     /// EXIF orientation 適用後、GPU clamp 前の寸法。
@@ -184,6 +185,7 @@ pub struct CanonicalStaticImage {
 }
 
 pub struct CanonicalRaster {
+    pub preview: Option<crate::image_decode::EmbeddedPreview>,
     pub pixels: egui::ColorImage,
     pub source_dims: [usize; 2],
     pub animation: CanonicalStaticAnimation,
@@ -195,6 +197,7 @@ impl CanonicalStaticImage {
     pub fn into_gpu_raster(self) -> CanonicalRaster {
         let image = clamp_dynamic_for_gpu(self.image);
         CanonicalRaster {
+            preview: self.preview,
             pixels: dynamic_image_to_color_image(&image),
             source_dims: self.source_dims,
             animation: self.animation,
@@ -693,6 +696,7 @@ fn decode_canonical_resolved_to(
                     .map_err(CanonicalDecodeError::Raw)?;
                 let image = output.image;
                 Ok(CanonicalImageDecode::Static(CanonicalStaticImage {
+                    preview: None,
                     source_dims: [image.width() as usize, image.height() as usize],
                     image,
                     animation: CanonicalStaticAnimation::Still,
@@ -878,6 +882,7 @@ fn decode_canonical_resolved_to(
     }
     // Animation's first frame retains its existing orientation rule. Built-in
     // AVIF carries Applied in the decoded type, independent of the extension.
+    let preview = decoded.preview;
     let image = match static_animation {
         CanonicalStaticAnimation::FirstFrameOnly(_) => decoded.image,
         CanonicalStaticAnimation::Still => decoded.oriented(raster_source),
@@ -885,6 +890,7 @@ fn decode_canonical_resolved_to(
     let source_dims = [image.width() as usize, image.height() as usize];
     Ok(CanonicalDecodeCompletion::Image(
         CanonicalImageDecode::Static(CanonicalStaticImage {
+            preview,
             image,
             source_dims,
             animation: static_animation,

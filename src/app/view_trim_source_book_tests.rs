@@ -239,6 +239,7 @@ fn put_auto_pixels(app: &mut App, ctx: &egui::Context, idx: usize, inset: usize)
         idx,
         crate::fs_animation::FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: vec![],
             tex,
             pixels: Arc::new(pixels),

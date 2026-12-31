@@ -2406,3 +2406,31 @@ fn invalid_references_and_pre_cancel_are_rejected_without_heavy_io() {
     assert_eq!(missing.size, InfoField::Unavailable);
     assert_eq!(missing.dimensions, InfoField::Unavailable);
 }
+
+#[test]
+fn editor_archive_item_info_member_support() {
+    let directory = crate::settings_db::DataDirOverrideGuard::new();
+    let path = directory.path().join("editor.zip");
+    let bytes = crate::editor_file::tests::psd_fixture();
+    std::fs::write(&path, zip_bytes(&[("x.psd", &bytes)])).unwrap();
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            let result = read(
+                &item(&path, Some("x.psd")),
+                permission(false),
+                &AtomicBool::new(false),
+            );
+            assert_eq!(result.is_ok(), supported);
+            if let Ok(info) = result {
+                assert_eq!(
+                    info.dimensions,
+                    InfoField::Present(Dimensions {
+                        width: 1,
+                        height: 1,
+                        unit: DimensionUnit::Pixels
+                    })
+                );
+            }
+        });
+    }
+}

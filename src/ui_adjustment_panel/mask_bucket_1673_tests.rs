@@ -170,6 +170,7 @@ fn check_target(target: LocalAdjustMaskEditTarget, inverted: bool) {
         0,
         crate::fs_animation::FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex: ctx.load_texture("bucket-local", pixels.clone(), Default::default()),
             pixels: Arc::new(pixels),
@@ -331,6 +332,7 @@ fn section1673_erasing_absent_override_reports_matching_seed_without_creating_ma
             0,
             crate::fs_animation::FsCacheEntry::Static {
                 pdf_metadata: None,
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 tex: ctx.load_texture("empty-override", pixels.clone(), Default::default()),
                 pixels: Arc::new(pixels),

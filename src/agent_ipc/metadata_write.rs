@@ -280,7 +280,7 @@ fn prepare_rating_with_pdf_sizes(
                 let reference = member.strip_suffix('/').unwrap_or(&member);
                 if crate::book_scope::validate_relative_reference(reference).is_err()
                     || (!is_directory
-                        && !crate::folder_tree::is_recognized_image_ext(
+                        && !crate::folder_tree::is_member_image_ext(
                             &Path::new(&member)
                                 .extension()
                                 .and_then(|extension| extension.to_str())

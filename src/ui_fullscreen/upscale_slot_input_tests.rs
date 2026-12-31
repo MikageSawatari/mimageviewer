@@ -41,6 +41,7 @@ fn nomosuni_fullscreen_selection_guidance_above_size_limit() {
                 0,
                 crate::fs_animation::FsCacheEntry::Static {
                     pdf_metadata: None,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     tex: ctx.load_texture("over-limit", (*pixels).clone(), Default::default()),
                     pixels,

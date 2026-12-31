@@ -886,6 +886,7 @@ fn assert_same_key_conceal_switch_preserves_draft(
             env.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: ctx.load_texture(

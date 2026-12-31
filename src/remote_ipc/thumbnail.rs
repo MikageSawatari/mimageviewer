@@ -1077,7 +1077,10 @@ impl ThumbnailEngine {
         let logical_stem_matches = file_stem_lower(hinted)
             .zip(file_stem_lower(&video.logical))
             .is_some_and(|(a, b)| a == b);
-        if !logical_parent_matches || !logical_stem_matches || !is_supported_image(hinted) {
+        if !logical_parent_matches
+            || !logical_stem_matches
+            || !crate::folder_tree::is_member_image_path(hinted)
+        {
             return Err(error_response(
                 ThumbnailErrorCode::PathRejected,
                 "同じフォルダ・stem の画像だけを使用できます",
@@ -1104,7 +1107,10 @@ impl ThumbnailEngine {
         let same_stem = file_stem_lower(&sidecar.canonical)
             .zip(file_stem_lower(&video.canonical))
             .is_some_and(|(left, right)| left == right);
-        if !same_parent || !same_stem || !is_supported_image(&sidecar.canonical) {
+        if !same_parent
+            || !same_stem
+            || !crate::folder_tree::is_member_image_path(&sidecar.canonical)
+        {
             return Err(error_response(
                 ThumbnailErrorCode::PathRejected,
                 "動画と同じフォルダ・stem の sidecar だけを使用できます",
@@ -2504,6 +2510,34 @@ mod tests {
             .unwrap();
 
         assert_eq!(result, pin_webp);
+    }
+
+    #[test]
+    fn editor_remote_media_sidecar_support() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let source = temp.path().join("x.mp4");
+        let sidecar = temp.path().join("x.psd");
+        std::fs::write(&source, b"video").unwrap();
+        std::fs::write(&sidecar, crate::editor_file::tests::psd_fixture()).unwrap();
+        let engine = ThumbnailEngine::new(crate::settings::Settings {
+            skip_image_if_video_exists: true,
+            video_thumb_use_sidecar_image: true,
+            ..Default::default()
+        });
+        let resolved = resolve_existing(source.to_string_lossy().as_ref()).unwrap();
+        for supported in [false, true] {
+            crate::susie_loader::with_editor_test_support(supported, || {
+                assert_eq!(
+                    engine
+                        .resolve_video_sidecar(
+                            &resolved,
+                            &RemoteAddress::file(sidecar.to_string_lossy().into_owned())
+                        )
+                        .is_ok(),
+                    supported
+                );
+            });
+        }
     }
 
     #[test]

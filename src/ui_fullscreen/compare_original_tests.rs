@@ -607,6 +607,7 @@ mod compare_original_tests {
             ),
         );
         tx.send(crate::fs_animation::FsLoadResult::Static {
+            preview: None,
             ci: egui::ColorImage::filled([2, 2], egui::Color32::GREEN),
             source_dims: [2, 2],
             animation: crate::fs_animation::StaticAnimationState::Still,

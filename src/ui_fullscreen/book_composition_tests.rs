@@ -863,6 +863,7 @@ fn separated_hidden_candidates_stay_excluded_during_the_same_viewport_episode() 
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -1108,6 +1109,7 @@ fn single_to_spread_actual_paint_retains_exact_old_surface_until_atomic_reply() 
                     app.fs_cache.insert(
                         idx,
                         FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
                                 selection_dims: None,
@@ -1282,6 +1284,7 @@ fn single_to_spread_actual_paint_retains_exact_old_surface_until_atomic_reply() 
                     app.fs_cache.insert(
                         1,
                         FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
                                 selection_dims: None,
@@ -1546,6 +1549,7 @@ fn same_generation_reader_order_change_retires_hidden_position_ranges() {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -1659,6 +1663,7 @@ fn continuous_actual_paint_never_uses_checking_or_hidden_cached_resources() {
                 app.fs_cache.insert(
                     idx,
                     FsCacheEntry::Static {
+                        preview: None,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex,
@@ -1833,6 +1838,7 @@ fn g3_continuous_visible_occurrences_keep_permission_through_scroll_reanchor_and
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

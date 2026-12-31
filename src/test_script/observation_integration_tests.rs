@@ -266,6 +266,7 @@ fn test_script_rotation_from_landscape_alone_requires_new_spread_pair_draw() {
         app.fs_cache.insert(
             0,
             crate::fs_animation::FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

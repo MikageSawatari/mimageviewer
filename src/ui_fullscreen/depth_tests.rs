@@ -240,6 +240,7 @@ fn depth_suspends_effective_zoom_consumers_while_2d_and_panorama_keep_their_owne
         0,
         FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex: ctx.load_texture("depth-zoom-owner", pixels.clone(), Default::default()),
             pixels,
@@ -454,6 +455,7 @@ fn depth_pending_final_edit_keeps_raw_2d_fallback_out_of_inference() {
         0,
         FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: vec![],
             tex: texture.clone(),
             pixels,

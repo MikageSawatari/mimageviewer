@@ -273,6 +273,7 @@ fn install_still(app: &mut App, ctx: &egui::Context, idx: usize, size: [usize; 2
         idx,
         FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex,
             pixels,

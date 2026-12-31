@@ -440,6 +440,7 @@ fn d3_2_noop_worker_result_shares_exact_source_without_consuming_registration_sl
     app.fs_cache.insert(
         1,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: texture,
@@ -519,6 +520,7 @@ fn d3_2_worker_pixels_match_actual_synchronous_final_and_display_takeover_never_
             app.fs_cache.insert(
                 1,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: texture,

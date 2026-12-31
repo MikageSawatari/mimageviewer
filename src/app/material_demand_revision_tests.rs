@@ -81,6 +81,7 @@ fn section1839_single_neighbor_with_waiting_display(ctx: &egui::Context) -> AppT
     app.fs_cache.insert(
         1,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex,
@@ -161,6 +162,7 @@ fn section1839_source_pending_display_does_not_start_neighbor_prefetch() {
                 FsUploadResult::new(
                     1,
                     FsLoadResult::Static {
+                        preview: None,
                         ci: egui::ColorImage::filled([4, 6], egui::Color32::WHITE),
                         source_dims: [4, 6],
                         animation: crate::fs_animation::StaticAnimationState::Still,
@@ -864,6 +866,7 @@ fn material_demand_revision_native_pdf_ai_target_precedes_fit_size_rejection() {
     app.fs_cache.insert(
         0,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: texture,

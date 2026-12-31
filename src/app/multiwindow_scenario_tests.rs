@@ -2685,6 +2685,7 @@ fn configure_active_still_pages(
     app.fs_cache.insert(
         page,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: texture,

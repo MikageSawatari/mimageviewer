@@ -48,6 +48,7 @@ pub enum FsLoadResult {
     /// ホバーバーに原寸を表示したり「ダウンスケール表示中」警告を出すために使う。
     /// `ci.resolution()` は clamp 後なので両者が一致しないとき = clamp が発動したケース。
     Static {
+        preview: Option<crate::image_decode::EmbeddedPreview>,
         ci: egui::ColorImage,
         source_dims: [usize; 2],
         animation: StaticAnimationState,
@@ -75,6 +76,7 @@ pub enum FsLoadResult {
     /// ワーカーは同じ DynamicImage から tee で両方を生成する (二重デコード回避)。
     /// `high_res` は `App::pano_high_res_source` に格納される。
     StaticPanorama {
+        preview: Option<crate::image_decode::EmbeddedPreview>,
         ci: egui::ColorImage,
         source_dims: [usize; 2],
         high_res: crate::panorama::HighResSource,
@@ -169,6 +171,7 @@ pub(crate) enum FsCacheEntry {
     },
     /// 静止画。GPU テクスチャと CPU 側ピクセルデータ（分析パネル用）を保持する。
     Static {
+        preview: Option<crate::image_decode::EmbeddedPreview>,
         pdf_metadata: Option<crate::app::PdfPageMetadataSnapshot>,
         /// Failed enhancement belongs to these retained pixels, not a retry timer or global table.
         pdf_rerender_failures: Vec<crate::app::PdfRerenderIdentity>,
@@ -238,6 +241,7 @@ impl FsCacheEntry {
         };
         *self = Self::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex,
             pixels,

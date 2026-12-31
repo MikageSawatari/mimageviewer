@@ -92707,6 +92707,7 @@ impl App {
                     return;
                 }
                 Ok(CanonicalImageDecode::Static(CanonicalStaticImage {
+                    preview,
                     image: img,
                     source_dims,
                     animation,
@@ -92796,6 +92797,7 @@ impl App {
                             );
                         }
                         let _ = tx.send(FsLoadResult::StaticPanorama {
+                            preview,
                             ci,
                             source_dims,
                             high_res,
@@ -92807,6 +92809,7 @@ impl App {
                     // GPU テクスチャ上限 (MAX_TEXTURE_DIM=8192) を超える巨大画像は
                     // worker で DynamicImage のまま Bilinear リサイズしておく。
                     let raster = CanonicalStaticImage {
+                        preview,
                         image: img,
                         source_dims,
                         animation,
@@ -92840,6 +92843,7 @@ impl App {
                         }
                     };
                     let _ = tx.send(FsLoadResult::Static {
+                        preview: raster.preview,
                         ci,
                         source_dims,
                         animation,
@@ -95379,6 +95383,7 @@ impl App {
             self.ai_upscale_cache.insert(
                 key,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: handle,
@@ -108520,6 +108525,7 @@ impl App {
         self.adjustment_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -110958,6 +110964,7 @@ impl App {
         store_retained_pdf_page_raster: bool,
         original_materialization: bool,
         animation: StaticAnimationState,
+        preview: Option<crate::image_decode::EmbeddedPreview>,
     ) -> FsCacheEntry {
         if store_retained_pdf_page_raster {
             self.insert_retained_pdf_page_raster(key, source_dims, Arc::clone(&pixels));
@@ -111008,6 +111015,7 @@ impl App {
             mark_poll_prefetch_perf(prefetch_perf, PollPrefetchPerfStage::ApplySyncAdjustment);
         }
         let entry = FsCacheEntry::Static {
+            preview,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: self.current_pdf_page_metadata_snapshot(key),
             tex: handle,
@@ -111755,6 +111763,7 @@ impl App {
         {
             if Some(key) != current_fs {
                 if let FsLoadResult::StaticPanorama {
+                    preview,
                     ci,
                     source_dims,
                     high_res: _,
@@ -111762,6 +111771,7 @@ impl App {
                 {
                     // high_res は scope 末で即 drop される
                     result = FsLoadResult::Static {
+                        preview,
                         ci,
                         source_dims,
                         animation: StaticAnimationState::Still,
@@ -111987,6 +111997,7 @@ impl App {
                         }
                     }
                     FsLoadResult::Static {
+                        preview: None,
                         ci,
                         source_dims,
                         animation: StaticAnimationState::Still,
@@ -111996,6 +112007,7 @@ impl App {
             };
             let entry = match result {
                 FsLoadResult::Static {
+                    preview,
                     ci,
                     source_dims,
                     animation,
@@ -112014,6 +112026,7 @@ impl App {
                         !preserve_completed,
                         preserve_completed,
                         animation,
+                        preview,
                     )
                 }
                 FsLoadResult::StaticCached {
@@ -112032,6 +112045,7 @@ impl App {
                     false,
                     preserve_completed,
                     StaticAnimationState::Still,
+                    None,
                 ),
                 FsLoadResult::AnimatedStream {
                     first_frame,
@@ -112125,6 +112139,7 @@ impl App {
                     }
                 }
                 FsLoadResult::StaticPanorama {
+                    preview,
                     ci,
                     source_dims,
                     high_res,
@@ -112202,6 +112217,7 @@ impl App {
                         );
                     }
                     FsCacheEntry::Static {
+                        preview,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex: handle,
@@ -117389,7 +117405,7 @@ fn entry_name_is_image(entry_name: &str) -> bool {
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default();
-    crate::folder_tree::is_recognized_image_ext(&ext)
+    crate::folder_tree::is_member_image_ext(&ext)
 }
 
 fn drive_list_catalog_path() -> PathBuf {
@@ -124802,4 +124818,14 @@ pub(crate) fn with_effective_params_count_for_test<T>(run: impl FnOnce() -> T) -
     let result = run();
     let calls = EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.get().unwrap());
     (result, calls)
+}
+
+#[cfg(test)]
+#[test]
+fn editor_archive_rating_item_support() {
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            assert_eq!(entry_name_is_image("x.psd"), supported)
+        });
+    }
 }

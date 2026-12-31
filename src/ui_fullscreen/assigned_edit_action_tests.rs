@@ -77,6 +77,7 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
         0,
         crate::fs_animation::FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex,
             pixels,
@@ -1715,6 +1716,7 @@ fn assigned_c2b_after_canvas_home_end_end_the_old_page() {
                 idx,
                 FsCacheEntry::Static {
                     pdf_metadata: None,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     tex: ctx.load_texture(
                         format!("page-{idx}"),

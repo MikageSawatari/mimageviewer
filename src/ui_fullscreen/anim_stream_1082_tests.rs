@@ -371,6 +371,7 @@ fn anim_stream_1082_display_set_matches_continuous_units_across_presentations() 
                 idx,
                 FsCacheEntry::Static {
                     pdf_metadata: None,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     tex,
                     pixels,

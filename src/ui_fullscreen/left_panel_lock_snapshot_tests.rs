@@ -90,6 +90,7 @@ fn snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: bool, b
                         app.fs_cache.insert(
                             idx,
                             FsCacheEntry::Static {
+                                preview: None,
                                 pdf_rerender_failures: Vec::new(),
                                 pdf_metadata: None,
                                 tex: tex.clone(),
