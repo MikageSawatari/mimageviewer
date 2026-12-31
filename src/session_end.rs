@@ -90,6 +90,8 @@ impl Actions for ProcessActions {
 }
 
 pub(crate) fn start(record: Option<SessionEndingHandle>) {
+    // This window comes before winit's, on another thread: fix the default first.
+    crate::monitor::establish_process_dpi_awareness();
     if let Err(error) = unsafe { SetProcessShutdownParameters(0x300, 0) } {
         log(format!("session_end: shutdown priority failed: {error}"));
     }
@@ -263,9 +265,22 @@ mod tests {
     }
 
     #[test]
+    fn session_end_1448_dpi_default_is_fixed_before_the_thread_starts() {
+        // The process default can be set only once, so check the call order.
+        let body = include_str!("session_end.rs")
+            .split_once("fn start(")
+            .unwrap()
+            .1;
+        let dpi = body.find("establish_process_dpi_awareness()").unwrap();
+        assert!(dpi < body.find("thread::Builder").unwrap());
+        assert!(dpi < body.find("with_window(").unwrap());
+    }
+
+    #[test]
     fn session_end_1448_window_query_cancel_confirm_and_duplicate() {
         // The test owns only this hidden window on its own thread. No global
         // shutdown parameters, existing application HWNDs or named events.
+        crate::monitor::establish_process_dpi_awareness();
         for signaled in [true, false] {
             let initial = Instant::now();
             let actions = FakeActions {

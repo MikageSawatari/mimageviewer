@@ -760,7 +760,7 @@ panic sinkの公開前に、今回のRunningとcurrent参照を保存する。�
 §1.1448 では Windows の終了を受けた印を `SessionEndingHandle` で共有し、writer を起こす。
 実行中の状態判定は従来どおり `RUNNING` とし、writer は印を `SessionEnding` として直ちに保存する。
 `ABANDONED` でも未保存の印を書いてから終わり、main の `ReturnedOk` / `ReturnedError` が通常どおり終端を上書きする。
-次回起動で `SessionEnding` のままなら、同じ実行の panic または native 例外の記録がある場合に前回終了の通知を出す。
+次回起動で `SessionEnding` のままなら、同じ実行の panic または native 例外が、印の時刻以降に記録されている場合に前回終了の通知を出す。
 
 段Dは既存final AIの結果採用境界だけに通知を追加する。enqueue時のDisplay/Prefetch用途と寸法をpendingが保持し、remove/Dropより前にjob ID・取消・現在のページ/世代/item/keyを確認する。有効なDisplay Failedの失敗key初回登録だけが所有contextのError feedbackを出す。retained orphan/先読み/別contextへの配送・既存の失敗key寿命・cancel/再試行方針は維持する。自由文は詳細ログのみに保持し、固定分類/既知の数値statusから作った本文をhoverと明示コピーへ渡す。actionに不変context IDを付けて別contextでの描画/コピーを防ぎ、新しいmodal、I/O、worker待ちや終了印への書込みは追加しない。
 
