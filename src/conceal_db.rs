@@ -210,27 +210,39 @@ impl ConcealDb {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             return None;
         }
-        let mut mask = decompress_mask(&raw.bitmap_data, raw.bitmap_w, raw.bitmap_h)?;
+        let mask = decompress_mask(&raw.bitmap_data, raw.bitmap_w, raw.bitmap_h)?;
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             return None;
         }
-        let mut shapes = raw
+        let shapes = raw
             .shapes_json
             .as_deref()
             .map(shapes_from_json)
             .unwrap_or_default();
 
-        if raw.bitmap_w != expected_w || raw.bitmap_h != expected_h {
-            mask = rescale_mask_cancel(
-                &mask,
-                raw.bitmap_w,
-                raw.bitmap_h,
-                expected_w,
-                expected_h,
-                cancel,
-            )?;
-            let sx = expected_w as f32 / raw.bitmap_w.max(1) as f32;
-            let sy = expected_h as f32 / raw.bitmap_h.max(1) as f32;
+        Self::resize_materialized_mask(
+            mask,
+            shapes,
+            [raw.bitmap_w, raw.bitmap_h],
+            [expected_w, expected_h],
+            cancel,
+        )
+    }
+
+    /// Match the saved mask's materialization when carrying a draft to another view.
+    pub(crate) fn resize_materialized_mask(
+        mut mask: Vec<bool>,
+        mut shapes: Vec<Shape>,
+        source_size: [usize; 2],
+        target_size: [usize; 2],
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Vec<bool>, Vec<Shape>)> {
+        let [source_w, source_h] = source_size;
+        let [expected_w, expected_h] = target_size;
+        if source_size != target_size {
+            mask = rescale_mask_cancel(&mask, source_w, source_h, expected_w, expected_h, cancel)?;
+            let sx = expected_w as f32 / source_w.max(1) as f32;
+            let sy = expected_h as f32 / source_h.max(1) as f32;
             for s in &mut shapes {
                 s.scale_xy(sx, sy);
             }

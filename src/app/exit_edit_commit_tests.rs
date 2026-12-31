@@ -526,6 +526,26 @@ fn exit_edit_1449_only_changed_draft_invalidates_preview() {
 
 #[test]
 fn exit_edit_1449_same_key_conceal_switch_preserves_draft() {
+    assert_same_key_conceal_switch_preserves_draft([4, 6], [8, 12], 0.0);
+}
+
+#[test]
+fn exit_edit_1449_same_key_conceal_noninteger_resize_keeps_saved_row() {
+    assert_same_key_conceal_switch_preserves_draft([26, 52], [44, 88], 0.0);
+}
+
+#[test]
+fn exit_edit_1449_same_key_conceal_rotated_rect_nonuniform_resize_keeps_saved_row() {
+    assert_same_key_conceal_switch_preserves_draft([26, 52], [44, 78], 0.4);
+}
+
+fn assert_same_key_conceal_switch_preserves_draft(
+    source_size: [usize; 2],
+    target_size: [usize; 2],
+    rotation_rad: f32,
+) {
+    let [source_w, source_h] = source_size;
+    let [target_w, target_h] = target_size;
     for saved in [false, true] {
         let ctx = egui::Context::default();
         let mut env = fixture(&ctx);
@@ -542,33 +562,57 @@ fn exit_edit_1449_same_key_conceal_switch_preserves_draft() {
         ];
         let key = env.page_path_key(0).unwrap();
         assert_eq!(env.page_path_key(1).as_ref(), Some(&key));
+        for (idx, size) in [source_size, target_size].into_iter().enumerate() {
+            let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::WHITE));
+            env.fs_cache.insert(
+                idx,
+                FsCacheEntry::Static {
+                    pdf_rerender_failures: Vec::new(),
+                    pdf_metadata: None,
+                    tex: ctx.load_texture(
+                        format!("same-key-{idx}"),
+                        pixels.clone(),
+                        Default::default(),
+                    ),
+                    pixels,
+                    source_dims: Some(size),
+                    load_seq: 0,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+        }
         if saved {
-            env.save_conceal_with_sidecar(0, &[true; 24], &[], 4, 6);
+            env.save_conceal_with_sidecar(
+                0,
+                &vec![true; source_w * source_h],
+                &[],
+                source_w,
+                source_h,
+            );
         }
         assert!(materialize_conceal_and_poll(&mut env, &ctx));
         assert!(env.conceal_mode);
-        let mut edited_mask = vec![false; 24];
-        edited_mask[0] = true;
+        // For 26 -> 44, the boundary x=13 must map to x=22 exactly.
+        let edited_mask: Vec<bool> = (0..source_w * source_h)
+            .map(|i| i % source_w >= source_w / 2)
+            .collect();
+        let mut edited_shapes = shapes();
+        let crate::mask_db::Shape::Rect {
+            rotation_rad: rotation,
+            ..
+        } = &mut edited_shapes[0]
+        else {
+            panic!("fixture must contain a rectangle");
+        };
+        *rotation = rotation_rad;
         env.conceal_mask = Some(edited_mask.clone());
-        env.conceal_shapes = shapes();
+        env.conceal_shapes = edited_shapes.clone();
         env.conceal_spread_ctx = Some(PageEditSpreadPivot {
             saved_mode: crate::settings::SpreadMode::Ltr,
             pair: (0, 1),
             navigation_anchor_idx: 0,
         });
-        let target_pixels = Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::WHITE));
-        env.fs_cache.insert(
-            1,
-            FsCacheEntry::Static {
-                pdf_rerender_failures: Vec::new(),
-                pdf_metadata: None,
-                tex: ctx.load_texture("same-key-target", target_pixels.clone(), Default::default()),
-                pixels: target_pixels.clone(),
-                source_dims: Some([8, 12]),
-                load_seq: 0,
-                animation: crate::fs_animation::StaticAnimationState::Still,
-            },
-        );
+        let target_pixels = env.current_raw_source_pixels(1).unwrap();
         let switch = env
             .page_edit_target_switch_request(PageEditTargetSwitchTool::Conceal, 1)
             .unwrap();
@@ -605,7 +649,7 @@ fn exit_edit_1449_same_key_conceal_switch_preserves_draft() {
         else {
             panic!("switch worker must return the saved mask")
         };
-        assert_eq!(mask, vec![saved; 8 * 12]);
+        assert_eq!(mask, vec![saved; target_w * target_h]);
         assert!(stale_shapes.is_empty());
         assert!(env.complete_conceal_target_switch(
             switch,
@@ -616,15 +660,25 @@ fn exit_edit_1449_same_key_conceal_switch_preserves_draft() {
         ));
         assert_eq!(env.fullscreen_idx, Some(1));
         assert!(env.conceal_mode);
-        assert_eq!(env.conceal_mask_size, [8, 12]);
-        let expected = crate::mask_db::rescale_mask(&edited_mask, 4, 6, 8, 12);
-        let mut expected_shapes = shapes();
+        assert_eq!(env.conceal_mask_size, target_size);
+        let expected: Vec<bool> = (0..target_w * target_h)
+            .map(|i| {
+                let source_x = (i % target_w) * source_w / target_w;
+                let source_y = (i / target_w) * source_h / target_h;
+                edited_mask[source_y * source_w + source_x]
+            })
+            .collect();
+        let mut expected_shapes = edited_shapes.clone();
         for shape in &mut expected_shapes {
-            shape.scale_xy(2.0, 2.0);
+            shape.scale_xy(
+                target_w as f32 / source_w as f32,
+                target_h as f32 / source_h as f32,
+            );
         }
         assert_eq!(env.conceal_mask.as_ref(), Some(&expected));
         assert_eq!(env.conceal_shapes, expected_shapes);
         let before_exit = mask_row(&env, true, &key).unwrap();
+        assert!(env.conceal_draft_matches_saved(1));
         quit(&mut env);
         assert_eq!(mask_row(&env, true, &key), Some(before_exit));
         let (bitmap, vectors, size) = env
@@ -635,8 +689,8 @@ fn exit_edit_1449_same_key_conceal_switch_preserves_draft() {
             .unwrap()
             .unwrap();
         assert_eq!(bitmap, edited_mask);
-        assert_eq!(vectors, shapes());
-        assert_eq!(size, [4, 6]);
+        assert_eq!(vectors, edited_shapes);
+        assert_eq!(size, source_size);
     }
 }
 

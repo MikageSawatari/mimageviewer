@@ -447,15 +447,19 @@ impl App {
         self.finish_conceal_edit_for_current("switch_save");
         let (mask, shapes) = if same_page_key {
             // The worker read this same row before the outgoing draft was saved.
-            self.rescale_active_conceal_edit_to_size(
-                request.from_idx,
-                pixels.resolution(),
-                "switch_same_page",
-            );
             let Some(mask) = self.conceal_mask.take() else {
                 return false;
             };
-            (mask, std::mem::take(&mut self.conceal_shapes))
+            let Some(resized) = crate::conceal_db::ConcealDb::resize_materialized_mask(
+                mask,
+                std::mem::take(&mut self.conceal_shapes),
+                self.conceal_mask_size,
+                pixels.resolution(),
+                None,
+            ) else {
+                return false;
+            };
+            resized
         } else {
             (mask, shapes)
         };
