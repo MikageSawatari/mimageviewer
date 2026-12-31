@@ -73,6 +73,10 @@ pub(crate) fn perf_name_with_sections(value: &str, sections: &[Section]) -> Stri
 }
 
 pub(crate) fn perf_name(value: &str) -> String {
+    #[cfg(feature = "test-script")]
+    if crate::test_names::active() {
+        return value.to_owned();
+    }
     perf_name_with_sections(value, sections::sections())
 }
 
@@ -84,6 +88,10 @@ fn absolute_path(value: &str) -> bool {
 }
 
 pub(crate) fn text(value: &str) -> String {
+    #[cfg(feature = "test-script")]
+    if crate::test_names::active() {
+        return value.to_owned();
+    }
     if absolute_path(value) {
         path_with_key(value, key(), false)
     } else {
@@ -101,11 +109,19 @@ pub(crate) fn text_with_key(value: &str, key: Option<&[u8; 32]>) -> String {
 }
 
 pub(crate) fn path(path: &Path) -> String {
+    #[cfg(feature = "test-script")]
+    if crate::test_names::active() {
+        return path.to_string_lossy().into_owned();
+    }
     let broken = std::char::decode_utf16(path.as_os_str().encode_wide()).any(|c| c.is_err());
     path_with_key(&path.to_string_lossy(), key(), broken)
 }
 
 pub(crate) fn display_path(value: &str) -> String {
+    #[cfg(feature = "test-script")]
+    if crate::test_names::active() {
+        return value.to_owned();
+    }
     path_with_key(value, key(), false)
 }
 

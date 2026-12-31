@@ -468,6 +468,12 @@ macro_rules! dispatch {
         }
         impl<T: fmt::$bound + ?Sized> $opaque_trait for &Tag<'_, T> {
             fn $method(&self, spec: Spec<'_>) -> SafeText {
+                #[cfg(feature = "test-script")]
+                if crate::test_names::active() {
+                    let mut rendered = String::new();
+                    let _ = $format(&mut rendered, self.0, spec);
+                    return SafeText(rendered);
+                }
                 let mut count = Counter::default();
                 let _ = $format(&mut count, self.0, spec);
                 hidden(count)
@@ -548,6 +554,12 @@ pub trait DisplayValueArg {
 }
 impl<T: fmt::Display + ?Sized> DisplayValueArg for Tag<'_, T> {
     fn perf(&self) -> SafeValue {
+        #[cfg(feature = "test-script")]
+        if crate::test_names::active() {
+            let mut rendered = String::new();
+            let _ = display(&mut rendered, self.0, Spec::default());
+            return string_value(rendered);
+        }
         let mut count = Counter::default();
         let _ = display(&mut count, self.0, Spec::default());
         string_value(hidden(count).0)

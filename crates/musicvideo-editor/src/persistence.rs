@@ -1,4 +1,5 @@
 //! One host worker owns recent-list and diagnostic I/O. No inferred data directory.
+use mimageviewer_safe_log::{SafeText, safe_format};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,9 +12,9 @@ pub(crate) enum Command {
     SetContext(egui::Context),
     Add(PathBuf),
     Remove(PathBuf),
-    Log(String),
+    Log(SafeText),
     Print(String),
-    Panic(String),
+    Panic(SafeText),
     Stop,
 }
 
@@ -61,7 +62,7 @@ impl Persistence {
 
 /// Bootstrap and audio command senders share the host's writer. No synchronous
 /// stderr fallback: a missing writer is already reported by the host.
-pub(crate) fn log(tx: Option<&mpsc::Sender<Command>>, text: String) {
+pub(crate) fn log(tx: Option<&mpsc::Sender<Command>>, text: SafeText) {
     if let Some(tx) = tx {
         let _ = tx.send(Command::Log(text));
     }
@@ -98,14 +99,16 @@ impl Diagnostics {
         })
     }
 
-    fn write(&mut self, text: &str, panic: bool) -> std::io::Result<()> {
+    fn write(&mut self, text: &SafeText, panic: bool) -> std::io::Result<()> {
         eprintln!("{text}");
         if panic {
             if let Some(path) = &self.panic_path {
-                writeln!(
-                    OpenOptions::new().create(true).append(true).open(path)?,
-                    "{text}"
-                )?;
+                let line = mimageviewer_safe_log::timestamped_panic_diagnostic(text);
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)?
+                    .write_all(line.as_str().as_bytes())?;
             }
         } else if let Some(log) = &mut self.log {
             writeln!(log, "{text}")?;
@@ -118,7 +121,7 @@ pub(crate) fn panic_hook(
     tx: mpsc::Sender<Command>,
 ) -> impl Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static {
     move |info| {
-        let _ = tx.send(Command::Panic(format!("{info}")));
+        let _ = tx.send(Command::Panic(mimageviewer::panic_log_diagnostic(info)));
     }
 }
 
@@ -170,7 +173,7 @@ fn run_worker(
         Ok(diagnostics) => diagnostics,
         Err(error) => {
             let message = format!("音楽ビデオのログを開けません: {error}");
-            eprintln!("{message}");
+            eprintln!("{}", safe_format!("音楽ビデオのログを開けません: {error}"));
             let _ = events.send(Event::Notice(message));
             // No retries or recovery on a rare log failure.
             Diagnostics {
@@ -185,7 +188,10 @@ fn run_worker(
         .map_or_else(Vec::new, |path| match read_recent(path) {
             Ok(recent) => recent,
             Err(error) => {
-                let _ = diagnostics.write(&error, false);
+                let _ = diagnostics.write(
+                    &safe_format!("最近使ったプロジェクト read failed: {error}"),
+                    false,
+                );
                 Vec::new()
             }
         });
@@ -240,9 +246,12 @@ fn run_worker(
         };
         if let Some(error) = error {
             // Do not attempt to log a logger failure through itself.
-            eprintln!("{error}");
+            eprintln!("{}", safe_format!("musicvideo persistence error: {error}"));
             if error.starts_with("最近使った") {
-                let _ = diagnostics.write(&error, false);
+                let _ = diagnostics.write(
+                    &safe_format!("最近使ったプロジェクト write failed: {error}"),
+                    false,
+                );
             }
             let _ = events.send(Event::Notice(error));
         }

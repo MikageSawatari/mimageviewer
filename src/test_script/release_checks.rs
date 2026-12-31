@@ -323,7 +323,9 @@ fn plain_path(path: &Path) -> Result<PathBuf, String> {
         canonical
     })
 }
-fn validate_layout(exe: &Path, data: &Path, directory: &Path) -> Result<PathBuf, String> {
+const DISPOSABLE_SMOKE_MARKER: &str = "mimageviewer-disposable-smoke-v1;test-script=true";
+
+fn validate_portable_data_layout<'a>(exe: &'a Path, data: &Path) -> Result<&'a Path, String> {
     let sandbox = exe
         .parent()
         .ok_or("environment: missing executable parent")?;
@@ -340,6 +342,28 @@ fn validate_layout(exe: &Path, data: &Path, directory: &Path) -> Result<PathBuf,
             "environment: release checks require the exact portable-smoke core/data layout".into(),
         );
     }
+    Ok(sandbox)
+}
+#[cfg(feature = "test-script")]
+pub(crate) fn validate_log_names_data(exe: &Path, data: &Path) -> Result<(), String> {
+    let exe = plain_path(exe)?;
+    let data = plain_path(data)?;
+    let sandbox = validate_portable_data_layout(&exe, &data)?;
+    let marker = plain_path(&data.join(".disposable-smoke-data"))?;
+    if !plain_path(&sandbox.join(".test-script-build.json"))?.is_file() {
+        return Err("environment: diagnostic build marker missing".into());
+    }
+    if std::fs::read_to_string(marker)
+        .map_err(|error| error.to_string())?
+        .trim()
+        != DISPOSABLE_SMOKE_MARKER
+    {
+        return Err("environment: disposable smoke marker missing".into());
+    }
+    Ok(())
+}
+fn validate_layout(exe: &Path, data: &Path, directory: &Path) -> Result<PathBuf, String> {
+    let sandbox = validate_portable_data_layout(exe, data)?;
     let target = sandbox.parent().unwrap();
     super::evidence_path::release_fixture(target, directory)
         .map_err(|error| format!("environment: {error}"))
@@ -359,7 +383,7 @@ fn isolated_context(directory: &Path) -> Result<(PathBuf, PathBuf, PathBuf, Path
     let marker =
         std::fs::read_to_string(data.join(".disposable-smoke-data")).map_err(|e| e.to_string())?;
     if !explicit
-        || marker.trim() != "mimageviewer-disposable-smoke-v1;test-script=true"
+        || marker.trim() != DISPOSABLE_SMOKE_MARKER
         || !exe
             .parent()
             .unwrap()

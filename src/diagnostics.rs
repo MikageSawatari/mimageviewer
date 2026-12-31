@@ -97,6 +97,10 @@ impl ExportOwner {
 
 /// Worker専用。barrier失敗時は出力作成・ログ読取りに進まない。
 fn export_diagnostics_zip(retired: &AtomicBool) -> Result<SavedExport, String> {
+    #[cfg(all(feature = "test-script", windows))]
+    if crate::log_names::directory().is_some() {
+        return Err("名前を含む試験ログは書き出せません。".into());
+    }
     let snapshot = crate::log_writer::diagnostics_snapshot().map_err(|error| {
         format!("ログの保存完了を確認できないため、書き出しに失敗しました: {error}")
     })?;
@@ -307,6 +311,65 @@ fn desktop_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "test-script", windows))]
+    #[test]
+    fn names_mode_writes_only_to_names_and_refuses_export() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "diagnostics::tests::names_mode_writer_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(all(feature = "test-script", windows))]
+    #[test]
+    #[ignore = "isolated real log writer"]
+    fn names_mode_writer_child() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let directory = crate::log_names::validate_directory(
+            &data,
+            &temp.path().join("core.exe"),
+            &[temp.path().join("normal")],
+        )
+        .unwrap();
+        crate::log_names::activate(directory.clone());
+        assert_eq!(crate::data_dir::logs_dir(), directory);
+        let writer = crate::log_writer::test_support::writer(&directory, 64, 65536);
+        crate::log_writer::test_support::install_global(&writer);
+        let marker = "日本語 空白🙂 2024.jpg cafe".to_owned();
+        crate::log!("marker={marker}");
+        crate::perf_event!("image", "ready", key = marker, {"message": marker.as_str()});
+        let error = export_diagnostics_zip(&AtomicBool::new(false))
+            .err()
+            .unwrap();
+        assert_eq!(error, "名前を含む試験ログは書き出せません。");
+        assert!(writer.shutdown());
+        let normal = std::fs::read_to_string(directory.join("mimageviewer.log")).unwrap();
+        assert!(normal.contains(&marker));
+        let perf = std::fs::read_to_string(directory.join("perf_events.jsonl")).unwrap();
+        let event = perf
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|row| row["kind"] == "ready")
+            .unwrap();
+        assert_eq!(event["key"], marker);
+        assert_eq!(event["message"], marker);
+        assert!(!data.join("logs/mimageviewer.log").exists());
+        assert!(!data.join("logs/perf_events.jsonl").exists());
+        assert!(!crate::safe_format!("{marker}").as_str().contains(&marker));
+    }
 
     fn read_entry(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> String {
         let mut text = String::new();

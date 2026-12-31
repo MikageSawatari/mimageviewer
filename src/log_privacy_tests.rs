@@ -398,6 +398,15 @@ fn writer_submit_requires_safe_text() {
 
 #[test]
 fn distribution_never_enables_script_markers() {
+    assert!(include_str!("lib.rs").replace("\r\n", "\n").contains(
+        "#[cfg(all(feature = \"test-script\", windows))]\n#[doc(hidden)]\npub mod log_names;"
+    ));
+    assert!(
+        include_str!("../crates/safe-log/src/lib.rs")
+            .replace("\r\n", "\n")
+            .contains("#[cfg(feature = \"test-script\")]\n#[doc(hidden)]\npub mod test_names {")
+    );
+
     use toml_edit::{DocumentMut, Item};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut manifests = vec![root.join("Cargo.toml")];

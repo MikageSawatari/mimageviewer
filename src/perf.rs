@@ -242,6 +242,18 @@ pub fn event(cat: &str, kind: &str, key: Option<&str>, seq: u64, extras: &[(&str
     if !is_enabled() {
         return;
     }
+    #[cfg(all(feature = "test-script", windows))]
+    if crate::log_names::directory().is_some() {
+        let fields = crate::__log_format!({
+            let mut fields = SafeFields::empty();
+            for (name, value) in extras {
+                fields.insert(name, legacy_value(value));
+            }
+            fields
+        });
+        write(cat, kind, key.map(safe_key), seq, fields);
+        return;
+    }
     let mut fields = SafeFields::empty();
     for (name, value) in extras {
         fields.insert(name, legacy_value(value));
@@ -250,6 +262,12 @@ pub fn event(cat: &str, kind: &str, key: Option<&str>, seq: u64, extras: &[(&str
 }
 
 pub fn safe_key(path: impl AsRef<std::path::Path>) -> SafeText {
+    #[cfg(all(feature = "test-script", windows))]
+    if crate::log_names::directory().is_some() {
+        return crate::__log_format!(mimageviewer_safe_log::test_names::text(
+            &path.as_ref().to_string_lossy()
+        ));
+    }
     path_value(path.as_ref())
 }
 
@@ -275,7 +293,14 @@ pub fn write(cat: &str, kind: &str, key: Option<SafeText>, seq: u64, mut fields:
         .get()
         .map_or(0.0, |start| start.elapsed().as_secs_f64());
     let tid = crate::logger::current_thread_id_num().unwrap_or(0);
-    fields.event_header((t * 1000.0).round() / 1000.0, tid, cat, kind, key, seq);
+    crate::__log_format!(fields.event_header(
+        (t * 1000.0).round() / 1000.0,
+        tid,
+        cat,
+        kind,
+        key,
+        seq
+    ));
     let line = fields.json_line();
     #[cfg(test)]
     CAPTURED_LINES.with_borrow_mut(|lines| {

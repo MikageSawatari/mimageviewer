@@ -316,7 +316,9 @@ fn p4c_worker_disconnect_is_notified_and_status_logging_is_queued() {
     assert_eq!(
         commands
             .try_iter()
-            .filter(|cmd| matches!(cmd, Command::Log(text) if text == "queued diagnostic"))
+            .filter(
+                |cmd| matches!(cmd, Command::Log(text) if text.as_str().starts_with("status=<s "))
+            )
             .count(),
         1
     );

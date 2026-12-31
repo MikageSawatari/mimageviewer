@@ -154,6 +154,10 @@ impl Drop for TestDataDirGuard {
 
 /// ログ用サブディレクトリ `<data_dir>/logs` を返す。
 pub fn logs_dir() -> PathBuf {
+    #[cfg(all(feature = "test-script", windows))]
+    if let Some(directory) = crate::log_names::directory() {
+        return directory.to_owned();
+    }
     get().join("logs")
 }
 

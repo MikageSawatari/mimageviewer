@@ -4505,6 +4505,7 @@ dependencies = [
  "egui",
  "image",
  "mimageviewer",
+ "mimageviewer-safe-log",
  "music-core",
  "musicvideo-core",
  "musicvideo-ui",

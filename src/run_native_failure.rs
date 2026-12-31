@@ -11,6 +11,10 @@ pub(crate) struct FailureReport {
 
 /// No filesystem lookup: even a missing logs directory must be displayable.
 fn absolute_logs_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(all(feature = "test-script", windows))]
+    if let Some(directory) = crate::log_names::directory() {
+        return std::path::absolute(directory);
+    }
     std::path::absolute(data_dir.join("logs"))
 }
 

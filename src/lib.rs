@@ -441,11 +441,32 @@ pub(crate) mod log_writer;
 pub mod logger;
 pub use mimageviewer_safe_log::{perf_fields, perf_value, safe_format};
 
+#[cfg(all(feature = "test-script", windows))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __log_format {
+    ($value:expr) => {{
+        let scope = $crate::log_names::scope();
+        let value = $value;
+        drop(scope);
+        value
+    }};
+}
+
+#[cfg(not(all(feature = "test-script", windows)))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __log_format {
+    ($value:expr) => {
+        $value
+    };
+}
+
 #[macro_export]
 macro_rules! log {
     ($($arg:tt)*) => {{
         if $crate::logger::is_enabled() {
-            $crate::logger::write($crate::safe_format!($($arg)*));
+            $crate::logger::write($crate::__log_format!($crate::safe_format!($($arg)*)));
         }
     }};
 }
@@ -458,7 +479,8 @@ macro_rules! perf_event {
     (@emit $cat:expr, $kind:expr, $key:expr, $seq:expr $(, $($fields:tt)*)?) => {{
         if $crate::perf::is_enabled() {
             $crate::perf::write(
-                $cat, $kind, $key, $seq, $crate::perf_event!(@fields $($($fields)*)?)
+                $cat, $kind, $key, $seq,
+                $crate::__log_format!($crate::perf_event!(@fields $($($fields)*)?))
             );
         }
     }};
@@ -934,23 +956,21 @@ fn install_panic_log_hook() {
         previous_run_diagnostics::fatal::record_panic(render_failure_diagnostics::classify_panic(
             info.payload(),
         ));
-        let mut kind = render_failure_diagnostics::classify_log_panic(info.payload());
-        let location = info
-            .location()
-            .map(|site| mimageviewer_safe_log::source_location(site, true))
-            .unwrap_or_else(|| crate::safe_format!("unknown-location"));
-        let bt =
-            mimageviewer_safe_log::panic_backtrace(&std::backtrace::Backtrace::force_capture());
-        if kind.as_str() == "rust-panic"
-            && (bt.as_str().contains("::expect") || bt.as_str().contains("expect_failed"))
-        {
-            kind = crate::safe_format!("expect");
-        }
-        let msg = crate::safe_format!("PANIC at {location}: {kind}\n{bt}");
+        let msg = panic_log_diagnostic(info);
         write_critical_diagnostic(&msg, append_panic_log_entry, |message| {
             logger::write(message.clone())
         });
     }));
+}
+
+#[doc(hidden)]
+pub fn panic_log_diagnostic(
+    info: &std::panic::PanicHookInfo<'_>,
+) -> mimageviewer_safe_log::SafeText {
+    mimageviewer_safe_log::panic_diagnostic(
+        info,
+        render_failure_diagnostics::classify_log_panic(info.payload()),
+    )
 }
 
 /// panic.log のローテーション上限。`mimageviewer.log` と違い panic.log は
@@ -990,13 +1010,7 @@ fn append_panic_log_entry_in(log_dir: &std::path::Path, msg: &mimageviewer_safe_
         .open(&panic_log)
     {
         use std::io::Write;
-        let intervals = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-            / 100
-            + 116444736000000000;
-        let line = crate::safe_format!("[SystemTime {{ intervals: {intervals} }}] {msg}\n");
+        let line = mimageviewer_safe_log::timestamped_panic_diagnostic(msg);
         let _ = f.write_all(line.as_str().as_bytes());
     }
 }
@@ -1571,6 +1585,14 @@ pub fn finish_gui_run(prepared: PreparedRunExit, session: &mut GuiRunSession) ->
 }
 
 pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
+    #[cfg(all(feature = "test-script", windows))]
+    let names_dir = match log_names::validate_startup() {
+        Ok(directory) => directory,
+        Err(error) => {
+            write_to_parent_console(&format!("--log-names: {error}\n"));
+            std::process::exit(2);
+        }
+    };
     #[cfg(windows)]
     match effetune::startup::handle_test_arguments() {
         Ok(Some(code)) => exit_gui_startup(code, session),
@@ -1764,6 +1786,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     let t0 = Instant::now();
     startup_operation(miv_startup::Stage::DataDir, "DataDir", || data_dir::init());
     let data_dir_elapsed = t0.elapsed();
+    #[cfg(all(feature = "test-script", windows))]
+    if let Some(directory) = names_dir {
+        log_names::activate(directory);
+    }
     let selection = if std::env::args().any(|a| a == "--data-dir") {
         "explicit"
     } else if cfg!(feature = "portable") {
@@ -1778,7 +1804,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     );
     #[cfg(windows)]
     if startup_windows_diag::enabled() {
-        startup_windows_diag::set_log_dir(data_dir::get().join("logs"));
+        startup_windows_diag::set_log_dir(data_dir::logs_dir());
     }
 
     // Admission must finish before opening shared settings or databases.
@@ -3437,8 +3463,15 @@ pub use ui_dialogs::image_combine::draw_image_combine_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::image_combine::draw_image_combine_transparent_snapshot_fixture;
 
-#[cfg(any(feature = "dev-tools", feature = "manual-e2e"))]
+#[cfg(any(
+    feature = "dev-tools",
+    feature = "manual-e2e",
+    all(feature = "test-script", windows)
+))]
 pub mod dev_tool_paths;
+#[cfg(all(feature = "test-script", windows))]
+#[doc(hidden)]
+pub mod log_names;
 
 pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
 

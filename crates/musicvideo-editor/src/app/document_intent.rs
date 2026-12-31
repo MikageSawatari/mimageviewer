@@ -303,7 +303,9 @@ impl MusicVideoLabApp {
             }
             Err(error) => {
                 self.status = format!("保存先ダイアログを開始できません: {error}");
-                self.project_save_failed();
+                self.project_save_failed(mimageviewer_safe_log::safe_format!(
+                    "project save dialog spawn failed: {error}"
+                ));
             }
         }
     }
@@ -328,13 +330,15 @@ impl MusicVideoLabApp {
             Ok(None) => self.document_intent = DocumentIntentState::Idle,
             Err(_) => {
                 self.status = "保存先ダイアログが終了しました".to_owned();
-                self.project_save_failed();
+                self.project_save_failed(mimageviewer_safe_log::safe_format!(
+                    "project save dialog disconnected"
+                ));
             }
         }
     }
 
-    pub(super) fn project_save_failed(&mut self) {
-        self.log_status();
+    pub(super) fn project_save_failed(&mut self, detail: mimageviewer_safe_log::SafeText) {
+        self.log_status_with(|_| detail);
         self.document_intent = DocumentIntentState::Idle;
     }
 }

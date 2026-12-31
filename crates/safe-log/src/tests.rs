@@ -77,3 +77,19 @@ fn backtrace_discards_unrecognized_lines_and_directories() {
         "0: core::panicking::panic\n             at example.rs:12\n"
     );
 }
+
+#[cfg(feature = "test-script")]
+#[test]
+fn names_scope_restores_privacy_after_unwind() {
+    let marker = "日本語 空白🙂 2024.jpg cafe".to_owned();
+    assert!(!safe_format!("{marker}").as_str().contains(&marker));
+    let result = std::panic::catch_unwind(|| {
+        let _scope = crate::test_names::scope();
+        assert_eq!(safe_format!("{marker}").as_str(), marker);
+        assert_eq!(crate::test_names::text(&marker).as_str(), marker);
+        panic!("scope unwind");
+    });
+    assert!(result.is_err());
+    assert!(!crate::test_names::text(&marker).as_str().contains(&marker));
+    assert!(!safe_format!("{marker}").as_str().contains(&marker));
+}

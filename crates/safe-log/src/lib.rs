@@ -334,6 +334,69 @@ pub fn source_location(site: &Location<'_>, column: bool) -> SafeText {
     }
 }
 
+/// Classify only typed Rust panic payloads; arbitrary messages are never formatted.
+pub fn classify_panic_payload(payload: &(dyn std::any::Any + Send)) -> SafeText {
+    let Some(text) = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+    else {
+        return safe_format!("panic-any");
+    };
+    if let Some(rest) = text.strip_prefix("index out of bounds: the len is ") {
+        if let Some((len, index)) = rest.split_once(" but the index is ") {
+            if let (Ok(len), Ok(index)) = (len.parse::<usize>(), index.parse::<usize>()) {
+                return safe_format!("index-out-of-bounds len={len} index={index}");
+            }
+        }
+        return safe_format!("index-out-of-bounds");
+    }
+    if text.starts_with("called `Option::unwrap()`")
+        || text.starts_with("called `Result::unwrap()`")
+    {
+        safe_format!("unwrap")
+    } else if text.starts_with("called `Option::expect()`")
+        || text.starts_with("called `Result::expect()`")
+    {
+        safe_format!("expect")
+    } else if text.contains("already borrowed") || text.contains("already mutably borrowed") {
+        safe_format!("refcell-borrow")
+    } else if text.starts_with("attempt to divide by zero")
+        || text.starts_with("attempt to calculate the remainder with a divisor of zero")
+    {
+        safe_format!("division-by-zero")
+    } else if text.starts_with("attempt to ") && text.ends_with(" with overflow") {
+        safe_format!("arithmetic-overflow")
+    } else {
+        safe_format!("rust-panic")
+    }
+}
+
+/// Build the common panic diagnostic without reading arbitrary payload displays.
+pub fn panic_diagnostic(info: &std::panic::PanicHookInfo<'_>, mut kind: SafeText) -> SafeText {
+    let location = info
+        .location()
+        .map(|site| source_location(site, true))
+        .unwrap_or_else(|| safe_format!("unknown-location"));
+    let bt = panic_backtrace(&std::backtrace::Backtrace::force_capture());
+    if kind.as_str() == "rust-panic"
+        && (bt.as_str().contains("::expect") || bt.as_str().contains("expect_failed"))
+    {
+        kind = safe_format!("expect");
+    }
+    safe_format!("PANIC at {location}: {kind}\n{bt}")
+}
+
+pub fn timestamped_panic_diagnostic(message: &SafeText) -> SafeText {
+    let intervals = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        / 100
+        + 116444736000000000;
+    safe_format!("[SystemTime {{ intervals: {intervals} }}] {message}\n")
+}
+
 /// Limit a captured backtrace to symbol and source coordinates.
 pub fn panic_backtrace(trace: &std::backtrace::Backtrace) -> SafeText {
     parse_backtrace_text(&trace.to_string())
@@ -380,6 +443,37 @@ fn parse_backtrace_text(text: &str) -> SafeText {
     SafeText(out)
 }
 
+#[cfg(feature = "test-script")]
+#[doc(hidden)]
+pub mod test_names {
+    use super::SafeText;
+    use std::cell::Cell;
+
+    thread_local! {
+        static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn active() -> bool {
+        ACTIVE.get()
+    }
+
+    pub struct Scope(bool, std::marker::PhantomData<*mut ()>);
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            ACTIVE.set(self.0);
+        }
+    }
+
+    pub fn scope() -> Scope {
+        Scope(ACTIVE.replace(true), std::marker::PhantomData)
+    }
+
+    pub fn text(value: &str) -> SafeText {
+        SafeText(super::redact::text(value))
+    }
+}
+
 pub fn legacy_text(site: &Location<'_>, len: usize) -> SafeText {
     let filename = site.file().rsplit(['/', '\\']).next().unwrap_or("");
     let filename = literal_with_sections(filename, sections::sections());
@@ -387,6 +481,10 @@ pub fn legacy_text(site: &Location<'_>, len: usize) -> SafeText {
 }
 
 pub fn legacy_value(value: &Value) -> SafeValue {
+    #[cfg(feature = "test-script")]
+    if test_names::active() {
+        return SafeValue(value.clone());
+    }
     fn convert(value: &Value) -> Value {
         match value {
             Value::Null | Value::Bool(_) => value.clone(),

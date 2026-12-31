@@ -547,11 +547,13 @@ public static class MivLifetimeBodyTest {
 }
 $start=[datetime]'2026-10-09T00:00:00Z'
 $fake=[pscustomobject]@{Id=101;Path=$exe;StartTime=$start;HasExited=$false}
-$line='"'+$exe+'" --perf-log --test-script "fake.rhai" --settings-override "fake.json" --data-dir "'+$data+'"'
+$line='"'+$exe+'" --perf-log --log-names --test-script "fake.rhai" --settings-override "fake.json" --data-dir "'+$data+'"'
 $cim=[pscustomobject]@{ProcessId=101;ExecutablePath=$exe;CommandLine=$line}
 Assert-ReleaseCheckIdentity $fake $cim 101 $start $exe $data
 Assert-Throws {Assert-ReleaseCheckIdentity $fake $cim 102 $start $exe $data} 'Wrong PID accepted.'
 Assert-Throws {Assert-ReleaseCheckIdentity $fake $cim 101 $start.AddSeconds(1) $exe $data} 'Reused PID/start time accepted.'
+$cim.CommandLine=$line.Replace('--log-names','--other-log-names')
+Assert-Throws {Assert-ReleaseCheckIdentity $fake $cim 101 $start $exe $data} 'Missing names mode accepted.'
 $cim.CommandLine=$line.Replace('--data-dir','--other-data-dir')
 Assert-Throws {Assert-ReleaseCheckIdentity $fake $cim 101 $start $exe $data} 'Substring data argument accepted.'
 $cim.CommandLine=$line+' --data-dir "'+$data+'"'
@@ -722,7 +724,7 @@ Assert-True ($cases.Count -eq 1 -and $cases[0].verdict -eq 'FAIL' -and $cases[0]
     function Test-Path {param($LiteralPath,$PathType) $true}
     function Remove-Item {param($LiteralPath,[switch]$Force) $script:fakeLogOperations.Add('remove:'+ $LiteralPath)}
     Clear-ReleaseLogs
-    Assert-True (($script:fakeLogOperations -join '|') -eq 'check:C:\fake\data\logs|remove:C:\fake\data\logs\perf_events.jsonl|remove:C:\fake\data\logs\mimageviewer.log') 'Log cleanup escaped the checked disposable runtime log files.'
+    Assert-True (($script:fakeLogOperations -join '|') -eq 'check:C:\fake\data\logs|remove:C:\fake\data\logs\names\perf_events.jsonl|remove:C:\fake\data\logs\names\mimageviewer.log') 'Log cleanup escaped the checked disposable runtime log files.'
     $ast=Get-TestAst (Join-Path $PSScriptRoot 'ui-smoke\release-checks\Run.ps1')
     $invoke=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-ReleaseSession'},$true))[0]
     $body=$invoke.Body.Extent.Text

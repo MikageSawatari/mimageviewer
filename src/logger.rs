@@ -477,6 +477,13 @@ pub fn is_enabled() -> bool {
 #[track_caller]
 pub fn log(msg: impl AsRef<str>) {
     if is_enabled() {
+        #[cfg(all(feature = "test-script", windows))]
+        if crate::log_names::directory().is_some() {
+            write(crate::__log_format!(
+                mimageviewer_safe_log::test_names::text(msg.as_ref())
+            ));
+            return;
+        }
         write(legacy_text(
             std::panic::Location::caller(),
             msg.as_ref().chars().count(),

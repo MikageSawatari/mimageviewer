@@ -16663,6 +16663,19 @@ function enqueueTelemetry(event) {
     sessionCorrelation: state.remoteSessionCorrelation,
     sensitiveValues: [state.remoteSessionId],
   });
+  // The HTTP server issues numeric request IDs. Preserve their numeric type
+  // for diagnostics without treating arbitrary client strings as identifiers.
+  function numericRequestId(value) {
+    if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return value;
+    const number = Number(value);
+    return Number.isSafeInteger(number) ? number : value;
+  }
+  if ("request_id" in tieredEvent) {
+    tieredEvent.request_id = numericRequestId(tieredEvent.request_id);
+  }
+  for (const key of ["candidate_image_ids", "applied_image_ids"]) {
+    if (Array.isArray(tieredEvent[key])) tieredEvent[key] = tieredEvent[key].map(numericRequestId);
+  }
   const stampedEvent = {
     ...tieredEvent,
     client_event_timestamp_ms: Date.now(),
@@ -16805,15 +16818,27 @@ function recordClientError(category, error, extra = {}) {
   if (RUNTIME_TEST_MODE && typeof runtimeTestErrorObserver === "function") {
     runtimeTestErrorObserver({ category, error, extra });
   }
-  const normalized = normalizeError(error);
-  enqueueTelemetry({
-    type: "error",
-    category,
-    error_name: normalized.name,
-    message: normalized.message,
-    stack: normalized.stack,
-    ...extra,
-  });
+  const name = normalizeError(error);
+  if (category === "window_error" || category === "unhandled_rejection") {
+    const names = ["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+      "TypeError", "URIError", "AggregateError", "AbortError", "NotAllowedError",
+      "NotSupportedError", "NetworkError", "InvalidStateError", "SecurityError"];
+    enqueueTelemetry({
+      type: "error",
+      category,
+      error_name: names.includes(name) ? name : "other",
+      line: extra.line,
+      column: extra.column,
+      error_event_kind: extra.error_event_kind,
+    });
+  } else {
+    enqueueTelemetry({
+      type: "error",
+      category,
+      error_name: name,
+      ...extra,
+    });
+  }
   noteHudError();
 }
 
@@ -16827,20 +16852,7 @@ export function setRuntimeTestUserActive(active) {
 }
 
 function normalizeError(error) {
-  const message =
-    error instanceof Error ? error.message : typeof error === "string" ? error : String(error);
-  const stack = error instanceof Error ? error.stack : "";
-  return {
-    name: limitText(redactTokenQuery(error instanceof Error ? error.name : typeof error), 120),
-    message: limitText(redactTokenQuery(message), 800),
-    stack: limitText(
-      redactTokenQuery(stack)
-        .split("\n")
-        .slice(0, 4)
-        .join("\n"),
-      1800
-    ),
-  };
+  return limitText(redactTokenQuery(error instanceof Error ? error.name : typeof error), 120);
 }
 
 function noteHudError() {

@@ -37,40 +37,7 @@ pub(crate) fn classify_log_panic(payload: &(dyn Any + Send)) -> mimageviewer_saf
         PanicKind::GraphicsInternal => return safe_format!("graphics-internal"),
         PanicKind::Rust => {}
     }
-    let Some(text) = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-    else {
-        return safe_format!("panic-any");
-    };
-    if let Some(rest) = text.strip_prefix("index out of bounds: the len is ") {
-        if let Some((len, index)) = rest.split_once(" but the index is ") {
-            if let (Ok(len), Ok(index)) = (len.parse::<usize>(), index.parse::<usize>()) {
-                return safe_format!("index-out-of-bounds len={len} index={index}");
-            }
-        }
-        return safe_format!("index-out-of-bounds");
-    }
-    if text.starts_with("called `Option::unwrap()`")
-        || text.starts_with("called `Result::unwrap()`")
-    {
-        safe_format!("unwrap")
-    } else if text.starts_with("called `Option::expect()`")
-        || text.starts_with("called `Result::expect()`")
-    {
-        safe_format!("expect")
-    } else if text.contains("already borrowed") || text.contains("already mutably borrowed") {
-        safe_format!("refcell-borrow")
-    } else if text.starts_with("attempt to divide by zero")
-        || text.starts_with("attempt to calculate the remainder with a divisor of zero")
-    {
-        safe_format!("division-by-zero")
-    } else if text.starts_with("attempt to ") && text.ends_with(" with overflow") {
-        safe_format!("arithmetic-overflow")
-    } else {
-        safe_format!("rust-panic")
-    }
+    mimageviewer_safe_log::classify_panic_payload(payload)
 }
 
 /// Runs at the successful root device boundary, before renderer allocation.

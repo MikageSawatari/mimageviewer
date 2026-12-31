@@ -4503,6 +4503,8 @@ struct TelemetryBatch {
     #[serde(default)]
     connection: Option<Value>,
     events: Vec<Value>,
+    #[serde(flatten)]
+    unknown: serde_json::Map<String, Value>,
 }
 
 fn api_telemetry(request: &mut Request, state: &AppState) -> HttpResponse {
@@ -4534,53 +4536,15 @@ fn api_telemetry(request: &mut Request, state: &AppState) -> HttpResponse {
     let mut telemetry = json!({
         "client_timestamp_ms": batch.client_timestamp_ms,
         "event_count": event_count,
+        "discarded_batch_fields": batch.unknown.len(),
         "events": batch.events,
     });
     if let Some(connection) = batch.connection {
         telemetry["connection"] = connection;
     }
-    sanitize_telemetry_paths(&mut telemetry);
     HttpResponse::bytes(204, "application/json; charset=utf-8", Vec::new())
         .with_header("Cache-Control", "no-store")
         .with_log_details(json!({"telemetry": telemetry}))
-}
-
-fn sanitize_telemetry_paths(value: &mut Value) {
-    match value {
-        Value::Array(values) => {
-            for value in values {
-                sanitize_telemetry_paths(value);
-            }
-        }
-        Value::Object(object) => {
-            object.retain(|key, _| !key.eq_ignore_ascii_case("path"));
-            for value in object.values_mut() {
-                sanitize_telemetry_paths(value);
-            }
-        }
-        Value::String(text) if contains_absolute_filesystem_path(text) => {
-            *text = "[redacted-path]".to_owned();
-        }
-        _ => {}
-    }
-}
-
-fn contains_absolute_filesystem_path(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.windows(3).any(|window| {
-        window[0].is_ascii_alphabetic() && window[1] == b':' && matches!(window[2], b'/' | b'\\')
-    }) || value.contains(r"\\")
-    {
-        return true;
-    }
-    value.split_whitespace().any(|part| {
-        let part = part.trim_start_matches(['(', '[', '{', '"', '\'']);
-        part.starts_with('/')
-            && !part.starts_with("/api/")
-            && part != "/api"
-            && !part.starts_with("/stream/")
-            && part != "/stream"
-    })
 }
 
 enum BodyReadError {
@@ -4787,7 +4751,7 @@ fn remote_source_kind(address: &RemoteAddress) -> &'static str {
     }
 }
 
-fn web_asset_route_name(path: &str) -> Option<&'static str> {
+pub(crate) fn web_asset_route_name(path: &str) -> Option<&'static str> {
     let name = path.strip_prefix('/')?;
     if !crate::web_assets::is_distribution_asset(name) {
         return None;
@@ -7794,21 +7758,20 @@ mod tests {
             .with_path("/api/telemetry")
             .with_header(cookie_header(&state))
             .with_body(
-                r#"{"client_timestamp_ms":1,"events":[{"type":"image","path":"C:/Private/page.jpg","message":"failed C:/Private/page.jpg","unix":"failed /home/example/private/page.jpg","route":"/api/page"}]}"#,
+                r#"{"client_timestamp_ms":1,"unknown":"cafe","events":[{"type":"image","path":"C:/Private/page.jpg","message":"failed C:/Private/page.jpg","unix":"failed /home/example/private/page.jpg","route":"/api/page"}]}"#,
             )
             .into();
         let response = route(&mut request, &state);
         assert_eq!(response.status, 204);
         assert_eq!(response.body.len(), 0);
-        let details = response.log_details.unwrap();
+        let (details, discarded) =
+            crate::log_schema::sanitize_details(&response.log_details.unwrap());
         assert_eq!(details["telemetry"]["event_count"], 1);
         assert!(details["telemetry"].get("connection").is_none());
+        assert_eq!(discarded, 4);
         assert!(details["telemetry"]["events"][0].get("path").is_none());
-        assert_eq!(
-            details["telemetry"]["events"][0]["message"],
-            "[redacted-path]"
-        );
-        assert_eq!(details["telemetry"]["events"][0]["unix"], "[redacted-path]");
+        assert!(details["telemetry"]["events"][0].get("message").is_none());
+        assert!(details["telemetry"]["events"][0].get("unix").is_none());
         assert_eq!(details["telemetry"]["events"][0]["route"], "/api/page");
     }
 
@@ -7948,7 +7911,7 @@ mod tests {
         handle(request, &state);
         let log = std::fs::read_to_string(temp.path().join("request.jsonl")).unwrap();
         assert!(log.contains(r#""failure_count":1"#));
-        assert!(log.contains(r#""remote_addr":"127.0.0.1:23456""#));
+        assert!(log.contains(r#""remote_addr":"<text n15>""#));
         assert!(!log.contains("654321"));
     }
 
@@ -7973,7 +7936,10 @@ mod tests {
             .with_header(tailscale_login)
             .with_header(tailscale_name)
             .into();
-        let details = request_proxy_details(&request);
+        let (details, discarded) =
+            crate::log_schema::sanitize_details(&json!({"proxy": request_proxy_details(&request)}));
+        assert_eq!(discarded, 0);
+        let details = &details["proxy"];
         let serialized_details = serde_json::to_string(&details).unwrap();
         for identifying_value in [
             "alice@example.invalid",
@@ -7986,8 +7952,8 @@ mod tests {
             );
         }
 
-        assert_eq!(details["remote_addr"], "127.0.0.1:54321");
-        assert_eq!(details["x_forwarded_for"], "100.64.0.42");
+        assert_eq!(details["remote_addr"], "<text n15>");
+        assert_eq!(details["x_forwarded_for"], "<text n11>");
         assert_eq!(details["x_forwarded_proto"], "https");
         assert_eq!(
             details["tailscale_user_header_names"],
