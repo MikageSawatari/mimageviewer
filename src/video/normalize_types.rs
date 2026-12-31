@@ -69,6 +69,34 @@ pub struct NormalizeProgressSnapshot {
     /// ライブストリーム / duration 不明動画では true (= 進捗バーではなくスピナー表示)。
     pub indeterminate: bool,
     pub stem: bool,
+    pub elapsed_secs: u64,
+}
+
+impl NormalizeProgressSnapshot {
+    pub(crate) fn title(self) -> &'static str {
+        if self.stem {
+            "パートに分けています…"
+        } else {
+            "音量ノーマライズ中…"
+        }
+    }
+
+    pub(crate) fn progress_text(self) -> String {
+        let frac = if self.duration_ms > 0 {
+            (self.pts_processed_ms as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let percent = format!("{:.0}%", frac * 100.0);
+        if !self.stem || self.indeterminate || self.elapsed_secs < 5 || frac <= 0.0 || frac >= 1.0 {
+            return percent;
+        }
+        let remaining = (self.elapsed_secs as f64 * (1.0 / frac as f64 - 1.0) / 5.0)
+            .round()
+            .max(1.0)
+            * 5.0;
+        format!("{percent}・残り 約 {} 秒", remaining as u64)
+    }
 }
 
 /// native overlay にまとめて渡す状態。`SetNormalizeOverlayState` command で送る。
@@ -78,6 +106,7 @@ pub struct NormalizeOverlayState {
     pub popup: NormPopupState,
     /// `Scanning` 中のみ Some。それ以外では None。
     pub progress: Option<NormalizeProgressSnapshot>,
+    pub(crate) part: PartPopupState,
 }
 
 /// State of the selected audio track relevant to the normalization controls.
@@ -106,6 +135,101 @@ pub enum NormPopupAction {
     Disable,
     SetLevel(u32),
     Measure,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PartTrackState {
+    #[default]
+    Off,
+    Checking,
+    Ready,
+    Unprepared,
+    Cancelled,
+    Yielded,
+    Failed,
+    LongerThanTenMinutes,
+    LongerThanTwoHours,
+    MissingAudio,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PartPopupState {
+    pub enabled: bool,
+    pub availability: crate::stem_addon::PartAvailability,
+    pub track: PartTrackState,
+    pub levels: [u32; 4],
+    pub part_count: usize,
+    pub can_prepare: bool,
+}
+
+impl Default for PartPopupState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            availability: Default::default(),
+            track: Default::default(),
+            levels: [100; 4],
+            part_count: 2,
+            can_prepare: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartPopupAction {
+    Open,
+    Enable,
+    Disable,
+    SetLevel(usize, u32),
+    Reset,
+    Prepare,
+}
+
+pub(crate) const VOCAL_PART_NAMES: &[&str] = &["歌", "歌以外"];
+
+impl PartPopupState {
+    pub(crate) fn levels_effective(self) -> bool {
+        self.enabled && self.track == PartTrackState::Ready
+    }
+
+    pub(crate) fn available(self) -> bool {
+        self.availability == crate::stem_addon::PartAvailability::Available
+    }
+
+    pub(crate) fn open_action(self) -> Option<PartPopupAction> {
+        if self.enabled {
+            None
+        } else if self.available() {
+            Some(PartPopupAction::Enable)
+        } else {
+            Some(PartPopupAction::Open)
+        }
+    }
+
+    pub(crate) fn button_tooltip(self, video: bool) -> String {
+        let mut text = if !self.available() {
+            "パート別の音量。クリックで設定".to_owned()
+        } else if !self.enabled {
+            "パート別の音量 オフ。クリックでオンにして設定".to_owned()
+        } else {
+            let status = match self.track {
+                PartTrackState::Checking => "確認中",
+                PartTrackState::Ready => "準備済み",
+                PartTrackState::Cancelled => "中止",
+                PartTrackState::Yielded => "別の窓で準備",
+                PartTrackState::Failed => "失敗",
+                PartTrackState::Unavailable | PartTrackState::LongerThanTwoHours => "使えない",
+                PartTrackState::MissingAudio => "音声なし",
+                _ => "未準備",
+            };
+            format!("パート別の音量 オン ({status})。クリックで設定")
+        };
+        if video && self.enabled {
+            text.push_str("。右クリックでオフ");
+        }
+        crate::keymap::format_shortcut_label(&text, None)
+    }
 }
 
 impl NormPopupState {
@@ -141,6 +265,42 @@ impl NormPopupState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stem_1406_part_progress_and_button_actions() {
+        use crate::stem_addon::PartAvailability as A;
+        let mut state = PartPopupState::default();
+        for availability in [
+            A::Checking,
+            A::Missing,
+            A::Busy,
+            A::Gpu(crate::stem_addon::StemGpuAvailability::Unavailable),
+        ] {
+            state.availability = availability;
+            assert_eq!(state.open_action(), Some(PartPopupAction::Open));
+        }
+        state.availability = A::Available;
+        assert_eq!(state.open_action(), Some(PartPopupAction::Enable));
+        state.enabled = true;
+        assert_eq!(state.open_action(), None);
+        assert!(state.button_tooltip(true).contains("右クリックでオフ"));
+        assert!(!state.button_tooltip(false).contains("右クリック"));
+        let mut progress = NormalizeProgressSnapshot {
+            pts_processed_ms: 380,
+            duration_ms: 1000,
+            stem: true,
+            elapsed_secs: 12,
+            indeterminate: false,
+        };
+        assert_eq!(progress.title(), "パートに分けています…");
+        assert_eq!(progress.progress_text(), "38%・残り 約 20 秒");
+        progress.elapsed_secs = 2;
+        assert_eq!(progress.progress_text(), "38%");
+        progress.stem = false;
+        progress.elapsed_secs = 12;
+        assert_eq!(progress.title(), "音量ノーマライズ中…");
+        assert_eq!(progress.progress_text(), "38%");
+    }
 
     #[test]
     fn normalize_toggle_1377_tooltip_follows_binding_on_both_huds() {

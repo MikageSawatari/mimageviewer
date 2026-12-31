@@ -4550,11 +4550,7 @@ pub(super) fn draw_native_normalize_progress(
             painter.text(
                 egui::pos2(panel_rect.center().x, panel_rect.min.y + 22.0),
                 egui::Align2::CENTER_CENTER,
-                if progress.stem {
-                    "パート別の音量を準備中…"
-                } else {
-                    "音量ノーマライズ中…"
-                },
+                progress.title(),
                 egui::FontId::proportional(16.0),
                 egui::Color32::from_rgb(238, 238, 238),
             );
@@ -4588,7 +4584,7 @@ pub(super) fn draw_native_normalize_progress(
                     egui::pos2(bar_rect.min.x + bar_rect.width() * frac, bar_rect.max.y),
                 );
                 painter.rect_filled(filled, 2.0, egui::Color32::from_rgb(255, 198, 62));
-                let pct_text = format!("{:.0}%", frac * 100.0);
+                let pct_text = progress.progress_text();
                 painter.text(
                     egui::pos2(panel_rect.center().x, bar_y + 18.0),
                     egui::Align2::CENTER_CENTER,
@@ -8360,6 +8356,7 @@ struct QuantizedSliderAppearance {
     fill_color: egui::Color32,
     knob_color: egui::Color32,
     enabled: bool,
+    reset_on_secondary_click: bool,
     knob_radius: f32,
     track_half_height: f32,
 }
@@ -8381,6 +8378,7 @@ fn draw_quantized_slider(
         fill_color,
         knob_color,
         enabled,
+        reset_on_secondary_click,
         knob_radius,
         track_half_height,
     } = appearance;
@@ -8421,7 +8419,10 @@ fn draw_quantized_slider(
     let mut shown_step = None;
     let (position, input) = if !enabled {
         (position, None)
-    } else if response.double_clicked() || response.triple_clicked() {
+    } else if response.double_clicked()
+        || response.triple_clicked()
+        || (reset_on_secondary_click && response.secondary_clicked())
+    {
         (reset_position, Some(QuantizedSliderInput::Reset))
     } else if (held || response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked())
         && track.width() > 0.0
@@ -8675,6 +8676,7 @@ pub(crate) fn draw_norm_popup(
                     fill_color: fill,
                     knob_color: ink,
                     enabled: state.enabled,
+                    reset_on_secondary_click: false,
                     knob_radius: NORM_POPUP_KNOB_RADIUS,
                     track_half_height: 2.5,
                 },
@@ -8827,6 +8829,342 @@ pub(crate) fn draw_norm_popup(
     action
 }
 
+pub(crate) fn part_button_color(
+    state: crate::video::normalize_types::PartPopupState,
+    scanning: bool,
+) -> egui::Color32 {
+    if scanning {
+        egui::Color32::from_gray(120)
+    } else if state.enabled {
+        NORM_POPUP_ACCENT
+    } else {
+        egui::Color32::from_gray(180)
+    }
+}
+
+pub(crate) fn finish_part_popup_controls(ctx: &egui::Context, id: egui::Id) {
+    for part in 0usize..4 {
+        crate::video::playback_controls::finish_moved_control(ctx, id.with(("level", part)));
+    }
+}
+
+fn part_popup_line(
+    state: crate::video::normalize_types::PartPopupState,
+    video: bool,
+) -> (
+    String,
+    Option<(
+        &'static str,
+        crate::video::normalize_types::PartPopupAction,
+        bool,
+    )>,
+) {
+    use crate::video::normalize_types::{PartPopupAction as Action, PartTrackState as Track};
+    let noun = if video { "動画" } else { "曲" };
+    let reset = Some(("100% に戻す", Action::Reset, true));
+    let prepare = Some(("準備する", Action::Prepare, state.can_prepare));
+    match state.track {
+        Track::Off => ("オフ: もとの音のまま".into(), None),
+        Track::Checking => (format!("この{noun}: 確認中"), reset),
+        Track::Ready => (format!("この{noun}: 準備済み"), reset),
+        Track::Unprepared => (
+            format!("この{noun}: 未準備 (再生すると準備します)"),
+            prepare,
+        ),
+        Track::Cancelled => ("準備を中止: もとの音で再生中".into(), prepare),
+        Track::Yielded => ("別の窓で準備: もとの音で再生中".into(), prepare),
+        Track::Failed => ("準備できませんでした: もとの音で再生中".into(), prepare),
+        Track::LongerThanTenMinutes => (format!("10 分より長い{noun}: もとの音で再生中"), prepare),
+        Track::LongerThanTwoHours => (format!("2 時間より長い{noun}: もとの音で再生中"), None),
+        Track::MissingAudio => (format!("この{noun}: 音声がありません"), None),
+        Track::Unavailable => ("使えない: もとの音で再生中".into(), None),
+    }
+}
+
+pub(crate) fn draw_part_popup(
+    ctx: &egui::Context,
+    id: egui::Id,
+    anchor_x: f32,
+    container_left: f32,
+    container_width: f32,
+    hud_top: f32,
+    popup_top: f32,
+    state: crate::video::normalize_types::PartPopupState,
+    parts: &[&str],
+    video: bool,
+    rect_out: &mut Option<egui::Rect>,
+) -> Option<crate::video::normalize_types::PartPopupAction> {
+    use crate::stem_addon::PartAvailability as Availability;
+    use crate::video::normalize_types::PartPopupAction as Action;
+    let mut action = None;
+    let available = state.available();
+    let height = if available {
+        58.0 + 27.0 * parts.len() as f32
+    } else {
+        58.0
+    };
+    if !available || !state.enabled {
+        finish_part_popup_controls(ctx, id);
+    }
+    let (rect, _) = draw_child_popup(
+        ctx,
+        id,
+        anchor_x,
+        container_left,
+        container_width,
+        328.0,
+        hud_top,
+        popup_top,
+        egui::Vec2::ZERO,
+        |_| height,
+        |ui, width| {
+            let (body, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+            let pad = 5.0_f32.min(width * 0.1);
+            let left = body.left() + pad;
+            let right = body.right() - pad;
+            let w = (right - left).max(0.0);
+            let y = body.top();
+            let ink = egui::Color32::from_gray(238);
+            let gray = egui::Color32::from_gray(130);
+            let painter = ui.painter();
+            let text = |pos: egui::Pos2,
+                        align: egui::Align,
+                        value: &str,
+                        size: f32,
+                        color,
+                        max_width: f32| {
+                let font = crate::ui_fonts::hud_text_font(size);
+                let ideal = painter
+                    .layout_no_wrap(value.to_owned(), font, color)
+                    .size()
+                    .x;
+                if max_width > 0.0 {
+                    let fitted = size * (max_width / ideal.max(1.0)).min(1.0);
+                    let font = crate::ui_fonts::hud_text_font(fitted);
+                    let offset = painter
+                        .layout_no_wrap("静".into(), font.clone(), color)
+                        .mesh_bounds
+                        .center()
+                        .y;
+                    let galley = painter.layout_no_wrap(value.to_owned(), font, color);
+                    painter.galley(
+                        egui::pos2(pos.x - galley.size().x * align.to_factor(), pos.y - offset),
+                        galley,
+                        color,
+                    );
+                }
+            };
+            let check_size = 14.0_f32.min(w * 0.2);
+            let check_rect = egui::Rect::from_min_size(
+                egui::pos2(left, y + 11.0 - check_size / 2.0),
+                egui::Vec2::splat(check_size),
+            );
+            let check_enabled = state.enabled || available;
+            let check = ui.interact(
+                egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + 22.0)),
+                id.with("enable"),
+                if check_enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            painter.rect_filled(
+                check_rect,
+                3.0,
+                if state.enabled {
+                    egui::Color32::from_rgb(0, 92, 128)
+                } else {
+                    egui::Color32::from_gray(60)
+                },
+            );
+            painter.rect_stroke(
+                check_rect,
+                3.0,
+                egui::Stroke::new(1.0, gray),
+                egui::StrokeKind::Inside,
+            );
+            if state.enabled {
+                let scale = check_size / 14.0;
+                painter.line(
+                    vec![
+                        check_rect.min + egui::vec2(3.0, 7.0) * scale,
+                        check_rect.min + egui::vec2(6.0, 10.0) * scale,
+                        check_rect.min + egui::vec2(11.0, 3.0) * scale,
+                    ],
+                    egui::Stroke::new(2.0 * scale, ink),
+                );
+            }
+            let label_x = check_rect.right() + 7.0_f32.min(w * 0.1);
+            text(
+                egui::pos2(label_x, y + 11.0),
+                egui::Align::Min,
+                "パート別の音量",
+                12.5,
+                if check_enabled { ink } else { gray },
+                right - label_x,
+            );
+            if check.clicked() {
+                action = Some(if state.enabled {
+                    Action::Disable
+                } else {
+                    Action::Enable
+                });
+            }
+            painter.hline(
+                left..=right,
+                y + 27.0,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(62)),
+            );
+            if !available {
+                let (message, color) = match state.availability {
+                    Availability::Checking if state.enabled => (
+                        format!("この{}: 確認中", if video { "動画" } else { "曲" }),
+                        gray,
+                    ),
+                    Availability::Checking => ("追加モデル・GPU を確認中です".into(), gray),
+                    Availability::Busy => ("追加モデルを取得・削除中です".into(), gray),
+                    Availability::Missing => (
+                        "使うには、追加モデルが必要です".into(),
+                        egui::Color32::from_gray(205),
+                    ),
+                    Availability::Gpu(gpu) => (gpu.reason().unwrap_or_default(), NORM_POPUP_ACCENT),
+                    Availability::Available => unreachable!(),
+                };
+                text(
+                    egui::pos2(left, y + 43.0),
+                    egui::Align::Min,
+                    &message,
+                    12.5,
+                    color,
+                    w,
+                );
+                return;
+            }
+            for (part, name) in parts.iter().enumerate() {
+                let center = y + 42.0 + part as f32 * 27.0;
+                let name_w = 52.0_f32.min(w * 0.24);
+                let percent_w = 46.0_f32.min(w * 0.24);
+                let slider = egui::Rect::from_min_max(
+                    egui::pos2(left + name_w, center - 12.0),
+                    egui::pos2(right - percent_w, center + 12.0),
+                );
+                let effective = state.levels_effective();
+                let (input, shown) = draw_quantized_slider(
+                    ui,
+                    slider,
+                    id.with(("level", part)),
+                    21,
+                    state.levels[part].min(100) as f32 / 100.0,
+                    1.0,
+                    QuantizedSliderAppearance {
+                        fill_color: if effective {
+                            NORM_POPUP_ACCENT
+                        } else if state.enabled {
+                            gray
+                        } else {
+                            egui::Color32::from_gray(74)
+                        },
+                        knob_color: if state.enabled { ink } else { gray },
+                        enabled: state.enabled,
+                        reset_on_secondary_click: true,
+                        knob_radius: NORM_POPUP_KNOB_RADIUS,
+                        track_half_height: 2.5,
+                    },
+                );
+                let value = match input {
+                    Some(QuantizedSliderInput::Reset) => {
+                        action = Some(Action::SetLevel(part, 100));
+                        100
+                    }
+                    Some(QuantizedSliderInput::Step(step)) => {
+                        let value = step as u32 * 5;
+                        action = Some(Action::SetLevel(part, value));
+                        value
+                    }
+                    None => shown.map_or(state.levels[part], |step| step as u32 * 5),
+                };
+                let color = if state.enabled { ink } else { gray };
+                text(
+                    egui::pos2(left, center),
+                    egui::Align::Min,
+                    name,
+                    12.5,
+                    color,
+                    name_w,
+                );
+                text(
+                    egui::pos2(right, center),
+                    egui::Align::Max,
+                    &format!("{value}%"),
+                    12.5,
+                    color,
+                    percent_w,
+                );
+            }
+            let (message, button) = part_popup_line(state, video);
+            let bottom = y + height - 11.0;
+            let button_w = 82.0_f32.min(w * 0.42);
+            let text_w = if button.is_some() {
+                w - button_w - 4.0_f32.min(w * 0.05)
+            } else {
+                w
+            };
+            text(
+                egui::pos2(left, bottom),
+                egui::Align::Min,
+                &message,
+                11.5,
+                if state.enabled { ink } else { gray },
+                text_w,
+            );
+            if let Some((label, intent, enabled)) = button {
+                let rect = egui::Rect::from_center_size(
+                    egui::pos2(right - button_w / 2.0, bottom),
+                    egui::vec2(button_w, 20.0),
+                );
+                let response = ui.interact(
+                    rect,
+                    id.with("bottom_action"),
+                    if enabled {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
+                );
+                painter.rect_filled(
+                    rect,
+                    3.0,
+                    egui::Color32::from_gray(if enabled && response.hovered() {
+                        80
+                    } else {
+                        50
+                    }),
+                );
+                painter.rect_stroke(
+                    rect,
+                    3.0,
+                    egui::Stroke::new(1.0, gray),
+                    egui::StrokeKind::Inside,
+                );
+                text(
+                    rect.center(),
+                    egui::Align::Center,
+                    label,
+                    11.5,
+                    if enabled { ink } else { gray },
+                    button_w,
+                );
+                if response.clicked() {
+                    action = Some(intent);
+                }
+            }
+        },
+    );
+    *rect_out = Some(rect);
+    action
+}
+
 #[doc(hidden)]
 pub fn draw_norm_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
     use NormTrackState::*;
@@ -8865,9 +9203,120 @@ pub fn draw_norm_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
     }
 }
 
+#[doc(hidden)]
+pub fn draw_part_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
+    use crate::stem_addon::{PartAvailability as Availability, StemGpuAvailability};
+    use crate::video::normalize_types::{PartPopupState, PartTrackState::*, VOCAL_PART_NAMES};
+    let states = [
+        (Ready, 0, Availability::Available),
+        (Ready, 60, Availability::Available),
+        (Checking, 0, Availability::Available),
+        (Unprepared, 0, Availability::Available),
+        (Cancelled, 0, Availability::Available),
+        (LongerThanTenMinutes, 0, Availability::Available),
+        (Off, 60, Availability::Available),
+        (Off, 100, Availability::Missing),
+        (
+            Off,
+            100,
+            Availability::Gpu(StemGpuAvailability::Unavailable),
+        ),
+        (LongerThanTwoHours, 0, Availability::Available),
+    ];
+    let ctx = ui.ctx().clone();
+    for (i, (track, level, availability)) in states.into_iter().enumerate() {
+        let x = ui.max_rect().left() + (i % 2) as f32 * 352.0;
+        let bottom = ui.max_rect().top() + 150.0 + (i / 2) as f32 * 148.0;
+        draw_part_popup(
+            &ctx,
+            egui::Id::unique(("part_popup_state", i)),
+            x + 176.0,
+            x,
+            352.0,
+            bottom,
+            bottom,
+            PartPopupState {
+                enabled: track != Off,
+                availability,
+                track,
+                levels: [level, 100, 100, 100],
+                can_prepare: true,
+                ..Default::default()
+            },
+            VOCAL_PART_NAMES,
+            false,
+            &mut None,
+        );
+    }
+}
+
 #[cfg(test)]
 mod norm_popup_1377_tests {
     use super::*;
+
+    #[test]
+    fn stem_1406_part_status_table() {
+        use crate::video::normalize_types::{
+            PartPopupAction as A, PartPopupState, PartTrackState as T,
+        };
+        for (track, text, action) in [
+            (T::Off, "オフ: もとの音のまま", None),
+            (T::Checking, "この曲: 確認中", Some(A::Reset)),
+            (T::Ready, "この曲: 準備済み", Some(A::Reset)),
+            (
+                T::Unprepared,
+                "この曲: 未準備 (再生すると準備します)",
+                Some(A::Prepare),
+            ),
+            (
+                T::Cancelled,
+                "準備を中止: もとの音で再生中",
+                Some(A::Prepare),
+            ),
+            (
+                T::Yielded,
+                "別の窓で準備: もとの音で再生中",
+                Some(A::Prepare),
+            ),
+            (
+                T::Failed,
+                "準備できませんでした: もとの音で再生中",
+                Some(A::Prepare),
+            ),
+            (
+                T::LongerThanTenMinutes,
+                "10 分より長い曲: もとの音で再生中",
+                Some(A::Prepare),
+            ),
+            (
+                T::LongerThanTwoHours,
+                "2 時間より長い曲: もとの音で再生中",
+                None,
+            ),
+            (T::MissingAudio, "この曲: 音声がありません", None),
+        ] {
+            let state = PartPopupState {
+                enabled: track != T::Off,
+                track,
+                can_prepare: true,
+                ..Default::default()
+            };
+            assert_eq!(state.levels_effective(), track == T::Ready);
+            let (actual, button) = part_popup_line(state, false);
+            assert_eq!(actual, text);
+            assert_eq!(button.map(|b| b.1), action);
+            if action == Some(A::Prepare) {
+                let (_, button) = part_popup_line(
+                    PartPopupState {
+                        can_prepare: false,
+                        ..state
+                    },
+                    true,
+                );
+                assert!(!button.unwrap().2);
+            }
+        }
+    }
 
     #[test]
     fn norm_popup_1377_text_color_and_measure_button() {
@@ -9013,6 +9462,136 @@ mod norm_popup_1377_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn stem_1406_part_slider_steps_reset_and_drag_finish() {
+        use crate::video::normalize_types::{
+            PartPopupAction as A, PartPopupState, PartTrackState, VOCAL_PART_NAMES,
+        };
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let id = egui::Id::unique("part-slider-test");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(543.0, 307.0));
+        let mut state = PartPopupState {
+            enabled: true,
+            track: PartTrackState::Ready,
+            availability: crate::stem_addon::PartAvailability::Available,
+            ..Default::default()
+        };
+        let run = |state, events, time, open| {
+            let mut action = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |_| {
+                    if open {
+                        action = draw_part_popup(
+                            &ctx,
+                            id,
+                            400.0,
+                            0.0,
+                            543.0,
+                            245.0,
+                            245.0,
+                            state,
+                            VOCAL_PART_NAMES,
+                            true,
+                            &mut None,
+                        );
+                    } else {
+                        finish_part_popup_controls(&ctx, id);
+                    }
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+            action
+        };
+        for time in [0.0, 0.1, 0.2] {
+            run(state, vec![], time, true);
+        }
+        let slider = ctx.read_response(id.with(("level", 0usize))).unwrap().rect;
+        let second = ctx.read_response(id.with(("level", 1usize))).unwrap().rect;
+        assert!(!slider.intersects(second));
+        let at = |fraction| {
+            egui::pos2(
+                slider.left()
+                    + NORM_POPUP_KNOB_RADIUS
+                    + (slider.width() - 2.0 * NORM_POPUP_KNOB_RADIUS) * fraction,
+                slider.center().y,
+            )
+        };
+        let button = |pos, pressed, button| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        assert_eq!(
+            run(
+                state,
+                button(at(0.23), true, egui::PointerButton::Primary),
+                1.0,
+                true
+            ),
+            Some(A::SetLevel(0, 25))
+        );
+        state.levels[0] = 25;
+        assert_eq!(
+            run(state, vec![egui::Event::PointerMoved(at(0.72))], 1.1, true),
+            Some(A::SetLevel(0, 70))
+        );
+        state.levels[0] = 70;
+        run(state, vec![], 1.2, false);
+        assert_ne!(ctx.dragged_id(), Some(id.with(("level", 0usize))));
+        assert!(
+            run(
+                state,
+                button(at(0.72), false, egui::PointerButton::Primary),
+                1.3,
+                false
+            )
+            .is_none()
+        );
+        for time in [2.0, 2.1, 2.2] {
+            run(state, vec![], time, true);
+        }
+        run(
+            state,
+            button(at(0.72), true, egui::PointerButton::Secondary),
+            3.0,
+            true,
+        );
+        assert_eq!(
+            run(
+                state,
+                button(at(0.72), false, egui::PointerButton::Secondary),
+                3.1,
+                true
+            ),
+            Some(A::SetLevel(0, 100))
+        );
+        state.enabled = false;
+        state.track = PartTrackState::Off;
+        run(state, vec![], 4.0, true);
+        assert!(
+            run(
+                state,
+                button(at(0.0), true, egui::PointerButton::Primary),
+                4.1,
+                true
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -9257,6 +9836,7 @@ fn draw_speed_fine_controls(
             fill_color: QUANTIZED_SLIDER_FILL_COLOR,
             knob_color: ui.visuals().widgets.noninteractive.fg_stroke.color,
             enabled: true,
+            reset_on_secondary_click: false,
             knob_radius: 6.0,
             track_half_height: 3.0,
         },

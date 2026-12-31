@@ -12483,6 +12483,7 @@ pub(crate) struct MusicChromeViewState {
     pub(crate) audio_effects: crate::video::audio::AudioEffectsHudState,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
     pub(crate) norm_popup: crate::video::normalize_types::NormPopupState,
+    pub(crate) part_popup: crate::video::normalize_types::PartPopupState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
     pub(crate) show_row_stepper: bool,
@@ -26184,6 +26185,7 @@ impl App {
             },
             normalize_ui_state,
             norm_popup: self.norm_popup_state(fs_idx),
+            part_popup: self.part_popup_state(fs_idx),
             bookmark_secs,
             bookmarks_loaded: self.music_bookmarks_loaded_for.is_some(),
             show_row_stepper,
@@ -26216,6 +26218,7 @@ impl App {
             audio_effects: Default::default(),
             normalize_ui_state: info.normalize_ui_state,
             norm_popup: info.norm_popup,
+            part_popup: info.part_popup,
             bookmark_secs: info.bookmark_secs.clone(),
             bookmarks_loaded: info.bookmarks_loaded,
             // ParkedLive does not expose timeline input, but the chrome keeps the same visible
@@ -71338,6 +71341,165 @@ mod music_full_width_hud_tests {
     }
 
     #[test]
+    fn stem_1406_part_egui_video_escape_cancels_shared_board() {
+        let (mut app, ctx) = fixture();
+        app.items
+            .push(GridItem::Video(PathBuf::from("music-hud-layout.flac")));
+        app.stem_setup.part_model_for_test(true);
+        app.handle_part_popup_action(
+            &ctx,
+            0,
+            crate::video::normalize_types::PartPopupAction::Enable,
+        );
+        scan(&mut app);
+        let player = app.fs_video_player(0).unwrap();
+        let position = (player.position_secs(), player.current_seek_serial());
+        player.stem_table().set(
+            1,
+            crate::video::stem_source::StemTrackSource::Original(
+                crate::video::stem_source::StemOriginalReason::Unprepared,
+            ),
+        );
+        let (_, rx) = std::sync::mpsc::channel();
+        app.playback_preparation.as_mut().unwrap().step =
+            prep::PreparationStep::Stem(prep::StemJob {
+                position,
+                work: crate::stem::worker::StemWork {
+                    id: 1,
+                    started_at: std::time::Instant::now(),
+                    cancel: Default::default(),
+                    progress: Default::default(),
+                    rx,
+                },
+            });
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| {
+                let keys = native_video_key_events_from_ctx(&ctx);
+                assert_eq!(keys.len(), 1);
+                app.handle_native_video_key_event(&ctx, 0, keys[0]);
+            },
+        );
+        crate::egui_output::discard_headless_output(output);
+        assert!(app.playback_preparation.is_none());
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(matches!(
+            app.fs_video_player(0).unwrap().stem_table().get(1),
+            crate::video::stem_source::StemTrackSource::Original(
+                crate::video::stem_source::StemOriginalReason::Cancelled
+            )
+        ));
+    }
+
+    #[test]
+    fn stem_1406_part_music_button_popup_and_board() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        for (width, place) in [
+            (1200.0, PlaybackControlPlace::Bar),
+            (360.0, PlaybackControlPlace::Panel),
+        ] {
+            for available in [false, true] {
+                let (mut app, ctx) = fixture();
+                app.stem_setup.part_model_for_test(available);
+                let size = egui::vec2(width, 614.0);
+                let mut probe = frame(&mut app, &ctx, size, vec![]);
+                for _ in 0..4 {
+                    probe = frame(&mut app, &ctx, size, vec![]);
+                }
+                if place == PlaybackControlPlace::Panel {
+                    for pressed in [true, false] {
+                        frame(
+                            &mut app,
+                            &ctx,
+                            size,
+                            button(probe.more.center(), pressed, false),
+                        );
+                    }
+                    for _ in 0..4 {
+                        probe = frame(&mut app, &ctx, size, vec![]);
+                    }
+                }
+                let id = probe.scope.with(("music_hud_part", 0usize));
+                let id = if place == PlaybackControlPlace::Panel {
+                    id.with("overflow_panel")
+                } else {
+                    id
+                };
+                let pos = ctx.read_response(id).unwrap().rect.center();
+                for pressed in [true, false] {
+                    frame(&mut app, &ctx, size, button(pos, pressed, false));
+                }
+                let expected = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                assert_eq!(app.music_playback_popup, expected);
+                assert_eq!(app.settings.audio_stem_enabled, available);
+                if !available {
+                    continue;
+                }
+                scan(&mut app);
+                // Replace the job with the stem stage under the same preparation owner.
+                let player = app.fs_video_player(0).unwrap();
+                let position = (player.position_secs(), player.current_seek_serial());
+                let progress = std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                );
+                let (_, rx) = std::sync::mpsc::channel();
+                app.playback_preparation.as_mut().unwrap().step =
+                    prep::PreparationStep::Stem(prep::StemJob {
+                        position,
+                        work: crate::stem::worker::StemWork {
+                            id: 1,
+                            started_at: std::time::Instant::now(),
+                            cancel: Default::default(),
+                            progress,
+                            rx,
+                        },
+                    });
+                for height in [614.0, 240.0] {
+                    let small = egui::vec2(width, height);
+                    for _ in 0..4 {
+                        probe = frame(&mut app, &ctx, small, vec![]);
+                    }
+                    assert_eq!(app.music_playback_popup, expected);
+                    assert_eq!(app.visible_music_playback_popup(), PlaybackPopup::Closed);
+                    let cancel = ctx
+                        .read_response(probe.scope.with(("music_normalize_cancel", 0usize)))
+                        .unwrap()
+                        .rect;
+                    assert!(
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, small).contains_rect(cancel)
+                    );
+                    if height == 240.0 {
+                        for pressed in [true, false] {
+                            frame(
+                                &mut app,
+                                &ctx,
+                                small,
+                                button(cancel.center(), pressed, false),
+                            );
+                        }
+                        assert!(app.playback_preparation.is_none());
+                    }
+                }
+                for _ in 0..4 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert_eq!(app.visible_music_playback_popup(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn norm_popup_1377_music_switch_measure_modal_and_source_close() {
         use crate::video::playback_controls::{
             PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
@@ -96604,6 +96766,7 @@ mod tests {
             normalize_ui_state: crate::video::normalize_types::NormalizeUiState::OnApplied {
                 gain_db: 1.5,
             },
+            part_popup: Default::default(),
             norm_popup: crate::video::normalize_types::NormPopupState {
                 enabled: true,
                 ..Default::default()
@@ -119551,6 +119714,7 @@ mod music_overflow_tests {
             audio_effects: Default::default(),
             normalize_ui_state: Default::default(),
             norm_popup: Default::default(),
+            part_popup: Default::default(),
             bookmark_secs: Vec::new(),
             bookmarks_loaded: true,
             show_row_stepper: true,

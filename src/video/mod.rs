@@ -1500,6 +1500,7 @@ pub enum NativeVideoOutputEvent {
         name: String,
     },
     NormPopup(crate::video::normalize_types::NormPopupAction),
+    PartPopup(crate::video::normalize_types::PartPopupAction),
     ToggleAudioEffects,
     /// スキャン中の進捗パネル × ボタン or ESC でキャンセル。
     CancelNormalizeScan,
@@ -6188,6 +6189,7 @@ fn send_native_overlay_command(
         Command::RemoveTag { name } => NativeVideoOutputEvent::RemoveTag { name },
         Command::OpenTagViewForTag { name } => NativeVideoOutputEvent::OpenTagViewForTag { name },
         Command::NormPopup(action) => NativeVideoOutputEvent::NormPopup(action),
+        Command::PartPopup(action) => NativeVideoOutputEvent::PartPopup(action),
         Command::ToggleAudioEffects => NativeVideoOutputEvent::ToggleAudioEffects,
         Command::CancelNormalizeScan => NativeVideoOutputEvent::CancelNormalizeScan,
     };
@@ -12060,6 +12062,9 @@ fn run_native_video_output(
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleAudioEffects => {
                                     send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::ToggleAudioEffects);
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::PartPopup(action) => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::PartPopup(action));
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::NormPopup(action) => {
                                     send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::NormPopup(action));

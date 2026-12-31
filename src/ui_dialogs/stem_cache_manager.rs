@@ -826,7 +826,6 @@ mod tests {
             id: id.into(),
             source: PathBuf::from("C:/disposable/songs").join(name),
             bytes,
-            created_at: last_used_at,
             last_used_at,
             key: StemKey {
                 path_key: name.into(),

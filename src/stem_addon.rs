@@ -231,6 +231,30 @@ pub(crate) fn gpu_availability(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PartAvailability {
+    #[default]
+    Checking,
+    Missing,
+    Busy,
+    Gpu(StemGpuAvailability),
+    Available,
+}
+
+pub(crate) fn part_availability(owner: &ModelAddon, gpu: StemGpuAvailability) -> PartAvailability {
+    if owner.operation() != AddonOperation::None {
+        PartAvailability::Busy
+    } else if !owner.has_scanned() || owner.is_scanning() || gpu == StemGpuAvailability::Checking {
+        PartAvailability::Checking
+    } else if !gpu.can_download() {
+        PartAvailability::Gpu(gpu)
+    } else if !owner.status().is_installed() {
+        PartAvailability::Missing
+    } else {
+        PartAvailability::Available
+    }
+}
+
 pub(crate) struct StemAddon {
     pub owner: ModelAddon,
 }

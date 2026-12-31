@@ -178,15 +178,20 @@ impl App {
         if !self.preparation_blocks_input(fs_idx) {
             return None;
         }
-        let (progress, stem) = match &self.playback_preparation.as_ref()?.step {
-            PreparationStep::Normalize(scan) => (&scan.progress, false),
-            PreparationStep::Stem(job) => (&job.work.progress, true),
+        let (progress, stem, elapsed_secs) = match &self.playback_preparation.as_ref()?.step {
+            PreparationStep::Normalize(scan) => (&scan.progress, false, 0),
+            PreparationStep::Stem(job) => (
+                &job.work.progress,
+                true,
+                job.work.started_at.elapsed().as_secs(),
+            ),
         };
         Some(NormalizeProgressSnapshot {
             pts_processed_ms: progress.pts_processed_ms.load(Ordering::Acquire),
             duration_ms: progress.duration_ms.load(Ordering::Acquire),
             indeterminate: progress.indeterminate.load(Ordering::Acquire),
             stem,
+            elapsed_secs,
         })
     }
 

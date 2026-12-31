@@ -99,7 +99,6 @@ pub(crate) struct StemCacheRow {
     pub id: String,
     pub source: PathBuf,
     pub bytes: u64,
-    pub created_at: i64,
     pub last_used_at: i64,
     pub key: StemKey,
 }
@@ -255,7 +254,7 @@ impl Ledger {
                 id TEXT PRIMARY KEY, path_key TEXT NOT NULL, mtime INTEGER NOT NULL,
                 source_size INTEGER NOT NULL, stream_index INTEGER NOT NULL,
                 mode INTEGER NOT NULL, model_version TEXT NOT NULL, format_version INTEGER NOT NULL,
-                source TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                source TEXT NOT NULL, bytes INTEGER NOT NULL,
                 last_used_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS stems_source ON stems(path_key, stream_index, mode);
             CREATE INDEX IF NOT EXISTS stems_lru ON stems(last_used_at);",
@@ -318,7 +317,6 @@ impl Ledger {
         let mut temporary = tempfile::NamedTempFile::new_in(&self.root)?;
         write_data(BufWriter::new(temporary.as_file_mut()), data)?;
         let temporary = temporary.into_temp_path(); // close before rename
-        let timestamp = now();
         let accessed = self.access_time()?;
         if !key.source_matches(source) {
             return Ok(SaveOutcome::SourceChanged);
@@ -326,7 +324,7 @@ impl Ledger {
         // A file of this name without a row is a leftover of ours; replacing it is the repair.
         temporary.persist(self.payload(&id)?)?;
         let inserted = self.db.execute(
-            "INSERT OR REPLACE INTO stems VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            "INSERT OR REPLACE INTO stems VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 id,
                 key.path_key,
@@ -338,7 +336,6 @@ impl Ledger {
                 key.format_version,
                 source.to_string_lossy(),
                 size,
-                timestamp,
                 accessed
             ],
         );
@@ -393,7 +390,7 @@ impl Ledger {
     }
 
     fn list(&self) -> Result<Vec<StemCacheRow>> {
-        let mut stmt = self.db.prepare("SELECT id,path_key,mtime,source_size,stream_index,mode,model_version,format_version,source,bytes,created_at,last_used_at FROM stems ORDER BY last_used_at DESC, rowid DESC")?;
+        let mut stmt = self.db.prepare("SELECT id,path_key,mtime,source_size,stream_index,mode,model_version,format_version,source,bytes,last_used_at FROM stems ORDER BY last_used_at DESC, rowid DESC")?;
         let rows = stmt
             .query_map([], |r| {
                 let source = PathBuf::from(r.get::<_, String>(8)?);
@@ -406,8 +403,7 @@ impl Ledger {
                     id: r.get(0)?,
                     source,
                     bytes: r.get(9)?,
-                    created_at: r.get(10)?,
-                    last_used_at: r.get(11)?,
+                    last_used_at: r.get(10)?,
                     key: StemKey {
                         path_key: r.get(1)?,
                         mtime: r.get(2)?,

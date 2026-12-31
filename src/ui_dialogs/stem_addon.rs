@@ -4,7 +4,10 @@ use crate::ai::runtime::directml::AdapterDisplayState;
 use crate::ai::runtime::directml::{directml_adapter_display, request_adapter_display};
 use crate::app::App;
 use crate::stem::StemMode;
-use crate::stem_addon::{StemAddon, StemGpuAvailability, StemModelKind, gpu_availability};
+use crate::stem_addon::{
+    PartAvailability, StemAddon, StemGpuAvailability, StemModelKind, gpu_availability,
+    part_availability,
+};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -150,6 +153,59 @@ impl StemSetup {
         }]
     }
 
+    #[cfg(test)]
+    pub(crate) fn part_model_for_test(&mut self, installed: bool) {
+        let kind = StemModelKind::Vocal;
+        let owner = &mut self.model_mut(kind).owner;
+        owner.set_status_for_test(if installed {
+            AddonStatus::Valid {
+                model_id: kind.model_id().into(),
+                bytes: kind.model_bytes(),
+                model_path: PathBuf::from("fixture.onnx"),
+                mmproj_path: None,
+            }
+        } else {
+            AddonStatus::Missing
+        });
+        self.test_adapter = Some(AdapterDisplayState::Ready(
+            crate::ai::runtime::directml::AdapterDisplay {
+                name: "fixture".into(),
+                device_id: 0,
+                dedicated_bytes: 16 * (1 << 30),
+                shared_bytes: 0,
+                kind: crate::ai::runtime::directml::AdapterKind::Discrete,
+            },
+        ));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn part_scan_started_for_test(&self) -> bool {
+        self.models
+            .iter()
+            .any(|addon| addon.owner.has_scanned() || addon.owner.is_scanning())
+    }
+
+    pub(crate) fn availability(&self, mode: StemMode) -> PartAvailability {
+        let kind = StemModelKind::from_mode(mode);
+        part_availability(
+            &self.model(kind).owner,
+            gpu_availability(kind, &self.adapter()),
+        )
+    }
+
+    pub(crate) fn request_part_check(&mut self, mode: StemMode, ctx: &egui::Context) {
+        let owner = &mut self.model_mut(StemModelKind::from_mode(mode)).owner;
+        owner.bind_completion_wake(ctx);
+        owner.request_scan();
+        #[cfg(test)]
+        if self.test_adapter.is_some() {
+            return;
+        }
+        if matches!(self.adapter(), AdapterDisplayState::Checking) {
+            request_adapter_display(ctx);
+        }
+    }
+
     pub(crate) fn installed_model(&self, mode: StemMode) -> Option<(&Path, &str)> {
         self.model(StemModelKind::from_mode(mode)).installed_model()
     }
@@ -165,19 +221,14 @@ impl StemSetup {
             owner.request_scan();
             return None;
         }
-        if owner.is_scanning() {
-            return None;
+        match self.availability(mode) {
+            PartAvailability::Checking => None,
+            PartAvailability::Available => Some(
+                self.installed_model(mode)
+                    .map(|(path, version)| (path.to_owned(), version.to_owned())),
+            ),
+            _ => Some(None),
         }
-        let gpu = gpu_availability(kind, &self.adapter());
-        if gpu == StemGpuAvailability::Checking {
-            return None;
-        }
-        Some(if gpu.can_download() {
-            self.installed_model(mode)
-                .map(|(path, version)| (path.to_owned(), version.to_owned()))
-        } else {
-            None
-        })
     }
 
     pub(crate) fn modal_open(&self) -> bool {
@@ -220,9 +271,7 @@ impl StemSetup {
             status,
             path: owner.root().to_owned(),
             gpu,
-            can_download: idle
-                && gpu.can_download()
-                && !owner.status().is_installed()
+            can_download: part_availability(owner, gpu) == PartAvailability::Missing
                 && self.dialog.is_none(),
             can_remove: idle
                 && !matches!(owner.status(), AddonStatus::Missing)
@@ -355,16 +404,14 @@ impl App {
     }
 
     pub(crate) fn poll_stem_setup(&mut self, ctx: &egui::Context) {
-        if self.stem_control.configuration.enabled {
-            for kind in StemModelKind::ALL {
-                self.stem_setup
-                    .model_mut(kind)
-                    .owner
-                    .bind_completion_wake(ctx);
-            }
-            if matches!(self.stem_setup.adapter(), AdapterDisplayState::Checking) {
-                request_adapter_display(ctx);
-            }
+        // The first press on Part must already know whether the model is usable,
+        // as Norm does. Nothing is checked until something is being played.
+        let playing_screen = self
+            .fullscreen_idx
+            .is_some_and(|idx| self.fs_video_player(idx).is_some());
+        if self.stem_control.configuration.enabled || playing_screen {
+            self.stem_setup
+                .request_part_check(self.stem_control.configuration.mode, ctx);
         }
         self.stem_setup.poll(ctx);
     }
@@ -587,6 +634,44 @@ mod tests {
             assert_eq!(setup.view(kind, gpu).can_remove, installed);
         }
         setup
+    }
+
+    #[test]
+    fn stem_1406_part_availability_table() {
+        use PartAvailability as A;
+        use StemGpuAvailability as G;
+        let kind = StemModelKind::Vocal;
+        let unscanned = StemAddon::new(kind, PathBuf::from("fixture"));
+        assert_eq!(
+            part_availability(&unscanned.owner, G::Available),
+            A::Checking
+        );
+        for installed in [false, true] {
+            let mut setup = fixture(installed, G::Available);
+            let owner = &mut setup.model_mut(kind).owner;
+            for (gpu, expected) in [
+                (G::Checking, A::Checking),
+                (G::Unavailable, A::Gpu(G::Unavailable)),
+                (G::NoDedicatedMemory, A::Gpu(G::NoDedicatedMemory)),
+                (G::Insufficient(1), A::Gpu(G::Insufficient(1))),
+                (
+                    G::Available,
+                    if installed { A::Available } else { A::Missing },
+                ),
+            ] {
+                assert_eq!(part_availability(owner, gpu), expected);
+            }
+            owner.set_status_for_test(AddonStatus::Corrupt("fixture".into()));
+            assert_eq!(part_availability(owner, G::Available), A::Missing);
+            for op in [
+                AddonOperation::Installing,
+                AddonOperation::Cancelling,
+                AddonOperation::Removing,
+            ] {
+                owner.set_operation_for_test(op);
+                assert_eq!(part_availability(owner, G::Available), A::Busy);
+            }
+        }
     }
 
     #[test]

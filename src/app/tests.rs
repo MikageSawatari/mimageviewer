@@ -72619,6 +72619,7 @@ mod still_window_mode_key_tests {
                 resume_owed: true,
                 step: prep::PreparationStep::Stem(prep::StemJob {
                     work: crate::stem::worker::StemWork {
+                        started_at: std::time::Instant::now(),
                         id: 1,
                         cancel: cancel.clone(),
                         progress: Default::default(),
@@ -72674,6 +72675,7 @@ mod still_window_mode_key_tests {
             resume_owed: true,
             step: prep::PreparationStep::Stem(prep::StemJob {
                 work: crate::stem::worker::StemWork {
+                    started_at: std::time::Instant::now(),
                     id: 1,
                     cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     progress: Default::default(),
@@ -72744,6 +72746,7 @@ mod still_window_mode_key_tests {
             resume_owed: true,
             step: prep::PreparationStep::Stem(prep::StemJob {
                 work: crate::stem::worker::StemWork {
+                    started_at: std::time::Instant::now(),
                     id: 1,
                     cancel: cancel.clone(),
                     progress: Default::default(),
@@ -72814,6 +72817,7 @@ mod still_window_mode_key_tests {
                     resume_owed: true,
                     step: prep::PreparationStep::Stem(prep::StemJob {
                         work: crate::stem::worker::StemWork {
+                            started_at: std::time::Instant::now(),
                             id: 1,
                             cancel: cancel.clone(),
                             progress: Default::default(),

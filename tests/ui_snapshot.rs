@@ -7724,6 +7724,18 @@ fn norm_popup_1377_states_dark() {
 
 #[test]
 #[cfg(windows)]
+fn stem_1406_part_popup_states_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_popup_states_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(720.0, 764.0),
+        None,
+        mimageviewer::video::native_presenter::draw_part_popup_states_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
 fn norm_popup_1377_native_200pct_dark() {
     let size = egui::vec2(1093.0, 614.0) / 2.0;
     let mut harness = test_ui::builder()

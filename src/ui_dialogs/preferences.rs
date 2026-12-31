@@ -3400,6 +3400,8 @@ impl App {
             self.release_search_history_departure_hold(*kind);
         }
         *self.settings = settings;
+        #[cfg(windows)]
+        self.sync_part_configuration();
         self.ref_board_service
             .set_notification_duration(self.settings.notification_duration);
         self.ref_board_service

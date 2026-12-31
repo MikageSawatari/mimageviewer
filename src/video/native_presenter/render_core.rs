@@ -7645,6 +7645,7 @@ pub enum NativeOverlayCommand {
         name: String,
     },
     NormPopup(crate::video::normalize_types::NormPopupAction),
+    PartPopup(crate::video::normalize_types::PartPopupAction),
     ToggleAudioEffects,
     /// スキャン中の進捗パネル × / ESC でキャンセル。
     CancelNormalizeScan,
@@ -12381,6 +12382,7 @@ mod cvd_tests {
                     overlay.bottom_lock = BottomBarLock::BarOnly;
                     overlay.set_normalize_state(
                         crate::video::normalize_types::NormalizeOverlayState {
+                            part: Default::default(),
                             popup: Default::default(),
                             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
                             progress: Some(Default::default()),
@@ -14834,6 +14836,7 @@ impl NativeEguiOverlayState {
         self.wheel_remainder = WheelRemainder::None;
         for place in [NativeControlPlace::Bar, NativeControlPlace::Panel] {
             finish_moved_control(&self.egui_ctx, native_norm_popup_id(place).with("level"));
+            finish_part_popup_controls(&self.egui_ctx, native_part_popup_id(place));
             finish_moved_control(
                 &self.egui_ctx,
                 native_speed_popup_id(place).with("fine_slider"),
@@ -18110,6 +18113,7 @@ impl NativeEguiOverlayState {
                                     limiter_ceiling_hit,
                                     normalize_ui_state: normalize_state_snap.ui_state,
                                     norm_popup: normalize_state_snap.popup,
+                                    part_popup: normalize_state_snap.part,
                                     audio_only,
                                     bottom_lock,
                                     effective_bottom_lock: resolved_chrome.bottom_lock,
@@ -19965,6 +19969,7 @@ struct NativeBottomControls<'a> {
     limiter_ceiling_hit: bool,
     normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
     norm_popup: crate::video::normalize_types::NormPopupState,
+    part_popup: crate::video::normalize_types::PartPopupState,
     audio_only: bool,
     bottom_lock: BottomBarLock,
     effective_bottom_lock: BottomBarLock,
@@ -20074,6 +20079,7 @@ fn draw_native_bottom_controls(
         limiter_ceiling_hit: _,
         normalize_ui_state,
         norm_popup: _,
+        part_popup: _,
         audio_only: _,
         bottom_lock,
         effective_bottom_lock,
@@ -20279,7 +20285,7 @@ fn draw_native_bottom_controls(
 
 #[derive(Default)]
 struct NativeControlPlacements {
-    places: [Option<NativeControlPlace>; 25],
+    places: [Option<NativeControlPlace>; 26],
     child_buttons: [Option<egui::Rect>; PlaybackChildKind::ALL.len()],
 }
 
@@ -20314,14 +20320,15 @@ fn native_child_item(kind: PlaybackChildKind) -> super::bottom_hud::Item {
     match kind {
         PlaybackChildKind::Speed => super::bottom_hud::Item::Speed,
         PlaybackChildKind::Norm => super::bottom_hud::Item::Norm,
+        PlaybackChildKind::Part => super::bottom_hud::Item::Part,
     }
 }
 
-const NATIVE_FALLING_ITEMS: [super::bottom_hud::Item; 17] = {
+const NATIVE_FALLING_ITEMS: [super::bottom_hud::Item; 18] = {
     use super::bottom_hud::Item::*;
     [
         Replay, Loop, AbRepeat, Continuous, PrevMarker, NextMarker, PrevFrame, CopyFrame,
-        SaveFrame, NextFrame, Time, Speed, Norm, Fx, Volume, Db, Limiter,
+        SaveFrame, NextFrame, Time, Speed, Norm, Part, Fx, Volume, Db, Limiter,
     ]
 };
 
@@ -20350,6 +20357,13 @@ fn draw_native_falling_controls(
         view.normalize_ui_state,
         crate::video::normalize_types::NormalizeUiState::Scanning
     );
+    let previous_part = match *popup {
+        PlaybackPopup::Child {
+            kind: PlaybackChildKind::Part,
+            place,
+        } => Some(place),
+        _ => None,
+    };
     let more = layout.get(More);
     if scanning {
         placements.clear(&ctx, last_volume_target, commands);
@@ -20410,7 +20424,7 @@ fn draw_native_falling_controls(
     if popup.child_kind().is_none() {
         *child_rect = None;
     }
-    let mut next_places = [None; 25];
+    let mut next_places = [None; 26];
     for item in NATIVE_FALLING_ITEMS {
         let index = item as usize;
         next_places[index] = if layout.get(item).is_some() {
@@ -20427,6 +20441,9 @@ fn draw_native_falling_controls(
                 finish_moved_control(&ctx, native_falling_control_id(item, old));
                 if item == Norm {
                     finish_moved_control(&ctx, native_norm_popup_id(old).with("level"));
+                }
+                if item == Part {
+                    finish_part_popup_controls(&ctx, native_part_popup_id(old));
                 }
                 if item == Speed {
                     finish_moved_control(&ctx, native_speed_popup_id(old).with("fine_slider"));
@@ -20658,6 +20675,11 @@ fn draw_native_falling_controls(
     if !popup.overflow_open() {
         *panel_rect = None;
     }
+    if let Some(place) = previous_part
+        && *popup != PlaybackPopup::child(PlaybackChildKind::Part, place)
+    {
+        finish_part_popup_controls(&ctx, native_part_popup_id(place));
+    }
     // Consume the owned wheel after the front widgets/ScrollArea have used it.
     let front = native_bottom_front_regions(
         *popup,
@@ -20692,6 +20714,7 @@ fn native_falling_control_id(item: super::bottom_hud::Item, place: NativeControl
         Time => "native_video_time",
         Speed => "native_video_speed",
         Norm => "native_video_normalize",
+        Part => "native_video_part",
         Fx => "native_video_fx",
         Volume => "native_video_volume",
         Db => "native_video_db",
@@ -20704,6 +20727,10 @@ fn native_falling_control_id(item: super::bottom_hud::Item, place: NativeControl
     } else {
         id
     }
+}
+
+fn native_part_popup_id(place: NativeControlPlace) -> egui::Id {
+    native_falling_control_id(super::bottom_hud::Item::Part, place).with("popup")
 }
 
 fn native_norm_popup_id(place: NativeControlPlace) -> egui::Id {
@@ -21077,6 +21104,62 @@ fn draw_native_falling_control(
                 commands.push(NativeOverlayCommand::NormPopup(action));
             }
             popup.write_child(PlaybackChildKind::Norm, before, open, place);
+        }
+        HudItem::Part => {
+            use crate::video::normalize_types::PartPopupAction;
+            let state = view.part_popup;
+            let scanning = normalize_ui_state.modal_active();
+            let response = ui.interact(
+                rect,
+                native_falling_control_id(item, place),
+                egui::Sense::click(),
+            );
+            draw_overlay_button_bg(
+                painter,
+                rect,
+                response.hovered() && !scanning,
+                state.enabled && !scanning,
+            );
+            painter.galley_with_override_text_color(
+                egui::pos2(rect.center().x, text_center_y) - layout.labels.part.size() * 0.5,
+                layout.labels.part.clone(),
+                part_button_color(state, scanning),
+            );
+            let before = popup.child_open(PlaybackChildKind::Part);
+            let mut open = before;
+            if !scanning {
+                if response.clicked() {
+                    open = !open;
+                    if open && let Some(action) = state.open_action() {
+                        commands.push(NativeOverlayCommand::PartPopup(action));
+                    }
+                } else if response.secondary_clicked() {
+                    commands.push(NativeOverlayCommand::PartPopup(PartPopupAction::Disable));
+                }
+            }
+            if open {
+                if let Some(action) = draw_part_popup(
+                    &ctx,
+                    native_part_popup_id(place),
+                    rect.center().x,
+                    0.0,
+                    overlay_width_points,
+                    view.hud_rect.top(),
+                    popup_top,
+                    state,
+                    crate::video::normalize_types::VOCAL_PART_NAMES,
+                    !view.audio_only,
+                    last_drawn_child_popup_rect,
+                ) {
+                    commands.push(NativeOverlayCommand::PartPopup(action));
+                }
+            } else {
+                let _ = response.hover_tip_dark(state.button_tooltip(true));
+                if before {
+                    finish_part_popup_controls(&ctx, native_part_popup_id(place));
+                }
+            }
+            popup.write_child(PlaybackChildKind::Part, before, open, place);
         }
         HudItem::Fx => {
             let state = view
@@ -21602,6 +21685,7 @@ fn draw_native_bottom_snapshot_with_popup_background(
             muted: false,
             limiter_ceiling_hit: false,
             norm_popup: norm_state,
+            part_popup: Default::default(),
             audio_only: false,
             normalize_ui_state: if scan {
                 NormalizeUiState::Scanning
@@ -21647,6 +21731,7 @@ fn draw_native_bottom_snapshot_with_popup_background(
                 duration_ms: 30_000,
                 indeterminate: false,
                 stem: false,
+                elapsed_secs: 0,
             },
             Some(layout.navigation()),
             &mut commands,
@@ -21840,6 +21925,7 @@ mod chrome_suppression_interaction_tests {
                     (true, NormalizeUiState::OnUnmeasured),
                 ] {
                     state.set_normalize_state(NormalizeOverlayState {
+                        part: Default::default(),
                         ui_state,
                         popup: NormPopupState {
                             enabled,
@@ -21862,6 +21948,133 @@ mod chrome_suppression_interaction_tests {
         }
 
         #[test]
+        fn stem_1406_part_native_button_popup_and_board() {
+            use crate::stem_addon::PartAvailability;
+            use crate::video::normalize_types::{
+                NormalizeOverlayState, NormalizeProgressSnapshot, NormalizeUiState,
+                PartPopupAction, PartPopupState, PartTrackState,
+            };
+            for (width, place) in [
+                (543, NativeControlPlace::Panel),
+                (1400, NativeControlPlace::Bar),
+            ] {
+                for available in [false, true] {
+                    let mut state = narrow();
+                    state.resize_dimensions(width, 720);
+                    state.set_normalize_state(NormalizeOverlayState {
+                        part: PartPopupState {
+                            availability: if available {
+                                PartAvailability::Available
+                            } else {
+                                PartAvailability::Missing
+                            },
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                    for _ in 0..4 {
+                        frame(&mut state);
+                    }
+                    if place == NativeControlPlace::Panel {
+                        open_panel(&mut state);
+                    }
+                    let pos = control(&state, Item::Part, place);
+                    let commands = click(&mut state, pos);
+                    let expected_action = if available {
+                        PartPopupAction::Enable
+                    } else {
+                        PartPopupAction::Open
+                    };
+                    assert!(commands.iter().any(
+                        |c| matches!(c, NativeOverlayCommand::PartPopup(a) if *a == expected_action)
+                    ));
+                    let expected = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                    assert_eq!(state.playback_popup, expected);
+                    if !available {
+                        continue;
+                    }
+                    let part = PartPopupState {
+                        enabled: true,
+                        availability: PartAvailability::Available,
+                        track: PartTrackState::Checking,
+                        ..Default::default()
+                    };
+                    state.set_normalize_state(NormalizeOverlayState {
+                        part,
+                        ..Default::default()
+                    });
+                    for _ in 0..4 {
+                        frame(&mut state);
+                    }
+                    assert!(state.last_drawn_child_popup_rect.is_some());
+                    // Secondary click uses the same action from both placements.
+                    pointer(&mut state, pos);
+                    let mut commands = Vec::new();
+                    for pressed in [true, false] {
+                        state.pending_events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Secondary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        commands.extend(frame(&mut state).commands.clone());
+                    }
+                    assert!(commands.iter().any(|c| matches!(
+                        c,
+                        NativeOverlayCommand::PartPopup(PartPopupAction::Disable)
+                    )));
+                    state.set_normalize_state(NormalizeOverlayState {
+                        part,
+                        ui_state: NormalizeUiState::Scanning,
+                        progress: Some(NormalizeProgressSnapshot {
+                            stem: true,
+                            duration_ms: 1000,
+                            pts_processed_ms: 380,
+                            elapsed_secs: 12,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    });
+                    for height in [720, 240] {
+                        state.resize_dimensions(width, height);
+                        for _ in 0..4 {
+                            frame(&mut state);
+                        }
+                        assert_eq!(state.visible_playback_popup(), PlaybackPopup::Closed);
+                        assert!(state.last_drawn_child_popup_rect.is_none());
+                        let cancel = state
+                            .egui_ctx
+                            .read_response(egui::Id::unique("native_video_normalize_cancel"))
+                            .unwrap()
+                            .rect;
+                        let screen = egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width as f32, height as f32),
+                        );
+                        assert!(screen.contains_rect(cancel));
+                        assert!(
+                            click(&mut state, cancel.center())
+                                .iter()
+                                .any(|c| matches!(c, NativeOverlayCommand::CancelNormalizeScan))
+                        );
+                    }
+                    state.resize_dimensions(width, 720);
+                    state.set_normalize_state(NormalizeOverlayState {
+                        part: PartPopupState {
+                            track: PartTrackState::Cancelled,
+                            ..part
+                        },
+                        ..Default::default()
+                    });
+                    for _ in 0..4 {
+                        frame(&mut state);
+                    }
+                    assert_eq!(state.visible_playback_popup(), expected);
+                }
+            }
+        }
+
+        #[test]
         fn norm_popup_1377_native_switch_and_scan_lifecycle() {
             use crate::video::normalize_types::{
                 NormPopupState, NormTrackState, NormalizeOverlayState, NormalizeUiState,
@@ -21874,6 +22087,7 @@ mod chrome_suppression_interaction_tests {
                     let mut state = narrow();
                     state.resize_dimensions(width, 720);
                     state.set_normalize_state(NormalizeOverlayState {
+                        part: Default::default(),
                         ui_state: NormalizeUiState::OnApplied { gain_db: -1.9 },
                         popup: NormPopupState {
                             enabled: true,
@@ -21909,6 +22123,7 @@ mod chrome_suppression_interaction_tests {
                     let expected = PlaybackPopup::child(PlaybackChildKind::Norm, place);
                     assert_eq!(state.playback_popup, expected);
                     state.set_normalize_state(NormalizeOverlayState {
+                        part: Default::default(),
                         ui_state: NormalizeUiState::Scanning,
                         progress: Some(Default::default()),
                         popup: NormPopupState {
@@ -21941,6 +22156,7 @@ mod chrome_suppression_interaction_tests {
                         assert_eq!(state.playback_popup, expected);
                     }
                     state.set_normalize_state(NormalizeOverlayState {
+                        part: Default::default(),
                         ui_state: if cancelled {
                             NormalizeUiState::OnUnmeasured
                         } else {
@@ -21981,6 +22197,7 @@ mod chrome_suppression_interaction_tests {
                             | NativeOverlayCommand::NormPopup(_)
                     )));
                     state.set_normalize_state(NormalizeOverlayState {
+                        part: Default::default(),
                         ui_state: NormalizeUiState::Scanning,
                         progress: Some(Default::default()),
                         ..state.normalize_state
@@ -22040,6 +22257,7 @@ mod chrome_suppression_interaction_tests {
                 let retained = PlaybackPopup::child(PlaybackChildKind::Norm, place);
                 assert_eq!(state.playback_popup, retained);
                 state.set_normalize_state(NormalizeOverlayState {
+                    part: Default::default(),
                     ui_state: NormalizeUiState::Scanning,
                     progress: Some(Default::default()),
                     ..Default::default()
@@ -22084,6 +22302,7 @@ mod chrome_suppression_interaction_tests {
                 state.playback_popup =
                     PlaybackPopup::child(PlaybackChildKind::Norm, NativeControlPlace::Panel);
                 state.set_normalize_state(NormalizeOverlayState {
+                    part: Default::default(),
                     ui_state: NormalizeUiState::Scanning,
                     progress: Some(Default::default()),
                     ..Default::default()
@@ -22296,6 +22515,7 @@ mod chrome_suppression_interaction_tests {
                     }
                     "scan" => state.set_normalize_state(
                         crate::video::normalize_types::NormalizeOverlayState {
+                            part: Default::default(),
                             popup: Default::default(),
                             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
                             progress: Some(Default::default()),
@@ -25336,6 +25556,7 @@ mod chrome_suppression_interaction_tests {
             overlay.frame_step_hold.as_mut().unwrap().last_step_at -=
                 std::time::Duration::from_millis(200);
             overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+                part: Default::default(),
                 popup: Default::default(),
                 ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
                 progress: Some(Default::default()),
@@ -25418,6 +25639,7 @@ mod chrome_suppression_interaction_tests {
             assert_eq!(steps(&draw(&mut overlay), direction), 1);
             assert!(overlay.frame_step_hold.is_some());
             overlay.set_normalize_state(NormalizeOverlayState {
+                part: Default::default(),
                 popup: Default::default(),
                 ui_state: NormalizeUiState::Scanning,
                 progress: Some(Default::default()),
@@ -25446,6 +25668,7 @@ mod chrome_suppression_interaction_tests {
             }
             // Apply the existing App -> presenter acknowledgement/result snapshot.
             overlay.set_normalize_state(NormalizeOverlayState {
+                part: Default::default(),
                 popup: Default::default(),
                 ui_state: if cancel {
                     NormalizeUiState::OnUnmeasured
@@ -25516,6 +25739,7 @@ mod chrome_suppression_interaction_tests {
         button(&mut overlay, pos, true);
         frame(&mut overlay);
         overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            part: Default::default(),
             popup: Default::default(),
             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
             progress: Some(Default::default()),
@@ -25677,7 +25901,7 @@ mod chrome_suppression_interaction_tests {
         }
         let first = frame(&mut overlay);
         let count = overlay.bottom_hud_text.label_layouts;
-        let names = ["2:30 / 10:00", "x1", "音声 1", "0.0dB", "Norm"];
+        let names = ["2:30 / 10:00", "x1", "音声 1", "0.0dB", "Norm", "Part"];
         let galleys = names.map(|name| label(&first, name));
         for _ in 0..8 {
             let output = frame(&mut overlay);
@@ -25712,8 +25936,8 @@ mod chrome_suppression_interaction_tests {
         let output = frame(&mut overlay);
         assert_eq!(
             overlay.bottom_hud_text.label_layouts,
-            count + 7,
-            "DPI invalidates all six labels"
+            count + 8,
+            "DPI invalidates all seven labels"
         );
         assert!(!std::sync::Arc::ptr_eq(
             &galleys[2].job,
@@ -25728,7 +25952,7 @@ mod chrome_suppression_interaction_tests {
         frame(&mut overlay);
         assert_eq!(
             overlay.bottom_hud_text.label_layouts,
-            count + 13,
+            count + 15,
             "font replacement invalidates cached UVs"
         );
     }
@@ -25934,6 +26158,7 @@ mod chrome_suppression_interaction_tests {
                 .rect
         });
         overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            part: Default::default(),
             popup: Default::default(),
             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
             progress: Some(Default::default()),
@@ -27316,6 +27541,7 @@ mod chrome_suppression_interaction_tests {
                     let mut target = CpuOverlayBatchTarget::new(false);
                     if scanning {
                         target.state.set_normalize_state(NormalizeOverlayState {
+                            part: Default::default(),
                             ui_state: NormalizeUiState::Scanning,
                             progress: Some(Default::default()),
                             ..Default::default()
@@ -27378,6 +27604,7 @@ mod chrome_suppression_interaction_tests {
                     let (mut overlay, _) = fixture(true);
                     overlay.set_normalize_state(
                         crate::video::normalize_types::NormalizeOverlayState {
+                            part: Default::default(),
                             popup: Default::default(),
                             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
                             progress: Some(Default::default()),
@@ -27428,6 +27655,7 @@ mod chrome_suppression_interaction_tests {
         let (mut overlay, _) = fixture(false);
         overlay.resize_dimensions(640, 360);
         overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            part: Default::default(),
             popup: Default::default(),
             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
             progress: Some(Default::default()),
@@ -27499,6 +27727,7 @@ mod chrome_suppression_interaction_tests {
         chrome.detached.as_mut().unwrap().borderless_applied = true;
         overlay.set_chrome_state(chrome);
         overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            part: Default::default(),
             popup: Default::default(),
             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
             progress: Some(Default::default()),
@@ -27644,6 +27873,7 @@ mod chrome_suppression_interaction_tests {
             .unwrap()
             .rect;
         overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            part: Default::default(),
             popup: Default::default(),
             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
             progress: Some(Default::default()),

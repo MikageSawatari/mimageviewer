@@ -1007,6 +1007,10 @@ preferences_policy! {
         vst3_chain_slots => "フォント / ツール / LUT / Susie / VST の実ファイル・導入状態・任意 state に依存";
         audio_normalize_enabled => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         audio_normalize_boost_level => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        audio_stem_enabled => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        audio_stem_mode => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        audio_stem_vocal_levels => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        audio_stem_four_levels => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         audio_normalize_target_lufs_milli => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         last_seen_version => "初回/学習/通知/保存版の内部記録";
         ref_board_hotkey_hint_shown => "付箋ボードの初回案内の内部記録";
@@ -3794,6 +3798,38 @@ mod tests {
     }
 
     #[test]
+    fn stem_1406_part_settings_excluded_and_defaulted() {
+        let keys = [
+            "audio_stem_enabled",
+            "audio_stem_mode",
+            "audio_stem_vocal_levels",
+            "audio_stem_four_levels",
+        ];
+        let settings = Settings {
+            audio_stem_enabled: true,
+            audio_stem_mode: 1,
+            audio_stem_vocal_levels: [0, 75],
+            audio_stem_four_levels: [5, 20, 40, 100],
+            ..Default::default()
+        };
+        let mut value = serde_json::to_value(settings).unwrap();
+        for key in keys {
+            assert!(
+                classifications()
+                    .iter()
+                    .any(|(name, reason)| *name == key && reason.is_some())
+            );
+            assert!(!wire_keys().contains(&key));
+            value.as_object_mut().unwrap().remove(key);
+        }
+        let old = serde_json::from_value::<Settings>(value).unwrap();
+        assert!(!old.audio_stem_enabled);
+        assert_eq!(old.audio_stem_mode, 0);
+        assert_eq!(old.audio_stem_vocal_levels, [100; 2]);
+        assert_eq!(old.audio_stem_four_levels, [100; 4]);
+    }
+
+    #[test]
     fn norm_popup_1377_setting_is_excluded_and_defaults_for_older_data() {
         let key = "audio_normalize_boost_level";
         assert!(
@@ -3838,7 +3874,7 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 590); // §1.1406 adds stem_cache_max_bytes. §1.1377 adds the normalization boost level. §1.1268 adds six idle_prepare settings. Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
+        assert_eq!(entries.len(), 594); // §1.1406 adds stem_cache_max_bytes and four part volume settings. §1.1377 adds the normalization boost level. §1.1268 adds six idle_prepare settings. Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
         assert_eq!(
             entries
                 .iter()

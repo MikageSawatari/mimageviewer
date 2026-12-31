@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(crate) struct StemWork {
+    pub started_at: Instant,
     pub id: u64,
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<NormalizeScanProgress>,
@@ -99,6 +100,7 @@ impl StemWorker {
             }
         }
         Ok(StemWork {
+            started_at: Instant::now(),
             id: self.next_id,
             cancel,
             progress,

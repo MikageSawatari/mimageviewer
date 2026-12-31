@@ -34,6 +34,18 @@ impl App {
             .set(self.settings.audio_normalize_boost_level.min(100));
     }
 
+    #[cfg(windows)]
+    pub(crate) fn sync_part_configuration(&mut self) {
+        let mut configuration =
+            super::stem_preparation::StemConfiguration::from_settings(&self.settings);
+        configuration.states = self.stem_control.configuration.states;
+        if configuration != self.stem_control.configuration {
+            self.change_stem_configuration(configuration);
+        } else {
+            configuration.write_settings(&mut self.settings);
+        }
+    }
+
     pub(super) fn service_app_logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let default_waited_for_open =
             self.default_startup_target_pending && self.accepted_open_pending();
@@ -56,6 +68,9 @@ impl App {
         self.resume_composition_editor_root_close(ctx);
         self.service_settings_family_operation(ctx);
         self.sync_normalize_boost_level();
+        #[cfg(windows)]
+        self.sync_part_configuration();
+        self.poll_stem_setup(ctx);
         self.poll_browser_integration(ctx);
         self.poll_agent_permission_saver();
         self.service_image_folder_zip_exit(ctx);

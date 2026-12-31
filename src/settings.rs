@@ -7773,6 +7773,14 @@ pub struct Settings {
     /// Percentage of the available dynamic-range boost.
     #[serde(default)]
     pub audio_normalize_boost_level: u32,
+    #[serde(default)]
+    pub audio_stem_enabled: bool,
+    #[serde(default)]
+    pub audio_stem_mode: u32,
+    #[serde(default = "default_stem_vocal_levels")]
+    pub audio_stem_vocal_levels: [u32; 2],
+    #[serde(default = "default_stem_four_levels")]
+    pub audio_stem_four_levels: [u32; 4],
     /// ターゲット音量 (LUFS の千分の一単位、整数で持つ)。
     /// 既定 -14000 (= -14.000 LUFS、YouTube/Spotify 相当)。
     /// 直接編集される可能性を考慮し、使用時は `clamped_audio_normalize_target_lufs_milli()` で
@@ -7990,6 +7998,13 @@ pub fn clamp_fullscreen_cursor_hide_delay_secs(value: f32) -> f32 {
 }
 
 /// 音量ノーマライズの target_lufs_milli 既定値 (= -14.000 LUFS、YouTube/Spotify 相当)。
+fn default_stem_vocal_levels() -> [u32; 2] {
+    [100; 2]
+}
+fn default_stem_four_levels() -> [u32; 4] {
+    [100; 4]
+}
+
 fn default_audio_normalize_target_lufs_milli() -> i32 {
     -14_000
 }
@@ -9996,6 +10011,10 @@ impl Default for Settings {
             vst3_chain_slots: Vst3ChainPresetSlots::default(),
             audio_normalize_enabled: false,
             audio_normalize_boost_level: 0,
+            audio_stem_enabled: false,
+            audio_stem_mode: 0,
+            audio_stem_vocal_levels: default_stem_vocal_levels(),
+            audio_stem_four_levels: default_stem_four_levels(),
             audio_normalize_target_lufs_milli: default_audio_normalize_target_lufs_milli(),
             last_seen_version: None,
             whats_new_acknowledged_version: None,

@@ -6360,6 +6360,7 @@ impl App {
             | Ev::RemoveTag { .. }
             | Ev::OpenTagViewForTag { .. }
             | Ev::NormPopup(_)
+            | Ev::PartPopup(_)
             | Ev::ToggleAudioEffects
             | Ev::CancelNormalizeScan => true,
         }
@@ -7847,6 +7848,9 @@ impl App {
                 self.toggle_audio_effects_bypass(ctx, VideoKeyActionSurface::Native);
                 self.mark_native_video_hud_activity(ctx);
             }
+            crate::video::NativeVideoOutputEvent::PartPopup(action) => {
+                self.handle_part_popup_action(ctx, fs_idx, action);
+            }
             crate::video::NativeVideoOutputEvent::NormPopup(action) => {
                 self.handle_norm_popup_action(ctx, fs_idx, action);
             }
@@ -9280,6 +9284,7 @@ impl App {
             ui_state,
             progress,
             popup: self.norm_popup_state(fs_idx),
+            part: self.part_popup_state(fs_idx),
         });
     }
 
@@ -16331,6 +16336,7 @@ impl App {
                 | Ev::Vst3LoadChainSlot { .. }
                 | Ev::Vst3SaveChainSlot { .. }
                 | Ev::NormPopup(_)
+            | Ev::PartPopup(_)
             | Ev::ToggleAudioEffects
                     | Ev::CancelNormalizeScan
         )

@@ -5,13 +5,14 @@ use egui::{Rect, Vec2, pos2, vec2};
 pub(crate) enum PlaybackChildKind {
     Speed,
     Norm,
+    Part,
 }
 
 impl PlaybackChildKind {
-    pub(crate) const ALL: [Self; 2] = [Self::Speed, Self::Norm];
+    pub(crate) const ALL: [Self; 3] = [Self::Speed, Self::Norm, Self::Part];
 
     pub(crate) fn survives_modal(self) -> bool {
-        self == Self::Norm
+        matches!(self, Self::Norm | Self::Part)
     }
 }
 
@@ -439,6 +440,27 @@ mod tests {
         assert_eq!(popup, bar_speed);
         popup.write_child(Speed, true, false, Bar);
         assert_eq!(popup, Closed);
+    }
+
+    #[test]
+    fn stem_1406_part_retained_during_modal_and_closed_on_move() {
+        for place in [PlaybackControlPlace::Bar, PlaybackControlPlace::Panel] {
+            let expected = PlaybackPopup::child(PlaybackChildKind::Part, place);
+            let mut popup = expected;
+            popup.retain_during_modal();
+            assert_eq!(popup, expected);
+            assert_eq!(popup.visible(true), PlaybackPopup::Closed);
+            assert_eq!(popup.visible(false), expected);
+            popup.reconcile_child_place(PlaybackChildKind::Part, None, true);
+            assert_eq!(
+                popup,
+                if place == PlaybackControlPlace::Panel {
+                    PlaybackPopup::Overflow
+                } else {
+                    PlaybackPopup::Closed
+                }
+            );
+        }
     }
 
     #[test]

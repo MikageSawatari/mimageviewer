@@ -4719,6 +4719,7 @@ pub(crate) struct ParkedLiveMusicWindowInfo {
     pub(crate) row_secs: f64,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
     pub(crate) norm_popup: crate::video::normalize_types::NormPopupState,
+    pub(crate) part_popup: crate::video::normalize_types::PartPopupState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
 }
@@ -22626,6 +22627,7 @@ impl App {
         settings.raw_develop_parallelism = settings.raw_develop_parallelism.clamp(1, 10);
         let normalize_boost_level = crate::video::normalize_gain::NormalizeBoostLevel::default();
         normalize_boost_level.set(settings.audio_normalize_boost_level.min(100));
+        let stem_control = stem_preparation::StemControl::from_settings(&mut settings);
         let raw_brightness_for_materializer = settings.raw_brightness;
         let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
         let ref_board_history_for_service =
@@ -24308,7 +24310,7 @@ impl App {
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
             stem_setup: Default::default(),
-            stem_control: Default::default(),
+            stem_control,
             stem_store: crate::stem::store::StemStore::new(crate::data_dir::get(), move || {
                 stem_wake()
             }),
@@ -75581,6 +75583,10 @@ impl App {
                 },
                 context.normalize_ui_state(idx).unwrap_or_default(),
             ),
+            part_popup: self.part_popup_state_for_player(match context.fs_cache().get(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => Some(player.as_ref()),
+                _ => None,
+            }),
             // Parked music chrome is passive; it still needs the global setting for its tooltip.
             norm_popup: crate::video::normalize_types::NormPopupState {
                 enabled: self.settings.audio_normalize_enabled,
@@ -117015,7 +117021,6 @@ impl eframe::App for App {
         self.poll_agent_permission_saver();
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
-        self.poll_stem_setup(ctx);
         self.poll_stem_cache_ui(ctx);
         self.poll_manga_setup(ctx);
         self.poll_sana_colorize_setup(ctx);

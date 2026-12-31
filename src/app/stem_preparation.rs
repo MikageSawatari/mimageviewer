@@ -34,6 +34,72 @@ impl Default for StemConfiguration {
     }
 }
 
+pub(crate) fn offered_stem_modes() -> &'static [StemMode] {
+    &[StemMode::Vocals]
+}
+
+impl StemConfiguration {
+    pub(crate) fn from_settings(settings: &crate::settings::Settings) -> Self {
+        let saved = if settings.audio_stem_mode == 1 {
+            StemMode::Four
+        } else {
+            StemMode::Vocals
+        };
+        let mode = if offered_stem_modes().contains(&saved) {
+            saved
+        } else {
+            StemMode::Vocals
+        };
+        let mut configuration = Self {
+            enabled: settings.audio_stem_enabled,
+            mode,
+            ..Self::default()
+        };
+        for (knob, value) in configuration.knobs[0]
+            .iter_mut()
+            .zip(settings.audio_stem_vocal_levels)
+        {
+            *knob = value.min(100) as f32 / 100.0;
+        }
+        configuration.knobs[1] = settings
+            .audio_stem_four_levels
+            .map(|v| v.min(100) as f32 / 100.0);
+        configuration
+    }
+
+    pub(super) fn write_settings(&self, settings: &mut crate::settings::Settings) {
+        settings.audio_stem_enabled = self.enabled;
+        settings.audio_stem_mode = u32::from(self.mode == StemMode::Four);
+        settings.audio_stem_vocal_levels =
+            std::array::from_fn(|i| (self.knobs[0][i] * 100.0).round() as u32);
+        settings.audio_stem_four_levels = self.knobs[1].map(|v| (v * 100.0).round() as u32);
+    }
+
+    fn gains(&self) -> [f32; 4] {
+        let index = usize::from(self.mode == StemMode::Four);
+        let mut states = self.states[index];
+        if self.mode == StemMode::Vocals {
+            states[2..].fill(StemPartState::Normal);
+        }
+        effective_levels(self.knobs[index], states)
+    }
+}
+
+impl StemControl {
+    pub(super) fn from_settings(settings: &mut crate::settings::Settings) -> Self {
+        let configuration = StemConfiguration::from_settings(settings);
+        configuration.write_settings(settings);
+        let control = Self {
+            configuration,
+            ..Self::default()
+        };
+        control
+            .levels
+            .set(control.configuration.enabled, control.configuration.gains());
+        control
+    }
+}
+
 enum LookupPhase {
     Model,
     Key(mpsc::Receiver<Option<StemKey>>),
@@ -145,14 +211,9 @@ impl App {
         let restart = configuration.enabled && (!old.enabled || old.mode != configuration.mode);
         let disabling = old.enabled && !configuration.enabled;
         let mode_changed = old.mode != configuration.mode;
-        let mode = configuration.mode;
-        let index = if mode == StemMode::Four { 1 } else { 0 };
-        let mut states = configuration.states[index];
-        if mode == StemMode::Vocals {
-            states[2..].fill(StemPartState::Normal);
-        }
-        let gains = effective_levels(configuration.knobs[index], states);
+        let gains = configuration.gains();
         let enabled = configuration.enabled;
+        configuration.write_settings(&mut self.settings);
         self.stem_control.configuration = configuration;
         if disabling {
             self.stem_control.levels.set(false, gains);
@@ -581,6 +642,7 @@ impl App {
                 let _ = tx.send((0, Err(error)));
                 (
                     crate::stem::worker::StemWork {
+                        started_at: std::time::Instant::now(),
                         id: 0,
                         cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                         progress: Default::default(),
@@ -602,6 +664,145 @@ impl App {
             self.finish_preparation(PreparationFinishReason::StemFailed(Reason::Failed));
         }
         true
+    }
+
+    pub(crate) fn part_popup_state(
+        &self,
+        idx: usize,
+    ) -> crate::video::normalize_types::PartPopupState {
+        self.part_popup_state_for_player(self.fs_video_player(idx))
+    }
+
+    pub(super) fn part_popup_state_for_player(
+        &self,
+        player: Option<&crate::video::VideoPlayer>,
+    ) -> crate::video::normalize_types::PartPopupState {
+        use crate::video::normalize_types::{PartPopupState, PartTrackState as Track};
+        let config = &self.stem_control.configuration;
+        let availability = self.stem_setup.availability(config.mode);
+        let track = if !config.enabled {
+            Track::Off
+        } else if let Some(player) = player {
+            if let Some(stream) = player.stem_applied_stream() {
+                match player.stem_table().get(stream) {
+                    Source::Lookup(_) => Track::Checking,
+                    Source::Ready(_) => Track::Ready,
+                    Source::Original(reason) => match reason {
+                        Reason::Unprepared => Track::Unprepared,
+                        Reason::Cancelled => Track::Cancelled,
+                        Reason::Yielded => Track::Yielded,
+                        Reason::Failed => Track::Failed,
+                        Reason::LongerThanTenMinutes => Track::LongerThanTenMinutes,
+                        Reason::Unavailable if player.duration() > 7200.0 => {
+                            Track::LongerThanTwoHours
+                        }
+                        Reason::Unavailable => Track::Unavailable,
+                    },
+                }
+            } else if player.info().is_some_and(|info| !info.has_audio) {
+                Track::MissingAudio
+            } else {
+                Track::Checking
+            }
+        } else {
+            Track::MissingAudio
+        };
+        let index = usize::from(config.mode == StemMode::Four);
+        PartPopupState {
+            enabled: config.enabled,
+            availability,
+            track,
+            levels: config.knobs[index].map(|v| (v * 100.0).round() as u32),
+            part_count: if index == 0 { 2 } else { 4 },
+            can_prepare: !self
+                .playback_preparation
+                .as_ref()
+                .is_some_and(|p| !p.blocks_input()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_part_volume_enabled(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        enabled: bool,
+    ) {
+        if self.fullscreen_idx != Some(idx)
+            || self.fs_video_player(idx).is_none()
+            || self.preparation_blocks_input(idx)
+        {
+            return;
+        }
+        let mut config = self.stem_control.configuration.clone();
+        if config.enabled == enabled {
+            return;
+        }
+        if enabled && !self.part_popup_state(idx).available() {
+            self.stem_setup.request_part_check(config.mode, ctx);
+            return;
+        }
+        config.enabled = enabled;
+        self.change_stem_configuration(config);
+        self.settings.save();
+        self.mark_native_video_hud_activity(ctx);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handle_part_popup_action(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        action: crate::video::normalize_types::PartPopupAction,
+    ) {
+        use crate::video::normalize_types::PartPopupAction as Action;
+        if self.fullscreen_idx != Some(idx)
+            || self.fs_video_player(idx).is_none()
+            || self.preparation_blocks_input(idx)
+        {
+            return;
+        }
+        match action {
+            Action::Open => self
+                .stem_setup
+                .request_part_check(self.stem_control.configuration.mode, ctx),
+            Action::Enable | Action::Disable => {
+                self.set_part_volume_enabled(ctx, idx, action == Action::Enable)
+            }
+            Action::SetLevel(part, value) => {
+                let mut config = self.stem_control.configuration.clone();
+                let state = self.part_popup_state(idx);
+                if !state.enabled || !state.available() || part >= state.part_count {
+                    return;
+                }
+                let index = usize::from(config.mode == StemMode::Four);
+                let value = value.min(100) as f32 / 100.0;
+                if config.knobs[index][part] != value {
+                    config.knobs[index][part] = value;
+                    self.change_stem_configuration(config);
+                    self.schedule_settings_save(ctx, std::time::Instant::now());
+                    self.mark_native_video_hud_activity(ctx);
+                }
+            }
+            Action::Reset => {
+                let mut config = self.stem_control.configuration.clone();
+                if !config.enabled || !self.part_popup_state(idx).available() {
+                    return;
+                }
+                let index = usize::from(config.mode == StemMode::Four);
+                config.knobs[index] = [1.0; 4];
+                config.states[index] = [StemPartState::Normal; 4];
+                if config != self.stem_control.configuration {
+                    self.change_stem_configuration(config);
+                    self.schedule_settings_save(ctx, std::time::Instant::now());
+                    self.mark_native_video_hud_activity(ctx);
+                }
+            }
+            Action::Prepare => {
+                self.prepare_stems_manually(idx);
+                self.mark_native_video_hud_activity(ctx);
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -714,6 +915,258 @@ mod tests {
             },
             data,
         )
+    }
+
+    #[test]
+    fn stem_1406_part_settings_roundtrip_startup_and_reload() {
+        let mut settings = crate::settings::Settings {
+            audio_stem_enabled: true,
+            audio_stem_mode: 1,
+            audio_stem_vocal_levels: [35, 105],
+            audio_stem_four_levels: [0, 20, 105, 60],
+            ..Default::default()
+        };
+        let control = StemControl::from_settings(&mut settings);
+        assert_eq!(offered_stem_modes(), &[StemMode::Vocals]);
+        assert_eq!(control.configuration.mode, StemMode::Vocals);
+        assert_eq!(settings.audio_stem_mode, 0);
+        assert_eq!(settings.audio_stem_vocal_levels, [35, 100]);
+        assert_eq!(settings.audio_stem_four_levels, [0, 20, 100, 60]);
+        assert!(control.levels.snapshot().enabled);
+        assert!((control.levels.snapshot().gains[0] - 0.35).abs() < 0.0001);
+        let value = serde_json::to_value(&settings).unwrap();
+        let restored = serde_json::from_value::<crate::settings::Settings>(value).unwrap();
+        assert!(StemConfiguration::from_settings(&restored) == control.configuration);
+        let (mut app, idx) = fixture();
+        app.stem_setup.part_model_for_test(true);
+        app.settings.audio_stem_enabled = true;
+        app.settings.audio_stem_mode = 999;
+        app.settings.audio_stem_vocal_levels = [55, 101];
+        app.sync_part_configuration();
+        assert!(app.stem_control.configuration.enabled);
+        assert_eq!(app.part_popup_state(idx).levels[..2], [55, 100]);
+        assert_eq!(app.settings.audio_stem_mode, 0);
+        assert_eq!(app.settings.audio_stem_vocal_levels, [55, 100]);
+        assert!(matches!(
+            app.fs_video_player(idx).unwrap().stem_table().get(1),
+            Source::Lookup(_)
+        ));
+    }
+
+    #[test]
+    fn stem_1406_part_off_startup_and_enable_refused() {
+        use crate::video::normalize_types::PartPopupAction as Action;
+        let (mut app, idx) = fixture();
+        let ctx = egui::Context::default();
+        app.fullscreen_idx = None;
+        app.poll_stem_setup(&ctx);
+        assert!(!app.stem_setup.part_scan_started_for_test());
+        app.fullscreen_idx = Some(idx);
+        assert!(!app.stem_control.levels.snapshot().enabled);
+        let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+        app.stem_setup.part_model_for_test(false);
+        app.handle_part_popup_action(&ctx, idx, Action::Enable);
+        assert!(!app.settings.audio_stem_enabled);
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial
+        );
+        assert!(app.stem_control.lookups.is_empty());
+        app.handle_part_popup_action(&ctx, idx, Action::SetLevel(0, 0));
+        assert_eq!(app.settings.audio_stem_vocal_levels, [100; 2]);
+    }
+
+    #[test]
+    fn stem_1406_part_playing_screen_checks_the_model_while_off() {
+        let (mut app, _idx) = fixture();
+        app.poll_stem_setup(&egui::Context::default());
+        assert!(app.stem_setup.part_scan_started_for_test());
+        assert!(!app.settings.audio_stem_enabled);
+        assert!(app.stem_control.lookups.is_empty());
+        assert!(app.playback_preparation.is_none());
+    }
+
+    #[test]
+    fn stem_1406_part_popup_enable_lookup_cancel_and_ready() {
+        use crate::video::normalize_types::{PartPopupAction as Action, PartTrackState as Track};
+        for success in [false, true] {
+            let (mut app, idx) = fixture();
+            let ctx = egui::Context::default();
+            app.stem_setup.part_model_for_test(true);
+            fake_model(&mut app);
+            let player = app.fs_video_player(idx).unwrap();
+            player.set_playing(true);
+            player.set_frozen_position_for_test(8.0);
+            app.handle_part_popup_action(&ctx, idx, Action::Enable);
+            assert!(app.settings.audio_stem_enabled);
+            assert_eq!(app.part_popup_state(idx).track, Track::Checking);
+            let player = app.fs_video_player(idx).unwrap();
+            player.complete_seek_for_test(8.0);
+            player.consume_post_seek_output_for_test();
+            app.start_stem_lookup(idx);
+            let (tx, rx) = mpsc::channel();
+            tx.send(None).unwrap();
+            app.stem_control.lookups[0].phase = LookupPhase::Data(rx);
+            app.poll_stem_lookups();
+            assert!(app.maybe_start_normalize_scan_for_play_intent(idx));
+            assert!(app.preparation_blocks_input(idx));
+            let before = app.stem_control.configuration.clone();
+            app.handle_part_popup_action(&ctx, idx, Action::Disable);
+            app.handle_part_popup_action(&ctx, idx, Action::SetLevel(0, 0));
+            assert!(before == app.stem_control.configuration);
+            if success {
+                app.finish_preparation(successful_result(crate::stem::test_support::data(
+                    StemMode::Vocals,
+                    1001,
+                    0.0,
+                )));
+            } else {
+                app.handle_cancel_normalize_scan(&ctx, idx);
+            }
+            assert!(app.playback_preparation.is_none());
+            assert_eq!(
+                app.part_popup_state(idx).track,
+                if success {
+                    Track::Ready
+                } else {
+                    Track::Cancelled
+                }
+            );
+            let player = app.fs_video_player(idx).unwrap();
+            player.complete_seek_for_test(8.0);
+            player.consume_post_seek_output_for_test();
+            assert!(player.intent_playing());
+            assert!(player.is_playing());
+        }
+    }
+
+    #[test]
+    fn stem_1406_part_saved_on_missing_model_resolves_once() {
+        let (mut app, idx) = fixture();
+        // Loading an enabled setting bypasses the click-time eligibility check;
+        // the existing lookup owns the unavailable result.
+        app.settings.audio_stem_enabled = true;
+        app.sync_part_configuration();
+        app.start_stem_lookup(idx);
+        app.start_stem_lookup(idx);
+        assert_eq!(app.stem_control.lookups.len(), 1);
+        app.stem_setup.part_model_for_test(false);
+        app.poll_stem_lookups();
+        let player = app.fs_video_player(idx).unwrap();
+        assert!(matches!(
+            player.stem_table().get(1),
+            Source::Original(Reason::Unavailable)
+        ));
+        assert!(app.stem_control.lookups.is_empty());
+        assert!(app.settings.audio_stem_enabled);
+        assert!(!app.stem_control.worker.is_started_for_test());
+        assert!(app.playback_preparation.is_none());
+        app.start_stem_lookup(idx);
+        assert!(app.stem_control.lookups.is_empty());
+    }
+
+    #[test]
+    fn stem_1406_part_prepare_action_after_cancel() {
+        use crate::video::normalize_types::PartPopupAction as Action;
+        let (mut app, idx) = fixture();
+        let ctx = egui::Context::default();
+        app.stem_setup.part_model_for_test(true);
+        fake_model(&mut app);
+        app.handle_part_popup_action(&ctx, idx, Action::Enable);
+        let player = app.fs_video_player(idx).unwrap();
+        player
+            .stem_table()
+            .set(1, Source::Original(Reason::Cancelled));
+        player.complete_seek_for_test(0.0);
+        player.consume_post_seek_output_for_test();
+        player.set_playing(true);
+        player.set_frozen_position_for_test(8.0);
+        let serial = player.current_seek_serial();
+        app.handle_part_popup_action(&ctx, idx, Action::Prepare);
+        assert!(app.preparation_blocks_input(idx));
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial + 1
+        );
+        app.handle_part_popup_action(&ctx, idx, Action::Prepare);
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial + 1
+        );
+        app.handle_cancel_normalize_scan(&ctx, idx);
+        assert!(app.playback_preparation.is_none());
+        assert!(app.fs_video_player(idx).unwrap().intent_playing());
+    }
+
+    #[test]
+    fn stem_1406_part_levels_are_live_shared_and_saved_once() {
+        use crate::video::normalize_types::PartPopupAction as Action;
+        let (mut app, first) = fixture();
+        app.stem_setup.part_model_for_test(true);
+        let owner = app.stash_mounted_and_start_fresh("stem-part-levels");
+        let second = install_shared_player(&mut app, PathBuf::from("stem-part-second.flac"));
+        let ctx = egui::Context::default();
+        app.handle_part_popup_action(&ctx, second, Action::Enable);
+        let data = crate::stem::test_support::data(StemMode::Vocals, 1001, 0.0);
+        let install_ready = |app: &mut App, idx: usize| {
+            let player = app.fs_video_player(idx).unwrap();
+            player.stem_table().set(1, Source::Ready(data.clone()));
+            player.complete_seek_for_test(0.0);
+            player.consume_post_seek_output_for_test();
+            player.current_seek_serial()
+        };
+        let first_serial = app
+            .with_viewer_context(owner, |app| install_ready(app, first))
+            .unwrap();
+        let second_serial = install_ready(&mut app, second);
+        let saves = crate::settings::save_attempts_for_test();
+        for level in [45, 30, 0] {
+            app.handle_part_popup_action(&ctx, second, Action::SetLevel(0, level));
+            assert_eq!(app.settings.audio_stem_vocal_levels[0], level);
+        }
+        let deadline = app.scheduled_settings_save_deadline_for_test().unwrap();
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        assert_eq!(app.stem_control.levels.snapshot().gains[0], 0.0);
+        app.with_viewer_context(owner, |app| {
+            assert_eq!(app.part_popup_state(first).levels[0], 0);
+            assert_eq!(
+                app.fs_video_player(first).unwrap().current_seek_serial(),
+                first_serial
+            );
+            app.handle_part_popup_action(&ctx, first, Action::SetLevel(1, 65));
+        })
+        .unwrap();
+        assert_eq!(
+            app.fs_video_player(second).unwrap().current_seek_serial(),
+            second_serial
+        );
+        assert!(app.stem_control.lookups.is_empty());
+        assert!(!app.stem_control.worker.is_started_for_test());
+        assert!(app.playback_preparation.is_none());
+        let latest = app.scheduled_settings_save_deadline_for_test().unwrap();
+        assert!(latest >= deadline);
+        app.poll_scheduled_settings_save(&ctx, latest);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(
+            crate::settings::Settings::load().audio_stem_vocal_levels,
+            [0, 65]
+        );
+        app.handle_part_popup_action(&ctx, second, Action::Reset);
+        assert_eq!(app.settings.audio_stem_vocal_levels, [100; 2]);
+        app.settings.audio_stem_vocal_levels[0] = 25;
+        app.sync_part_configuration();
+        assert!((app.stem_control.levels.snapshot().gains[0] - 0.25).abs() < 0.0001);
+        assert_eq!(
+            app.fs_video_player(second).unwrap().current_seek_serial(),
+            second_serial
+        );
+        assert!(app.stem_control.lookups.is_empty());
+        app.handle_part_popup_action(&ctx, second, Action::SetLevel(1, 55));
+        app.on_exit_inner();
+        assert_eq!(
+            crate::settings::Settings::load().audio_stem_vocal_levels,
+            [25, 55]
+        );
     }
 
     #[test]
@@ -1316,6 +1769,7 @@ mod tests {
             resume_owed: resume,
             step: PreparationStep::Stem(StemJob {
                 work: crate::stem::worker::StemWork {
+                    started_at: std::time::Instant::now(),
                     id: 1,
                     cancel: cancel.clone(),
                     progress: Default::default(),
