@@ -64662,7 +64662,8 @@ impl App {
                         Some(&cancel),
                     ) {
                         Ok(image) => image,
-                        Err(crate::raw::RawError::Cancelled) => {
+                        // Without the flag this is one failed picture, not a stop.
+                        Err(crate::raw::RawError::Cancelled) if cancel.load(Ordering::Relaxed) => {
                             remaining.push(PendingVideo {
                                 idx,
                                 request_id,

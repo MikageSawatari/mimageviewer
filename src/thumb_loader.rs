@@ -10598,6 +10598,19 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn cache_thumbnail_decode_honors_the_idle_stop_flag() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("picture.png");
+        image::RgbImage::new(4, 3).save(&path).unwrap();
+        let executor = crate::raw::RawDevelopExecutor::new(1).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(decode_cache_thumbnail(&path, 64, &executor, Some(&stop)).is_some());
+        stop.store(true, Ordering::Release);
+        assert!(decode_cache_thumbnail(&path, 64, &executor, Some(&stop)).is_none());
+        assert!(decode_cache_thumbnail(&path, 64, &executor, None).is_some());
+    }
+
+    #[test]
     fn raw_sidecar_and_cache_creator_use_libraw_for_path_and_zip() {
         use std::io::Write;
 
@@ -16052,7 +16065,7 @@ pub fn build_and_save_one(
     raw_executor: &crate::raw::RawDevelopExecutor,
     books_root: Option<&Path>,
 ) -> Option<usize> {
-    let decoded = decode_cache_thumbnail(path, thumb_px, raw_executor)?;
+    let decoded = decode_cache_thumbnail(path, thumb_px, raw_executor, None)?;
     save_cache_thumbnail(
         path,
         decoded,
@@ -16079,11 +16092,13 @@ pub(crate) enum CacheThumbnailError {
 }
 
 /// The same raster/EXIF path used by manual cache creation. Idle preparation
-/// wraps just this decode in its panic/reading-marker boundary.
+/// wraps just this decode in its panic/reading-marker boundary, and passes its
+/// stop flag so that a stop does not wait behind other large pictures.
 pub(crate) fn decode_cache_thumbnail(
     path: &Path,
     thumb_px: u32,
     raw_executor: &crate::raw::RawDevelopExecutor,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Option<DecodedCacheThumbnail> {
     if crate::raw_format::is_raw_path(path) {
         let raster = decode_raw_thumbnail_on_worker(
@@ -16125,10 +16140,10 @@ pub(crate) fn decode_cache_thumbnail(
             source,
             crate::avif_decoder::Workload::Background,
             None,
-            None,
+            cancel.map(Arc::as_ref),
             Some(crate::image_decode::SusieStep {
                 priority: false,
-                cancel: None,
+                cancel: cancel.cloned(),
             }),
             || {
                 image::open(path).or_else(|_| {
