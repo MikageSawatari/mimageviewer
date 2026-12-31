@@ -147,6 +147,7 @@ pub(crate) mod file_list_places;
 pub(crate) mod file_list_scan;
 pub(crate) mod file_list_supervisor;
 pub(crate) mod idle_prepare;
+mod owned_files;
 pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;

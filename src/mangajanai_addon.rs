@@ -389,13 +389,8 @@ fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError>
     }
     // Keep the marker until all other files have been removed successfully.
     // A failed deletion stays reserved for the next startup; no recovery loop.
-    for name in ["active.json", "active.json.tmp"] {
-        remove_file(root, &root.join(name)).map_err(crate::addon::StartupError::Removal)?;
-    }
-    for name in ["packs", "downloads"] {
-        crate::addon::remove_tree(AddonKind::MangaJaNai, root, &root.join(name))
-            .map_err(crate::addon::StartupError::Removal)?;
-    }
+    crate::addon::remove_installed_files(AddonKind::MangaJaNai, root)
+        .map_err(crate::addon::StartupError::Removal)?;
     remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
     crate::addon::remove_empty_root(AddonKind::MangaJaNai, root);
     Ok(InstallationState::Missing)

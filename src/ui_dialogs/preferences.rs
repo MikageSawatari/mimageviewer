@@ -2327,7 +2327,8 @@ impl PreferencesState {
         let trt_pack_installed = !trt_worker_snapshot.is_pack_uninstalling()
             && crate::ai::tensorrt_pack::is_pack_installed();
         let trt_pack_size_mib = if trt_pack_installed {
-            dir_size_bytes(&crate::ai::tensorrt_pack::pack_dir()) / (1024 * 1024)
+            crate::ai::tensorrt_pack::owned_pack_size_bytes(&crate::ai::tensorrt_pack::pack_dir())
+                / (1024 * 1024)
         } else {
             0
         };
@@ -2588,7 +2589,7 @@ impl PreferencesState {
             .name("trt-pack-sizes".into())
             .spawn(move || {
                 let sizes = (
-                    dir_size_bytes(&pack_dir) / (1024 * 1024),
+                    crate::ai::tensorrt_pack::owned_pack_size_bytes(&pack_dir) / (1024 * 1024),
                     dir_size_bytes(&engine_dir) / (1024 * 1024),
                 );
                 let _ = tx.send(sizes);
@@ -5062,28 +5063,8 @@ impl App {
             "[editing pack] 削除を開始 (active.json 解除 + フォント/被写体マットキャッシュ無効化)"
                 .to_string(),
         );
-        // 3. pack ディレクトリ / DL 残骸の削除は背景 thread に逃がす
-        //    (BiRefNet ~490MB を含むため remove_dir_all は数秒かかり得る)。
-        let packs = crate::editing_addon::packs_root();
-        let downloads = crate::editing_addon::downloads_dir();
-        std::thread::Builder::new()
-            .name("editing-pack-uninstall".to_string())
-            .spawn(move || {
-                for dir in [packs, downloads] {
-                    match std::fs::remove_dir_all(&dir) {
-                        Ok(()) => crate::logger::log(format!(
-                            "[editing pack] 削除しました: {}",
-                            dir.display()
-                        )),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => crate::logger::log(format!(
-                            "[editing pack] 削除に失敗: {} ({e})",
-                            dir.display()
-                        )),
-                    }
-                }
-            })
-            .ok();
+        // 3. mIV が取得したファイルの削除は背景 thread で行う。
+        crate::editing_addon::start_removal(crate::editing_addon::addon_root());
     }
 
     /// 編集用追加パックのインストール先 (`%APPDATA%/mimageviewer/addons/editing/`) を
@@ -5225,7 +5206,14 @@ impl App {
                     );
                     return;
                 }
-                for dir in [pack_dir, engine_cache_dir] {
+                if let Err(error) = crate::ai::tensorrt_pack::remove_pack_files(&pack_dir) {
+                    crate::logger::log(format!(
+                        "[AI] TensorRT 削除に失敗: {} ({error})",
+                        pack_dir.display()
+                    ));
+                }
+                {
+                    let dir = engine_cache_dir;
                     match std::fs::remove_dir_all(&dir) {
                         Ok(()) => {
                             crate::logger::log(format!(

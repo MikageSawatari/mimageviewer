@@ -8,9 +8,9 @@
 
 - **アンインストール** (設計書 §9.7 の保留): アンインストールの最後 (`usPostUninstall`) に、設定の削除の確認とは関係なく、次の 2 つだけを消す。
   - `HKCU\Software\Google\Chrome\NativeMessagingHosts\<host 名>` と `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\<host 名>`。既定値が mIV の manifest (`{userappdata}\mimageviewer\browser-host\<host 名>.json`) を指すときだけ消す。
-  - `{userappdata}\mimageviewer\browser-host\` のフォルダ。
+  - `{userappdata}\mimageviewer\browser-host\` の現役 manifest と世代内の `mimageviewer-browser-host.exe`・`config.json`、空になった通常のフォルダ。§1.1445 により未知ファイルとリンクを残す。manifest の一時ファイルはランダムな名前のため所有を名前で確かめられず残す。
   - 「ブラウザ閲覧」フォルダの画像と、ブラウザに入れた拡張は残す。保存先を `{userappdata}\mimageviewer` の下にした利用者が設定の削除を選んだ場合に画像が消えるのは、クリップボード取り込みの保存先と同じ扱いとし、特別な保護は足さない。
-  - **保存先と管理の場所を重ねない** (独立レビュー第 12 回 P1): 「ブラウザ閲覧」の保存先の基底は、`browser-host\` のフォルダ (とその下) にできない。環境設定で保存先を選ぶとき、登録・更新で host の設定を作るとき、中継 exe が保存するときの 3 か所で同じ判定 (共有部品の 1 つの関数) を使い、当たれば理由を示して断る。これで `browser-host\` を無条件に消しても画像は巻き込まない。回帰テストを足す (段階 1 の共有部品・段階 6・段階 7)。
+  - **保存先と管理の場所を重ねない** (独立レビュー第 12 回 P1): 「ブラウザ閲覧」の保存先の基底は、`browser-host\` のフォルダ (とその下) にできない。環境設定で保存先を選ぶとき、登録・更新で host の設定を作るとき、中継 exe が保存するときの 3 か所で同じ判定 (共有部品の 1 つの関数) を使い、当たれば理由を示して断る。これに加え §1.1445 では管理フォルダの掃除を既知ファイルだけに限定する。回帰テストを足す (段階 1 の共有部品・段階 6・段階 7)。
   - **自動で消せる範囲は、アンインストーラを実行したアカウントのものだけ** (独立レビュー第 12 回 P2): インストーラは管理者権限で動く (`PrivilegesRequired=admin`)。`HKCU` と `{userappdata}` は、どちらも実行したアカウントを指す (https://jrsoftware.org/inno-setup/documentation/topic_consts.htm#userappdata)。標準ユーザーが別の管理者の資格情報で昇格した場合、mIV を使っていたアカウントのキー・manifest・中継 exe・その設定は残る。残った中継 exe は、launcher が無いので「mIV が見つからない」を返し、拡張がそれを知らせる (§9.7 の既存の動き、ファイルは消えない)。この経路は通常の操作で起こり得るので、マニュアルとアンインストールの案内に「アンインストールの前に、mIV の環境設定でブラウザ連携を解除する」と書く。拡張の知らせの文言も「mIV が見つかりません。mIV を入れ直すか、連携を解除してください」とし、何を直せばよいかが分かる形にする。既存の設定の削除 (`DelTree`) も同じく実行したアカウントにだけ効く既存の動きで、変えない。
 - **Q4 (画像を包むリンク先が画像ファイルのとき)**: HTTP(S) の `linkUrl` が既存の HTML 取り込みと同じ画像拡張子の判定に当たるときは、リンク先を先に取得する。**0.2.1 (2026-11-23)**: 利用者が Commons の説明ページで NG を報告したため、リンク先は `Content-Type: image/*` のときだけ使い、それ以外はページの画像 (`srcUrl`) を開いて `success_fallback` で知らせる。取得自体の失敗では取り直さない。リンク先・ページの画像・ページの origin をまとめて許可要求に含める。
 - **native host 名**: `to.mikage.mimageviewer`。コード・manifest・レジストリ・説明書で同じ名前を使う。
@@ -852,7 +852,7 @@ MV3、ソースは一つ。権限は設計書 §9.6 の宣言する 6 つ (`cont
 
 - 本体先行公開のマニュアル (日本語。サイトに英語のマニュアルは無い) を作成し、`install-extension` の節を公開準備中とした。右クリック・サイト許可・badge の説明は、その節に公開後の操作として記載。ストアの URL は載せない。privacy の日英両方には、現時点の本体が作る HKCU の2キー、中継ファイルと設定、保存画像、解除・アンインストールの削除範囲を先に記載した。拡張の通信の開示は公開前の追記作業として残す。
 - **英語版の配置**：サイトには英語のマニュアルが無い (英語は privacy.html の英語の節だけ)。実装担当が新設した `en/manual/browser-integration.html` は、孤立したページになるので設計担当が外した (2026-11-22)。privacy.html の英語の節は、他の英語の節と同じく日本語のマニュアルへリンクする。アプリ内のリンクは日本語のページ。
-- 根拠は `src/browser_integration/backend.rs`（資格、保存先、世代完成と登録、解除・掃除）、`crates/browser-host/src/lib.rs::handle`（URL は出どころの記録に使用し、受け取った bytes を保存して launcher へ渡す）、`src/single_instance/browser_view.rs::activation`（core へは保存済み path と placement）、`installer/mimageviewer.iss::RemoveBrowserRegistration` / `usPostUninstall`（実行アカウントの自己 manifest を指すキーと管理フォルダだけを追加削除）。本体・host にこの画像を外部へ取得する経路は加わっていない。保存先を通常データフォルダ配下に変えてデータ削除を選んだときの画像削除、および使用中の中継ファイルが残る場合は別記した。
+- 根拠は `src/browser_integration/backend.rs`（資格、保存先、世代完成と登録、解除・掃除）、`crates/browser-host/src/lib.rs::handle`（URL は出どころの記録に使用し、受け取った bytes を保存して launcher へ渡す）、`src/single_instance/browser_view.rs::activation`（core へは保存済み path と placement）、`installer/mimageviewer.iss::RemoveBrowserRegistration` / `usPostUninstall`（実行アカウントの自己 manifest を指すキーと管理フォルダ内の既知ファイルを追加削除）。本体・host にこの画像を外部へ取得する経路は加わっていない。保存先を通常データフォルダ配下に変えてデータ削除を選んだときの画像削除、および使用中の中継ファイルが残る場合は別記した。
 - 製品ページの既存カードは、通信を利用者が選ぶ機能と更新確認、保存を PC 内としており、今回の追加を除外する断定はない。新規カードは追加せず、製品ページを変更しない。`check_site_cards.py` の対象も変更なし。配布 readme には解除と portable の制限を追記し、通常版 readme の通信の列挙を限定列挙に見せる文は改めた。
 - 設計文書は段階6〜7の既存記録を重ねず、仕様・表示要求／IPC／host の責務・登録 worker の応答性を補完した。detached §11 の段階2〜5の実装合意・ACCEPT と修正経緯は既存記録で充足。新しい KeyAction はなく、F12 の共通拒否と F11 維持も既記録のため、キー文書・detached 文書は変更しない。
 

@@ -292,10 +292,16 @@ fn generic_owner_cannot_remove_or_replace_an_engine_pack() {
 fn startup_reserved_removal_removes_installed_root() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("addons/mangajanai-trt");
-    installed_fixture(&root);
+    let (index, _) = installed_fixture(&root);
     fs::write(root.join("active.json.tmp"), b"temporary").unwrap();
-    fs::create_dir(root.join("downloads")).unwrap();
-    fs::write(root.join("downloads/partial"), b"partial").unwrap();
+    let downloads = root.join("downloads").join(&index.model_id);
+    let file = &index.files[0];
+    let asset = file
+        .parts
+        .first()
+        .map_or(file.name.as_str(), |part| part.name.as_str());
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(downloads.join(format!("{asset}.partial")), b"partial").unwrap();
     reserve_removal(&root).unwrap();
     assert_eq!(
         startup(&root),
@@ -325,6 +331,15 @@ fn startup_reserved_removal_keeps_unknown_root_files() {
     let root = temp.path().join("addons/mangajanai-trt");
     installed_fixture(&root);
     fs::write(root.join("unknown"), b"keep").unwrap();
+    let pack = std::fs::read_dir(root.join("packs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(pack.join("memo.txt"), b"user").unwrap();
+    std::fs::create_dir_all(root.join("downloads")).unwrap();
+    std::fs::write(root.join("downloads/partial"), b"user").unwrap();
     reserve_removal(&root).unwrap();
     assert_eq!(
         startup(&root),
@@ -333,7 +348,16 @@ fn startup_reserved_removal_keeps_unknown_root_files() {
     assert!(root.is_dir());
     assert_eq!(fs::read(root.join("unknown")).unwrap(), b"keep");
     assert!(!root.join(REMOVE_PENDING).exists());
-    assert!(!root.join("packs").exists());
+    assert_eq!(std::fs::read(pack.join("memo.txt")).unwrap(), b"user");
+    let names: Vec<_> = std::fs::read_dir(&pack)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("memo.txt")]);
+    assert_eq!(
+        std::fs::read(root.join("downloads/partial")).unwrap(),
+        b"user"
+    );
     assert!(!root.join("active.json").exists());
 }
 
