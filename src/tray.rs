@@ -564,6 +564,7 @@ impl Drop for TrayController {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(th) = self.thread.take() {
+            th.thread().unpark();
             let _ = th.join();
         }
     }
@@ -908,7 +909,8 @@ fn run_tray_thread(
             crate::logger::log(format!("tray: thread alive (iter={iter})"));
         }
 
-        std::thread::sleep(Duration::from_millis(50));
+        // Drop の unpark で起きるので、終了時に周期の残りを待たせない。
+        std::thread::park_timeout(Duration::from_millis(50));
     }
 
     drop(tray);
