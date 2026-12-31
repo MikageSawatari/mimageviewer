@@ -225,12 +225,19 @@ pub(super) mod tests {
     #[test]
     fn music_bass_threads_1162_one_and_four_workers_produce_identical_tracks() {
         // §1.1162: two independent segments, with audible changing bass and harmonics.
+        // §1.1455: a segment is 20 s and cannot be shortened, so the second one is
+        // only 1 s. With four workers it finishes first and merges out of order.
         let rate = 48_000;
-        let frames = 40 * rate as usize;
+        let segment_secs = 20;
+        let frames = (segment_secs + 1) * rate as usize;
         let pcm = crate::ui_music_spectrum::MusicPcm::with_capacity(rate, frames);
         let samples: Vec<f32> = (0..frames)
             .flat_map(|frame| {
-                let frequency = if frame < frames / 2 { 110.0 } else { 146.832 };
+                let frequency = match frame / rate as usize {
+                    0..10 => 110.0,
+                    10..20 => 146.832,
+                    _ => 98.0,
+                };
                 let phase = std::f32::consts::TAU * frequency * frame as f32 / rate as f32;
                 let sample = phase.sin() * 0.3 + (phase * 2.0).sin() * 0.1;
                 [sample, sample]
@@ -238,17 +245,26 @@ pub(super) mod tests {
             .collect();
         pcm.append(&samples).unwrap();
         pcm.mark_complete();
-        let mut tracks = Vec::new();
-        for threads in [1, 4] {
+        let analyze = |threads| {
             let mut final_track = None;
             run(&pcm, &AtomicBool::new(false), 0, threads, |snapshot| {
                 final_track = Some(snapshot);
                 true
             });
             let track = final_track.unwrap();
-            assert!(track.segment_count() >= 2);
+            assert_eq!(track.segment_count(), 2);
             assert_eq!(track.computed_frames(), track.frame_count());
-            tracks.push(track);
+            track
+        };
+        // The two runs share only the read-locked PCM, so they can overlap.
+        let tracks = std::thread::scope(|scope| {
+            let one = scope.spawn(|| analyze(1));
+            let four = analyze(4);
+            [one.join().unwrap(), four]
+        });
+        // Silence would compare equal without checking anything.
+        for time in [5.0, 15.0, segment_secs as f64 + 0.5] {
+            assert_ne!(tracks[0].at_secs(time).unwrap().midi, 0, "{time} s");
         }
         assert_eq!(tracks[0].frame_count(), tracks[1].frame_count());
         for frame in 0..tracks[0].frame_count() {
@@ -261,6 +277,28 @@ pub(super) mod tests {
                 tracks[0].chroma_at_secs(time).unwrap(),
                 tracks[1].chroma_at_secs(time).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn music_bass_threads_1162_workers_finish_every_segment_beyond_their_count() {
+        // Inference is skipped at unsupported rates, so many segments cost nothing.
+        // 80 s rounds up to 4001 frames: four full segments and a one-frame tail.
+        let rate = 8_000;
+        let frames = 80 * rate as usize;
+        let pcm = crate::ui_music_spectrum::MusicPcm::with_capacity(rate, frames);
+        pcm.append(&vec![0.1; frames * 2]).unwrap();
+        pcm.mark_complete();
+        for threads in [1, 2, 4] {
+            let mut final_track = None;
+            run(&pcm, &AtomicBool::new(false), 0, threads, |snapshot| {
+                final_track = Some(snapshot);
+                true
+            });
+            let track = final_track.unwrap();
+            assert_eq!(track.segment_count(), 5);
+            assert_eq!(track.frame_count(), 4001);
+            assert_eq!(track.computed_frames(), 4001, "{threads} workers");
         }
     }
 

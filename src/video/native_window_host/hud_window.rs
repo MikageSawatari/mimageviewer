@@ -1445,7 +1445,6 @@ mod tests {
         let (hud, events) = hidden_hud();
         let (editor, _editor_events) = hidden_hud(); // Hidden TOPMOST sibling, same owner (none).
         let _ = events.drain();
-        let foreground = unsafe { GetForegroundWindow() };
         let mut before = RECT::default();
         unsafe { GetWindowRect(hud.hwnd(), &mut before) }.expect("HUD rect");
         for _ in 0..3 {
@@ -1476,7 +1475,10 @@ mod tests {
             unsafe { GetWindowLongPtrW(hud.hwnd(), GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0,
             0
         );
-        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+        // The user may switch windows meanwhile; only these two must not take it.
+        let foreground = unsafe { GetForegroundWindow() };
+        assert_ne!(foreground, hud.hwnd());
+        assert_ne!(foreground, editor.hwnd());
     }
 
     #[test]
