@@ -192,7 +192,7 @@
 メイン PC で関連テスト 226 件と画像テスト 8 件が通った。独立レビューの記録は §11。実機での確認はまだ。
 
 **A3 の記録 (2026-12-29)**: マニュアルの grid・search・settings・adjustment・tut-favorites・tut-search・tut-cache・tut-ai-caption を新しい画面に合わせた。
-画面の写真 `tut-favorites-3.webp` と `tut-cache-2.webp` は古い画面のままで、段 B で画面にタブと項目が増えた後、公開の前に撮り直す。
+マニュアルの画面の写真 `tut-favorites-3.webp` と `tut-cache-2.webp` は 2026-12-31 に撮り直し、「空き時間の用意」タブの `tut-favorites-4.webp` を足した (サブ PC、`8250b3fa1`、描いた絵の使い捨てのデータ)。
 
 標準解除の確認は暗色の `egui::Modal` (Order::Debug) とし、複数件では固定した名前・場所の一覧を高さ制限付きで出す。
 初回に OK へフォーカスを移し、Enter はフォーカス中のボタンだけが受ける。Esc は確認だけを閉じ、背景クリックでは閉じない。確認のボタンは Enter / Space の新しい押下だけに反応し、自動リピートは受け付けない。
