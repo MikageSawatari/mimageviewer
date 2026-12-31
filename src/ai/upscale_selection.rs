@@ -523,12 +523,12 @@ pub(crate) fn resolve_upscale(
             let label = snapshot
                 .slot(*number)
                 .map_or_else(|| format!("選択 {number}"), |slot| slot.label(*number));
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] {label} → {}",
                 result
                     .as_ref()
                     .map_or("拡大しない", |kind| kind.display_label())
-            ));
+            );
             match result {
                 Ok(kind) => Some(kind),
                 Err(reason) => {

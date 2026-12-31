@@ -302,7 +302,6 @@ mod windows_impl {
     use std::os::windows::ffi::OsStrExt;
     use std::time::Instant;
 
-    use serde_json::Value;
     use windows::Win32::Foundation::{
         DV_E_DVASPECT, DV_E_LINDEX, DV_E_TYMED, E_INVALIDARG, E_OUTOFMEMORY, HANDLE, HWND, LPARAM,
         LRESULT, POINT, RPC_E_CHANGED_MODE, S_OK, WPARAM,
@@ -363,19 +362,25 @@ mod windows_impl {
         ms: f64,
         path_count: usize,
         miv_count: usize,
-        extras: &[(&'static str, Value)],
+        extras: &[(&'static str, mimageviewer_safe_log::SafeValue)],
     ) {
         if !crate::perf::is_enabled() {
             return;
         }
         let mut fields = Vec::with_capacity(3 + extras.len());
-        fields.push(("ms", Value::from(ms)));
-        fields.push(("path_count", Value::from(path_count as u64)));
-        fields.push(("miv_count", Value::from(miv_count as u64)));
+        fields.push(("ms", crate::perf_value!(ms)));
+        fields.push(("path_count", crate::perf_value!(path_count as u64)));
+        fields.push(("miv_count", crate::perf_value!(miv_count as u64)));
         for (name, value) in extras {
             fields.push((*name, value.clone()));
         }
-        crate::perf::event("native_menu", kind, key, 0, &fields);
+        crate::perf_event!(
+            "native_menu",
+            kind,
+            optional_key = key,
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(fields)
+        );
     }
 
     fn log_slow_native_menu_stage(
@@ -407,7 +412,7 @@ mod windows_impl {
             ms,
             path_count,
             miv_count,
-            &[("success", Value::from(result.is_ok()))],
+            &[("success", crate::perf_value!(result.is_ok()))],
         );
         log_slow_native_menu_stage("show_shell_bind", key, ms, path_count, miv_count);
         result
@@ -429,7 +434,7 @@ mod windows_impl {
             ms,
             path_count,
             miv_count,
-            &[("success", Value::from(result.is_ok()))],
+            &[("success", crate::perf_value!(result.is_ok()))],
         );
         log_slow_native_menu_stage("show_shell_bind", key, ms, path_count, miv_count);
         result
@@ -452,7 +457,7 @@ mod windows_impl {
             ms,
             path_count,
             miv_count,
-            &[("success", Value::from(result.is_ok()))],
+            &[("success", crate::perf_value!(result.is_ok()))],
         );
         log_slow_native_menu_stage("show_query_shell", key, ms, path_count, miv_count);
         result
@@ -473,15 +478,15 @@ mod windows_impl {
             path_count,
             0,
             &[
-                ("target", Value::from(target)),
-                ("success", Value::from(success)),
+                ("target", crate::perf_value!(target)),
+                ("success", crate::perf_value!(success)),
             ],
         );
         if ms >= SLOW_NATIVE_MENU_STAGE_LOG_MS {
-            crate::logger::log(format!(
+            crate::log!(
                 "native_context_menu: slow {kind} {ms:.1}ms target={target} verb={} paths={path_count}",
                 verb.canonical_name()
-            ));
+            );
         }
     }
 
@@ -729,7 +734,7 @@ mod windows_impl {
             elapsed_ms(track_t0),
             path_count,
             miv_count,
-            &[("selected_id", Value::from(selected as u64))],
+            &[("selected_id", crate::perf_value!(selected as u64))],
         );
         if selected == 0 {
             if let Some(reason) = message_state
@@ -798,7 +803,7 @@ mod windows_impl {
                     ms,
                     path_count,
                     miv_count,
-                    &[("success", Value::from(true))],
+                    &[("success", crate::perf_value!(true))],
                 );
                 log_slow_native_menu_stage(
                     "show_invoke_shell",
@@ -817,7 +822,7 @@ mod windows_impl {
                     ms,
                     path_count,
                     miv_count,
-                    &[("success", Value::from(false))],
+                    &[("success", crate::perf_value!(false))],
                 );
                 log_slow_native_menu_stage(
                     "show_invoke_shell",

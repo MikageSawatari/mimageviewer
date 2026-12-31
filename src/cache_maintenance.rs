@@ -599,7 +599,7 @@ pub(crate) fn spawn_with_idle_hold(
                     // Sana results are rebuildable data under the same cache
                     // root. Keep all traversal/deletion on this I/O worker.
                     if let Err(error) = crate::ai::sana_colorize::disk::clear_at_cache_dir(&cache_dir) {
-                        crate::logger::log(&error);
+                        crate::log!("ai colorize cache clear failed: {error}");
                         catalog_error = Some(match catalog_error {
                             Some(previous) => format!("{previous}; {error}"),
                             None => error,

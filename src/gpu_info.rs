@@ -566,7 +566,11 @@ fn log_vram_trace_query_failures(_dxgi_ok: bool, _pdh_ok: bool, _include_pdh: bo
 /// `--perf-log` 有効時に VRAM 診断イベントを出す。
 ///
 /// `kind` は呼び出し地点、`reason` は詳細理由。イベントカテゴリは `gpu_memory`。
-pub fn emit_vram_trace(kind: &str, reason: &str, extras: &[(&str, serde_json::Value)]) {
+pub fn emit_vram_trace(
+    kind: &str,
+    reason: &str,
+    extras: &[(&str, mimageviewer_safe_log::SafeValue)],
+) {
     emit_vram_trace_with_options(kind, reason, extras, true);
 }
 
@@ -577,7 +581,7 @@ pub fn emit_vram_trace(kind: &str, reason: &str, extras: &[(&str, serde_json::Va
 pub fn emit_vram_trace_with_options(
     kind: &str,
     reason: &str,
-    extras: &[(&str, serde_json::Value)],
+    extras: &[(&str, mimageviewer_safe_log::SafeValue)],
     include_pdh: bool,
 ) {
     if !crate::perf::is_enabled() {
@@ -591,82 +595,84 @@ pub fn emit_vram_trace_with_options(
     };
     log_vram_trace_query_failures(dxgi.is_some(), process.is_some(), include_pdh);
     let mut fields = Vec::with_capacity(32 + extras.len());
-    fields.push(("reason", serde_json::Value::from(reason)));
-    fields.push((
-        "process_id",
-        serde_json::Value::from(std::process::id() as i64),
-    ));
-    fields.push(("dxgi_ok", serde_json::Value::from(dxgi.is_some())));
-    fields.push(("pdh_ok", serde_json::Value::from(process.is_some())));
-    fields.push(("pdh_skipped", serde_json::Value::from(!include_pdh)));
+    fields.push(("reason", crate::perf_value!(reason)));
+    fields.push(("process_id", crate::perf_value!(std::process::id() as i64)));
+    fields.push(("dxgi_ok", crate::perf_value!(dxgi.is_some())));
+    fields.push(("pdh_ok", crate::perf_value!(process.is_some())));
+    fields.push(("pdh_skipped", crate::perf_value!(!include_pdh)));
     if let Some(s) = dxgi {
         fields.push((
             "dxgi_local_current_bytes",
-            serde_json::Value::from(s.local_current_usage_bytes),
+            crate::perf_value!(s.local_current_usage_bytes),
         ));
         fields.push((
             "dxgi_local_current_mib",
-            serde_json::Value::from(s.local_current_usage_bytes / (1024 * 1024)),
+            crate::perf_value!(s.local_current_usage_bytes / (1024 * 1024)),
         ));
         fields.push((
             "dxgi_local_budget_bytes",
-            serde_json::Value::from(s.local_budget_bytes),
+            crate::perf_value!(s.local_budget_bytes),
         ));
         fields.push((
             "dxgi_local_budget_mib",
-            serde_json::Value::from(s.local_budget_bytes / (1024 * 1024)),
+            crate::perf_value!(s.local_budget_bytes / (1024 * 1024)),
         ));
         fields.push((
             "dxgi_local_available_for_reservation_bytes",
-            serde_json::Value::from(s.local_available_for_reservation_bytes),
+            crate::perf_value!(s.local_available_for_reservation_bytes),
         ));
         fields.push((
             "dxgi_local_current_reservation_bytes",
-            serde_json::Value::from(s.local_current_reservation_bytes),
+            crate::perf_value!(s.local_current_reservation_bytes),
         ));
         fields.push((
             "dxgi_nonlocal_current_bytes",
-            serde_json::Value::from(s.nonlocal_current_usage_bytes),
+            crate::perf_value!(s.nonlocal_current_usage_bytes),
         ));
         fields.push((
             "dxgi_nonlocal_current_mib",
-            serde_json::Value::from(s.nonlocal_current_usage_bytes / (1024 * 1024)),
+            crate::perf_value!(s.nonlocal_current_usage_bytes / (1024 * 1024)),
         ));
         fields.push((
             "dxgi_nonlocal_budget_bytes",
-            serde_json::Value::from(s.nonlocal_budget_bytes),
+            crate::perf_value!(s.nonlocal_budget_bytes),
         ));
         fields.push((
             "dxgi_nonlocal_available_for_reservation_bytes",
-            serde_json::Value::from(s.nonlocal_available_for_reservation_bytes),
+            crate::perf_value!(s.nonlocal_available_for_reservation_bytes),
         ));
         fields.push((
             "dxgi_nonlocal_current_reservation_bytes",
-            serde_json::Value::from(s.nonlocal_current_reservation_bytes),
+            crate::perf_value!(s.nonlocal_current_reservation_bytes),
         ));
     }
     if let Some(s) = process {
         fields.push((
             "process_dedicated_bytes",
-            serde_json::Value::from(s.dedicated_usage_bytes),
+            crate::perf_value!(s.dedicated_usage_bytes),
         ));
         fields.push((
             "process_dedicated_mib",
-            serde_json::Value::from(s.dedicated_usage_bytes / (1024 * 1024)),
+            crate::perf_value!(s.dedicated_usage_bytes / (1024 * 1024)),
         ));
         fields.push((
             "process_shared_bytes",
-            serde_json::Value::from(s.shared_usage_bytes),
+            crate::perf_value!(s.shared_usage_bytes),
         ));
         fields.push((
             "process_shared_mib",
-            serde_json::Value::from(s.shared_usage_bytes / (1024 * 1024)),
+            crate::perf_value!(s.shared_usage_bytes / (1024 * 1024)),
         ));
     }
     for (key, value) in extras {
         fields.push((*key, value.clone()));
     }
-    crate::perf::event("gpu_memory", kind, None, 0, &fields);
+    crate::perf_event!(
+        "gpu_memory",
+        kind,
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
+    );
 }
 
 #[cfg(test)]

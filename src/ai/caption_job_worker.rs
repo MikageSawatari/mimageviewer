@@ -70,6 +70,23 @@ pub enum CaptionItemOutcome {
     Cancelled,
 }
 
+impl CaptionItemOutcome {
+    fn log_word(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::AlreadyCreated => "AlreadyCreated",
+            Self::Missing => "Missing",
+            Self::Unconverted => "Unconverted",
+            Self::PasswordRequired => "PasswordRequired",
+            Self::VideoCover => "VideoCover",
+            Self::Failed => "Failed",
+            Self::FailedWritten => "FailedWritten",
+            Self::Discarded => "Discarded",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
 pub enum CaptionWorkerEvent {
     Started(KillHandle),
     ItemDone(CaptionItemOutcome),
@@ -308,7 +325,7 @@ fn run_started_worker(
                 }
                 let sent = send_event(events, repaint, CaptionWorkerEvent::ItemDone(outcome));
                 let done_at = Instant::now();
-                timing.done(&format!("{outcome:?}"), received_at, done_at);
+                timing.done(outcome.log_word(), received_at, done_at);
                 if !sent {
                     break;
                 }

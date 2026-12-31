@@ -62,7 +62,7 @@ impl App {
         target: Option<usize>,
         reader_member: bool,
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "[RATING] save success source={source} context={} write_generation={} items_generation={} target={target:?} key={key:?} before={} after={after} settings_filter={:?} effective_filter={:?} reader_member={reader_member} new_matches={} projection={}",
             self.projected_viewer_context_id().serial(),
             self.rating_session_write_generation,
@@ -78,7 +78,7 @@ impl App {
             } else {
                 "preparing"
             }
-        ));
+        );
     }
     pub(crate) fn prepare_rating_membership_items_swap(
         &mut self,

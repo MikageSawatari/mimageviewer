@@ -1250,19 +1250,13 @@ fn observe_similar_move_response(
                 trace.emit(
                     "pointer_press",
                     &[
-                        ("inside", serde_json::Value::from(true)),
-                        (
-                            "response_hovered",
-                            serde_json::Value::from(response.hovered()),
-                        ),
+                        ("inside", crate::perf_value!(true)),
+                        ("response_hovered", crate::perf_value!(response.hovered())),
                         (
                             "response_down",
-                            serde_json::Value::from(response.is_pointer_button_down_on()),
+                            crate::perf_value!(response.is_pointer_button_down_on()),
                         ),
-                        (
-                            "target_available",
-                            serde_json::Value::from(target.is_some()),
-                        ),
+                        ("target_available", crate::perf_value!(target.is_some())),
                     ],
                 );
                 *state.move_trace_pressed.borrow_mut() = Some(SimilarMovePressedTrace {
@@ -1299,19 +1293,13 @@ fn observe_similar_move_response(
             &[
                 (
                     "inside",
-                    serde_json::Value::from(response.rect.contains(event.pos)),
+                    crate::perf_value!(response.rect.contains(event.pos)),
                 ),
-                (
-                    "response_clicked",
-                    serde_json::Value::from(response.clicked()),
-                ),
-                (
-                    "response_hovered",
-                    serde_json::Value::from(response.hovered()),
-                ),
+                ("response_clicked", crate::perf_value!(response.clicked())),
+                ("response_hovered", crate::perf_value!(response.hovered())),
                 (
                     "response_down",
-                    serde_json::Value::from(response.is_pointer_button_down_on()),
+                    crate::perf_value!(response.is_pointer_button_down_on()),
                 ),
             ],
         );
@@ -1899,27 +1887,24 @@ impl App {
             trace.emit(
                 "dispatch",
                 &[
-                    ("key_found", serde_json::Value::from(key_index.is_some())),
-                    (
-                        "target_found",
-                        serde_json::Value::from(target_index.is_some()),
-                    ),
+                    ("key_found", crate::perf_value!(key_index.is_some())),
+                    ("target_found", crate::perf_value!(target_index.is_some())),
                     (
                         "identity_mismatch",
-                        serde_json::Value::from(
+                        crate::perf_value!(
                             key_index.is_some()
                                 && target_index.is_some()
-                                && key_index != target_index,
+                                && key_index != target_index
                         ),
                     ),
-                    ("selected_by", serde_json::Value::from(selected_by)),
+                    ("selected_by", crate::perf_value!(selected_by)),
                     (
                         "viewport",
-                        serde_json::Value::from(format!("{:?}", ctx.viewport_id())),
+                        crate::perf_value!(format!("{:?}", ctx.viewport_id())),
                     ),
                     (
                         "selected_current",
-                        serde_json::Value::from(existing_index == self.fullscreen_idx),
+                        crate::perf_value!(existing_index == self.fullscreen_idx),
                     ),
                 ],
             );

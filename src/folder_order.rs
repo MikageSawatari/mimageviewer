@@ -1006,7 +1006,7 @@ fn run_actor(queue: SharedQueue, completions: mpsc::Sender<FolderOrderCompletion
                 {
                     "ms": started.elapsed().as_secs_f64() * 1000.0,
                     "revision": revision,
-                    "operation": format!("{operation:?}"),
+                    "operation": operation,
                     "ok": result.is_ok(),
                 },
             );

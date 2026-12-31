@@ -45,6 +45,22 @@ pub(crate) enum AutoTagOutcome {
     Cancelled,
 }
 
+impl AutoTagOutcome {
+    fn log_word(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::AlreadyCreated => "AlreadyCreated",
+            Self::Missing => "Missing",
+            Self::Unconverted => "Unconverted",
+            Self::PasswordRequired => "PasswordRequired",
+            Self::VideoCover => "VideoCover",
+            Self::Failed => "Failed",
+            Self::Discarded => "Discarded",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
 pub(crate) enum AutoTagEvent {
     Changed { item_key: String },
     ItemDone(AutoTagOutcome),
@@ -237,7 +253,7 @@ pub(super) fn receive_commands(
                 break;
             }
             let sent = send(events, repaint, AutoTagEvent::ItemDone(result));
-            timing.done(&format!("{result:?}"), received_at, Instant::now());
+            timing.done(result.log_word(), received_at, Instant::now());
             if !sent {
                 break;
             }

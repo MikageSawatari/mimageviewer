@@ -246,18 +246,23 @@ fn emit(
         return;
     }
     let mut fields = vec![
-        ("job_id", serde_json::Value::from(id)),
-        ("priority", serde_json::Value::from(priority.label())),
-        ("waiting", serde_json::Value::from(waiting)),
-        ("running", serde_json::Value::from(running)),
+        ("job_id", crate::perf_value!(id)),
+        ("priority", crate::perf_value!(priority.label())),
+        ("waiting", crate::perf_value!(waiting)),
+        ("running", crate::perf_value!(running)),
     ];
     if let Some(elapsed) = elapsed {
         fields.push((
             "elapsed_ms",
-            serde_json::Value::from(elapsed.as_secs_f64() * 1000.0),
+            crate::perf_value!(elapsed.as_secs_f64() * 1000.0),
         ));
     }
-    crate::perf::event("raw", kind, None, id, &fields);
+    crate::perf_event!(
+        "raw",
+        kind,
+        seq = id,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
+    );
 }
 
 pub struct RawTicket {

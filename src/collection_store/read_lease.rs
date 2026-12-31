@@ -481,29 +481,31 @@ fn emit(inner: &CollectionReadLeaseInner, now: Instant, outcome: &'static str) {
         }
     };
     let mut fields = vec![
-        ("owner", serde_json::Value::from(inner.scope.owner)),
-        ("request_id", serde_json::Value::from(inner.request_id)),
-        ("phase", serde_json::Value::from(phase)),
+        ("owner", crate::perf_value!(inner.scope.owner)),
+        ("request_id", crate::perf_value!(inner.request_id)),
+        ("phase", crate::perf_value!(phase)),
         (
             "active_ms",
-            serde_json::Value::from(active_elapsed(&inner.state, now).as_secs_f64() * 1000.0),
+            crate::perf_value!(active_elapsed(&inner.state, now).as_secs_f64() * 1000.0),
         ),
         (
             "wall_ms",
-            serde_json::Value::from(wall_elapsed(&inner.state, now).as_secs_f64() * 1000.0),
+            crate::perf_value!(wall_elapsed(&inner.state, now).as_secs_f64() * 1000.0),
         ),
-        ("outcome", serde_json::Value::from(outcome)),
+        ("outcome", crate::perf_value!(outcome)),
     ];
     if let Some(context) = inner.scope.context {
-        fields.push(("context", serde_json::Value::from(context)));
+        fields.push(("context", crate::perf_value!(context)));
     }
     if let Some(surface_generation) = inner.scope.surface_generation {
-        fields.push((
-            "surface_generation",
-            serde_json::Value::from(surface_generation),
-        ));
+        fields.push(("surface_generation", crate::perf_value!(surface_generation)));
     }
-    crate::perf::event("collection", "read_lease", None, 0, &fields);
+    crate::perf_event!(
+        "collection",
+        "read_lease",
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
+    );
 }
 
 #[cfg(test)]

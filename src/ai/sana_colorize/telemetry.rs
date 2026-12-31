@@ -1,16 +1,21 @@
 //! Diagnostic ownership only: page identity never participates in scheduling.
-use serde_json::Value;
+use mimageviewer_safe_log::{SafeFields, SafeValue};
 use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Instant;
 
-type Fields = Vec<(&'static str, Value)>;
+type Fields = Vec<(&'static str, SafeValue)>;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn emit(kind: &str, fields: &[(&str, Value)]) {
-    crate::perf::event("ai_colorize", kind, None, 0, fields);
+pub(super) fn emit(kind: &str, fields: &[(&str, SafeValue)]) {
+    crate::perf_event!(
+        "ai_colorize",
+        kind,
+        seq = 0,
+        SafeFields::from_pairs(fields.iter().cloned())
+    );
 }
 
 pub(super) struct PageTrace {
@@ -61,19 +66,25 @@ impl PageTrace {
 
     fn fields(&self, state: &PageState) -> Fields {
         let mut fields = vec![
-            ("trace_id", self.id.into()),
-            ("idx", self.idx.into()),
-            ("items_generation", self.items_generation.into()),
-            ("context", self.context.clone().into()),
-            ("composite_key", self.composite_key.clone().into()),
-            ("request_id", state.request_id.into()),
-            ("display", state.display_since.is_some().into()),
+            ("trace_id", crate::perf_value!(self.id)),
+            ("idx", crate::perf_value!(self.idx)),
+            (
+                "items_generation",
+                crate::perf_value!(self.items_generation),
+            ),
+            ("context", crate::perf_value!(self.context.as_str())),
+            (
+                "composite_key",
+                crate::perf_value!(self.composite_key.as_str()),
+            ),
+            ("request_id", crate::perf_value!(state.request_id)),
+            ("display", crate::perf_value!(state.display_since.is_some())),
         ];
         if let Some(key) = &state.key {
-            fields.push(("key", key.clone().into()));
+            fields.push(("key", crate::perf_value!(key)));
         }
         if let Some(texture_id) = &state.texture_id {
-            fields.push(("texture_id", texture_id.clone().into()));
+            fields.push(("texture_id", crate::perf_value!(texture_id)));
         }
         fields
     }
@@ -100,7 +111,12 @@ impl PageTrace {
         self.display_with(display, now, emit);
     }
 
-    fn display_with(&self, display: bool, now: Instant, emit: impl FnOnce(&str, &[(&str, Value)])) {
+    fn display_with(
+        &self,
+        display: bool,
+        now: Instant,
+        emit: impl FnOnce(&str, &[(&str, SafeValue)]),
+    ) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.completed || state.display_since.is_some() == display {
             return;
@@ -111,7 +127,7 @@ impl PageTrace {
         if let Some(started) = previous {
             fields.push((
                 "ms",
-                (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                crate::perf_value!(now.saturating_duration_since(started).as_secs_f64() * 1000.0),
             ));
         }
         drop(state);
@@ -150,8 +166,8 @@ impl PageTrace {
         state.key = Some(key);
         state.request_id = request_id;
         let mut fields = self.fields(&state);
-        fields.push(("coalesced", coalesced.into()));
-        fields.push(("priority", priority.into()));
+        fields.push(("coalesced", crate::perf_value!(coalesced)));
+        fields.push(("priority", crate::perf_value!(priority)));
         drop(state);
         emit("submit", &fields);
     }
@@ -165,7 +181,7 @@ impl PageTrace {
         outcome: &'static str,
         reason: Option<&str>,
         now: Instant,
-        emit: impl FnOnce(&str, &[(&str, Value)]),
+        emit: impl FnOnce(&str, &[(&str, SafeValue)]),
     ) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.completed {
@@ -183,20 +199,19 @@ impl PageTrace {
         fields.extend([
             (
                 "route",
-                if outcome == "applied" {
+                crate::perf_value!(if outcome == "applied" {
                     state.route
                 } else {
                     outcome
-                }
-                .into(),
+                }),
             ),
-            ("outcome", outcome.into()),
-            ("request_ms", request_ms.into()),
-            ("ms", display_ms.unwrap_or(request_ms).into()),
-            ("display_ms", display_ms.map_or(Value::Null, Value::from)),
+            ("outcome", crate::perf_value!(outcome)),
+            ("request_ms", crate::perf_value!(request_ms)),
+            ("ms", crate::perf_value!(display_ms.unwrap_or(request_ms))),
+            ("display_ms", crate::perf_value!(display_ms)),
         ]);
         if let Some(reason) = reason {
-            fields.push(("reason", reason.into()));
+            fields.push(("reason", crate::perf_value!(reason)));
         }
         drop(state);
         emit("page_complete", &fields);
@@ -218,7 +233,7 @@ pub(super) struct WorkerIdle {
 }
 
 impl WorkerIdle {
-    pub(super) fn begin(&mut self, now: Instant, emit: impl FnOnce(&str, &[(&str, Value)])) {
+    pub(super) fn begin(&mut self, now: Instant, emit: impl FnOnce(&str, &[(&str, SafeValue)])) {
         if self.started.is_some() {
             return;
         }
@@ -226,7 +241,10 @@ impl WorkerIdle {
         self.started = Some((self.next_id, now));
         emit(
             "worker_idle_begin",
-            &[("idle_id", self.next_id.into()), ("state", "loaded".into())],
+            &[
+                ("idle_id", crate::perf_value!(self.next_id)),
+                ("state", crate::perf_value!("loaded")),
+            ],
         );
     }
 
@@ -235,7 +253,7 @@ impl WorkerIdle {
         now: Instant,
         reason: &'static str,
         request_id: Option<u64>,
-        emit: impl FnOnce(&str, &[(&str, Value)]),
+        emit: impl FnOnce(&str, &[(&str, SafeValue)]),
     ) {
         let Some((id, started)) = self.started.take() else {
             return;
@@ -243,12 +261,14 @@ impl WorkerIdle {
         emit(
             "worker_idle_end",
             &[
-                ("idle_id", id.into()),
-                ("reason", reason.into()),
-                ("request_id", request_id.map_or(Value::Null, Value::from)),
+                ("idle_id", crate::perf_value!(id)),
+                ("reason", crate::perf_value!(reason)),
+                ("request_id", crate::perf_value!(request_id)),
                 (
                     "ms",
-                    (now.saturating_duration_since(started).as_secs_f64() * 1000.0).into(),
+                    crate::perf_value!(
+                        now.saturating_duration_since(started).as_secs_f64() * 1000.0
+                    ),
                 ),
             ],
         );
@@ -258,6 +278,7 @@ impl WorkerIdle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::time::Duration;
 
     #[test]
@@ -287,7 +308,7 @@ mod tests {
                         kind.to_owned(),
                         fields
                             .iter()
-                            .map(|(k, v)| (k.to_string(), v.clone()))
+                            .map(|(k, v)| (k.to_string(), v.as_value().clone()))
                             .collect::<Vec<_>>(),
                     ))
                 },
@@ -301,7 +322,7 @@ mod tests {
                         kind.to_owned(),
                         fields
                             .iter()
-                            .map(|(k, v)| (k.to_string(), v.clone()))
+                            .map(|(k, v)| (k.to_string(), v.as_value().clone()))
                             .collect::<Vec<_>>(),
                     ))
                 },
@@ -316,9 +337,15 @@ mod tests {
             assert_eq!(fields["idx"], 7);
             assert_eq!(fields["items_generation"], 17);
             assert_eq!(fields["request_id"], 42);
-            assert_eq!(fields["context"], "context-A");
+            assert_eq!(
+                fields["context"],
+                *crate::perf_value!("context-A".to_owned()).as_value()
+            );
             if outcome == "applied" {
-                assert_eq!(fields["texture_id"], "Managed(5)");
+                assert_eq!(
+                    fields["texture_id"],
+                    *crate::perf_value!("Managed(5)".to_owned()).as_value()
+                );
             }
             assert_eq!(
                 fields["route"],
@@ -358,6 +385,7 @@ mod tests {
                     .find(|(name, _)| *name == "display_ms")
                     .unwrap()
                     .1
+                    .as_value()
                     .as_f64()
                     .unwrap();
                 assert!((ms - 25.0).abs() < 1e-6);
@@ -390,7 +418,7 @@ mod tests {
                 kind.to_owned(),
                 fields
                     .iter()
-                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .map(|(k, v)| (k.to_string(), v.as_value().clone()))
                     .collect::<Vec<_>>(),
             ))
         });
@@ -406,7 +434,7 @@ mod tests {
                     kind.to_owned(),
                     fields
                         .iter()
-                        .map(|(k, v)| (k.to_string(), v.clone()))
+                        .map(|(k, v)| (k.to_string(), v.as_value().clone()))
                         .collect::<Vec<_>>(),
                 ))
             },
@@ -430,8 +458,8 @@ mod tests {
             None,
             |kind, fields| {
                 assert_eq!(kind, "worker_idle_end");
-                assert!(fields.contains(&("idle_id", 2.into())));
-                assert!(fields.contains(&("reason", "release".into())));
+                assert!(fields.contains(&("idle_id", crate::perf_value!(2))));
+                assert!(fields.contains(&("reason", crate::perf_value!("release"))));
             },
         );
     }

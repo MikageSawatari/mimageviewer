@@ -137,10 +137,10 @@ impl SidecarModalObservation {
             "sli_sidecar_modal_shown",
             paint.seq,
             &[
-                ("source", paint.source.into()),
-                ("phase", paint.phase.into()),
-                ("request_id", paint.request_id.into()),
-                ("ms", paint.ms.into()),
+                ("source", crate::perf_value!(paint.source)),
+                ("phase", crate::perf_value!(paint.phase)),
+                ("request_id", crate::perf_value!(paint.request_id)),
+                ("ms", crate::perf_value!(paint.ms)),
             ],
         );
     }
@@ -153,10 +153,13 @@ impl SidecarModalObservation {
             "sli_sidecar_import",
             seq,
             &[
-                ("ms", (started_at.elapsed().as_secs_f64() * 1000.0).into()),
+                (
+                    "ms",
+                    crate::perf_value!((started_at.elapsed().as_secs_f64() * 1000.0)),
+                ),
                 (
                     "modal_shown",
-                    matches!(self.record.get(), ModalObservationState::Shown).into(),
+                    crate::perf_value!(matches!(self.record.get(), ModalObservationState::Shown)),
                 ),
             ],
         );
@@ -171,7 +174,7 @@ fn modal_perf_enabled() -> bool {
     crate::perf::is_enabled()
 }
 
-fn emit_modal_perf(kind: &str, seq: u64, fields: &[(&str, serde_json::Value)]) {
+fn emit_modal_perf(kind: &str, seq: u64, fields: &[(&str, mimageviewer_safe_log::SafeValue)]) {
     #[cfg(test)]
     if MODAL_PERF_CAPTURE.with(|capture| {
         let mut capture = capture.borrow_mut();
@@ -180,14 +183,19 @@ fn emit_modal_perf(kind: &str, seq: u64, fields: &[(&str, serde_json::Value)]) {
         };
         let mut event = serde_json::json!({"kind": kind, "seq": seq});
         for (key, value) in fields {
-            event[*key] = value.clone();
+            event[*key] = value.as_value().clone();
         }
         events.push(event);
         true
     }) {
         return;
     }
-    crate::perf::event("nav", kind, None, seq, fields);
+    crate::perf_event!(
+        "nav",
+        kind,
+        seq = seq,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned())
+    );
 }
 
 #[cfg(test)]
@@ -2233,15 +2241,19 @@ impl App {
                 );
             }
         }
-        crate::logger::log(format!(
-            "sidecar restore started request={request_id} context={target_context:?} generation={items_generation} folder={}",
-            self.sidecar_restore
+        {
+            let __log_arg_0 = &(self
+                .sidecar_restore
                 .as_ref()
                 .unwrap()
                 .common
                 .folder
-                .display()
-        ));
+                .display());
+            crate::log!(
+                "sidecar restore started request={request_id} context={target_context:?} generation={items_generation} folder={}",
+                __log_arg_0
+            )
+        };
         // Before the root gate, only viewport input waits for tree recognition.
         // Context gestures end immediately; after the gate, sanitize this pass now.
         if let Some(ctx) = self.edit_preview_repaint_ctx.clone() {
@@ -2821,10 +2833,10 @@ impl App {
                     }
                     ContextResidence::Retired | ContextResidence::Unknown => {
                         if state.common.discard_target() {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "sidecar restore target disappeared context={target:?} residence={:?}",
                                 self.viewer_context_residence(target)
-                            ));
+                            );
                         }
                         self.poll_discarded_sidecar_restore(ctx, state);
                     }
@@ -3028,36 +3040,23 @@ impl App {
                                 .probe
                                 .as_ref()
                                 .map(crate::sidecar_import::SidecarImportProbe::result);
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "nav",
                                 "sli_sidecar_reuse_check",
-                                None,
-                                state.common.request_id,
-                                &[
-                                    (
-                                        "worker_reused",
-                                        serde_json::Value::from(worker.reuse.reused()),
-                                    ),
-                                    ("reason", serde_json::Value::from(worker.reuse.label())),
-                                    (
-                                        "probe_ms",
-                                        serde_json::Value::from(result.map_or(0.0, |result| {
+                                seq = state.common.request_id,
+                                {
+                                    "worker_reused": worker.reuse.reused(),
+                                    "reason": worker.reuse.label(),
+                                    "probe_ms": result.map_or(0.0, |result| {
                                             result.probe_elapsed.as_secs_f64() * 1000.0
-                                        })),
-                                    ),
-                                    (
-                                        "load_ms",
-                                        serde_json::Value::from(result.map_or(0.0, |result| {
+                                        }),
+                                    "load_ms": result.map_or(0.0, |result| {
                                             result.load_elapsed.as_secs_f64() * 1000.0
-                                        })),
-                                    ),
-                                    (
-                                        "prepare_ms",
-                                        serde_json::Value::from(result.map_or(0.0, |result| {
+                                        }),
+                                    "prepare_ms": result.map_or(0.0, |result| {
                                             result.prepare_elapsed.as_secs_f64() * 1000.0
-                                        })),
-                                    ),
-                                ],
+                                        }),
+                                },
                             );
                         }
                         let probe = worker.probe.expect("successful flush includes a probe");
@@ -3115,25 +3114,15 @@ impl App {
                                     }
                                 }
                                 if crate::perf::is_enabled() {
-                                    crate::perf::event(
+                                    crate::perf_event!(
                                         "nav",
                                         "sli_sidecar_reuse_apply",
-                                        None,
-                                        state.common.request_id,
-                                        &[
-                                            (
-                                                "worker_reused",
-                                                serde_json::Value::from(worker.reuse.reused()),
-                                            ),
-                                            (
-                                                "request_adopted",
-                                                serde_json::Value::from(request_adopted),
-                                            ),
-                                            (
-                                                "proof_published",
-                                                serde_json::Value::from(proof_published),
-                                            ),
-                                        ],
+                                        seq = state.common.request_id,
+                                        {
+                                            "worker_reused": worker.reuse.reused(),
+                                            "request_adopted": request_adopted,
+                                            "proof_published": proof_published,
+                                        },
                                     );
                                 }
                                 if worker.reuse.reused() && request_adopted {

@@ -4407,22 +4407,14 @@ pub(crate) fn trace_page_turn_operation_ingress(
     if operation_input_policy() != OperationInputPolicy::ObserveAndTrace {
         return;
     }
-    crate::perf::event(
-        "input",
-        "key_edge_ingress",
-        None,
-        0,
-        &[
-            ("operation_id", operation_id().into()),
-            ("source_viewport", format!("{viewport:?}").into()),
-            (
-                "source_hwnd",
-                hwnd.map_or(serde_json::Value::Null, serde_json::Value::from),
-            ),
-            ("ingress_stage", ingress_stage.into()),
-            ("phase", phase.into()),
-        ],
-    );
+    let operation_id = operation_id();
+    crate::perf_event!("input", "key_edge_ingress", {
+        "operation_id": operation_id,
+        "source_viewport": format!("{viewport:?}"),
+        "source_hwnd": hwnd,
+        "ingress_stage": ingress_stage,
+        "phase": phase,
+    });
 }
 
 impl egui::Plugin for KeyOperationInputPlugin {

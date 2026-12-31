@@ -163,7 +163,7 @@ impl Drop for Window {
                 let _ = ReleaseCapture();
             }
             if let Err(e) = DestroyWindow(self.hwnd) {
-                crate::logger::log(format!("[RefBoard] {}", api("DestroyWindow capture", e)));
+                crate::log!("[RefBoard] {}", api("DestroyWindow capture", e));
             }
         }
     }
@@ -338,7 +338,7 @@ impl CaptureOverlay {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 )
             } {
-                crate::logger::log(format!("[RefBoard] {}", api("capture Z order", error)));
+                crate::log!("[RefBoard] {}", api("capture Z order", error));
                 let callback = unsafe { (&(*window.state.0).callback).clone() };
                 callback(CaptureOverlayEvent::Failed("capture Z order failed".into()));
             }

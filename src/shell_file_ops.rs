@@ -276,7 +276,7 @@ impl ShellOperationLog {
             Some(hr) => format!("0x{hr:08X}"),
             None => "None".to_owned(),
         };
-        crate::logger::log(format!(
+        crate::log!(
             "{prefix}: end id={id} classification={:?} perform=0x{:08X} abort={abort} processed={} failed={} cancelled={} skipped={} pending={} merged={} first_failed_hresult={first_failed}",
             outcome.classification(),
             outcome.perform_hresult,
@@ -286,7 +286,7 @@ impl ShellOperationLog {
             outcome.counts.skipped,
             outcome.counts.pending,
             outcome.counts.merged,
-        ));
+        );
     }
 }
 

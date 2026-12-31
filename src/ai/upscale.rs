@@ -899,7 +899,7 @@ fn run_tiled_pipeline(
     });
     let used_upscale = scale > 1;
 
-    crate::logger::log(format!(
+    crate::log!(
         "[AI] Upscaling {}x{} → model {}x{} ({}x) → target {}x{} with {}, tile={}px overlap={}px",
         in_w,
         in_h,
@@ -908,10 +908,10 @@ fn run_tiled_pipeline(
         scale,
         out_w,
         out_h,
-        model_kind.as_saved(),
+        model_kind.log_label().as_ref(),
         tile_size,
         TILE_OVERLAP
-    ));
+    );
 
     let t_rgb = std::time::Instant::now();
     let rgb = input.to_rgb8();
@@ -960,7 +960,7 @@ fn run_tiled_pipeline(
             "upscale_begin",
             seq = 0,
             {
-                "model": format!("{:?}", model_kind),
+                "model": model_kind.log_label().as_ref(),
                 "in_w": in_w,
                 "in_h": in_h,
                 "scale": scale,
@@ -1196,7 +1196,7 @@ fn run_tiled_pipeline(
             "upscale_end",
             seq = 0,
             {
-                "model": format!("{:?}", model_kind),
+                "model": model_kind.log_label().as_ref(),
                 "tiles": tiles.len(),
                 "out_w": out_w,
                 "out_h": out_h,
@@ -1310,17 +1310,35 @@ fn run_tiled_pipeline(
 }
 
 fn emit_tile_timing(tile_idx: usize, timing: &TileTiming) {
-    // Allocation/serialization happens only behind the caller's perf gate.
-    let Ok(serde_json::Value::Object(object)) = serde_json::to_value(timing) else {
-        return;
-    };
-    let mut fields: Vec<(&str, serde_json::Value)> = object
-        .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "blend_ms" | "convert_ms" | "output_check_ms"))
-        .map(|(key, value)| (key.as_str(), value.clone()))
-        .collect();
-    fields.push(("tile", serde_json::Value::from(tile_idx)));
-    crate::perf::event("ai", "upscale_tile", None, 0, &fields);
+    let mut fields = crate::perf_fields!(
+        "tile": tile_idx,
+        "route": timing.route,
+        "ms": timing.ms,
+        "extract_ms": timing.extract_ms,
+        "infer_ms": timing.infer_ms,
+        "tensor_build_ms": timing.tensor_build_ms,
+        "session_run_ms": timing.session_run_ms,
+        "tensor_extract_ms": timing.tensor_extract_ms,
+        "post_copy_ms": timing.post_copy_ms,
+        "pool_wait_ms": timing.pool_wait_ms,
+        "model_load_ms": timing.model_load_ms,
+        "shm_write_ms": timing.shm_write_ms,
+        "ipc_roundtrip_ms": timing.ipc_roundtrip_ms,
+        "shm_read_ms": timing.shm_read_ms,
+        "send_wait_ms": timing.send_wait_ms,
+        "progress_ms": timing.progress_ms,
+    );
+    for (name, value) in [
+        ("read_input_ms", timing.read_input_ms),
+        ("worker_tensor_build_ms", timing.worker_tensor_build_ms),
+        ("worker_session_run_ms", timing.worker_session_run_ms),
+        ("extract_and_write_ms", timing.extract_and_write_ms),
+    ] {
+        if let Some(value) = value {
+            fields.insert(name, crate::perf_value!(value));
+        }
+    }
+    crate::perf_event!("ai", "upscale_tile", fields);
 }
 
 #[cfg(test)]

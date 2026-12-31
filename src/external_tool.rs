@@ -1774,7 +1774,7 @@ fn build_launch_operation_inner(
     // 1 プロセスへ渡したファイル数にしか出ないので、外から確かめる手段がこれしかない
     // (2026-09-01 利用者要望)。
     if log_plan {
-        crate::logger::log(format!(
+        crate::log!(
             "external_tool: plan tool={:?} selection={:?} launch={} targets={} processes={} files_per_process={:?}",
             tool.display_name(),
             tool.selection,
@@ -1789,7 +1789,7 @@ fn build_launch_operation_inner(
                 .iter()
                 .map(|request| request.files.len())
                 .collect::<Vec<_>>(),
-        ));
+        );
     }
     Ok(ExternalLaunchOperation {
         tool_name: tool.display_name(),

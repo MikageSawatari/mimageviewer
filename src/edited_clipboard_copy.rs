@@ -222,23 +222,16 @@ fn run_copy_with_writer(
         crate::log!("Edited clipboard copy failed: {message}");
     }
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "clipboard",
             "edited_copy_complete",
-            None,
-            request.sequence(),
-            &[
-                (
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("size", serde_json::json!(size)),
-                (
-                    "stage",
-                    serde_json::json!(format!("{:?}", pages.first().edits.stage)),
-                ),
-                ("outcome", serde_json::json!(format!("{result:?}"))),
-            ],
+            seq = request.sequence(),
+            {
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "size": size,
+                "stage": pages.first().edits.stage,
+                "outcome": result,
+            },
         );
     }
     EditedCopyResult {
@@ -270,25 +263,15 @@ impl App {
             self.show_feedback_toast("編集を反映した画像を準備しています…".to_string());
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "clipboard",
                 "edited_copy_request",
-                None,
-                request.sequence(),
-                &[
-                    (
-                        "snapshot_ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "stage",
-                        serde_json::json!(format!("{:?}", pages.first().edits.stage)),
-                    ),
-                    (
-                        "spread",
-                        serde_json::json!(matches!(pages, EditedClipboardPages::Spread { .. })),
-                    ),
-                ],
+                seq = request.sequence(),
+                {
+                    "snapshot_ms": started.elapsed().as_secs_f64() * 1000.0,
+                "stage": pages.first().edits.stage,
+                    "spread": matches!(pages, EditedClipboardPages::Spread { .. }),
+                },
             );
         }
         let raw = crate::raw::RawDecodeContext::new(

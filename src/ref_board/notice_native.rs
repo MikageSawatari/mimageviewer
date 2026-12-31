@@ -272,10 +272,10 @@ impl NoticeWindow {
                 0,
                 SET_WINDOW_POS_FLAGS(super::pointer_feedback::REASSERT_FLAGS),
             ) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RefBoard] {}",
                     api_error("SetWindowPos notice keep_on_top", error)
-                ));
+                );
             }
         }
     }
@@ -293,10 +293,7 @@ impl Drop for NoticeWindow {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
         if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
-            crate::logger::log(format!(
-                "[RefBoard] {}",
-                api_error("DestroyWindow notice", error)
-            ));
+            crate::log!("[RefBoard] {}", api_error("DestroyWindow notice", error));
         }
     }
 }
@@ -361,7 +358,10 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
         if dc.0.is_null() {
-            crate::logger::log(format!("[RefBoard] {}", win32_error("BeginPaint notice")));
+            {
+                let __log_arg_0 = &(win32_error("BeginPaint notice"));
+                crate::log!("[RefBoard] {}", __log_arg_0)
+            };
             return;
         }
         let mut client = RECT::default();

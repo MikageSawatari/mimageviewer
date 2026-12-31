@@ -26,25 +26,14 @@ impl egui::Plugin for PointerLag {
         ui.input(|input| {
             for edge in input.pointer.button_edges() {
                 if let Some(lag) = lag_ms(edge.time) {
-                    crate::perf::event(
-                        "input",
-                        "pointer_lag",
-                        None,
-                        0,
-                        &[
-                            ("button", serde_json::json!(format!("{:?}", edge.button))),
-                            ("pressed", edge.pressed.into()),
-                            ("lag_ms", lag.into()),
-                            (
-                                "viewport",
-                                serde_json::json!(format!("{:?}", input.raw.viewport_id)),
-                            ),
-                            (
-                                "fullscreen",
-                                input.viewport().fullscreen.unwrap_or(false).into(),
-                            ),
-                        ],
-                    );
+                    {
+                        let fields = crate::perf_fields!(    "button": format!("{:?}", edge.button),
+    "pressed": edge.pressed,
+    "lag_ms": lag,
+    "viewport": format!("{:?}", input.raw.viewport_id),
+    "fullscreen": input.viewport().fullscreen.unwrap_or(false));
+                        crate::perf_event!("input", "pointer_lag", seq = 0, fields)
+                    };
                 }
             }
         });

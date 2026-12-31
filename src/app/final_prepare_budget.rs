@@ -333,25 +333,21 @@ impl App {
         if !saved.first(identity, reason) {
             return;
         }
-        crate::perf::event(
-            "fs",
-            "final_prepare_gpu_deferred",
-            None,
-            self.input_seq,
-            &[
-                ("context", destination.context.serial().into()),
-                ("stage", "native".into()),
-                ("demand_position", position.as_str().into()),
-                ("requested_position", position.as_str().into()),
-                ("reason", reason.into()),
-                (
-                    "native_key",
-                    key.map(|key| key.perf_key().into())
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-            ],
-        );
+        {
+            let fields = crate::perf_fields!(    "context": destination.context.serial(),
+    "stage": "native",
+    "demand_position": position.as_str(),
+    "requested_position": position.as_str(),
+    "reason": reason,
+    "native_key": key.map(|key| key.perf_key()),
+    "outer_frame": self.speculative_gpu_frame.frame);
+            crate::perf_event!(
+                "fs",
+                "final_prepare_gpu_deferred",
+                seq = self.input_seq,
+                fields
+            )
+        };
     }
 
     fn finalize_native_prewarm(
@@ -509,31 +505,67 @@ impl App {
                     if crate::perf::is_enabled() {
                         let key = plan.key();
                         let mut fields = vec![
-                            ("renderer", render_state.renderer.read().diag_id().into()),
-                            ("context", unit.destination.context.serial().into()),
-                            ("demand_position", unit.position.as_str().into()),
-                            ("requested_position", unit.position.as_str().into()),
+                            (
+                                "renderer",
+                                crate::perf_value!(render_state.renderer.read().diag_id()),
+                            ),
+                            (
+                                "context",
+                                crate::perf_value!(unit.destination.context.serial()),
+                            ),
+                            (
+                                "demand_position",
+                                crate::perf_value!(unit.position.as_str()),
+                            ),
+                            (
+                                "requested_position",
+                                crate::perf_value!(unit.position.as_str()),
+                            ),
                             (
                                 "source_texture_id",
-                                format!("{:?}", key.source_texture_id()).into(),
+                                crate::perf_value!(format!("{:?}", key.source_texture_id())),
                             ),
-                            ("output_texture_id", format!("{output_texture_id:?}").into()),
-                            ("native_key", key.perf_key().into()),
-                            ("scale_branch", key.scale_branch().as_str().into()),
-                            ("roi", format!("{:?}", key.visible_source_uv_rect()).into()),
-                            ("target", serde_json::json!(key.target_size())),
-                            ("encode_submit_cpu_ms", stats.encode_submit_cpu_ms.into()),
-                            ("output_bytes", allocation.output_bytes.into()),
-                            ("temporary_bytes", allocation.temporary_bytes.into()),
-                            ("outer_frame", self.speculative_gpu_frame.frame.into()),
+                            (
+                                "output_texture_id",
+                                crate::perf_value!(format!("{output_texture_id:?}")),
+                            ),
+                            ("native_key", crate::perf_value!(key.perf_key())),
+                            (
+                                "scale_branch",
+                                crate::perf_value!(key.scale_branch().as_str()),
+                            ),
+                            (
+                                "roi",
+                                crate::perf_value!(format!("{:?}", key.visible_source_uv_rect())),
+                            ),
+                            (
+                                "target",
+                                mimageviewer_safe_log::SafeValue::array(
+                                    key.target_size()
+                                        .into_iter()
+                                        .map(|size| crate::perf_value!(size)),
+                                ),
+                            ),
+                            (
+                                "encode_submit_cpu_ms",
+                                crate::perf_value!(stats.encode_submit_cpu_ms),
+                            ),
+                            ("output_bytes", crate::perf_value!(allocation.output_bytes)),
+                            (
+                                "temporary_bytes",
+                                crate::perf_value!(allocation.temporary_bytes),
+                            ),
+                            (
+                                "outer_frame",
+                                crate::perf_value!(self.speculative_gpu_frame.frame),
+                            ),
                         ];
                         stats.append_timing_fields(&mut fields);
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "final_prepare_native_submitted",
-                            None,
-                            self.input_seq,
-                            &fields,
+                            seq = self.input_seq,
+                            mimageviewer_safe_log::SafeFields::from_pairs(fields)
                         );
                     }
                     // Only a remaining miss may request the existing busy-frame

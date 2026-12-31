@@ -312,33 +312,21 @@ impl<'a> SendWaitDiagnostics<'a> {
             self.clock.current_seek_serial(),
         );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 self.category,
                 event,
-                None,
-                0,
-                &[
-                    ("stream", serde_json::Value::from(self.stream)),
-                    ("message", serde_json::Value::from(self.message)),
-                    (
-                        "engine_state",
-                        serde_json::Value::from(engine_state_code_name(state.engine)),
-                    ),
-                    ("wait_ms", serde_json::Value::from(wait_ms)),
-                    (
-                        "stopped_ms",
-                        stopped_ms
-                            .map(serde_json::Value::from)
-                            .unwrap_or(serde_json::Value::Null),
-                    ),
-                    ("queue_len", serde_json::Value::from(self.queue_len as i64)),
-                    ("queue_cap", serde_json::Value::from(self.queue_cap as i64)),
-                    (
-                        "seek_serial",
-                        serde_json::Value::from(self.clock.current_seek_serial() as i64),
-                    ),
-                    ("reason", serde_json::Value::from(reason)),
-                ],
+                seq = 0,
+                {
+                    "stream": self.stream,
+                    "message": self.message,
+                    "engine_state": engine_state_code_name(state.engine),
+                    "wait_ms": wait_ms,
+                    "stopped_ms": stopped_ms,
+                    "queue_len": self.queue_len as i64,
+                    "queue_cap": self.queue_cap as i64,
+                    "seek_serial": self.clock.current_seek_serial() as i64,
+                    "reason": reason,
+                },
             );
         }
     }
@@ -1177,27 +1165,18 @@ fn emit_demux_packet_send_wait(
             .unwrap_or_else(|| "-".to_string())
     );
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "demux",
             "packet_send_wait",
-            None,
-            0,
-            &[
-                ("stream", serde_json::Value::from(stream)),
-                ("wait_ms", serde_json::Value::from(wait_ms)),
-                (
-                    "queue_len_before",
-                    serde_json::Value::from(queue_len_before as i64),
-                ),
-                ("queue_cap", serde_json::Value::from(queue_cap as i64)),
-                (
-                    "packet_pts",
-                    packet_pts
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("seek_serial", serde_json::Value::from(seek_serial as i64)),
-            ],
+            seq = 0,
+            {
+                "stream": stream,
+                "wait_ms": wait_ms,
+                "queue_len_before": queue_len_before as i64,
+                "queue_cap": queue_cap as i64,
+                "packet_pts": packet_pts,
+                "seek_serial": seek_serial as i64,
+            },
         );
     }
 }
@@ -1216,36 +1195,18 @@ fn emit_video_packet_overflow_queued(
             .unwrap_or_else(|| "-".to_string())
     );
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "demux",
             "video_packet_overflow_queued",
-            None,
-            0,
-            &[
-                (
-                    "pending_packets",
-                    serde_json::Value::from(pending_packets as i64),
-                ),
-                (
-                    "pending_bytes",
-                    serde_json::Value::from(pending_bytes as i64),
-                ),
-                (
-                    "queue_len_before",
-                    serde_json::Value::from(queue_len_before as i64),
-                ),
-                (
-                    "queue_cap",
-                    serde_json::Value::from(VIDEO_PACKET_QUEUE_CAP as i64),
-                ),
-                (
-                    "packet_pts",
-                    packet_pts
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("seek_serial", serde_json::Value::from(seek_serial as i64)),
-            ],
+            seq = 0,
+            {
+                "pending_packets": pending_packets as i64,
+                "pending_bytes": pending_bytes as i64,
+                "queue_len_before": queue_len_before as i64,
+                "queue_cap": VIDEO_PACKET_QUEUE_CAP as i64,
+                "packet_pts": packet_pts,
+                "seek_serial": seek_serial as i64,
+            },
         );
     }
 }
@@ -1311,32 +1272,17 @@ fn emit_demux_drain_full_hit(
     {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "demux",
         "drain_full_hit",
-        None,
-        0,
-        &[
-            (
-                "pending_video_packets",
-                serde_json::Value::from(pending_video_packets.len() as i64),
-            ),
-            (
-                "pending_video_bytes",
-                serde_json::Value::from(pending_video_packet_bytes as i64),
-            ),
-            (
-                "video_pkt_tx_len",
-                serde_json::Value::from(video_pkt_tx_len as i64),
-            ),
-            (
-                "pending_video_pts_span_ms",
-                pending_video_pts_span_ms(pending_video_packets)
-                    .map(serde_json::Value::from)
-                    .unwrap_or(serde_json::Value::Null),
-            ),
-            ("seek_serial", serde_json::Value::from(seek_serial as i64)),
-        ],
+        seq = 0,
+        {
+            "pending_video_packets": pending_video_packets.len() as i64,
+            "pending_video_bytes": pending_video_packet_bytes as i64,
+            "video_pkt_tx_len": video_pkt_tx_len as i64,
+            "pending_video_pts_span_ms": pending_video_pts_span_ms(pending_video_packets),
+            "seek_serial": seek_serial as i64,
+        },
     );
 }
 
@@ -1349,43 +1295,19 @@ fn emit_demux_queue_state(
     audio_pkt_tx: &Sender<AudioPacketMsg>,
 ) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "demux",
             "queue_state",
-            None,
-            0,
-            &[
-                (
-                    "pending_video_packets",
-                    serde_json::Value::from(pending_video_packets.len() as i64),
-                ),
-                (
-                    "pending_video_bytes",
-                    serde_json::Value::from(pending_video_packet_bytes as i64),
-                ),
-                (
-                    "pending_video_peak_packets",
-                    serde_json::Value::from(pending_video_peak_packets as i64),
-                ),
-                (
-                    "pending_video_peak_bytes",
-                    serde_json::Value::from(pending_video_peak_bytes as i64),
-                ),
-                (
-                    "video_pkt_tx_len",
-                    serde_json::Value::from(video_pkt_tx.len() as i64),
-                ),
-                (
-                    "audio_pkt_tx_len",
-                    serde_json::Value::from(audio_pkt_tx.len() as i64),
-                ),
-                (
-                    "pending_video_pts_span_ms",
-                    pending_video_pts_span_ms(pending_video_packets)
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-            ],
+            seq = 0,
+            {
+                "pending_video_packets": pending_video_packets.len() as i64,
+                "pending_video_bytes": pending_video_packet_bytes as i64,
+                "pending_video_peak_packets": pending_video_peak_packets as i64,
+                "pending_video_peak_bytes": pending_video_peak_bytes as i64,
+                "video_pkt_tx_len": video_pkt_tx.len() as i64,
+                "audio_pkt_tx_len": audio_pkt_tx.len() as i64,
+                "pending_video_pts_span_ms": pending_video_pts_span_ms(pending_video_packets),
+            },
         );
     }
 }
@@ -2960,12 +2882,12 @@ fn run_decoder(
         timings.open_input_ms,
         open_phase_t0.elapsed().as_secs_f64() * 1000.0
     );
-    crate::logger::log(format!(
+    crate::log!(
         "[demux] avformat_find_stream_info done in {:.1}ms (cumulative {:.1}ms, bytes_read={})",
         timings.find_stream_info_ms,
         open_phase_t0.elapsed().as_secs_f64() * 1000.0,
         prep_progress.bytes_read()
-    ));
+    );
     // total を残しておく (旧フォーマットとの互換のため。後で grep / analyze script で活用可能)
     crate::log!(
         "[demux] format::input done in {:.1}ms (cumulative {:.1}ms)",
@@ -3088,8 +3010,9 @@ fn run_decoder(
                 }
             };
             crate::log!(
-                "[demux] open_video_decoder done in {:.1}ms hw_requested={effective_hw_decode_requested} codec={stream_codec_name} (cumulative {:.1}ms)",
+                "[demux] open_video_decoder done in {:.1}ms hw_requested={effective_hw_decode_requested} codec={} (cumulative {:.1}ms)",
                 decoder_open_t0.elapsed().as_secs_f64() * 1000.0,
+                codec_id.name(),
                 open_phase_t0.elapsed().as_secs_f64() * 1000.0
             );
             let video_decoder = opened_video.decoder;
@@ -3405,13 +3328,13 @@ fn run_decoder(
         let src_h = v.src_h;
         let dst_w = v.dst_w;
         let dst_h = v.dst_h;
-        let stream_codec_name = v.codec_name.clone();
+        let stream_codec_name = v.codec_id.name();
         let video_decoder_name = v.decoder_name.clone();
         let hw_probe = &v.hw_probe;
         let video_field_order_dbg = v.field_order_debug.clone();
         let video_stream_interlaced = v.stream_interlaced;
         let video_avg_fps = v.avg_fps;
-        let pix_fmt = format!("{:?}", video_decoder.format());
+        let pix_fmt = pixel_format_perf_value(video_decoder.format().into());
         let decode_path = if hw_active_initially {
             "hw_d3d11va"
         } else {
@@ -3439,13 +3362,13 @@ fn run_decoder(
             .as_ref()
             .map(|a| {
                 (
-                    a.codec_name.clone(),
+                    a.decoder.id().name(),
                     a.out_rate as i64,
                     a.output_channels as i64,
                     a.input_rate as i64,
                     a.input_channels as i64,
                     a.input_layout_desc.clone(),
-                    a.input_format.clone(),
+                    a.input_format,
                     a.decoder_stereo_requested,
                     a.decoder_stereo_effective,
                     a.fast_downmix.is_some(),
@@ -3453,13 +3376,13 @@ fn run_decoder(
             })
             .unwrap_or_else(|| {
                 (
-                    "none".to_string(),
+                    "none",
                     0,
                     0,
                     0,
                     0,
                     "none".to_string(),
-                    "none".to_string(),
+                    "none",
                     false,
                     false,
                     false,
@@ -4791,33 +4714,18 @@ fn run_video_decode(
                         engine_state_code_name(engine_st)
                     );
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "video",
                             "flush_received",
-                            None,
-                            0,
-                            &[
-                                ("serial", serde_json::Value::from(serial as i64)),
-                                ("prev_serial", serde_json::Value::from(prev_serial as i64)),
-                                (
-                                    "trim_before",
-                                    trim_before_secs
-                                        .map(serde_json::Value::from)
-                                        .unwrap_or(serde_json::Value::Null),
-                                ),
-                                (
-                                    "pkt_rx_len",
-                                    serde_json::Value::from(video_pkt_rx.len() as i64),
-                                ),
-                                (
-                                    "video_tx_len",
-                                    serde_json::Value::from(video_tx.len() as i64),
-                                ),
-                                (
-                                    "engine_state",
-                                    serde_json::Value::from(engine_state_code_name(engine_st)),
-                                ),
-                            ],
+                            seq = 0,
+                            {
+                                "serial": serial as i64,
+                                "prev_serial": prev_serial as i64,
+                                "trim_before": trim_before_secs,
+                                "pkt_rx_len": video_pkt_rx.len() as i64,
+                                "video_tx_len": video_tx.len() as i64,
+                                "engine_state": engine_state_code_name(engine_st),
+                            },
                         );
                     }
                     video_decoder.flush();
@@ -4908,28 +4816,16 @@ fn run_video_decode(
                             video_tx.len()
                         );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video",
                                 "first_packet_for_serial",
-                                None,
-                                0,
-                                &[
-                                    ("serial", serde_json::Value::from(serial as i64)),
-                                    (
-                                        "packet_pts",
-                                        packet_pts
-                                            .map(serde_json::Value::from)
-                                            .unwrap_or(serde_json::Value::Null),
-                                    ),
-                                    (
-                                        "pkt_rx_len",
-                                        serde_json::Value::from(video_pkt_rx.len() as i64),
-                                    ),
-                                    (
-                                        "video_tx_len",
-                                        serde_json::Value::from(video_tx.len() as i64),
-                                    ),
-                                ],
+                                seq = 0,
+                                {
+                                    "serial": serial as i64,
+                                    "packet_pts": packet_pts,
+                                    "pkt_rx_len": video_pkt_rx.len() as i64,
+                                    "video_tx_len": video_tx.len() as i64,
+                                },
                             );
                         }
                         first_packet_logged_for_serial = Some(serial);
@@ -5485,28 +5381,28 @@ fn run_video_decode(
                             current_seek_serial,
                             Some(snapshot),
                             &[
-                                ("codec", serde_json::Value::from(codec_id.name())),
+                                ("codec", crate::perf_value!(codec_id.name())),
                                 (
                                     "decoder_hw_frames_ctx",
-                                    serde_json::Value::from(
+                                    crate::perf_value!(
                                         decoder_snapshot
                                             .as_ref()
-                                            .map_or(0u64, |s| s.ctx_ptr as u64),
+                                            .map_or(0u64, |s| s.ctx_ptr as u64)
                                     ),
                                 ),
                                 (
                                     "decoder_hw_frames_ctx_ref",
-                                    serde_json::Value::from(
+                                    crate::perf_value!(
                                         decoder_snapshot
                                             .as_ref()
-                                            .map_or(0u64, |s| s.ref_ptr as u64),
+                                            .map_or(0u64, |s| s.ref_ptr as u64)
                                     ),
                                 ),
-                                ("dst_w", serde_json::Value::from(dst_w as i64)),
-                                ("dst_h", serde_json::Value::from(dst_h as i64)),
+                                ("dst_w", crate::perf_value!(dst_w as i64)),
+                                ("dst_h", crate::perf_value!(dst_h as i64)),
                                 (
                                     "observed_count",
-                                    serde_json::Value::from(observed_hw_frames_ctx.len() as i64),
+                                    crate::perf_value!(observed_hw_frames_ctx.len() as i64),
                                 ),
                             ],
                         );
@@ -6177,11 +6073,13 @@ fn run_video_decode(
                 };
                 if actual_path == "sw_fallback_after_hw_init" {
                     crate::log!(
-                        "video decode_path: HW init succeeded but first frame is SW (pix_fmt={cur_fmt:?})"
+                        "video decode_path: HW init succeeded but first frame is SW (pix_fmt={})",
+                        pixel_format_perf_value(cur_fmt.into())
                     );
                 } else if actual_path == "sw_after_hw_format_refused" {
                     crate::log!(
-                        "video decode_path: get_format refused D3D11, first frame is SW (pix_fmt={cur_fmt:?})"
+                        "video decode_path: get_format refused D3D11, first frame is SW (pix_fmt={})",
+                        pixel_format_perf_value(cur_fmt.into())
                     );
                 }
                 if crate::perf::is_enabled() {
@@ -6191,7 +6089,7 @@ fn run_video_decode(
                         seq = 0,
                         {
                             "decode_path": actual_path,
-                            "frame_pix_fmt": format!("{cur_fmt:?}"),
+                            "frame_pix_fmt": pixel_format_perf_value(cur_fmt.into()),
                             "frame_w": cur_w as i64,
                             "frame_h": cur_h as i64,
                         },
@@ -6205,7 +6103,8 @@ fn run_video_decode(
                 // 入力 pix_fmt が不正な値 (= D3D11 のまま etc.) だった場合に発生する。
                 // ScaleContext::get 呼出前に入力を log + 不正 fmt なら **abort せず skip** に。
                 crate::log!(
-                    "sws_scale init: -> ScaleContext::get cur_fmt={cur_fmt:?} cur_size={cur_w}x{cur_h} dst_size={dst_w}x{dst_h}"
+                    "sws_scale init: -> ScaleContext::get cur_fmt={} cur_size={cur_w}x{cur_h} dst_size={dst_w}x{dst_h}",
+                    pixel_format_perf_value(cur_fmt.into())
                 );
                 if matches!(cur_fmt, Pixel::D3D11 | Pixel::None) {
                     // HW download が完了していない or format 取得失敗。swscale に渡すと
@@ -6213,7 +6112,8 @@ fn run_video_decode(
                     // フレーム自体をスキップして次フレームで再試行する (= 表示は 1 枚抜けるが
                     // プロセス死亡よりはるかにマシ)。
                     crate::log!(
-                        "sws_scale init: SKIP — unsupported input pix_fmt {cur_fmt:?} (would crash swscale av_assert0)"
+                        "sws_scale init: SKIP — unsupported input pix_fmt {} (would crash swscale av_assert0)",
+                        pixel_format_perf_value(cur_fmt.into())
                     );
                     if frame_step_selected_this_frame {
                         finish_unresolved_frame_step(
@@ -6662,9 +6562,9 @@ fn run_video_decode(
                 tracking_ref_held,
                 after_hw_device_static_snapshot.as_ref(),
             );
-            trim_extras.push(("trim_ok", serde_json::Value::from(trim_result.is_ok())));
+            trim_extras.push(("trim_ok", crate::perf_value!(trim_result.is_ok())));
             if let Err(err) = trim_result {
-                trim_extras.push(("trim_error", serde_json::Value::from(err)));
+                trim_extras.push(("trim_error", crate::perf_value!(err)));
             }
             crate::gpu_info::emit_vram_trace_with_options(
                 "idxgi_trim_invoked",
@@ -7138,38 +7038,21 @@ fn log_audio_resample_boundary(
         setup.out_rate,
     );
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "audio",
             event,
-            None,
-            serial,
-            &[
-                ("serial", serde_json::Value::from(serial)),
-                ("stream_index", serde_json::Value::from(setup.stream_idx)),
-                ("input_rate", serde_json::Value::from(setup.input_rate)),
-                ("output_rate", serde_json::Value::from(setup.out_rate)),
-                ("flushed_frames", serde_json::Value::from(flushed_frames)),
-                (
-                    "input_end",
-                    input_end
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                (
-                    "output_end",
-                    output_end
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                (
-                    "filter_delay_input_frames",
-                    serde_json::Value::from(input_delay),
-                ),
-                (
-                    "filter_delay_output_frames",
-                    serde_json::Value::from(output_delay),
-                ),
-            ],
+            seq = serial,
+            {
+                "serial": serial,
+                "stream_index": setup.stream_idx,
+                "input_rate": setup.input_rate,
+                "output_rate": setup.out_rate,
+                "flushed_frames": flushed_frames,
+                "input_end": input_end,
+                "output_end": output_end,
+                "filter_delay_input_frames": input_delay,
+                "filter_delay_output_frames": output_delay,
+            },
         );
     }
 }
@@ -7652,55 +7535,26 @@ fn emit_audio_samples(
     drop(wait_diagnostics);
     let send_wait_ms = send_t0.elapsed().as_secs_f64() * 1000.0;
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "audio",
             "frame",
-            None,
-            0,
-            &[
-                ("pts", serde_json::Value::from(pts_secs)),
-                ("duration_secs", serde_json::Value::from(duration_secs)),
-                (
-                    "sample_pairs",
-                    serde_json::Value::from(frame_sample_pairs as i64),
-                ),
-                ("path", serde_json::Value::from(audio_path)),
-                (
-                    "raw_pts",
-                    raw_pts_secs
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("pts_synthesized", serde_json::Value::from(pts_synthesized)),
-                (
-                    "input_format",
-                    serde_json::Value::from(setup.input_format.as_str()),
-                ),
-                (
-                    "decode_wait_ms",
-                    decode_wait_ms
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("convert_ms", serde_json::Value::from(convert_ms)),
-                ("send_wait_ms", serde_json::Value::from(send_wait_ms)),
-                (
-                    "total_ms",
-                    serde_json::Value::from(emit_t0.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "input_channels",
-                    serde_json::Value::from(setup.input_channels as i64),
-                ),
-                (
-                    "audio_tx_queued_secs",
-                    serde_json::Value::from(clock.audio_tx_queued_secs()),
-                ),
-                (
-                    "seek_serial",
-                    serde_json::Value::from(i64::try_from(current_seek_serial).unwrap_or(i64::MAX)),
-                ),
-            ],
+            seq = 0,
+            {
+                "pts": pts_secs,
+                "duration_secs": duration_secs,
+                "sample_pairs": frame_sample_pairs as i64,
+                "path": audio_path,
+                "raw_pts": raw_pts_secs,
+                "pts_synthesized": pts_synthesized,
+                "input_format": setup.input_format,
+                "decode_wait_ms": decode_wait_ms,
+                "convert_ms": convert_ms,
+                "send_wait_ms": send_wait_ms,
+                "total_ms": emit_t0.elapsed().as_secs_f64() * 1000.0,
+                "input_channels": setup.input_channels as i64,
+                "audio_tx_queued_secs": clock.audio_tx_queued_secs(),
+                "seek_serial": i64::try_from(current_seek_serial).unwrap_or(i64::MAX),
+            },
         );
     }
     true
@@ -7830,12 +7684,12 @@ impl FastDownmixToStereo {
             })
             .collect::<Vec<_>>()
             .join(",");
-        crate::logger::log(format!(
+        crate::log!(
             "audio fast downmix enabled: layout=\"{}\" format={} channels={} map={map}",
             input_layout.description(),
             input_format.name(),
             channels,
-        ));
+        );
         Some(this)
     }
 
@@ -7919,14 +7773,14 @@ impl FastDownmixToStereo {
             static LOGGED: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                crate::logger::log(format!(
+                crate::log!(
                     "audio fast downmix: frame params changed mid-stream \
                      (setup ch={} fmt={:?}, frame ch={} fmt={:?}) — falling back to resampler",
                     self.channels,
                     self.format,
                     frame.ch_layout().channels(),
                     frame.format(),
-                ));
+                );
             }
             return None;
         }
@@ -8046,7 +7900,7 @@ struct AudioSetup {
     input_rate: u32,
     input_channels: u32,
     input_layout_desc: String,
-    input_format: String,
+    input_format: &'static str,
     output_channels: u32,
     decoder_stereo_requested: bool,
     decoder_stereo_effective: bool,
@@ -8080,11 +7934,11 @@ fn build_audio_setup(
     crate::log!("audio setup: -> Context::from_parameters (stream_idx={stream_index})");
     let mut ctx = ffmpeg::codec::context::Context::from_parameters(params)
         .map_err(|e| format!("audio codec context failed: {e}"))?;
-    let codec_name = ctx.id().name().to_string();
+    let codec_name = ctx.id().name();
     let (container_channels, container_layout_desc) = audio_context_layout_summary(&ctx);
     let stereo_requested = request_stereo_audio_decoder_output(
         &mut ctx,
-        &codec_name,
+        codec_name,
         container_channels,
         &container_layout_desc,
     );
@@ -8097,17 +7951,17 @@ fn build_audio_setup(
     let input_rate = decoder.rate();
     let (in_layout, layout_substituted) = normalize_audio_input_layout(decoder.ch_layout());
     if layout_substituted {
-        crate::logger::log(format!(
+        crate::log!(
             "audio channel layout unspecified ({} ch); substituting default layout \"{}\"",
             in_layout.channels(),
             in_layout.description(),
-        ));
+        );
         decoder.set_ch_layout(in_layout.clone());
     }
     let out_rate = target_audio_sample_rate;
     let input_channels = in_layout.channels();
     let input_layout_desc = in_layout.description();
-    let input_format = format!("{in_fmt:?}");
+    let input_format = in_fmt.name();
     let stereo_effective = input_channels <= 2;
     let fast_downmix = FastDownmixToStereo::new(in_fmt, &in_layout, input_rate, out_rate);
     crate::log!(
@@ -8146,7 +8000,7 @@ fn build_audio_setup(
         time_base_den: tb.denominator() as f64,
         decoder,
         resampler,
-        codec_name,
+        codec_name: codec_name.to_owned(),
         bit_rate_bps,
     })
 }
@@ -8269,8 +8123,8 @@ struct D3d11vaHwFramesSnapshot {
     ctx_ptr: usize,
     ref_count: Option<i32>,
     initial_pool_size: i32,
-    format: String,
-    sw_format: String,
+    format: ffmpeg_the_third::ffi::AVPixelFormat,
+    sw_format: ffmpeg_the_third::ffi::AVPixelFormat,
     width: i32,
     height: i32,
     estimated_pool_bytes: Option<u64>,
@@ -8283,36 +8137,51 @@ impl D3d11vaHwFramesSnapshot {
         snapshot
     }
 
-    fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+    fn fields(&self) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
         let mut fields = vec![
-            (
-                "hw_frames_ctx_ref",
-                serde_json::Value::from(self.ref_ptr as u64),
-            ),
-            (
-                "hw_frames_ctx",
-                serde_json::Value::from(self.ctx_ptr as u64),
-            ),
+            ("hw_frames_ctx_ref", crate::perf_value!(self.ref_ptr as u64)),
+            ("hw_frames_ctx", crate::perf_value!(self.ctx_ptr as u64)),
             (
                 "initial_pool_size",
-                serde_json::Value::from(self.initial_pool_size as i64),
+                crate::perf_value!(self.initial_pool_size as i64),
             ),
-            ("format", serde_json::Value::from(self.format.clone())),
-            ("sw_format", serde_json::Value::from(self.sw_format.clone())),
-            ("width", serde_json::Value::from(self.width as i64)),
-            ("height", serde_json::Value::from(self.height as i64)),
+            ("format", pixel_format_perf_value(self.format)),
+            ("sw_format", pixel_format_perf_value(self.sw_format)),
+            ("width", crate::perf_value!(self.width as i64)),
+            ("height", crate::perf_value!(self.height as i64)),
         ];
         if let Some(ref_count) = self.ref_count {
-            fields.push(("ref_count", serde_json::Value::from(ref_count as i64)));
+            fields.push(("ref_count", crate::perf_value!(ref_count as i64)));
         }
         if let Some(bytes) = self.estimated_pool_bytes {
-            fields.push(("estimated_pool_bytes", serde_json::Value::from(bytes)));
+            fields.push(("estimated_pool_bytes", crate::perf_value!(bytes)));
             fields.push((
                 "estimated_pool_mib",
-                serde_json::Value::from(bytes / (1024 * 1024)),
+                crate::perf_value!(bytes / (1024 * 1024)),
             ));
         }
         fields
+    }
+}
+
+pub(super) fn pixel_format_perf_value(
+    format: ffmpeg_the_third::ffi::AVPixelFormat,
+) -> mimageviewer_safe_log::SafeValue {
+    use ffmpeg_the_third::ffi::AVPixelFormat;
+    match format {
+        AVPixelFormat::AV_PIX_FMT_D3D11 => crate::perf_value!("AV_PIX_FMT_D3D11"),
+        AVPixelFormat::AV_PIX_FMT_NV12 => crate::perf_value!("AV_PIX_FMT_NV12"),
+        AVPixelFormat::AV_PIX_FMT_P010LE => crate::perf_value!("AV_PIX_FMT_P010LE"),
+        AVPixelFormat::AV_PIX_FMT_P010BE => crate::perf_value!("AV_PIX_FMT_P010BE"),
+        AVPixelFormat::AV_PIX_FMT_P016LE => crate::perf_value!("AV_PIX_FMT_P016LE"),
+        AVPixelFormat::AV_PIX_FMT_P016BE => crate::perf_value!("AV_PIX_FMT_P016BE"),
+        AVPixelFormat::AV_PIX_FMT_YUV420P => crate::perf_value!("AV_PIX_FMT_YUV420P"),
+        AVPixelFormat::AV_PIX_FMT_YUV422P => crate::perf_value!("AV_PIX_FMT_YUV422P"),
+        AVPixelFormat::AV_PIX_FMT_YUV444P => crate::perf_value!("AV_PIX_FMT_YUV444P"),
+        AVPixelFormat::AV_PIX_FMT_BGRA => crate::perf_value!("AV_PIX_FMT_BGRA"),
+        AVPixelFormat::AV_PIX_FMT_RGBA => crate::perf_value!("AV_PIX_FMT_RGBA"),
+        AVPixelFormat::AV_PIX_FMT_RGB24 => crate::perf_value!("AV_PIX_FMT_RGB24"),
+        other => crate::perf_value!(other as i32),
     }
 }
 
@@ -8358,8 +8227,8 @@ fn d3d11va_hwframes_snapshot_from_ref(
         ctx_ptr,
         ref_count: Some(unsafe { ffmpeg_the_third::ffi::av_buffer_get_ref_count(hw_frames_ref) }),
         initial_pool_size: ctx.initial_pool_size,
-        format: format!("{:?}", ctx.format),
-        sw_format: format!("{:?}", ctx.sw_format),
+        format: ctx.format,
+        sw_format: ctx.sw_format,
         width: ctx.width,
         height: ctx.height,
         estimated_pool_bytes,
@@ -8426,21 +8295,26 @@ fn emit_d3d11va_hwframes_event(
     reason: &'static str,
     seek_serial: u64,
     snapshot: Option<&D3d11vaHwFramesSnapshot>,
-    extras: &[(&'static str, serde_json::Value)],
+    extras: &[(&'static str, mimageviewer_safe_log::SafeValue)],
 ) {
     if !crate::perf::is_enabled() {
         return;
     }
     let mut fields = Vec::with_capacity(8 + extras.len());
-    fields.push(("reason", serde_json::Value::from(reason)));
-    fields.push(("present", serde_json::Value::from(snapshot.is_some())));
+    fields.push(("reason", crate::perf_value!(reason)));
+    fields.push(("present", crate::perf_value!(snapshot.is_some())));
     if let Some(snapshot) = snapshot {
         fields.extend(snapshot.fields());
     }
     for (key, value) in extras {
         fields.push((*key, value.clone()));
     }
-    crate::perf::event("d3d11va_hwframes", event, None, seek_serial, &fields);
+    crate::perf_event!(
+        "d3d11va_hwframes",
+        event,
+        seq = seek_serial,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
+    );
 }
 
 fn d3d11va_teardown_extras(
@@ -8450,31 +8324,25 @@ fn d3d11va_teardown_extras(
     tracking_ref_held: bool,
     tracking_ref_released: bool,
     snapshot: Option<&D3d11vaHwFramesSnapshot>,
-) -> Vec<(&'static str, serde_json::Value)> {
+) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
     let mut extras = vec![
-        ("codec", serde_json::Value::from(codec)),
-        (
-            "hw_device_present",
-            serde_json::Value::from(hw_device_present),
-        ),
+        ("codec", crate::perf_value!(codec)),
+        ("hw_device_present", crate::perf_value!(hw_device_present)),
         (
             "observed_hw_frames_ctx_count",
-            serde_json::Value::from(observed_hw_frames_ctx_count as i64),
+            crate::perf_value!(observed_hw_frames_ctx_count as i64),
         ),
-        (
-            "tracking_ref_held",
-            serde_json::Value::from(tracking_ref_held),
-        ),
+        ("tracking_ref_held", crate::perf_value!(tracking_ref_held)),
         (
             "tracking_ref_released",
-            serde_json::Value::from(tracking_ref_released),
+            crate::perf_value!(tracking_ref_released),
         ),
     ];
     if tracking_ref_held {
         if let Some(ref_count) = snapshot.and_then(|s| s.ref_count) {
             extras.push((
                 "ref_count_excluding_tracking_ref",
-                serde_json::Value::from(ref_count.saturating_sub(1) as i64),
+                crate::perf_value!(ref_count.saturating_sub(1) as i64),
             ));
         }
     }
@@ -8485,7 +8353,7 @@ fn d3d11va_teardown_extras(
 fn emit_d3d11va_decoder_teardown_vram(
     reason: &'static str,
     snapshot: Option<&D3d11vaHwFramesSnapshot>,
-    extras: &[(&'static str, serde_json::Value)],
+    extras: &[(&'static str, mimageviewer_safe_log::SafeValue)],
 ) {
     if !crate::perf::is_enabled() {
         return;
@@ -8493,7 +8361,7 @@ fn emit_d3d11va_decoder_teardown_vram(
     let mut fields = Vec::with_capacity(8 + extras.len());
     fields.push((
         "hw_frames_ctx_present",
-        serde_json::Value::from(snapshot.is_some()),
+        crate::perf_value!(snapshot.is_some()),
     ));
     if let Some(snapshot) = snapshot {
         fields.extend(snapshot.fields());
@@ -8513,7 +8381,7 @@ fn emit_d3d11va_decoder_teardown_vram(
 fn emit_d3d11va_decoder_teardown_vram(
     _reason: &'static str,
     _snapshot: Option<&D3d11vaHwFramesSnapshot>,
-    _extras: &[(&'static str, serde_json::Value)],
+    _extras: &[(&'static str, mimageviewer_safe_log::SafeValue)],
 ) {
 }
 
@@ -9653,7 +9521,7 @@ fn try_gpu_blit_path(
             seq = 0,
             {
                 "decode_path": "hw_d3d11va_gpu_blit",
-                "frame_pix_fmt": format!("{:?}", in_desc.Format),
+                "frame_pix_fmt": in_desc.Format.0,
                 "frame_w": in_desc.Width as i64,
                 "frame_h": in_desc.Height as i64,
                 "hw_active": hw_active_initially,

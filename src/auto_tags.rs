@@ -75,7 +75,7 @@ impl AutoTagDisplayStartup {
             },
             Err(error) => {
                 let error = format!("auto_tag dictionary worker: {error}");
-                crate::logger::log(&error);
+                crate::log!("auto_tag dictionary failed: {error}");
                 Self::Failed(error)
             }
         }
@@ -195,14 +195,14 @@ impl AutoTagDisplayStartup {
                 }
             }
             (Self::Reloading { display, .. }, Err(error)) => {
-                crate::logger::log(&error);
+                crate::log!("auto_tag dictionary failed: {error}");
                 Self::Ready {
                     display,
                     warning: Some(error),
                 }
             }
             (_, Err(error)) => {
-                crate::logger::log(&error);
+                crate::log!("auto_tag dictionary failed: {error}");
                 Self::Failed(error)
             }
             _ => unreachable!(),
@@ -656,21 +656,25 @@ impl VisibleAutoTagIndex {
         index.popular = counts;
         if measuring {
             span.extras = vec![
-                ("items", index.items.len().into()),
+                ("items", crate::perf_value!(index.items.len())),
                 (
                     "visible_terms",
-                    index
-                        .words
-                        .iter()
-                        .map(|word| word.items.len())
-                        .sum::<usize>()
-                        .into(),
+                    crate::perf_value!(
+                        index
+                            .words
+                            .iter()
+                            .map(|word| word.items.len())
+                            .sum::<usize>()
+                    ),
                 ),
-                ("words", index.words.len().into()),
-                ("estimated_heap_bytes", index.estimated_heap_bytes().into()),
-                ("terms_ms", terms_ms.into()),
-                ("hidden_ms", hidden_ms.into()),
-                ("step_ms", step_ms.into()),
+                ("words", crate::perf_value!(index.words.len())),
+                (
+                    "estimated_heap_bytes",
+                    crate::perf_value!(index.estimated_heap_bytes()),
+                ),
+                ("terms_ms", crate::perf_value!(terms_ms)),
+                ("hidden_ms", crate::perf_value!(hidden_ms)),
+                ("step_ms", crate::perf_value!(step_ms)),
             ];
         }
         Ok(index)
@@ -1475,7 +1479,7 @@ struct ReadSpan {
     kind: &'static str,
     version: u64,
     start: Instant,
-    extras: Vec<(&'static str, serde_json::Value)>,
+    extras: Vec<(&'static str, mimageviewer_safe_log::SafeValue)>,
 }
 
 impl ReadSpan {
@@ -1494,9 +1498,16 @@ impl Drop for ReadSpan {
         if !crate::perf::is_enabled() {
             return;
         }
-        self.extras
-            .push(("ms", (self.start.elapsed().as_secs_f64() * 1000.0).into()));
-        crate::perf::event("auto_tags", self.kind, None, self.version, &self.extras);
+        self.extras.push((
+            "ms",
+            crate::perf_value!(self.start.elapsed().as_secs_f64() * 1000.0),
+        ));
+        crate::perf_event!(
+            "auto_tags",
+            self.kind,
+            seq = self.version,
+            mimageviewer_safe_log::SafeFields::from_pairs(std::mem::take(&mut self.extras))
+        );
     }
 }
 

@@ -37,36 +37,30 @@ impl Drop for Source {
             "output_source_end",
             self.request_id,
             &[
-                ("stream_id", stream_id.into()),
+                ("stream_id", crate::perf_value!(stream_id)),
                 (
                     "callback_count",
-                    self.diagnostics
-                        .callback_count
-                        .load(Ordering::Acquire)
-                        .into(),
+                    crate::perf_value!(self.diagnostics.callback_count.load(Ordering::Acquire)),
                 ),
                 (
                     "device_error_count",
-                    self.diagnostics
-                        .device_error_count
-                        .load(Ordering::Acquire)
-                        .into(),
+                    crate::perf_value!(self.diagnostics.device_error_count.load(Ordering::Acquire)),
                 ),
                 (
                     "device_error_category",
-                    crate::video::audio::device_error_category_label(
+                    crate::perf_value!(crate::video::audio::device_error_category_label(
                         self.diagnostics
                             .device_error_category
                             .load(Ordering::Acquire),
-                    )
-                    .into(),
+                    )),
                 ),
                 (
                     "written_frames",
-                    self.diagnostics
-                        .exclusive_written_frames_total
-                        .load(Ordering::Acquire)
-                        .into(),
+                    crate::perf_value!(
+                        self.diagnostics
+                            .exclusive_written_frames_total
+                            .load(Ordering::Acquire)
+                    ),
                 ),
             ],
         );

@@ -293,7 +293,7 @@ impl MainWindowTarget {
             self.hwnd,
             &self.placement,
             &self.context,
-            "[RefBoard] open manager",
+            "refboard_open_manager",
         );
         #[cfg(windows)]
         unsafe {

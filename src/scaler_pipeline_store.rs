@@ -332,15 +332,20 @@ fn record_prebuild(kind: ScalerKind, phase: &'static str, ms: f64, result: Optio
         return;
     }
     let mut extras = vec![
-        ("scaler_kind", kind.as_str().into()),
-        ("trigger", "startup".into()),
-        ("phase", phase.into()),
-        ("ms", ms.into()),
+        ("scaler_kind", crate::perf_value!(kind.as_str())),
+        ("trigger", crate::perf_value!("startup")),
+        ("phase", crate::perf_value!(phase)),
+        ("ms", crate::perf_value!(ms)),
     ];
     if let Some(result) = result {
-        extras.push(("result", result.into()));
+        extras.push(("result", crate::perf_value!(result)));
     }
-    crate::perf::event("gpu", "scaler_prebuild", None, 0, &extras);
+    crate::perf_event!(
+        "gpu",
+        "scaler_prebuild",
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(extras)
+    );
 }
 
 #[cfg(test)]

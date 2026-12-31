@@ -66,7 +66,7 @@ mod directml_distribution_tests;
 mod ort_environment_policy_tests;
 
 #[path = "model_sessions.rs"]
-mod model_sessions;
+pub(crate) mod model_sessions;
 use model_sessions::ModelSessions;
 
 #[path = "ort_logging.rs"]

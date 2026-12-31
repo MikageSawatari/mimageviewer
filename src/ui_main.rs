@@ -6587,7 +6587,7 @@ fn log_details_layout_debug(ctx: &egui::Context, sample: DetailsLayoutDebugSampl
             )
         },
     );
-    crate::logger::log(format!(
+    crate::log!(
         "[DETAILS_LAYOUT] frame={} viewport={viewport_id:?} surface={} native_ppp={:.6?} zoom={zoom_factor:.6} effective_ppp={effective_ppp:.6} focused={viewport_focused:?} maximized={viewport_maximized:?} viewport_outer={} viewport_inner={} source=({:.6},{:.6}) {:.6}x{:.6} avail={:.6}x{:.6} rows={} natural_h={:.6} predicted={{h_overflow:{} hbar:{:.6} viewport_h:{:.6} vscroll:{} gutter:{:.6}}} layout={{name_auto:{} fixed:{:.6} columns_avail:{:.6} slack:{rounding_slack:.6} name:{:.6} columns:{columns_w:.6} pane:{:.6} extent:{:.6} requested:{:.6}}} physical={{origin:{:.6} capacity:{:.6} required_extent:{:.6} viewport_right_px:{} required_right_px:{} overflow:{} scroll_extent:{:.6}}} outer={{inner:({:.6},{:.6}) {:.6}x{:.6} content:{:.6}x{:.6} delta_x:{outer_delta_x:.6}pt/{:.6}px state:{:?}}} vertical={{{vertical_debug}}} columns=[{columns_debug}]",
         ctx.cumulative_frame_nr(),
         sample.surface,
@@ -6629,7 +6629,7 @@ fn log_details_layout_debug(ctx: &egui::Context, sample: DetailsLayoutDebugSampl
         sample.outer_content_size.y,
         outer_delta_x * effective_ppp,
         sample.outer_state,
-    ));
+    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22512,12 +22512,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             // アイテムメニューを開いた経路を残す。ヘッダ右クリックでこのメニューが
             // 出る間欠不具合 (§1.168) は再現待ちで、`context_menu_idx` を書くのは
             // ここを含め 3 か所だけ。次に出たときログだけで経路が決まるようにしておく。
-            crate::logger::log(format!(
+            crate::log!(
                 "[ctxmenu-probe] path=cell idx={idx} pos={:?} cell_rect={:?} view_mode={:?}",
                 self.context_menu_anchor.pos(),
                 cell_rect,
                 self.settings.grid_view_mode
-            ));
+            );
         }
 
         // ── native ファイル D&D の開始検出 (docs/file-drag-drop-design.md §5.4) ──
@@ -23196,10 +23196,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     if matches!(touch_scroll_phase, GridTouchScrollPhase::Glide { .. })
                         && crate::touch_debug::touch_debug_enabled()
                     {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=scroll anchor={:.2} remainder={fractional_drag_y:.2}",
                             self.grid_scroll.offset()
-                        ));
+                        );
                     }
                     let before_y = self.grid_scroll.offset() + fractional_drag_y;
                     let position = apply_grid_touch_scroll_delta(
@@ -23246,13 +23246,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         }
                         GridTouchSnapPlan::Glide(animation) => {
                             if crate::touch_debug::touch_debug_enabled() {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[TOUCH-DEBUG] grid_scroll_settle mode=glide direction={direction:?} before={before_y:.2} target={:.2} travel={:.2} threshold={:.2} duration_ms={}",
                                     animation.target.anchor_y,
                                     animation.travel_y(),
                                     cell_h * GRID_TOUCH_SNAP_GLIDE_MIN_TRAVEL_RATIO,
                                     GRID_TOUCH_SNAP_GLIDE_DURATION.as_millis()
-                                ));
+                                );
                             }
                             self.grid_scroll.adopt_offset(animation.start.anchor_y);
                             fractional_drag_y = animation.start.remainder_y;
@@ -23321,12 +23321,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
             touch_input_changed = true;
             if crate::touch_debug::touch_debug_enabled() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=touch owner={:?} anchor={:.2} remainder={:.2}",
                     touch_frame.owner(),
                     position.anchor_y,
                     position.remainder_y
-                ));
+                );
             }
         }
         if (widget_passthrough
@@ -26010,10 +26010,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         // This is the one-shot ensure-visible boundary. Fractional touch
                         // motion and persistent egui rounding differences are not log events.
                         if self.items_are_rating_view && scroll_to {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[grid-scroll] source=egui-viewport gen={} injected={display_scroll_offset_y:.1} \
                                  viewport={viewport:?} clip={:?} selected={:?}",
-                                self.items_generation, ui.clip_rect(), self.selected));
+                                self.items_generation, ui.clip_rect(), self.selected);
                         }
 
                         // Reveal a virtualized diagnostic pointer target through the existing
@@ -26472,13 +26472,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 if self.items_are_rating_view && scroll_to
                 {
                     let wheel_options = ctx.options(|o| o.input_options);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[grid-scroll] source=egui-state gen={} injected={display_scroll_offset_y:.1} \
                          returned={egui_offset:.1} content={:?} inner={:?} wheel={:?} \
                          input_before={input_before:?} prior_state={egui_before:?} state={:?}",
                         self.items_generation, scroll_output.content_size, scroll_output.inner_rect,
                         ctx.input(|input| (crate::wheel_input::remaining_wheel_delta(input, wheel_options), input.smooth_scroll_delta)),
-                        scroll_output.state));
+                        scroll_output.state);
                 }
                 if should_sync_grid_scrollbar(
                     touch_derived_pointer_activity,

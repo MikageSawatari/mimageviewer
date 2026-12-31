@@ -11,6 +11,7 @@ pdf_busy_samples = []
 pdf_send_times = []
 pdf_recv_times = []
 pdf_render_durations = []
+pdf_worker_render_durations = []
 all_cats = Counter()
 all_kinds = Counter()
 cat_kind = Counter()
@@ -37,9 +38,13 @@ with open(path, 'r', encoding='utf-8') as f:
             pdf_send_times.append(ev.get('t', 0))
         if cat == 'pdf' and kind == 'pool_recv':
             pdf_recv_times.append(ev.get('t', 0))
-            dur = ev.get('duration_ms') or ev.get('elapsed_ms') or ev.get('ms')
+            dur = ev.get('rtt_ms')
+            if dur is None:
+                dur = ev.get('duration_ms') or ev.get('elapsed_ms') or ev.get('ms')
             if dur is not None:
                 pdf_render_durations.append(dur)
+            if ev.get('metrics_available') and ev.get('worker_render_ms') is not None:
+                pdf_worker_render_durations.append(ev['worker_render_ms'])
 
 print('=== top categories ===')
 for k, v in all_cats.most_common(20):
@@ -71,3 +76,7 @@ if pdf_render_durations:
     p50 = sd[n // 2]
     p95 = sd[int(n * 0.95)]
     print(f'  render duration: n={n} p50={p50:.1f} p95={p95:.1f} max={sd[-1]:.1f} ms')
+if pdf_worker_render_durations:
+    sd = sorted(pdf_worker_render_durations)
+    print(f'  worker render duration: n={len(sd)} p50={sd[len(sd) // 2]:.1f} '
+          f'p95={sd[int(len(sd) * 0.95)]:.1f} max={sd[-1]:.1f} ms')

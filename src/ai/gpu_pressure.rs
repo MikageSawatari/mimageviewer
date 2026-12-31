@@ -351,8 +351,10 @@ fn publish(inner: &Inner, previous: bool, decision: Decision) {
             values[4].1
         );
         if crate::perf::is_enabled() {
-            let fields = values.map(|(key, value)| (key, serde_json::Value::from(value)));
-            crate::perf::event("gpu_memory", kind, None, 0, &fields);
+            let fields = mimageviewer_safe_log::SafeFields::from_pairs(
+                values.map(|(key, value)| (key, crate::perf_value!(value))),
+            );
+            crate::perf_event!("gpu_memory", kind, seq = 0, fields);
         }
     }
     (inner.on_change)();

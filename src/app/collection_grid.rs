@@ -580,28 +580,18 @@ pub(in crate::app) fn prepare_collection_grid_install(
         .map(|db| db.lookup_webps_many(videos.iter()))
         .unwrap_or_default();
     if let Some(start) = pin_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "prepare",
-            None,
-            0,
-            &[
-                (
-                    "collection_id",
-                    serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-                ),
-                ("revision", serde_json::Value::from(snapshot.revision())),
-                ("stage", serde_json::Value::from("pin_db")),
-                ("entries", serde_json::Value::from(videos.len())),
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "outcome",
-                    serde_json::Value::from(if pin_db_available { "ok" } else { "fallback" }),
-                ),
-            ],
+            seq = 0,
+            {
+                "collection_id": snapshot.collection_id().as_uuid(),
+                "revision": snapshot.revision(),
+                "stage": "pin_db",
+                "entries": videos.len(),
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "outcome": if pin_db_available { "ok" } else { "fallback" },
+            },
         );
     }
     if cancel.load(Ordering::Acquire) {
@@ -640,25 +630,18 @@ pub(in crate::app) fn prepare_collection_grid_install(
         return Err(CollectionPrepareError::Cancelled);
     }
     if let Some(start) = perf_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "prepare",
-            None,
-            0,
-            &[
-                (
-                    "collection_id",
-                    serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-                ),
-                ("revision", serde_json::Value::from(snapshot.revision())),
-                ("entries", serde_json::Value::from(snapshot.entries.len())),
-                ("videos", serde_json::Value::from(videos.len())),
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("outcome", serde_json::Value::from("ok")),
-            ],
+            seq = 0,
+            {
+                "collection_id": snapshot.collection_id().as_uuid(),
+                "revision": snapshot.revision(),
+                "entries": snapshot.entries.len(),
+                "videos": videos.len(),
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "outcome": "ok",
+            },
         );
     }
     let page_identity_index =
@@ -734,33 +717,23 @@ fn collection_prepare_stage_event<T>(
     result: &Result<T, CollectionPrepareError>,
 ) {
     let Some(start) = start else { return };
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "prepare",
-        None,
-        0,
-        &[
-            (
-                "collection_id",
-                serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-            ),
-            ("revision", serde_json::Value::from(snapshot.revision())),
-            ("stage", serde_json::Value::from(stage)),
-            ("entries", serde_json::Value::from(entries)),
-            ("parents", serde_json::Value::from(parents)),
-            (
-                "ms",
-                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-            ),
-            (
-                "outcome",
-                serde_json::Value::from(match result {
+        seq = 0,
+        {
+            "collection_id": snapshot.collection_id().as_uuid(),
+            "revision": snapshot.revision(),
+            "stage": stage,
+            "entries": entries,
+            "parents": parents,
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+            "outcome": match result {
                     Ok(_) => "ok",
                     Err(CollectionPrepareError::Cancelled) => "cancelled",
                     Err(_) => "error",
-                }),
-            ),
-        ],
+                },
+        },
     );
 }
 
@@ -2019,27 +1992,13 @@ impl App {
         }
         self.schedule_collection_grid_snapshot();
         if let Some(start) = perf_start {
-            crate::perf::event(
-                "collection",
-                "open",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(collection_id.as_uuid().to_string()),
-                    ),
-                    (
-                        "context",
-                        serde_json::Value::from(format!("{:?}", self.collection_grid_context_id())),
-                    ),
-                    ("restore", serde_json::Value::from(restoring)),
-                    (
-                        "ms",
-                        serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
-            );
+            {
+                let fields = crate::perf_fields!(    "collection_id": collection_id.as_uuid(),
+    "context": format!("{:?}", self.collection_grid_context_id()),
+    "restore": restoring,
+    "ms": start.elapsed().as_secs_f64() * 1000.0);
+                crate::perf_event!("collection", "open", seq = 0, fields)
+            };
         }
     }
 
@@ -3211,7 +3170,7 @@ impl App {
                         seq = 0,
                         {
                             "operation": "load_collection",
-                            "collection_id": stamp.collection_id.as_uuid().to_string(),
+                            "collection_id": stamp.collection_id.as_uuid(),
                             "request_generation": stamp.surface_generation,
                             "context": format!("{:?}", stamp.context_id),
                             "entries": entries,
@@ -3336,7 +3295,7 @@ impl App {
                             "prepare_result",
                             seq = 0,
                             {
-                                "collection_id": stamp.collection_id.as_uuid().to_string(),
+                                "collection_id": stamp.collection_id.as_uuid(),
                                 "request_generation": stamp.surface_generation,
                                 "revision": exact_revision,
                                 "entries": prepared.prepared.entries.len(),
@@ -3661,34 +3620,18 @@ impl App {
             self.start_submitted_local_search(submitted);
         }
         if let Some(start) = perf_start {
-            crate::perf::event(
-                "collection",
-                "install",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(
-                            self.top_level_grid_view
+            {
+                let fields = crate::perf_fields!(    "collection_id": self.top_level_grid_view
                                 .collection_session()
                                 .map(|session| {
                                     session.identity.collection_id.as_uuid().to_string()
                                 }),
-                        ),
-                    ),
-                    (
-                        "request_generation",
-                        serde_json::Value::from(self.top_level_grid_view.generation()),
-                    ),
-                    ("entries", serde_json::Value::from(self.items.len())),
-                    (
-                        "ms",
-                        serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("reused", serde_json::Value::from(false)),
-                ],
-            );
+    "request_generation": self.top_level_grid_view.generation(),
+    "entries": self.items.len(),
+    "ms": start.elapsed().as_secs_f64() * 1000.0,
+    "reused": false);
+                crate::perf_event!("collection", "install", seq = 0, fields)
+            };
         }
     }
 
@@ -4016,7 +3959,7 @@ fn collection_grid_prepare_result_event(
         "prepare_result",
         seq = 0,
         {
-            "collection_id": stamp.collection_id.as_uuid().to_string(),
+            "collection_id": stamp.collection_id.as_uuid(),
             "request_generation": stamp.surface_generation,
             "revision": revision,
             "outcome": outcome,

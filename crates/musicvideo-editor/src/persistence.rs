@@ -125,18 +125,24 @@ pub(crate) fn panic_hook(
     }
 }
 
-fn read_recent(path: &Path) -> Result<Vec<PathBuf>, String> {
+/// Errors only reach the diagnostic log, so they name the cause without content.
+fn read_recent(path: &Path) -> Result<Vec<PathBuf>, SafeText> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("最近使ったプロジェクトを読めません: {error}")),
+        Err(error) => return Err(safe_format!("file {error}")),
     };
-    let paths: Vec<PathBuf> = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("最近使ったプロジェクトの JSON が壊れています: {error}"))?;
+    let paths: Vec<PathBuf> = serde_json::from_slice(&bytes).map_err(|error| {
+        safe_format!(
+            "invalid JSON line={} column={}",
+            error.line(),
+            error.column()
+        )
+    })?;
     let mut recent = Vec::new();
     for path in paths {
         if !path.is_absolute() {
-            return Err("最近使ったプロジェクトに絶対パス以外が含まれています".into());
+            return Err(safe_format!("entry is not absolute"));
         }
         if !recent.contains(&path) {
             recent.push(path);
@@ -148,7 +154,8 @@ fn read_recent(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(recent)
 }
 
-fn write_recent(path: &Path, recent: &[PathBuf]) -> Result<(), String> {
+/// Returns the notice for the user and the cause for the diagnostic log.
+fn write_recent(path: &Path, recent: &[PathBuf]) -> Result<(), (String, SafeText)> {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let parent = path.parent().unwrap();
         fs::create_dir_all(parent)?;
@@ -161,7 +168,21 @@ fn write_recent(path: &Path, recent: &[PathBuf]) -> Result<(), String> {
         temp.into_temp_path().persist(path)?;
         Ok(())
     })();
-    result.map_err(|error| format!("最近使ったプロジェクトを保存できません: {error}"))
+    result.map_err(|error| {
+        let io = error.downcast_ref::<std::io::Error>().or_else(|| {
+            error
+                .downcast_ref::<tempfile::PathPersistError>()
+                .map(|error| &error.error)
+        });
+        let cause = match io {
+            Some(error) => safe_format!("file {error}"),
+            None => safe_format!("JSON encoding"),
+        };
+        (
+            format!("最近使ったプロジェクトを保存できません: {error}"),
+            cause,
+        )
+    })
 }
 
 fn run_worker(
@@ -208,20 +229,23 @@ fn run_worker(
                 None
             }
             Command::Stop => break,
-            Command::Log(text) => diagnostics
-                .write(&text, false)
-                .err()
-                .map(|error| format!("音楽ビデオのログを書けません: {error}")),
+            Command::Log(text) => diagnostics.write(&text, false).err().map(|error| {
+                let cause = safe_format!("log {error}");
+                (format!("音楽ビデオのログを書けません: {error}"), cause)
+            }),
             Command::Print(text) => {
                 // Preview benchmark stdout is part of its CLI contract, but its
                 // producer is a GUI callback and must not wait for the stream.
                 println!("{text}");
                 None
             }
-            Command::Panic(text) => diagnostics
-                .write(&text, true)
-                .err()
-                .map(|error| format!("音楽ビデオの panic ログを書けません: {error}")),
+            Command::Panic(text) => diagnostics.write(&text, true).err().map(|error| {
+                let cause = safe_format!("panic log {error}");
+                (
+                    format!("音楽ビデオの panic ログを書けません: {error}"),
+                    cause,
+                )
+            }),
             Command::Add(input) => {
                 let Some(path) = path.as_deref() else {
                     continue;
@@ -234,7 +258,10 @@ fn run_worker(
                         let _ = events.send(Event::Recent(recent.clone()));
                         write_recent(path, &recent).err()
                     }
-                    Err(error) => Some(error),
+                    Err(error) => {
+                        let cause = safe_format!("absolute path: {error}");
+                        Some((error, cause))
+                    }
                 }
             }
             Command::Remove(input) => {
@@ -246,12 +273,12 @@ fn run_worker(
                 write_recent(path, &recent).err()
             }
         };
-        if let Some(error) = error {
+        if let Some((error, cause)) = error {
             // Do not attempt to log a logger failure through itself.
-            eprintln!("{}", safe_format!("musicvideo persistence error: {error}"));
+            eprintln!("{}", safe_format!("musicvideo persistence error: {cause}"));
             if error.starts_with("最近使った") {
                 let _ = diagnostics.write(
-                    &safe_format!("最近使ったプロジェクト write failed: {error}"),
+                    &safe_format!("最近使ったプロジェクト write failed: {cause}"),
                     false,
                 );
             }

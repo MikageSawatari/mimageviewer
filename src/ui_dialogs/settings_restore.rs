@@ -690,13 +690,13 @@ impl App {
                         }
                         Err(failure) => failure_to_action_result(failure, action_label),
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[settings_restore] action executed: {} -> {} reader_release={:?} mutation={:?}",
                         describe_pending(&action),
                         describe_result(&result),
                         completed.reader_release,
                         completed.mutation,
-                    ));
+                    );
                     if result_kind(&result) != ResultKind::FailedRecoverable {
                         self.idle_prepare.stop();
                     }

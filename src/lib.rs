@@ -439,9 +439,38 @@ pub(crate) mod local_adjust_parameter_edit;
 pub(crate) mod local_adjust_write_worker;
 #[cfg(test)]
 mod log_privacy_tests;
+mod log_words;
 pub(crate) mod log_writer;
 pub mod logger;
+#[cfg(not(all(feature = "test-script", windows)))]
 pub use mimageviewer_safe_log::{perf_fields, perf_value, safe_format};
+
+// Builders also run before the final log call. Bind them to the same validated
+// name-logging scope when the disposable test build requests it.
+#[cfg(all(feature = "test-script", windows))]
+#[doc(hidden)]
+pub use mimageviewer_safe_log::{
+    perf_fields as __perf_fields_impl, perf_value as __perf_value_impl,
+    safe_format as __safe_format_impl,
+};
+
+#[cfg(all(feature = "test-script", windows))]
+#[macro_export]
+macro_rules! perf_fields {
+    ($($arg:tt)*) => { $crate::__log_format!($crate::__perf_fields_impl!($($arg)*)) };
+}
+
+#[cfg(all(feature = "test-script", windows))]
+#[macro_export]
+macro_rules! perf_value {
+    ($($arg:tt)*) => { $crate::__log_format!($crate::__perf_value_impl!($($arg)*)) };
+}
+
+#[cfg(all(feature = "test-script", windows))]
+#[macro_export]
+macro_rules! safe_format {
+    ($($arg:tt)*) => { $crate::__log_format!($crate::__safe_format_impl!($($arg)*)) };
+}
 
 #[cfg(all(feature = "test-script", windows))]
 #[doc(hidden)]
@@ -846,15 +875,20 @@ fn emit_startup(step: &str, phase_start: Option<Instant>) {
         return;
     };
     let total_ms = base.elapsed().as_secs_f64() * 1000.0;
-    let mut extras: Vec<(&str, serde_json::Value)> = Vec::with_capacity(2);
+    let mut extras: Vec<(&str, mimageviewer_safe_log::SafeValue)> = Vec::with_capacity(2);
     if let Some(start) = phase_start {
         extras.push((
             "ms",
-            serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
+            crate::perf_value!(start.elapsed().as_secs_f64() * 1000.0),
         ));
     }
-    extras.push(("total_ms", serde_json::Value::from(total_ms)));
-    perf::event("startup", step, None, 0, &extras);
+    extras.push(("total_ms", crate::perf_value!(total_ms)));
+    crate::perf_event!(
+        "startup",
+        step,
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(extras)
+    );
 }
 
 fn parse_wgpu_present_mode(raw: &str) -> Option<wgpu::PresentMode> {

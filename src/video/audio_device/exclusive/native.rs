@@ -107,8 +107,8 @@ impl Drop for StreamResources {
             self.physical.request_id,
             self.physical.stream_id,
             &[
-                ("stop_ms", stop_ms.into()),
-                ("com_release_ms", com_release_ms.into()),
+                ("stop_ms", crate::perf_value!(stop_ms)),
+                ("com_release_ms", crate::perf_value!(com_release_ms)),
             ],
         );
         // PhysicalStart drops after Stop and the endpoint COM releases, even if
@@ -397,13 +397,13 @@ pub(in crate::video) fn open<R, T>(
                                 let start_time = Instant::now();
                                 physical.record(
                                     &[
-                                        ("stream_id", stream_id.into()),
-                                        ("backend", "WasapiExclusive".into()),
-                                        ("sample_rate", rate.into()),
-                                        ("period_100ns", period.into()),
-                                        ("buffer_frames", frames.into()),
-                                        ("wake_100ns", wake_100ns.into()),
-                                        ("mmcss", mmcss.is_some().into()),
+                                        ("stream_id", crate::perf_value!(stream_id)),
+                                        ("backend", crate::perf_value!("WasapiExclusive")),
+                                        ("sample_rate", crate::perf_value!(rate)),
+                                        ("period_100ns", crate::perf_value!(period)),
+                                        ("buffer_frames", crate::perf_value!(frames)),
+                                        ("wake_100ns", crate::perf_value!(wake_100ns)),
+                                        ("mmcss", crate::perf_value!(mmcss.is_some())),
                                     ],
                                 );
                                 Ok(start_time)
@@ -416,12 +416,12 @@ pub(in crate::video) fn open<R, T>(
                                     "exclusive_started",
                                     request_id,
                                     &[
-                                        ("stream_id", stream_id.into()),
-                                        ("first_consumption_ms", first_ms.into()),
-                                        ("startup_ms", elapsed_ms.into()),
-                                        ("first_frames", progress.first_frames.into()),
-                                        ("consumed_frames", progress.consumed_frames.into()),
-                                        ("longest_gap_ms", longest_gap_ms.into()),
+                                        ("stream_id", crate::perf_value!(stream_id)),
+                                        ("first_consumption_ms", crate::perf_value!(first_ms)),
+                                        ("startup_ms", crate::perf_value!(elapsed_ms)),
+                                        ("first_frames", crate::perf_value!(progress.first_frames)),
+                                        ("consumed_frames", crate::perf_value!(progress.consumed_frames)),
+                                        ("longest_gap_ms", crate::perf_value!(longest_gap_ms)),
                                     ],
                                 );
                                 if progress.elapsed > Duration::from_millis(220) {

@@ -2043,7 +2043,7 @@ def remote_page_stages(report: dict) -> list[str]:
 
 
 def remote_page_ok(rows: list[dict]) -> list[dict]:
-    return [row for row in rows if row.get("outcome") == "ok"]
+    return [row for row in rows if row.get("outcome") in ("ok", "success")]
 
 
 def fmt_stat(value: float | None) -> str:

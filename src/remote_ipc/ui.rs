@@ -1292,12 +1292,12 @@ impl crate::app::App {
                     handle.abort_acquire_barrier(snapshot.generation);
                 }
                 RemoteAcquireBarrierDecision::AbortTimeout => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: acquire_barrier_timeout generation={} elapsed_ms={} blockers={} close_state={close_state:?} composition_editor_ready={composition_editor_ready}",
                         snapshot.generation,
                         elapsed.as_millis(),
                         barrier.blocker_summary()
-                    ));
+                    );
                     handle.abort_acquire_barrier(snapshot.generation);
                 }
                 RemoteAcquireBarrierDecision::Wait
@@ -1306,12 +1306,12 @@ impl crate::app::App {
                         .acquire_barrier_diagnostics
                         .should_log(snapshot.generation, elapsed) =>
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: acquire_barrier_wait generation={} elapsed_ms={} blockers={} close_state={close_state:?} composition_editor_ready={composition_editor_ready}",
                         snapshot.generation,
                         elapsed.as_millis(),
                         barrier.blocker_summary()
-                    ));
+                    );
                 }
                 RemoteAcquireBarrierDecision::Wait => {}
             }

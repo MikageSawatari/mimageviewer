@@ -1525,30 +1525,13 @@ fn record_native_lookup(
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
-        "fs",
-        "final_prepare_native_lookup",
-        None,
-        0,
-        &[
-            (
-                "renderer",
-                render_state
-                    .map(|state| state.renderer.read().diag_id().into())
-                    .unwrap_or(serde_json::Value::Null),
-            ),
-            (
-                "source_texture_id",
-                format!("{:?}", resource.source_texture_id()).into(),
-            ),
-            (
-                "native_key",
-                key.map(|key| key.perf_key().into())
-                    .unwrap_or(serde_json::Value::Null),
-            ),
-            ("outcome", outcome.into()),
-        ],
-    );
+    {
+        let fields = crate::perf_fields!(    "renderer": render_state.map(|state| state.renderer.read().diag_id()),
+    "source_texture_id": format!("{:?}", resource.source_texture_id()),
+    "native_key": key.map(|key| key.perf_key()),
+    "outcome": outcome);
+        crate::perf_event!("fs", "final_prepare_native_lookup", seq = 0, fields)
+    };
 }
 
 /// Pure request identity shared by ordinary preparation and held native reuse.
@@ -1846,6 +1829,40 @@ pub(crate) struct LanczosCreationTimings {
     pixel_aa_pipeline_ms: Option<f64>,
 }
 
+impl LanczosCreationTimings {
+    fn perf_value(self) -> mimageviewer_safe_log::SafeValue {
+        let mut fields = mimageviewer_safe_log::SafeFields::empty();
+        for (name, value) in [
+            ("bind_group_layout_ms", self.bind_group_layout_ms),
+            ("pipeline_layout_ms", self.pipeline_layout_ms),
+            ("lanczos3_shader_module_ms", self.lanczos3_shader_module_ms),
+            (
+                "visible_upscale_shader_module_ms",
+                self.visible_upscale_shader_module_ms,
+            ),
+            ("nis_shader_module_ms", self.nis_shader_module_ms),
+            ("pixel_aa_shader_module_ms", self.pixel_aa_shader_module_ms),
+            ("vertical_pipeline_ms", self.vertical_pipeline_ms),
+            ("horizontal_pipeline_ms", self.horizontal_pipeline_ms),
+            (
+                "visible_upscale_vertical_pipeline_ms",
+                self.visible_upscale_vertical_pipeline_ms,
+            ),
+            (
+                "visible_upscale_horizontal_pipeline_ms",
+                self.visible_upscale_horizontal_pipeline_ms,
+            ),
+            ("nis_upscale_pipeline_ms", self.nis_upscale_pipeline_ms),
+            ("pixel_aa_pipeline_ms", self.pixel_aa_pipeline_ms),
+        ] {
+            if let Some(value) = value {
+                fields.insert(name, crate::perf_value!(value));
+            }
+        }
+        fields.into_safe_value()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum LanczosPipelineBranch {
@@ -1868,14 +1885,14 @@ enum ResamplerCreationTimings {
 }
 
 impl ResamplerCreationTimings {
-    fn perf_value(self) -> serde_json::Value {
+    fn perf_fields(self) -> mimageviewer_safe_log::SafeFields {
         match self {
-            Self::Lanczos3(timings) => serde_json::json!({
-                "kind": "lanczos3", "steps": timings,
-            }),
-            Self::Anime4k(timings) => serde_json::json!({
-                "kind": "anime4k", "steps": timings.perf_value(),
-            }),
+            Self::Lanczos3(timings) => {
+                crate::perf_fields!("kind": "lanczos3", "steps": timings.perf_value())
+            }
+            Self::Anime4k(timings) => {
+                crate::perf_fields!("kind": "anime4k", "steps": timings.perf_value())
+            }
         }
     }
 }
@@ -1895,16 +1912,26 @@ struct LanczosGenerationTimings {
 }
 
 impl LanczosGenerationTimings {
-    fn creation_breakdown(self) -> Option<serde_json::Value> {
-        let mut value = match (self.creation, self.branch_creation) {
-            (Some(creation), _) => creation.perf_value(),
-            (None, Some(_)) => serde_json::json!({"kind": "lanczos3"}),
+    fn creation_breakdown(self) -> Option<mimageviewer_safe_log::SafeValue> {
+        let mut fields = match (self.creation, self.branch_creation) {
+            (Some(creation), _) => creation.perf_fields(),
+            (None, Some(_)) => crate::perf_fields!("kind": "lanczos3"),
             (None, None) => return None,
         };
         if let Some(branch) = self.branch_creation {
-            value["branch"] = serde_json::json!(branch);
+            let name = match branch.branch {
+                LanczosPipelineBranch::Downscale => "downscale",
+                LanczosPipelineBranch::VisibleUpscale => "visible_upscale",
+                LanczosPipelineBranch::Nis => "nis",
+                LanczosPipelineBranch::PixelArt => "pixel_art",
+            };
+            fields.insert(
+                "branch",
+                crate::perf_fields!("branch": name, "steps": branch.steps.perf_value())
+                    .into_safe_value(),
+            );
         }
-        Some(value)
+        Some(fields.into_safe_value())
     }
 
     fn accounted_ms(self) -> f64 {
@@ -1942,27 +1969,39 @@ fn get_or_create_resampler<'a, T>(
 
 impl LanczosGenerationStats {
     /// One shared field builder for the production event and headless regression tests.
-    pub(crate) fn perf_fields(&self) -> Vec<(&'static str, serde_json::Value)> {
-        let region = |axis: usize| {
-            self.visible_source_region
-                .map(|region| region[axis].into())
-                .unwrap_or(serde_json::Value::Null)
-        };
+    pub(crate) fn perf_fields(&self) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
+        let region =
+            |axis: usize| crate::perf_value!(self.visible_source_region.map(|region| region[axis]));
         let mut fields = vec![
-            ("source_w", self.source_size[0].into()),
-            ("source_h", self.source_size[1].into()),
-            ("target_w", self.target_size[0].into()),
-            ("target_h", self.target_size[1].into()),
-            ("scale_branch", self.scale_branch.as_str().into()),
+            ("source_w", crate::perf_value!(self.source_size[0])),
+            ("source_h", crate::perf_value!(self.source_size[1])),
+            ("target_w", crate::perf_value!(self.target_size[0])),
+            ("target_h", crate::perf_value!(self.target_size[1])),
+            (
+                "scale_branch",
+                crate::perf_value!(self.scale_branch.as_str()),
+            ),
             ("visible_source_x", region(0)),
             ("visible_source_y", region(1)),
             ("visible_source_w", region(2)),
             ("visible_source_h", region(3)),
-            ("smoothing_percent", self.smoothing_percent.into()),
-            ("blur_factor", f64::from(self.blur_factor).into()),
-            ("texture_fetches", self.texture_fetches.into()),
-            ("encode_submit_cpu_ms", self.encode_submit_cpu_ms.into()),
-            ("regeneration_count", self.regeneration_count.into()),
+            (
+                "smoothing_percent",
+                crate::perf_value!(self.smoothing_percent),
+            ),
+            (
+                "blur_factor",
+                crate::perf_value!(f64::from(self.blur_factor)),
+            ),
+            ("texture_fetches", crate::perf_value!(self.texture_fetches)),
+            (
+                "encode_submit_cpu_ms",
+                crate::perf_value!(self.encode_submit_cpu_ms),
+            ),
+            (
+                "regeneration_count",
+                crate::perf_value!(self.regeneration_count),
+            ),
         ];
         self.append_timing_fields(&mut fields);
         fields
@@ -1970,33 +2009,48 @@ impl LanczosGenerationStats {
 
     /// Shared with the existing prewarm submission event, which consumes Generated stats
     /// before a later normal cache hit can emit another regeneration event.
-    pub(crate) fn append_timing_fields(&self, fields: &mut Vec<(&'static str, serde_json::Value)>) {
+    pub(crate) fn append_timing_fields(
+        &self,
+        fields: &mut Vec<(&'static str, mimageviewer_safe_log::SafeValue)>,
+    ) {
         fields.extend([
-            ("resampler_created", self.timings.creation.is_some().into()),
+            (
+                "resampler_created",
+                crate::perf_value!(self.timings.creation.is_some()),
+            ),
             (
                 "resampler_create_ms",
-                self.timings.resampler_create_ms.into(),
+                crate::perf_value!(self.timings.resampler_create_ms),
             ),
             (
                 "pipeline_created",
-                self.timings.branch_creation.is_some().into(),
+                crate::perf_value!(self.timings.branch_creation.is_some()),
             ),
-            ("pipeline_create_ms", self.timings.pipeline_create_ms.into()),
-            ("prepare_job_ms", self.timings.prepare_job_ms.into()),
+            (
+                "pipeline_create_ms",
+                crate::perf_value!(self.timings.pipeline_create_ms),
+            ),
+            (
+                "prepare_job_ms",
+                crate::perf_value!(self.timings.prepare_job_ms),
+            ),
             (
                 "register_texture_ms",
-                self.timings.register_texture_ms.into(),
+                crate::perf_value!(self.timings.register_texture_ms),
             ),
-            ("encode_ms", self.timings.encode_ms.into()),
-            ("submit_ms", self.timings.submit_ms.into()),
+            ("encode_ms", crate::perf_value!(self.timings.encode_ms)),
+            ("submit_ms", crate::perf_value!(self.timings.submit_ms)),
             (
                 "unaccounted_ms",
-                (self.encode_submit_cpu_ms - self.timings.accounted_ms()).into(),
+                crate::perf_value!((self.encode_submit_cpu_ms - self.timings.accounted_ms())),
             ),
         ]);
         if let Some(source) = self.timings.pipeline_source {
-            fields.push(("pipeline_source", source.as_str().into()));
-            fields.push(("pipeline_wait_ms", self.timings.pipeline_wait_ms.into()));
+            fields.push(("pipeline_source", crate::perf_value!(source.as_str())));
+            fields.push((
+                "pipeline_wait_ms",
+                crate::perf_value!(self.timings.pipeline_wait_ms),
+            ));
         }
         if let Some(breakdown) = self.timings.creation_breakdown() {
             fields.push(("resampler_create_breakdown", breakdown));

@@ -329,31 +329,28 @@ impl App {
             // correlation 用で `seq` field に書かれる。scroll_settle 自体は入力イベント
             // ではないので `0` で送る。settle 識別は `settle_seq` field を使う
             // (first_ready / all_ready 側の `settle_seq` と join 可能)。
-            let mut fields: Vec<(&str, serde_json::Value)> = vec![
-                ("settle_seq", serde_json::Value::from(seq)),
-                (
-                    "visible_target_count",
-                    serde_json::Value::from(target_count),
-                ),
-                ("visible_first_idx", serde_json::Value::from(vis_first)),
-                ("already_loaded", serde_json::Value::from(already_loaded)),
+            let mut fields: Vec<(&str, mimageviewer_safe_log::SafeValue)> = vec![
+                ("settle_seq", crate::perf_value!(seq)),
+                ("visible_target_count", crate::perf_value!(target_count)),
+                ("visible_first_idx", crate::perf_value!(vis_first)),
+                ("already_loaded", crate::perf_value!(already_loaded)),
                 (
                     "vis_first_raw_idx",
-                    serde_json::Value::from(
-                        self.visible_indices.get(vis_first).copied().unwrap_or(0),
-                    ),
+                    crate::perf_value!(self.visible_indices.get(vis_first).copied().unwrap_or(0)),
                 ),
             ];
             if let Some(snap) = crate::pdf_loader::pool_queue_snapshot() {
-                fields.push(("pool_critical", serde_json::Value::from(snap.critical)));
-                fields.push((
-                    "pool_high_normal",
-                    serde_json::Value::from(snap.high_normal),
-                ));
-                fields.push(("pool_normal", serde_json::Value::from(snap.normal)));
-                fields.push(("pool_in_flight", serde_json::Value::from(snap.in_flight)));
+                fields.push(("pool_critical", crate::perf_value!(snap.critical)));
+                fields.push(("pool_high_normal", crate::perf_value!(snap.high_normal)));
+                fields.push(("pool_normal", crate::perf_value!(snap.normal)));
+                fields.push(("pool_in_flight", crate::perf_value!(snap.in_flight)));
             }
-            crate::perf::event("ui", "scroll_settle", None, 0, &fields);
+            crate::perf_event!(
+                "ui",
+                "scroll_settle",
+                seq = 0,
+                mimageviewer_safe_log::SafeFields::from_pairs(fields)
+            );
         }
 
         let mut state = ScrollSettleState {

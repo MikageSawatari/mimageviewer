@@ -125,7 +125,7 @@ impl Drop for Span {
             seq = context.seq,
             {
                 "stage": self.stage.name(),
-                "outcome": format!("{:?}", self.outcome),
+                "outcome": self.outcome,
                 "ms": ms,
                 "n": context.frame,
             },

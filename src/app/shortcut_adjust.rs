@@ -317,7 +317,7 @@ impl App {
         for result in &mut outcome.pages {
             result.changed = self.adjustment_page_params.contains_key(&result.page.idx);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[adjust slot] load->default slot={key} idx={} target={} {}",
             anchor.idx,
             match scope {
@@ -325,7 +325,7 @@ impl App {
                 AdjustmentStandardScope::Global => "global".to_owned(),
             },
             crate::adjustment::color_log_summary(&slot.params),
-        ));
+        );
         let target = match scope {
             AdjustmentStandardScope::Favorite(id) => {
                 let name = self

@@ -643,7 +643,10 @@ fn run_batch_export_with_decoder(
                 Some(
                     std::fs::metadata(source_path(&item.source))
                         .and_then(|m| m.modified())
-                        .map_err(|e| format!("元の更新日時を取得できません: {e}"))?,
+                        .map_err(|e| {
+                            log_io_failure("source_mtime", &e);
+                            format!("元の更新日時を取得できません: {e}")
+                        })?,
                 )
             } else {
                 None
@@ -733,7 +736,15 @@ fn run_batch_export_with_decoder(
                     &save_options,
                 )
             }
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                match &e {
+                    crate::save_with_metadata::SaveError::IoError(error) => {
+                        log_io_failure("encode", error)
+                    }
+                    _ => crate::log!("export_batch: stage=encode kind={e:?}"),
+                }
+                e.to_string()
+            })?;
             timings.encode = start.elapsed().as_secs_f64() * 1000.0;
             ensure_not_cancelled(&cancel)?;
             let start = Instant::now();
@@ -741,7 +752,10 @@ fn run_batch_export_with_decoder(
                 Some(
                     std::fs::metadata(&path)
                         .and_then(|metadata| metadata.modified())
-                        .map_err(|e| format!("上書き前の更新日時を取得できません: {e}"))?,
+                        .map_err(|e| {
+                            log_io_failure("destination_mtime", &e);
+                            format!("上書き前の更新日時を取得できません: {e}")
+                        })?,
                 )
             } else {
                 None
@@ -758,7 +772,10 @@ fn run_batch_export_with_decoder(
                     .write(true)
                     .open(&path)
                     .and_then(|f| f.set_modified(modified.unwrap()))
-                    .map_err(|e| format!("出力の更新日時を設定できません: {e}"))?;
+                    .map_err(|e| {
+                        log_io_failure("set_mtime", &e);
+                        format!("出力の更新日時を設定できません: {e}")
+                    })?;
             }
             timings.write = start.elapsed().as_secs_f64() * 1000.0;
             Ok(ItemResult::Written {
@@ -807,26 +824,18 @@ fn run_batch_export_with_decoder(
                 "failed"
             }
         };
-        crate::perf::event(
-            "export_batch/item",
-            "complete",
-            None,
-            index as u64,
-            &[
-                ("decode_ms", serde_json::json!(timings.decode)),
-                ("compose_ms", serde_json::json!(timings.compose)),
-                ("resize_ms", serde_json::json!(timings.resize)),
-                ("watermark_ms", serde_json::json!(timings.watermark)),
-                ("encode_ms", serde_json::json!(timings.encode)),
-                ("write_ms", serde_json::json!(timings.write)),
-                ("size", serde_json::json!(timings.dimensions)),
-                (
-                    "format",
-                    serde_json::json!(request.options.format.resolve(&item.source_ext).extension()),
-                ),
-                ("outcome", serde_json::json!(outcome)),
-            ],
-        );
+        {
+            let fields = crate::perf_fields!(    "decode_ms": timings.decode,
+    "compose_ms": timings.compose,
+    "resize_ms": timings.resize,
+    "watermark_ms": timings.watermark,
+    "encode_ms": timings.encode,
+    "write_ms": timings.write,
+    "size": timings.dimensions,
+    "format": request.options.format.resolve(&item.source_ext).extension(),
+    "outcome": outcome);
+            crate::perf_event!("export_batch/item", "complete", seq = index as u64, fields)
+        };
     }
     let _ = tx.send(ExportEvent::AllDone);
 }
@@ -912,7 +921,18 @@ pub(crate) fn set_replacement_file_time(
         .write(true)
         .open(path)
         .and_then(|file| file.set_modified(written.max(next_second)))
-        .map_err(|e| format!("出力の更新日時を設定できません: {e}"))
+        .map_err(|e| {
+            log_io_failure("replacement_mtime", &e);
+            format!("出力の更新日時を設定できません: {e}")
+        })
+}
+
+fn log_io_failure(stage: &'static str, error: &std::io::Error) {
+    crate::log!(
+        "export_batch: stage={stage} kind={:?} os={:?}",
+        error.kind(),
+        error.raw_os_error()
+    );
 }
 
 pub(crate) fn write_output(path: &Path, bytes: &[u8], replace: bool) -> Result<(), String> {
@@ -927,25 +947,43 @@ pub(crate) fn write_output(path: &Path, bytes: &[u8], replace: bool) -> Result<(
         // tempfile's Windows persist calls SetFileAttributesW / MoveFileExW
         // directly. Canonicalize the parent so both native paths retain the
         // verbatim prefix, including when the destination does not exist yet.
-        let parent = parent.canonicalize().map_err(|e| e.to_string())?;
+        let parent = parent.canonicalize().map_err(|e| {
+            log_io_failure("destination_parent", &e);
+            e.to_string()
+        })?;
         let destination = parent.join(path.file_name().ok_or("保存先のファイル名がありません")?);
         let mut tmp = tempfile::Builder::new()
             .prefix(".miv-tmp-")
             .tempfile_in(&parent)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                log_io_failure("create_temp", &e);
+                e.to_string()
+            })?;
         tmp.write_all(bytes)
             .and_then(|_| tmp.flush())
-            .map_err(|e| e.to_string())?;
-        tmp.persist(&destination).map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                log_io_failure("write_temp", &e);
+                e.to_string()
+            })?;
+        tmp.persist(&destination).map_err(|e| {
+            log_io_failure("persist", &e.error);
+            e.to_string()
+        })?;
     } else {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                log_io_failure("create_output", &e);
+                e.to_string()
+            })?;
         file.write_all(bytes)
             .and_then(|_| file.flush())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                log_io_failure("write_output", &e);
+                e.to_string()
+            })?;
     }
     Ok(())
 }

@@ -35,7 +35,7 @@ pub fn denoise_with_progress(
     let perf_enabled = crate::perf::is_enabled();
     let t0 = std::time::Instant::now();
     if perf_enabled {
-        crate::perf_event!("ai", "denoise_begin", seq = 0, {"model": format!("{:?}", model_kind), "w": w, "h": h});
+        crate::perf_event!("ai", "denoise_begin", seq = 0, {"model": model_kind, "w": w, "h": h});
     }
     crate::log!("[AI] Denoise {}x{} with {:?}", w, h, model_kind);
 
@@ -46,7 +46,7 @@ pub fn denoise_with_progress(
     crate::log!("[AI] Denoise complete: {}x{} with {:?}", w, h, model_kind);
     if perf_enabled {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        crate::perf_event!("ai", "denoise_end", seq = 0, {"model": format!("{:?}", model_kind), "ms": ms});
+        crate::perf_event!("ai", "denoise_end", seq = 0, {"model": model_kind, "ms": ms});
     }
 
     Ok(result)

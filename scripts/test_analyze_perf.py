@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import shutil
+import subprocess
 import sys
 import unittest
 import uuid
@@ -39,6 +40,7 @@ from analyze_perf import (
     load_events,
     main,
     percentile,
+    remote_page_ok,
 )
 
 
@@ -689,6 +691,14 @@ class MetadataSearchReportTests(unittest.TestCase):
 
 
 class RemotePageReportTests(unittest.TestCase):
+    def test_success_word_and_legacy_ok_both_count_as_success(self) -> None:
+        rows = [
+            {"outcome": "ok"},
+            {"outcome": "success"},
+            {"outcome": "composite_cache_hit"},
+        ]
+        self.assertEqual(remote_page_ok(rows), rows[:2])
+
     def test_percentile_uses_interpolated_median_and_p90(self) -> None:
         self.assertEqual(percentile([100.0, 180.0], 0.5), 140.0)
         self.assertEqual(percentile([100.0, 180.0], 0.9), 172.0)
@@ -729,6 +739,28 @@ class RemotePageReportTests(unittest.TestCase):
         self.assertIn("Stage duration by active_others", output)
         self.assertIn("source          1", output)
         self.assertIn("Instrumented lock wait", output)
+
+    def test_pdf_queue_reads_current_render_metrics(self) -> None:
+        rows = [
+            {"cat": "thumb", "kind": "enqueue", "queue": 2, "priority": "Critical"},
+            {"cat": "pdf", "kind": "pool_send", "busy": 1, "t": 0.0},
+            {"cat": "pdf", "kind": "pool_recv", "metrics_available": True,
+             "worker_render_ms": 7.0, "rtt_ms": 11.0, "t": 0.01},
+            {"cat": "pdf", "kind": "pool_recv", "metrics_available": False,
+             "worker_render_ms": 0.0, "rtt_ms": 15.0, "t": 0.02},
+        ]
+        with writable_test_directory() as directory:
+            path = directory / "synthetic.jsonl"
+            path.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("_analyze_pdf_queue.py")), str(path)],
+                capture_output=True, text=True, check=True,
+            )
+        self.assertIn("busy max: 1", result.stdout)
+        self.assertIn("(2, 'Critical'): 1", result.stdout)
+        self.assertIn("render duration: n=2", result.stdout)
+        self.assertIn("max=15.0 ms", result.stdout)
+        self.assertIn("worker render duration: n=1 p50=7.0", result.stdout)
 
 
 class PageTurnTests(unittest.TestCase):

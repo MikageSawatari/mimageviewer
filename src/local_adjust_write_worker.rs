@@ -401,27 +401,22 @@ fn process_write(
 ) -> LocalAdjustWriteCompletion {
     let t0 = std::time::Instant::now();
     let outcome = write_layers(db_path, db, &key, &write.layers);
-    crate::perf::event(
-        "local_adjust",
-        "save_done",
-        Some(&key),
-        write.generation,
-        &[
-            (
-                "ms",
-                serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-            ),
-            (
-                "outcome",
-                serde_json::Value::from(match &outcome {
+    {
+        let fields = crate::perf_fields!(    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+    "outcome": match &outcome {
                     EditStoreOutcome::Committed => "committed",
                     EditStoreOutcome::Unavailable => "unavailable",
                     EditStoreOutcome::Failed(_) => "failed",
-                }),
-            ),
-            ("layers", serde_json::Value::from(write.layers.len())),
-        ],
-    );
+                },
+    "layers": write.layers.len());
+        crate::perf_event!(
+            "local_adjust",
+            "save_done",
+            optional_key = Some(&key),
+            seq = write.generation,
+            fields
+        )
+    };
     LocalAdjustWriteCompletion {
         key,
         generation: write.generation,

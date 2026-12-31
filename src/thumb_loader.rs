@@ -4456,19 +4456,16 @@ fn process_load_request_with_provider(
 
     let req_t0 = std::time::Instant::now();
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "thumb",
             "decode_begin",
-            Some(filename),
-            req.input_seq,
-            &[
-                ("idx", serde_json::Value::from(req.idx)),
-                ("priority", serde_json::Value::from(req.priority)),
-                (
-                    "skip_cache",
-                    serde_json::Value::from(req.source_policy.bypasses_cache()),
-                ),
-            ],
+            optional_key = Some(filename),
+            seq = req.input_seq,
+            {
+                "idx": req.idx,
+                "priority": req.priority,
+                "skip_cache": req.source_policy.bypasses_cache(),
+            },
         );
     }
 
@@ -4947,14 +4944,14 @@ fn process_load_request_with_provider(
                     crate::log!(
                         "    idx={:>4} recursive pin cache mirror skipped: invalid bytes  {}",
                         req.idx,
-                        cached.cache_key
+                        cached.source_path
                     );
                 }
                 Err(error) => {
                     crate::log!(
                         "    idx={:>4} recursive pin cache mirror failed: {error}  {}",
                         req.idx,
-                        cached.cache_key
+                        cached.source_path
                     );
                 }
             }
@@ -4988,7 +4985,7 @@ fn process_load_request_with_provider(
                 mimageviewer_safe_log::RoundedBytes::unknown(),
                 mimageviewer_safe_log::RoundedBytes::new
             ),
-            cached.cache_key
+            cached.source_path
         );
         if crate::perf::is_enabled() {
             crate::perf_event!(
@@ -6287,43 +6284,30 @@ fn folder_cached_row_usable_in_cache_dir_with_pins(
                     pins_valid && dependencies_valid && winner_valid
                 });
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "thumb",
-                    "folder_proof_validate",
-                    req.cache_key_override.as_deref(),
-                    req.input_seq,
-                    &[
-                        (
-                            "composite",
-                            serde_json::json!(
-                                proof
+                {
+                    let fields = crate::perf_fields!(    "composite": proof
                                     .and_then(|p| p.grid.as_ref())
-                                    .is_some_and(|g| g.composite.is_some())
-                            ),
-                        ),
-                        ("slots_ms", serde_json::json!(slots_ms)),
-                        ("rotation_ms", serde_json::json!(rotation_ms)),
-                        (
-                            "length",
-                            serde_json::Value::from(proof.map_or(0, |p| {
+                                    .is_some_and(|g| g.composite.is_some()),
+    "slots_ms": slots_ms,
+    "rotation_ms": rotation_ms,
+    "length": proof.map_or(0, |p| {
                                 p.directories.len()
                                     + usize::from(matches!(
                                         &p.pin_store,
                                         crate::catalog::PinStoreProof::Observed(_)
                                     ))
-                            })),
-                        ),
-                        (
-                            "ms",
-                            serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        ("valid", serde_json::Value::from(valid)),
-                        (
-                            "outcome",
-                            serde_json::Value::from(if valid { "hit" } else { "reselect" }),
-                        ),
-                    ],
-                );
+                            }),
+    "ms": started.elapsed().as_secs_f64() * 1000.0,
+    "valid": valid,
+    "outcome": if valid { "hit" } else { "reselect" });
+                    crate::perf_event!(
+                        "thumb",
+                        "folder_proof_validate",
+                        optional_key = req.cache_key_override.as_deref(),
+                        seq = req.input_seq,
+                        fields
+                    )
+                };
             }
             valid
         }
@@ -8651,49 +8635,49 @@ pub(crate) fn load_one_cached(
         };
         // `decode_parts` は `decode_ms` の**内側**の内訳。入れ子であることが読み手に
         // 分かる形で運び、解析側が他の区間と並べて足してしまわないようにする。
-        let mut decode_parts = serde_json::Map::new();
-        decode_parts.insert(
-            "orientation_ms".into(),
-            serde_json::Value::from(phases.orientation_ms),
-        );
+        let mut decode_parts = mimageviewer_safe_log::SafeFields::empty();
+        decode_parts.insert("orientation_ms", crate::perf_value!(phases.orientation_ms));
         if let Some(render_ms) = phases.render_ms {
-            decode_parts.insert("render_ms".into(), serde_json::Value::from(render_ms));
+            decode_parts.insert("render_ms", crate::perf_value!(render_ms));
         }
         let mut extras = vec![
-            ("start_t", crate::perf::stall::seconds(total_started).into()),
-            ("end_t", crate::perf::stall::seconds(total_ended).into()),
-            ("total_ms", serde_json::Value::from(total_ms)),
-            ("decode_ms", serde_json::Value::from(phases.decode_ms)),
-            ("display_ms", serde_json::Value::from(phases.display_ms)),
+            (
+                "start_t",
+                crate::perf_value!(crate::perf::stall::seconds(total_started)),
+            ),
+            (
+                "end_t",
+                crate::perf_value!(crate::perf::stall::seconds(total_ended)),
+            ),
+            ("total_ms", crate::perf_value!(total_ms)),
+            ("decode_ms", crate::perf_value!(phases.decode_ms)),
+            ("display_ms", crate::perf_value!(phases.display_ms)),
             (
                 "send_display_ms",
-                serde_json::Value::from(phases.send_display_ms),
+                crate::perf_value!(phases.send_display_ms),
             ),
             (
                 "cache_encode_ms",
-                serde_json::Value::from(phases.cache_encode_ms),
+                crate::perf_value!(phases.cache_encode_ms),
             ),
-            (
-                "cache_save_ms",
-                serde_json::Value::from(phases.cache_save_ms),
-            ),
-            ("cache_map_ms", serde_json::Value::from(phases.cache_map_ms)),
-            ("unaccounted_ms", serde_json::Value::from(unaccounted_ms)),
-            ("decode_parts", serde_json::Value::Object(decode_parts)),
-            ("should_save", serde_json::Value::from(should_save)),
-            ("skip_cache", serde_json::Value::from(skip_cache)),
-            ("evaluated_display_px", serde_json::Value::from(display_px)),
+            ("cache_save_ms", crate::perf_value!(phases.cache_save_ms)),
+            ("cache_map_ms", crate::perf_value!(phases.cache_map_ms)),
+            ("unaccounted_ms", crate::perf_value!(unaccounted_ms)),
+            ("decode_parts", decode_parts.into_safe_value()),
+            ("should_save", crate::perf_value!(should_save)),
+            ("skip_cache", crate::perf_value!(skip_cache)),
+            ("evaluated_display_px", crate::perf_value!(display_px)),
             (
                 "display_output_width",
-                serde_json::Value::from(display_output_width),
+                crate::perf_value!(display_output_width),
             ),
             (
                 "display_output_height",
-                serde_json::Value::from(display_output_height),
+                crate::perf_value!(display_output_height),
             ),
-            ("pdf_page", serde_json::Value::from(pdf_page)),
-            ("idx", serde_json::Value::from(idx)),
-            ("input_seq", serde_json::Value::from(input_seq)),
+            ("pdf_page", crate::perf_value!(pdf_page)),
+            ("idx", crate::perf_value!(idx)),
+            ("input_seq", crate::perf_value!(input_seq)),
         ];
         // New disjoint intervals shrink unaccounted. prefill_db is a nested detail
         // of offer_raster, and cache_save already includes catalog mutex + SQL.
@@ -8704,15 +8688,21 @@ pub(crate) fn load_one_cached(
             ("perf_log_ms", phases.perf_log),
             ("prefill_db_ms", phases.prefill_db),
         ] {
-            extras.push((ms_key, timing.ms.into()));
+            extras.push((ms_key, crate::perf_value!(timing.ms)));
         }
         if let Some(cycles) = total_cycles {
-            extras.push(("total_cycles", cycles.into()));
+            extras.push(("total_cycles", crate::perf_value!(cycles)));
         }
         if let Some(ms) = phases.raw_async_decode_ms {
-            extras.push(("raw_async_decode_ms", ms.into()));
+            extras.push(("raw_async_decode_ms", crate::perf_value!(ms)));
         }
-        crate::perf::event("thumb", "load_phases", Some(&key), input_seq, &extras);
+        crate::perf_event!(
+            "thumb",
+            "load_phases",
+            optional_key = Some(&key),
+            seq = input_seq,
+            mimageviewer_safe_log::SafeFields::from_pairs(extras)
+        );
     }
 }
 

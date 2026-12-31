@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use serde_json::Value;
 
 #[cfg(windows)]
@@ -75,32 +76,27 @@ pub(crate) struct SidedModifierSnapshot {
 }
 
 impl SidedModifierSnapshot {
-    fn extend_fields(self, fields: &mut Vec<(&'static str, Value)>) {
+    fn extend_fields(self, fields: &mut Vec<(&'static str, mimageviewer_safe_log::SafeValue)>) {
         fields.extend([
-            ("async_lctrl", Value::from(self.async_state.lctrl)),
-            ("async_rctrl", Value::from(self.async_state.rctrl)),
-            ("async_lshift", Value::from(self.async_state.lshift)),
-            ("async_rshift", Value::from(self.async_state.rshift)),
-            ("async_lalt", Value::from(self.async_state.lalt)),
-            ("async_ralt", Value::from(self.async_state.ralt)),
-            ("sync_lctrl", Value::from(self.sync_state.lctrl)),
-            ("sync_rctrl", Value::from(self.sync_state.rctrl)),
-            ("sync_lshift", Value::from(self.sync_state.lshift)),
-            ("sync_rshift", Value::from(self.sync_state.rshift)),
-            ("sync_lalt", Value::from(self.sync_state.lalt)),
-            ("sync_ralt", Value::from(self.sync_state.ralt)),
+            ("async_lctrl", crate::perf_value!(self.async_state.lctrl)),
+            ("async_rctrl", crate::perf_value!(self.async_state.rctrl)),
+            ("async_lshift", crate::perf_value!(self.async_state.lshift)),
+            ("async_rshift", crate::perf_value!(self.async_state.rshift)),
+            ("async_lalt", crate::perf_value!(self.async_state.lalt)),
+            ("async_ralt", crate::perf_value!(self.async_state.ralt)),
+            ("sync_lctrl", crate::perf_value!(self.sync_state.lctrl)),
+            ("sync_rctrl", crate::perf_value!(self.sync_state.rctrl)),
+            ("sync_lshift", crate::perf_value!(self.sync_state.lshift)),
+            ("sync_rshift", crate::perf_value!(self.sync_state.rshift)),
+            ("sync_lalt", crate::perf_value!(self.sync_state.lalt)),
+            ("sync_ralt", crate::perf_value!(self.sync_state.ralt)),
         ]);
     }
 
-    pub(crate) fn into_value(self) -> Value {
+    pub(crate) fn into_safe_fields(self) -> mimageviewer_safe_log::SafeFields {
         let mut fields = Vec::with_capacity(12);
         self.extend_fields(&mut fields);
-        Value::Object(
-            fields
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), value))
-                .collect(),
-        )
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
     }
 }
 
@@ -354,51 +350,64 @@ pub(crate) fn record_modified_action(
     }
     let snapshot = ModifierSnapshot::from_context(ctx);
     let mut fields = snapshot_fields(viewport_label(ctx.viewport_id()), snapshot);
-    fields.push(("action", Value::from(action)));
-    fields.push(("source", Value::from(source)));
-    crate::perf::event("input", "modified_action", None, 0, &fields);
+    fields.push(("action", crate::perf_value!(action)));
+    fields.push(("source", crate::perf_value!(source)));
+    crate::perf_event!(
+        "input",
+        "modified_action",
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
+    );
 }
 
 fn emit_modifier_probe(viewport_id: egui::ViewportId, emission: ModifierProbeEmission) {
     let mut fields = snapshot_fields(viewport_label(viewport_id), emission.snapshot);
     fields.push((
         "keys",
-        Value::Array(emission.frame.keys.into_iter().map(Value::from).collect()),
+        mimageviewer_safe_log::SafeValue::array(
+            emission
+                .frame
+                .keys
+                .iter()
+                .map(|key| crate::perf_value!(key)),
+        ),
     ));
-    fields.push(("wheel", Value::from(emission.frame.wheel)));
-    fields.push(("trigger", Value::from(emission.trigger.as_str())));
-    crate::perf::event("input", "modifier_probe", None, 0, &fields);
+    fields.push(("wheel", crate::perf_value!(emission.frame.wheel)));
+    fields.push(("trigger", crate::perf_value!(emission.trigger.as_str())));
+    crate::perf_event!(
+        "input",
+        "modifier_probe",
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
+    );
 }
 
 fn snapshot_fields(
     viewport: &'static str,
     snapshot: ModifierSnapshot,
-) -> Vec<(&'static str, Value)> {
+) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
     let mut fields = vec![
-        ("viewport", Value::from(viewport)),
-        ("focused", Value::from(snapshot.focused)),
-        ("egui_ctrl", Value::from(snapshot.egui.ctrl)),
-        ("egui_shift", Value::from(snapshot.egui.shift)),
-        ("egui_alt", Value::from(snapshot.egui.alt)),
-        ("egui_command", Value::from(snapshot.egui_command)),
-        ("permit", Value::from(snapshot.os.is_some())),
+        ("viewport", crate::perf_value!(viewport)),
+        ("focused", crate::perf_value!(snapshot.focused)),
+        ("egui_ctrl", crate::perf_value!(snapshot.egui.ctrl)),
+        ("egui_shift", crate::perf_value!(snapshot.egui.shift)),
+        ("egui_alt", crate::perf_value!(snapshot.egui.alt)),
+        ("egui_command", crate::perf_value!(snapshot.egui_command)),
+        ("permit", crate::perf_value!(snapshot.os.is_some())),
         (
             "sticky_keys_flags",
-            snapshot
-                .sticky_keys_flags
-                .map(Value::from)
-                .unwrap_or(Value::Null),
+            crate::perf_value!(snapshot.sticky_keys_flags),
         ),
     ];
     snapshot.sided.extend_fields(&mut fields);
     if let Some(os) = snapshot.os {
         fields.extend([
-            ("os_ctrl", Value::from(os.ctrl)),
-            ("os_shift", Value::from(os.shift)),
-            ("os_alt", Value::from(os.alt)),
+            ("os_ctrl", crate::perf_value!(os.ctrl)),
+            ("os_shift", crate::perf_value!(os.shift)),
+            ("os_alt", crate::perf_value!(os.alt)),
             (
                 "diverged",
-                Value::from(modifier_levels_diverged(snapshot.egui, os)),
+                crate::perf_value!(modifier_levels_diverged(snapshot.egui, os)),
             ),
         ]);
     }
@@ -494,6 +503,7 @@ mod tests {
     fn modifier_probe_snapshot_fields_include_sided_async_sync_and_sticky_flags() {
         let fields = snapshot_fields("main", snapshot(true))
             .into_iter()
+            .map(|(name, value)| (name, value.into_value()))
             .collect::<HashMap<_, _>>();
 
         for name in [

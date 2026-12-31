@@ -334,7 +334,7 @@ pub(crate) fn migration_needed(stores: &Stores) -> bool {
         return true;
     };
     let path = data.join("file_list.db");
-    match FileListDb::open_recovering(&path, |m| crate::logger::log(m)) {
+    match FileListDb::open_recovering(&path, |m| crate::log!("file list database: {m}")) {
         Ok(db) => match db.state(crate::file_list_migration::MIGRATED) {
             Ok(value) => value.is_none(),
             Err(error) => {

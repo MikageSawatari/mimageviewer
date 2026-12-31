@@ -86,7 +86,7 @@ pub(crate) fn fit_created_startup_window(hwnd_raw: isize, size: [f32; 2]) {
     // Explicit SetWindowPos may be smaller than the interactive builder minimum.
     // Record the real result rather than claiming the requested size was applied.
     if let Some(actual) = crate::monitor::startup_window_bounds(hwnd_raw) {
-        crate::logger::log(format!(
+        crate::log!(
             "[viewport] created root work area fit: target={target:?} actual={:?} client={:?} work={:?} contained={}",
             actual.outer_rect,
             actual.client_size,
@@ -95,7 +95,7 @@ pub(crate) fn fit_created_startup_window(hwnd_raw: isize, size: [f32; 2]) {
                 .work_area
                 .expand(0.01)
                 .contains_rect(actual.outer_rect),
-        ));
+        );
     }
 }
 

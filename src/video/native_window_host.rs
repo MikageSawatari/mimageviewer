@@ -538,7 +538,7 @@ impl NativeWindowHost {
                         "initial_region_applied",
                         hud.applied_regions_hash().is_some(),
                     )
-                    .u64(
+                    .stable_id(
                         "initial_region_hash",
                         hud.applied_regions_hash().unwrap_or(0),
                     )
@@ -1247,7 +1247,7 @@ impl NativeWindowHost {
         &mut self,
         regions: &[RECT],
         toast_active: bool,
-        debug_description: Option<String>,
+        debug_description: Option<mimageviewer_safe_log::SafeText>,
     ) -> ToastRegionPublication {
         self.assert_owner_thread();
         let NativeOwnedWindows::PresenterAndHud {
@@ -1262,7 +1262,7 @@ impl NativeWindowHost {
         if self.last_logged_region_hash != Some(new_hash) {
             if let Some(description) = debug_description {
                 self.last_logged_region_hash = Some(new_hash);
-                crate::logger::log(description);
+                crate::log!("{}", description);
             }
         }
         if let Ok(mut guard) = shared_regions.lock() {
@@ -1278,14 +1278,14 @@ impl NativeWindowHost {
         );
         self.diagnostics.snapshot("region_applied", || {
             DiagnosticSample::new()
-                .u64("published_hash", new_hash)
+                .stable_id("published_hash", new_hash)
                 .u64("count", regions.len() as u64)
                 .bool("empty", regions.is_empty())
                 .text("outcome", outcome)
                 .bool("before_hash_known", before.is_some())
-                .u64("before_hash", before.unwrap_or(0))
+                .stable_id("before_hash", before.unwrap_or(0))
                 .bool("applied_hash_known", hud.applied_regions_hash().is_some())
-                .u64("applied_hash", hud.applied_regions_hash().unwrap_or(0))
+                .stable_id("applied_hash", hud.applied_regions_hash().unwrap_or(0))
         });
         if self.last_region_hash != Some(new_hash) {
             if crate::perf::is_enabled() {
@@ -1297,7 +1297,7 @@ impl NativeWindowHost {
                     {
                         "output_id": output_id,
                         "window_epoch": window_epoch,
-                        "region_hash": new_hash,
+                        "region_hash": mimageviewer_safe_log::StableId::new(new_hash),
                         "region_count": regions.len() as i64,
                         "regions_empty": regions.is_empty(),
                         "was_empty": self.last_regions_empty,

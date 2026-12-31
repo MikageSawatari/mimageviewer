@@ -642,31 +642,27 @@ impl App {
             #[cfg(test)]
             tests::record_pressure_owner_visit(owner);
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "fs",
-                    "final_prepare_cpu_pressure",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("context", owner.serial().into()),
-                        ("requester_context", requester.context.serial().into()),
-                        ("requester_unit", format!("{:?}", requester.pages).into()),
-                        (
-                            "reserved_units",
-                            format!(
+                {
+                    let fields = crate::perf_fields!(    "context": owner.serial(),
+    "requester_context": requester.context.serial(),
+    "requester_unit": format!("{:?}", requester.pages),
+    "reserved_units": format!(
                                 "{:?}",
                                 units
                                     .iter()
                                     .filter(|unit| unit.context == owner)
                                     .collect::<Vec<_>>()
-                            )
-                            .into(),
-                        ),
-                        ("demand_position", "unknown".into()),
-                        ("requested_position", "unknown".into()),
-                        ("reason", "owner_visit".into()),
-                    ],
-                );
+                            ),
+    "demand_position": "unknown",
+    "requested_position": "unknown",
+    "reason": "owner_visit");
+                    crate::perf_event!(
+                        "fs",
+                        "final_prepare_cpu_pressure",
+                        seq = self.input_seq,
+                        fields
+                    )
+                };
             }
             let _ = self.with_viewer_context_state(owner, |app| {
                 let keys: Vec<_> = app.final_effect_pending.keys().copied().collect();
@@ -915,24 +911,20 @@ impl App {
             tests::record_pressure_admission(key.edit_key.idx);
             admission = self.final_prepare_cpu.try_start(unit.clone(), bytes, wake);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "fs",
                     "final_prepare_cpu_pressure",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("context", unit.context.serial().into()),
-                        ("idx", key.edit_key.idx.into()),
-                        ("demand_position", "next".into()),
-                        ("requested_position", "next".into()),
-                        ("reason", "retry_result".into()),
-                        ("reserved_before", reserved.into()),
-                        (
-                            "reserved_after",
-                            self.final_prepare_cpu.reserved_bytes().into(),
-                        ),
-                        ("admitted", admission.is_ok().into()),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "context": unit.context.serial(),
+                        "idx": key.edit_key.idx,
+                        "demand_position": "next",
+                        "requested_position": "next",
+                        "reason": "retry_result",
+                        "reserved_before": reserved,
+                        "reserved_after": self.final_prepare_cpu.reserved_bytes(),
+                        "admitted": admission.is_ok(),
+                    },
                 );
             }
         }
@@ -1024,18 +1016,19 @@ impl App {
                 } = execute_final_composite(source, plan, &worker_cancel)
                 {
                     if finishing && crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "ai_colorize",
                             "finish",
-                            None,
-                            0,
-                            &sana_colorize::ai_colorize_finish_fields(
-                                worker_ai_colorize_priority.as_ref(),
-                                key.edit_key.idx,
-                                finish_display,
-                                elapsed_ms,
-                                pixels.pixels().len(),
-                            ),
+                            seq = 0,
+                            mimageviewer_safe_log::SafeFields::from_pairs(
+                                sana_colorize::ai_colorize_finish_fields(
+                                    worker_ai_colorize_priority.as_ref(),
+                                    key.edit_key.idx,
+                                    finish_display,
+                                    elapsed_ms,
+                                    pixels.pixels().len(),
+                                )
+                            )
                         );
                     }
                     let started = std::time::Instant::now();

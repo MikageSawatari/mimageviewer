@@ -134,6 +134,20 @@ pub enum OutputFailure {
     DecodeEnded,
     DeviceLost(String),
 }
+impl OutputFailure {
+    fn log_word(&self) -> &'static str {
+        match self {
+            Self::Unavailable(_) => "Unavailable",
+            Self::NoTrack => "NoTrack",
+            Self::Open(_) => "Open",
+            Self::Timeout => "Timeout",
+            Self::ServiceStopped => "ServiceStopped",
+            Self::SetupFailed => "SetupFailed",
+            Self::DecodeEnded => "DecodeEnded",
+            Self::DeviceLost(_) => "DeviceLost",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutputState {
@@ -250,7 +264,11 @@ impl AudioOutputRequest {
             revoke: Mutex::new(None),
             wake,
         });
-        event("device_request", request.id, &[("phase", "created".into())]);
+        event(
+            "device_request",
+            request.id,
+            &[("phase", crate::perf_value!("created"))],
+        );
         request
     }
 
@@ -460,11 +478,11 @@ impl AudioOutputRequest {
             _ => None,
         };
         let initial_failure = match &next {
-            OutputState::NoAudio(reason) => Some(format!("{reason:?}")),
+            OutputState::NoAudio(reason) => Some(reason.log_word()),
             _ => None,
         };
         let lost_reason = match &next {
-            OutputState::Lost(reason) => Some(format!("{reason:?}")),
+            OutputState::Lost(reason) => Some(reason.log_word()),
             _ => None,
         };
         let ended = !matches!(next, OutputState::Ready { .. });
@@ -482,7 +500,12 @@ impl AudioOutputRequest {
         self.changed.notify_all();
         drop(inner);
         if let Some(notice) = notice {
-            crate::logger::log(&notice);
+            crate::log!(
+                "audio output notice request_id={} failure={:?} lost={:?}",
+                self.id,
+                initial_failure,
+                lost_reason
+            );
             if self.notify {
                 *self.notice.lock().unwrap() = Some(notice);
             }
@@ -493,14 +516,21 @@ impl AudioOutputRequest {
                 "output_ready",
                 self.id,
                 &[
-                    ("outcome", "no_audio".into()),
-                    ("reason", reason.into()),
-                    ("ms", (self.created.elapsed().as_millis() as u64).into()),
+                    ("outcome", crate::perf_value!("no_audio")),
+                    ("reason", crate::perf_value!(reason)),
+                    (
+                        "ms",
+                        crate::perf_value!((self.created.elapsed().as_millis() as u64)),
+                    ),
                 ],
             );
         }
         if let Some(reason) = lost_reason {
-            event("device_lost", self.id, &[("reason", reason.into())]);
+            event(
+                "device_lost",
+                self.id,
+                &[("reason", crate::perf_value!(reason))],
+            );
         }
         self.wake.wake_ui();
         true
@@ -586,7 +616,12 @@ impl AudioDeviceService {
                                     event(
                                         "enumerate",
                                         0,
-                                        &[("ms", (started.elapsed().as_millis() as u64).into())],
+                                        &[(
+                                            "ms",
+                                            crate::perf_value!(
+                                                (started.elapsed().as_millis() as u64)
+                                            ),
+                                        )],
                                     );
                                 }
                                 Command::ResolveRunningRate(resolve) => {
@@ -602,8 +637,13 @@ impl AudioDeviceService {
                                         "resolve_running_rate",
                                         0,
                                         &[
-                                            ("sample_rate", output.sample_rate.into()),
-                                            ("ms", (started.elapsed().as_millis() as u64).into()),
+                                            ("sample_rate", crate::perf_value!(output.sample_rate)),
+                                            (
+                                                "ms",
+                                                crate::perf_value!(
+                                                    (started.elapsed().as_millis() as u64)
+                                                ),
+                                            ),
                                         ],
                                     );
                                     worker_rate.publish(output);
@@ -632,7 +672,9 @@ impl AudioDeviceService {
                                         request.id,
                                         &[(
                                             "queue_ms",
-                                            (queued_at.elapsed().as_millis() as u64).into(),
+                                            crate::perf_value!(
+                                                (queued_at.elapsed().as_millis() as u64)
+                                            ),
                                         )],
                                     );
                                     let opened = match std::panic::catch_unwind(
@@ -656,25 +698,51 @@ impl AudioDeviceService {
                                                 "device_format",
                                                 request.id,
                                                 &[
-                                                    ("stream_id", stream_id.into()),
-                                                    ("reused", reused.into()),
+                                                    ("stream_id", crate::perf_value!(stream_id)),
+                                                    ("reused", crate::perf_value!(reused)),
+                                                    ("backend", crate::perf_value!(format.backend)),
                                                     (
-                                                        "backend",
-                                                        format!("{:?}", format.backend).into(),
+                                                        "sample_rate",
+                                                        crate::perf_value!(format.sample_rate),
                                                     ),
-                                                    ("sample_rate", format.sample_rate.into()),
                                                     (
                                                         "encoding",
-                                                        format!("{:?}", format.encoding).into(),
+                                                        crate::perf_value!(format.encoding),
                                                     ),
-                                                    ("endpoint", format.endpoint_id.clone().into()),
+                                                    (
+                                                        "container_bits",
+                                                        crate::perf_value!(match format.encoding {
+                                                            SampleEncoding::Float32 => 32,
+                                                            SampleEncoding::Pcm {
+                                                                container_bits,
+                                                                ..
+                                                            } => container_bits,
+                                                        }),
+                                                    ),
+                                                    (
+                                                        "valid_bits",
+                                                        crate::perf_value!(match format.encoding {
+                                                            SampleEncoding::Float32 => 32,
+                                                            SampleEncoding::Pcm {
+                                                                valid_bits,
+                                                                ..
+                                                            } => valid_bits,
+                                                        }),
+                                                    ),
+                                                    (
+                                                        "endpoint",
+                                                        crate::perf_value!(
+                                                            format.endpoint_id.clone()
+                                                        ),
+                                                    ),
                                                     (
                                                         "fallback",
-                                                        format
-                                                            .fallback_notice
-                                                            .clone()
-                                                            .unwrap_or_default()
-                                                            .into(),
+                                                        crate::perf_value!(
+                                                            format
+                                                                .fallback_notice
+                                                                .clone()
+                                                                .unwrap_or_default()
+                                                        ),
                                                     ),
                                                 ],
                                             );
@@ -686,13 +754,20 @@ impl AudioDeviceService {
                                                     "output_ready",
                                                     request.id,
                                                     &[
-                                                        ("stream_id", stream_id.into()),
-                                                        ("reused", reused.into()),
+                                                        (
+                                                            "stream_id",
+                                                            crate::perf_value!(stream_id),
+                                                        ),
+                                                        ("reused", crate::perf_value!(reused)),
                                                         (
                                                             "ms",
-                                                            (request.created.elapsed().as_millis()
-                                                                as u64)
-                                                                .into(),
+                                                            crate::perf_value!(
+                                                                (request
+                                                                    .created
+                                                                    .elapsed()
+                                                                    .as_millis()
+                                                                    as u64)
+                                                            ),
                                                         ),
                                                     ],
                                                 );
@@ -707,7 +782,12 @@ impl AudioDeviceService {
                                     event(
                                         "device_open",
                                         request.id,
-                                        &[("ms", (started.elapsed().as_millis() as u64).into())],
+                                        &[(
+                                            "ms",
+                                            crate::perf_value!(
+                                                (started.elapsed().as_millis() as u64)
+                                            ),
+                                        )],
                                     );
                                 }
                             }
@@ -777,38 +857,38 @@ fn capture_events_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>
     (result, events)
 }
 
-fn event(name: &str, id: u64, fields: &[(&str, serde_json::Value)]) {
-    event_with_id(name, ("request_id", id.into()), fields);
+fn event(name: &str, id: u64, fields: &[(&str, mimageviewer_safe_log::SafeValue)]) {
+    event_with_id(name, ("request_id", crate::perf_value!(id)), fields);
 }
 
 pub(super) fn physical_end_event(
     name: &str,
     opened_request_id: u64,
     stream_id: u64,
-    fields: &[(&str, serde_json::Value)],
+    fields: &[(&str, mimageviewer_safe_log::SafeValue)],
 ) {
     let mut fields = fields.to_vec();
-    fields.push(("stream_id", stream_id.into()));
+    fields.push(("stream_id", crate::perf_value!(stream_id)));
     event_with_id(
         name,
-        ("opened_request_id", opened_request_id.into()),
+        ("opened_request_id", crate::perf_value!(opened_request_id)),
         &fields,
     );
 }
 
 fn event_with_id(
     name: &str,
-    identity: (&str, serde_json::Value),
-    fields: &[(&str, serde_json::Value)],
+    identity: (&str, mimageviewer_safe_log::SafeValue),
+    fields: &[(&str, mimageviewer_safe_log::SafeValue)],
 ) {
     #[cfg(test)]
     if CAPTURED_EVENTS.with(|events| {
         if let Some(events) = events.borrow().as_ref() {
             let mut fields: Vec<_> = fields
                 .iter()
-                .map(|(key, value)| (key.to_string(), value.clone()))
+                .map(|(key, value)| (key.to_string(), value.as_value().clone()))
                 .collect();
-            fields.push((identity.0.to_owned(), identity.1.clone()));
+            fields.push((identity.0.to_owned(), identity.1.as_value().clone()));
             events.lock().unwrap().push(CapturedEvent {
                 name: name.to_owned(),
                 fields,
@@ -823,7 +903,12 @@ fn event_with_id(
     if crate::perf::is_enabled() {
         let mut fields = fields.to_vec();
         fields.push(identity);
-        crate::perf::event("audio_out", name, None, 0, &fields);
+        crate::perf_event!(
+            "audio_out",
+            name,
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(fields)
+        );
     }
 }
 

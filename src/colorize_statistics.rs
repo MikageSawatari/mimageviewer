@@ -97,35 +97,42 @@ impl ColorizeStatistics {
 
     /// Call only inside the caller's perf-enabled branch; measurement itself
     /// never depends on logging being enabled.
-    pub(crate) fn perf_fields(self) -> Vec<(&'static str, serde_json::Value)> {
+    pub(crate) fn perf_fields(self) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
         vec![
-            ("colorize_samples", self.valid_samples.into()),
-            ("colorize_mean_saturation", self.mean_saturation.into()),
-            ("colorize_colored_fraction", self.colored_fraction.into()),
-            ("colorize_midtone_fraction", self.midtone_fraction.into()),
+            ("colorize_samples", crate::perf_value!(self.valid_samples)),
+            (
+                "colorize_mean_saturation",
+                crate::perf_value!(self.mean_saturation),
+            ),
+            (
+                "colorize_colored_fraction",
+                crate::perf_value!(self.colored_fraction),
+            ),
+            (
+                "colorize_midtone_fraction",
+                crate::perf_value!(self.midtone_fraction),
+            ),
             (
                 "colorize_method",
-                match self.method {
-                    ColorizeMethod::Lut => "lut",
-                    ColorizeMethod::Ai => "ai",
-                    ColorizeMethod::LightV6Chroma => "light_v6_chroma",
-                    ColorizeMethod::LightV6Rgb => "light_v6_rgb",
-                    ColorizeMethod::Unknown => "unknown",
-                }
-                .into(),
+                crate::perf_value!(match self.method {
+                    ColorizeMethod::Lut => crate::safe_format!("lut"),
+                    ColorizeMethod::Ai => crate::safe_format!("ai"),
+                    ColorizeMethod::LightV6Chroma => crate::safe_format!("light_v6_chroma"),
+                    ColorizeMethod::LightV6Rgb => crate::safe_format!("light_v6_rgb"),
+                    ColorizeMethod::Unknown => crate::safe_format!("unknown"),
+                }),
             ),
             (
                 "colorize_ai_state",
-                match self.ai_state {
+                crate::perf_value!(match self.ai_state {
                     ColorizeAiState::NotApplicable => "not_applicable",
                     ColorizeAiState::Applied => "applied",
                     ColorizeAiState::Pending => "pending",
                     ColorizeAiState::Skipped => "skipped",
                     ColorizeAiState::Failed => "failed",
-                }
-                .into(),
+                }),
             ),
-            ("colorize_lut_applied", self.lut_applied.into()),
+            ("colorize_lut_applied", crate::perf_value!(self.lut_applied)),
         ]
     }
 }
@@ -270,7 +277,7 @@ mod tests {
         let fields: serde_json::Map<_, _> = unknown
             .perf_fields()
             .into_iter()
-            .map(|(name, value)| (name.to_owned(), value))
+            .map(|(name, value)| (name.to_owned(), value.into_value()))
             .collect();
         assert!(fields["colorize_mean_saturation"].is_null());
     }
@@ -333,7 +340,7 @@ mod tests {
             let fields: serde_json::Map<_, _> = stats
                 .perf_fields()
                 .into_iter()
-                .map(|(name, value)| (name.to_owned(), value))
+                .map(|(name, value)| (name.to_owned(), value.into_value()))
                 .collect();
             assert_eq!(fields["colorize_method"], label);
             assert!(!should_suggest_tone_conversion(

@@ -1,5 +1,6 @@
 //! Slow-only stall witnesses. Producers never acquire either logger mutex here.
 //! A bounded queue is drained by the existing perf writer, without recursive event calls.
+#[cfg(test)]
 use serde_json::Value;
 use std::cell::RefCell;
 use std::panic::Location;
@@ -338,14 +339,14 @@ pub(crate) enum PollPart {
     TagPrewarm,
     VideoPinFetch,
 }
-const PARTS: [&str; 7] = [
-    "other",
-    "details_meta",
-    "search_debounce",
-    "global_search_events",
-    "prepared_adoption",
-    "tag_prewarm",
-    "video_pin_fetch",
+const PARTS: [(&str, &str); 7] = [
+    ("other_ms", "other_cycles"),
+    ("details_meta_ms", "details_meta_cycles"),
+    ("search_debounce_ms", "search_debounce_cycles"),
+    ("global_search_events_ms", "global_search_events_cycles"),
+    ("prepared_adoption_ms", "prepared_adoption_cycles"),
+    ("tag_prewarm_ms", "tag_prewarm_cycles"),
+    ("video_pin_fetch_ms", "video_pin_fetch_cycles"),
 ];
 
 struct PollTimings {
@@ -432,25 +433,18 @@ impl OtherWorkerScope {
         if total_ms < SLOW_MS {
             return;
         }
-        let mut extras = vec![
-            ("n".to_owned(), Value::from(self.n)),
-            ("total_ms".to_owned(), Value::from(total_ms)),
-            (
-                "total_cycles".to_owned(),
-                Value::from(timings.last_cycles.saturating_sub(timings.started_cycles)),
-            ),
-            ("start_t".to_owned(), Value::from(seconds(timings.started))),
-            ("end_t".to_owned(), Value::from(seconds(timings.last))),
-        ];
-        for (name, timing) in PARTS.iter().zip(timings.parts) {
-            extras.push((format!("{name}_ms"), Value::from(timing.ms)));
-            extras.push((format!("{name}_cycles"), Value::from(timing.cycles)));
+        let mut fields = crate::perf_fields!(
+            "n": self.n,
+            "total_ms": total_ms,
+            "total_cycles": timings.last_cycles.saturating_sub(timings.started_cycles),
+            "start_t": seconds(timings.started),
+            "end_t": seconds(timings.last),
+        );
+        for ((ms, cycles), timing) in PARTS.iter().zip(timings.parts) {
+            fields.insert(ms, crate::perf_value!(timing.ms));
+            fields.insert(cycles, crate::perf_value!(timing.cycles));
         }
-        let refs = extras
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect::<Vec<_>>();
-        super::event("ui", "other_worker_polls_breakdown", None, 0, &refs);
+        crate::perf_event!("ui", "other_worker_polls_breakdown", seq = 0, fields);
     }
 }
 impl Drop for OtherWorkerScope {

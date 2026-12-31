@@ -297,7 +297,7 @@ pub(crate) struct NativeWindowVisualUpdate {
     pub(crate) toast_active: bool,
     pub(crate) toast_diagnostic: Option<super::native_presenter::NativeOverlayToastDiagnostic>,
     pub(crate) fullscreen_overlay_active: bool,
-    pub(crate) debug_description: Option<String>,
+    pub(crate) debug_description: Option<mimageviewer_safe_log::SafeText>,
 }
 
 #[derive(Clone, Copy, Debug)]

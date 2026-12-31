@@ -967,20 +967,22 @@ pub(crate) enum VideoAudioEnterRejectReason {
 
 #[cfg(windows)]
 impl VideoAudioEnterRejectReason {
-    fn format(self) -> String {
+    fn format(self) -> mimageviewer_safe_log::SafeText {
         match self {
-            Self::AlreadyActive => "already_active".to_string(),
-            Self::ItemOrFullscreenMismatch => "item_or_fullscreen_mismatch".to_string(),
+            Self::AlreadyActive => crate::safe_format!("already_active"),
+            Self::ItemOrFullscreenMismatch => crate::safe_format!("item_or_fullscreen_mismatch"),
             Self::TransitionInProgress {
                 mode_switch,
                 source_swap,
                 detached_host_switch,
-            } => format!(
+            } => crate::safe_format!(
                 "transition_in_progress(mode_switch={mode_switch},source_swap={source_swap},detached_host_switch={detached_host_switch})"
             ),
-            Self::PresenterUnavailable => "presenter_unavailable".to_string(),
-            Self::NoAudioTrack => "no_audio_track".to_string(),
-            Self::DetachedEntryTargetUnavailable => "detached_entry_target_unavailable".to_string(),
+            Self::PresenterUnavailable => crate::safe_format!("presenter_unavailable"),
+            Self::NoAudioTrack => crate::safe_format!("no_audio_track"),
+            Self::DetachedEntryTargetUnavailable => {
+                crate::safe_format!("detached_entry_target_unavailable")
+            }
         }
     }
 }
@@ -1064,12 +1066,14 @@ fn format_video_audio_enter_result(
     source: VideoAudioEnterSource,
     fs_idx: usize,
     outcome: VideoAudioEnterOutcome,
-) -> String {
+) -> mimageviewer_safe_log::SafeText {
     let outcome = match outcome {
-        VideoAudioEnterOutcome::Rejected(reason) => format!("rejected:{}", reason.format()),
-        VideoAudioEnterOutcome::Entered => "entered".to_string(),
+        VideoAudioEnterOutcome::Rejected(reason) => {
+            crate::safe_format!("rejected:{}", reason.format())
+        }
+        VideoAudioEnterOutcome::Entered => crate::safe_format!("entered"),
     };
-    format!(
+    crate::safe_format!(
         "[video-audio] enter result source={} fs_idx={} outcome={}",
         source.as_str(),
         fs_idx,
@@ -1091,7 +1095,10 @@ fn log_video_audio_enter_result(
     fs_idx: usize,
     outcome: VideoAudioEnterOutcome,
 ) {
-    crate::logger::log(format_video_audio_enter_result(source, fs_idx, outcome));
+    crate::log!(
+        "{}",
+        format_video_audio_enter_result(source, fs_idx, outcome)
+    );
 }
 
 #[cfg(all(test, windows))]
@@ -1168,36 +1175,58 @@ pub(crate) enum NativeVideoFixedKeyAction {
 }
 
 #[cfg(windows)]
+fn rating_direction_word(
+    direction: crate::keymap::RatingStepDirection,
+) -> mimageviewer_safe_log::SafeText {
+    match direction {
+        crate::keymap::RatingStepDirection::Up => crate::safe_format!("Up"),
+        crate::keymap::RatingStepDirection::Down => crate::safe_format!("Down"),
+    }
+}
+
+#[cfg(windows)]
 impl NativeVideoFixedKeyAction {
-    fn format(self) -> String {
+    fn format(self) -> mimageviewer_safe_log::SafeText {
         match self {
-            Self::FavoritePicker => "favorite_picker".to_string(),
-            Self::ExitMusicVstShell => "exit_music_vst_shell".to_string(),
-            Self::ExitVideoAudioVst => "exit_video_audio_vst".to_string(),
-            Self::CloseDetachedSession => "close_detached_session".to_string(),
-            Self::CancelNormalizeScan => "cancel_normalize_scan".to_string(),
-            Self::CloseVideoSeekStrip => "close_video_seek_strip".to_string(),
-            Self::CloseVideoTileMode => "close_video_tile_mode".to_string(),
-            Self::CloseFullscreen => "close_fullscreen".to_string(),
-            Self::TileCursorPrevious => "tile_cursor_previous".to_string(),
-            Self::TileCursorNext => "tile_cursor_next".to_string(),
-            Self::SeekBackMedium => "seek_back_medium".to_string(),
-            Self::SeekForwardMedium => "seek_forward_medium".to_string(),
-            Self::MouseBack => "mouse_back".to_string(),
-            Self::MouseForward => "mouse_forward".to_string(),
-            Self::RatingItem(stars) => format!("rating_item_{stars}"),
-            Self::RatingContainer(stars) => format!("rating_container_{stars}"),
-            Self::RatingItemStep(direction) => format!("rating_item_step_{direction:?}"),
-            Self::RatingContainerStep(direction) => format!("rating_container_step_{direction:?}"),
+            Self::FavoritePicker => crate::safe_format!("favorite_picker"),
+            Self::ExitMusicVstShell => crate::safe_format!("exit_music_vst_shell"),
+            Self::ExitVideoAudioVst => crate::safe_format!("exit_video_audio_vst"),
+            Self::CloseDetachedSession => crate::safe_format!("close_detached_session"),
+            Self::CancelNormalizeScan => crate::safe_format!("cancel_normalize_scan"),
+            Self::CloseVideoSeekStrip => crate::safe_format!("close_video_seek_strip"),
+            Self::CloseVideoTileMode => crate::safe_format!("close_video_tile_mode"),
+            Self::CloseFullscreen => crate::safe_format!("close_fullscreen"),
+            Self::TileCursorPrevious => crate::safe_format!("tile_cursor_previous"),
+            Self::TileCursorNext => crate::safe_format!("tile_cursor_next"),
+            Self::SeekBackMedium => crate::safe_format!("seek_back_medium"),
+            Self::SeekForwardMedium => crate::safe_format!("seek_forward_medium"),
+            Self::MouseBack => crate::safe_format!("mouse_back"),
+            Self::MouseForward => crate::safe_format!("mouse_forward"),
+            Self::RatingItem(stars) => crate::safe_format!("rating_item_{stars}"),
+            Self::RatingContainer(stars) => crate::safe_format!("rating_container_{stars}"),
+            Self::RatingItemStep(direction) => {
+                crate::safe_format!("rating_item_step_{}", rating_direction_word(direction))
+            }
+            Self::RatingContainerStep(direction) => {
+                crate::safe_format!("rating_container_step_{}", rating_direction_word(direction))
+            }
             Self::RatingBookPreferred { applied_to, edit } => {
                 let target = match applied_to {
                     NativeVideoBookPreferredAppliedTo::Book => "book",
                     NativeVideoBookPreferredAppliedTo::Item => "item",
                     NativeVideoBookPreferredAppliedTo::Unavailable => "unavailable",
                 };
-                format!("rating_book_preferred_{target}_{edit:?}")
+                match edit {
+                    crate::keymap::RatingEdit::Assign(stars) => {
+                        crate::safe_format!("rating_book_preferred_{target}_Assign({stars})")
+                    }
+                    crate::keymap::RatingEdit::Step(direction) => crate::safe_format!(
+                        "rating_book_preferred_{target}_Step({})",
+                        rating_direction_word(direction)
+                    ),
+                }
             }
-            Self::ComparisonUnsupported => "comparison_unsupported".to_string(),
+            Self::ComparisonUnsupported => crate::safe_format!("comparison_unsupported"),
         }
     }
 }
@@ -1213,12 +1242,12 @@ pub(crate) enum NativeVideoKeyOutcome {
 
 #[cfg(windows)]
 impl NativeVideoKeyOutcome {
-    fn format(self) -> String {
+    fn format(self) -> mimageviewer_safe_log::SafeText {
         match self {
-            Self::Blocked(reason) => format!("blocked:{}", reason.as_str()),
-            Self::Action(action) => format!("action:{}", action.ini_name()),
-            Self::FixedAction(action) => format!("action:{}", action.format()),
-            Self::NoMatch => "no_match".to_string(),
+            Self::Blocked(reason) => crate::safe_format!("blocked:{}", reason.as_str()),
+            Self::Action(action) => crate::safe_format!("action:{}", action.ini_name()),
+            Self::FixedAction(action) => crate::safe_format!("action:{}", action.format()),
+            Self::NoMatch => crate::safe_format!("no_match"),
         }
     }
 }
@@ -1247,8 +1276,10 @@ fn viewer_presentation_diagnostic_name(presentation: ViewerPresentation) -> &'st
 }
 
 #[cfg(windows)]
-fn format_native_video_key_diagnostic_fields(record: &NativeVideoKeyDiagnosticRecord) -> String {
-    format!(
+fn format_native_video_key_diagnostic_fields(
+    record: &NativeVideoKeyDiagnosticRecord,
+) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!(
         "seq={} virtual_key=0x{:02X} scan_code=0x{:04X} extended={} ctrl={} shift={} alt={} \
          repeat={} fs_idx={} presentation={} video_audio_mode={:?} music_vst_shell={} \
          foreground_hwnd=0x{:X} presenter_hwnd=0x{:X} outcome={}",
@@ -1271,8 +1302,10 @@ fn format_native_video_key_diagnostic_fields(record: &NativeVideoKeyDiagnosticRe
 }
 
 #[cfg(windows)]
-fn format_native_video_key_diagnostic(record: &NativeVideoKeyDiagnosticRecord) -> String {
-    format!(
+fn format_native_video_key_diagnostic(
+    record: &NativeVideoKeyDiagnosticRecord,
+) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!(
         "[native-video-key] {}",
         format_native_video_key_diagnostic_fields(record)
     )
@@ -1314,14 +1347,17 @@ impl NativeVideoKeyRepeatBatch {
 }
 
 #[cfg(windows)]
-fn format_native_video_key_repeat_batch(batch: &NativeVideoKeyRepeatBatch) -> String {
-    let outcomes = batch
-        .outcomes
-        .iter()
-        .map(|(outcome, count)| format!("{}={count}", outcome.format()))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
+fn format_native_video_key_repeat_batch(
+    batch: &NativeVideoKeyRepeatBatch,
+) -> mimageviewer_safe_log::SafeText {
+    let mut outcomes = crate::safe_format!("");
+    for (index, (outcome, count)) in batch.outcomes.iter().enumerate() {
+        if index != 0 {
+            outcomes.push(&crate::safe_format!(","));
+        }
+        outcomes.push(&crate::safe_format!("{}={count}", outcome.format()));
+    }
+    crate::safe_format!(
         "[native-video-key] repeat_batch count={} seq_first={} seq_last={} outcomes=[{}] \
          first=({}) last=({})",
         batch.count,
@@ -1355,7 +1391,7 @@ const NATIVE_VIDEO_KEY_REPEAT_LOG_INTERVAL: std::time::Duration = std::time::Dur
 #[cfg(windows)]
 fn log_native_video_key_diagnostic(record: NativeVideoKeyDiagnosticRecord) {
     if !record.key.repeat {
-        crate::logger::log(format_native_video_key_diagnostic(&record));
+        crate::log!("{}", format_native_video_key_diagnostic(&record));
         return;
     }
 
@@ -1372,7 +1408,7 @@ fn log_native_video_key_diagnostic(record: NativeVideoKeyDiagnosticRecord) {
             generation
         }
         Err(_) => {
-            crate::logger::log(format_native_video_key_diagnostic(&record));
+            crate::log!("{}", format_native_video_key_diagnostic(&record));
             return;
         }
     };
@@ -1391,7 +1427,7 @@ fn log_native_video_key_diagnostic(record: NativeVideoKeyDiagnosticRecord) {
                         .flatten()
                 });
             if let Some(batch) = batch {
-                crate::logger::log(format_native_video_key_repeat_batch(&batch));
+                crate::log!("{}", format_native_video_key_repeat_batch(&batch));
             }
         });
     if spawn_result.is_err() {
@@ -1401,7 +1437,7 @@ fn log_native_video_key_diagnostic(record: NativeVideoKeyDiagnosticRecord) {
                 .flatten()
         });
         if let Some(batch) = batch {
-            crate::logger::log(format_native_video_key_repeat_batch(&batch));
+            crate::log!("{}", format_native_video_key_repeat_batch(&batch));
         }
     }
 }
@@ -1596,34 +1632,22 @@ pub(super) fn apply_normalize_gain_with_perf(
     reason: &'static str,
 ) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "norm_apply_begin",
-            None,
-            0,
-            &[
-                ("fs_idx", serde_json::Value::from(fs_idx as i64)),
-                (
-                    "stream_id",
-                    player
-                        .audio_stream_id()
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                ("request_id", player.audio_request_id().into()),
-                (
-                    "source_epoch",
-                    player
-                        .native_source_epoch()
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                ("gain_db", serde_json::Value::from(new_gain_db as f64)),
-                ("reason", serde_json::Value::from(reason)),
-                ("now", serde_json::Value::from(player.position())),
-                (
-                    "video_pts",
-                    serde_json::Value::from(player.last_displayed_pts_secs().unwrap_or(f64::NAN)),
-                ),
-            ],
+            seq = 0,
+            {
+                "fs_idx": fs_idx as i64,
+                "stream_id": player
+                        .audio_stream_id(),
+                "request_id": player.audio_request_id(),
+                "source_epoch": player
+                        .native_source_epoch(),
+                "gain_db": new_gain_db as f64,
+                "reason": reason,
+                "now": player.position(),
+                "video_pts": player.last_displayed_pts_secs().unwrap_or(f64::NAN),
+            },
         );
     }
     // ⚠️ clear_audio_output_buffer() は呼ばない (上記 doc コメント参照)。
@@ -2047,99 +2071,38 @@ impl App {
                 && state.fs_idx == fs_idx
                 && crate::path_key::eq_keep_drive(&state.file_path, player.path())
         });
-        crate::perf::event(
+        crate::perf_event!(
             "audio_out",
             "bind",
-            Some(&source_key),
-            self.input_seq,
-            &[
-                ("stream_id", player.audio_stream_id().into()),
-                ("request_id", request_id.into()),
-                (
-                    "viewer_context_id",
-                    serde_json::Value::from(self.projected_viewer_context_id().serial()),
-                ),
-                (
-                    "window_id",
-                    self.detached_viewer_window_id()
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                ("fs_idx", serde_json::Value::from(fs_idx as u64)),
-                ("reason", serde_json::Value::from(reason)),
-                (
-                    "presentation",
-                    serde_json::Value::from(format!("{presentation:?}")),
-                ),
-                (
-                    "native_placement",
-                    native_placement.map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                (
-                    "placement_generation",
-                    player
-                        .native_committed_generation()
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                (
-                    "source_epoch",
-                    source_epoch.map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                (
-                    "seek_serial",
-                    serde_json::Value::from(player.current_seek_serial()),
-                ),
-                (
-                    "engine_state",
-                    serde_json::Value::from(player.engine_state_name()),
-                ),
-                (
-                    "intent_playing",
-                    serde_json::Value::from(player.intent_playing()),
-                ),
-                (
-                    "playback_speed",
-                    serde_json::Value::from(player.playback_speed()),
-                ),
-                (
-                    "normalize_enabled",
-                    serde_json::Value::from(self.settings.audio_normalize_enabled),
-                ),
-                ("normalize_state", serde_json::Value::from(normalize_state)),
-                (
-                    "normalize_scan_active",
-                    serde_json::Value::from(scan_active),
-                ),
-                (
-                    "normalize_target_lufs_milli",
-                    serde_json::Value::from(
-                        self.settings.clamped_audio_normalize_target_lufs_milli(),
-                    ),
-                ),
-                (
-                    "normalize_gain_linear",
-                    serde_json::Value::from(player.normalize_gain()),
-                ),
-                (
-                    "normalize_gain_db",
-                    serde_json::Value::from(ui_state.applied_gain_db() as f64),
-                ),
-                (
-                    "vst_configured",
-                    serde_json::Value::from(!self.settings.vst3_plugins.is_empty()),
-                ),
-                (
-                    "vst_enabled",
-                    serde_json::Value::from(self.settings.vst3_enabled),
-                ),
-                (
-                    "vst_bridge_enabled",
-                    serde_json::Value::from(self.dsp_bridge.is_enabled()),
-                ),
-                (
-                    "vst_active_slots",
-                    serde_json::Value::from(self.dsp_bridge.active_slot_count() as u64),
-                ),
-            ],
+            optional_key = Some(&source_key),
+            seq = self.input_seq,
+            {
+                "stream_id": player.audio_stream_id(),
+                "request_id": request_id,
+                "viewer_context_id": self.projected_viewer_context_id().serial(),
+                "window_id": self.detached_viewer_window_id(),
+                "fs_idx": fs_idx as u64,
+                "reason": reason,
+                "presentation": format!("{presentation:?}"),
+                "native_placement": native_placement,
+                "placement_generation": player
+                        .native_committed_generation(),
+                "source_epoch": source_epoch,
+                "seek_serial": player.current_seek_serial(),
+                "engine_state": player.engine_state_name(),
+                "intent_playing": player.intent_playing(),
+                "playback_speed": player.playback_speed(),
+                "normalize_enabled": self.settings.audio_normalize_enabled,
+                "normalize_state": normalize_state,
+                "normalize_scan_active": scan_active,
+                "normalize_target_lufs_milli": self.settings.clamped_audio_normalize_target_lufs_milli(),
+                "normalize_gain_linear": player.normalize_gain(),
+                "normalize_gain_db": ui_state.applied_gain_db() as f64,
+                "vst_configured": !self.settings.vst3_plugins.is_empty(),
+                "vst_enabled": self.settings.vst3_enabled,
+                "vst_bridge_enabled": self.dsp_bridge.is_enabled(),
+                "vst_active_slots": self.dsp_bridge.active_slot_count() as u64,
+            },
         );
     }
 
@@ -2164,50 +2127,16 @@ impl App {
             }
             _ => None,
         });
-        crate::perf::event(
-            "video",
-            event,
-            Some(&source_key),
-            self.input_seq,
-            &[
-                ("fs_idx", serde_json::Value::from(fs_idx as u64)),
-                ("status", serde_json::Value::from(status)),
-                (
-                    "stream_id",
-                    current_player
-                        .and_then(crate::video::VideoPlayer::audio_stream_id)
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                (
-                    "request_id",
-                    current_player
-                        .and_then(crate::video::VideoPlayer::audio_request_id)
-                        .into(),
-                ),
-                (
-                    "source_epoch",
-                    current_player
-                        .and_then(crate::video::VideoPlayer::native_source_epoch)
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                (
-                    "viewer_context_id",
-                    serde_json::Value::from(self.projected_viewer_context_id().serial()),
-                ),
-                (
-                    "gain_db",
-                    gain_db.map_or(serde_json::Value::Null, |gain| {
-                        serde_json::Value::from(gain as f64)
-                    }),
-                ),
-                (
-                    "target_lufs_milli",
-                    serde_json::Value::from(
-                        self.settings.clamped_audio_normalize_target_lufs_milli(),
-                    ),
-                ),
-            ],
-        );
+        crate::perf_event!("video", event, optional_key = Some(&source_key), seq = self.input_seq, {
+            "fs_idx": fs_idx as u64,
+            "status": status,
+            "stream_id": current_player.and_then(crate::video::VideoPlayer::audio_stream_id),
+            "request_id": current_player.and_then(crate::video::VideoPlayer::audio_request_id),
+            "source_epoch": current_player.and_then(crate::video::VideoPlayer::native_source_epoch),
+            "viewer_context_id": self.projected_viewer_context_id().serial(),
+            "gain_db": gain_db.map(|gain| gain as f64),
+            "target_lufs_milli": self.settings.clamped_audio_normalize_target_lufs_milli(),
+        });
     }
 
     pub(in crate::app) fn clear_native_video_mouse_seek_holds(&mut self, reason: &'static str) {
@@ -12135,7 +12064,7 @@ impl App {
         worker_status: Option<&crate::video::seek_strip_thumbs::StripThumbnailWorkerStatus>,
         pending_cells: &[(usize, Option<f64>)],
         settled_cell_count: usize,
-    ) -> Option<String> {
+    ) -> Option<mimageviewer_safe_log::SafeText> {
         // 3 秒。実測では 1 セルの生成が 100ms 未満なので、3 秒残っている時点で異常。
         // 12 秒にしていたら、利用者が 12.3 秒でストリップを閉じて **0.3 秒差で出なかった**
         // (2026-08-27)。観測窓は「人が見ている時間」より短くないと証拠が取れない。
@@ -12155,23 +12084,26 @@ impl App {
         // どちらの側が落としたのかを 1 行で決められるように、**app が要求したと思っている範囲**と
         // **worker に実際に届いている数**を並べて出す。要求台帳を配達台帳として使っていないかが
         // ここで分かる。
-        let pending_list = pending_cells
-            .iter()
-            .map(|(index, target_secs)| match target_secs {
-                Some(secs) => format!("{index}@{secs:.2}s"),
-                None => format!("{index}@?"),
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        Some(format!(
+        let mut pending_list = crate::safe_format!("");
+        for (ordinal, (index, target_secs)) in pending_cells.iter().enumerate() {
+            if ordinal != 0 {
+                pending_list.push(&crate::safe_format!(","));
+            }
+            let cell = match target_secs {
+                Some(secs) => crate::safe_format!("{index}@{secs:.2}s"),
+                None => crate::safe_format!("{index}@?"),
+            };
+            pending_list.push(&cell);
+        }
+        Some(crate::safe_format!(
             "[video-seek-strip] visible cells still pending after {:.1}s: path={} center={:?} axis={} worker_status={:?} settled_cells={settled_cell_count} pending=[{pending_list}] last_sent_request={:?} last_requested_center={:?}",
             started.elapsed().as_secs_f64(),
             session.video_path.display(),
             session.center,
             match &session.axis {
-                VideoSeekStripAxisState::Resolving { .. } => "resolving".to_string(),
+                VideoSeekStripAxisState::Resolving { .. } => crate::safe_format!("resolving"),
                 VideoSeekStripAxisState::Ready(axis) =>
-                    format!("ready/{} cells", axis.cell_count()),
+                    crate::safe_format!("ready/{} cells", axis.cell_count()),
             },
             worker_status,
             session.last_sent_thumbnail_request_id,
@@ -12382,7 +12314,7 @@ impl App {
             });
         let mut axis_failure = None;
         let mut axis_unavailable = None;
-        let mut stall_report: Option<String> = None;
+        let mut stall_report: Option<mimageviewer_safe_log::SafeText> = None;
         let mut axis_became_available = false;
         let mut request_repaint = false;
         let overlay = match &mut self.video_seek_strip_runtime {
@@ -12626,7 +12558,7 @@ impl App {
             }
         };
         if let Some(report) = stall_report {
-            crate::logger::log(report);
+            crate::log!("{}", report);
         }
         if let Some(reason) = axis_unavailable {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
@@ -13528,14 +13460,14 @@ impl App {
                 (
                     0xA6,
                     NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseBack),
-                ) => "press_mouse_back_routed".to_string(),
+                ) => crate::safe_format!("press_mouse_back_routed"),
                 (
                     0xA7,
                     NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseForward),
-                ) => "press_mouse_forward_routed".to_string(),
+                ) => crate::safe_format!("press_mouse_forward_routed"),
                 _ => outcome.format(),
             };
-            crate::mouse_seek_debug::log_app_key(key.receipt, &route_outcome);
+            crate::mouse_seek_debug::log_app_key(key.receipt, route_outcome.as_str());
         }
         log_native_video_key_diagnostic(NativeVideoKeyDiagnosticRecord {
             seq,
@@ -15515,32 +15447,18 @@ impl App {
                 required_vram_bytes,
             } => {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "native_presenter",
                         "video_anime4k_variant_selected",
-                        None,
-                        0,
-                        &[
-                            ("variant", serde_json::Value::from(variant.label())),
-                            ("predicted_us", serde_json::Value::from(predicted_us)),
-                            (
-                                "budget_us",
-                                budget_us
-                                    .map(serde_json::Value::from)
-                                    .unwrap_or(serde_json::Value::Null),
-                            ),
-                            (
-                                "source_pixels",
-                                serde_json::Value::from(
-                                    u64::from(width).saturating_mul(u64::from(height)),
-                                ),
-                            ),
-                            ("fps", serde_json::Value::from(fps)),
-                            (
-                                "required_vram_bytes",
-                                serde_json::Value::from(required_vram_bytes),
-                            ),
-                        ],
+                        seq = 0,
+                        {
+                            "variant": variant.label(),
+                            "predicted_us": predicted_us,
+                            "budget_us": budget_us,
+                            "source_pixels": u64::from(width).saturating_mul(u64::from(height)),
+                            "fps": fps,
+                            "required_vram_bytes": required_vram_bytes,
+                        },
                     );
                 }
                 (
@@ -15713,10 +15631,10 @@ impl App {
             self.settings.vst3_gui_visible = opening;
             self.settings.save();
         } else {
-            crate::logger::log(format!(
+            crate::log!(
                 "toggle_native_video_vst3_gui: bridge state={:?}, skipping settings save",
                 self.dsp_bridge.state()
-            ));
+            );
         }
     }
 
@@ -24193,7 +24111,7 @@ mod native_video_key_observation_tests {
             NativeVideoKeyOutcome::Action(KeyAction::VideoToggleAudioMode),
         ));
         assert_eq!(
-            line,
+            line.as_str(),
             "[native-video-key] seq=42 virtual_key=0x5A scan_code=0x002C extended=true ctrl=true shift=false alt=true repeat=false fs_idx=7 presentation=detached video_audio_mode=Some(7) music_vst_shell=true foreground_hwnd=0xA1 presenter_hwnd=0xB2 outcome=action:VideoToggleAudioMode"
         );
     }
@@ -24249,7 +24167,7 @@ mod native_video_key_observation_tests {
             (NativeVideoKeyOutcome::NoMatch, "no_match"),
         ];
         for (outcome, expected) in cases {
-            assert_eq!(outcome.format(), expected);
+            assert_eq!(outcome.format().as_str(), expected);
         }
     }
 
@@ -24269,10 +24187,16 @@ mod native_video_key_observation_tests {
 
         let line = format_native_video_key_repeat_batch(&batch);
         assert_eq!(batch.count, 3);
-        assert!(line.contains("repeat_batch count=3 seq_first=10 seq_last=12"));
-        assert!(line.contains("outcomes=[action:VideoSeekBackSmall=2,no_match=1]"));
-        assert!(line.contains("first=(seq=10 virtual_key=0x5A"));
-        assert!(line.contains("last=(seq=12 virtual_key=0x5A"));
+        assert!(
+            line.as_str()
+                .contains("repeat_batch count=3 seq_first=10 seq_last=12")
+        );
+        assert!(
+            line.as_str()
+                .contains("outcomes=[action:VideoSeekBackSmall=2,no_match=1]")
+        );
+        assert!(line.as_str().contains("first=(seq=10 virtual_key=0x5A"));
+        assert!(line.as_str().contains("last=(seq=12 virtual_key=0x5A"));
     }
 
     #[test]
@@ -24393,7 +24317,7 @@ mod native_video_key_observation_tests {
         assert_eq!(cases.len(), 6);
         for (source, outcome, expected) in cases {
             assert_eq!(
-                format_video_audio_enter_result(source, 9, outcome),
+                format_video_audio_enter_result(source, 9, outcome).as_str(),
                 expected
             );
         }
@@ -24402,7 +24326,8 @@ mod native_video_key_observation_tests {
                 VideoAudioEnterSource::NativeKey,
                 9,
                 VideoAudioEnterOutcome::Entered,
-            ),
+            )
+            .as_str(),
             "[video-audio] enter result source=native_key fs_idx=9 outcome=entered"
         );
     }

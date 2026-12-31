@@ -278,7 +278,7 @@ fn p4c_save_success_remembers_and_recent_write_failure_does_not_undo_save() {
     assert!(
         std::fs::read_to_string(temp.path().join("logs/v2/musicvideo.log"))
             .unwrap()
-            .contains("最近使ったプロジェクトを保存できません")
+            .contains("最近使ったプロジェクト write failed: file io::")
     );
 }
 

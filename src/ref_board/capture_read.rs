@@ -112,7 +112,16 @@ impl ReadJob {
             Err(_) => "panic",
         };
         let result = caught.unwrap_or_else(|_| Err("screen acquisition panicked".into()));
-        timing.finish(|| vec![("result", outcome.into())]);
+        timing.finish(|| {
+            vec![(
+                "result",
+                crate::perf_value!(if outcome == "ok" {
+                    crate::safe_format!("ok")
+                } else {
+                    crate::safe_format!("{outcome}")
+                }),
+            )]
+        });
         self.finish(result);
     }
     pub fn spawn(self) {

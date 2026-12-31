@@ -553,7 +553,7 @@ impl App {
             self.settings.save();
         }
         session.upload.emit();
-        crate::perf_event!("flipbook", "close", seq = self.input_seq, {"reason": format!("{reason:?}")});
+        crate::perf_event!("flipbook", "close", seq = self.input_seq, {"reason": reason});
         drop(session); // Connection cancels; neither a join nor a receive wait belongs here.
         if let Some(idx) = target {
             match reason {

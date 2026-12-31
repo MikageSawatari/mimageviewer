@@ -81,6 +81,15 @@ pub(crate) enum Failure {
     Work(String),
 }
 
+impl Failure {
+    pub(crate) fn log_word(&self) -> &'static str {
+        match self {
+            Self::Database(_) => "Database",
+            Self::Work(_) => "Work",
+        }
+    }
+}
+
 impl From<rusqlite::Error> for Failure {
     fn from(error: rusqlite::Error) -> Self {
         Self::Database(error.to_string())
@@ -180,6 +189,39 @@ pub(crate) enum WaitReason {
         kind: Kind,
         failure: Failure,
     },
+}
+
+impl WaitReason {
+    pub(crate) fn log_word(&self) -> &'static str {
+        match self {
+            Self::Disabled => "Disabled",
+            Self::NoTarget => "NoTarget",
+            Self::Held => "Held",
+            Self::App(_) => "App",
+            Self::InTray => "InTray",
+            Self::NotIdle => "NotIdle",
+            Self::Battery => "Battery",
+            Self::LowSpace(_) => "LowSpace",
+            Self::MissingDrive(_) => "MissingDrive",
+            Self::SourceDriveMissing { .. } => "SourceDriveMissing",
+            Self::GpuMeasuring => "GpuMeasuring",
+            Self::GpuBusy => "GpuBusy",
+            Self::GpuMemory => "GpuMemory",
+            Self::GpuUnavailable => "GpuUnavailable",
+            Self::Unavailable { .. } => "Unavailable",
+            Self::NoRemaining => "NoRemaining",
+            Self::Failed { .. } => "Failed",
+        }
+    }
+
+    pub(crate) fn log_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::LowSpace(path)
+            | Self::MissingDrive(path)
+            | Self::SourceDriveMissing { drive: path, .. } => Some(path.as_path()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

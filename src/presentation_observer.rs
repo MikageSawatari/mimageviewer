@@ -311,18 +311,21 @@ pub(crate) fn observe_for_transition(
     detail: impl AsRef<str>,
 ) {
     let role = role_for(hwnd_raw, fallback_role);
-    crate::logger::log(format!(
-        "[presentation-window] t_us={} transition={} target={} action={} source={} role={} hwnd={} {} {}",
-        crate::logger::elapsed_micros(),
-        id,
-        target.label(),
-        action.label(),
-        source,
-        role.label(),
-        fmt_hwnd(hwnd_raw),
-        detail.as_ref(),
-        snapshot(hwnd_raw),
-    ));
+    {
+        let __log_arg_8 = &(snapshot(hwnd_raw));
+        crate::log!(
+            "[presentation-window] t_us={} transition={} target={} action={} source={} role={} hwnd={} {} {}",
+            crate::logger::elapsed_micros(),
+            id,
+            target.label(),
+            action.label(),
+            source,
+            role.label(),
+            fmt_hwnd(hwnd_raw),
+            detail.as_ref(),
+            __log_arg_8,
+        )
+    };
 }
 
 pub(crate) unsafe fn show_window(

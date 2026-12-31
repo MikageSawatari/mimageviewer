@@ -142,7 +142,7 @@ impl Drop for Frame<'_> {
     fn drop(&mut self) {
         if self.held {
             if let Err(e) = unsafe { self.duplication.ReleaseFrame() } {
-                crate::logger::log(format!("[RefBoard] {}", api("ReleaseFrame capture", e)));
+                crate::log!("[RefBoard] {}", api("ReleaseFrame capture", e));
             }
         }
     }

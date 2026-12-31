@@ -1077,7 +1077,9 @@ impl Driver {
                     other => {
                         crate::log!(
                             "[RefBoard] display image {}: {other:?}",
-                            key.hash.to_string()
+                            mimageviewer_safe_log::StableId::new(u64::from_le_bytes(
+                                key.hash.0[..8].try_into().expect("eight digest bytes")
+                            ))
                         );
                         None
                     }

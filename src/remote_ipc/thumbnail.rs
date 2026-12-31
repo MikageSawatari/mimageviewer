@@ -978,13 +978,13 @@ impl ThumbnailEngine {
         let (image, diag) =
             crate::video_thumb::get_video_thumbnail(&resolved.logical, effective_target as i32);
         let Some(image) = image else {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: video shell FAIL path={} stage={} hr={} get_ms={}",
                 resolved.logical.display(),
                 diag.stage_label(),
                 diag.hresult_hex(),
                 diag.get_image_ms,
-            ));
+            );
             return Err(if diag.extraction_may_be_pending() {
                 error_response(
                     ThumbnailErrorCode::NotReady,

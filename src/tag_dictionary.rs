@@ -152,7 +152,7 @@ impl TagDictionary {
             Ok(dictionary) => (dictionary, None),
             Err(error) => {
                 let warning = format!("AI タグの上書き辞書を読み込めませんでした: {error}");
-                crate::logger::log(&warning);
+                crate::log!("AI タグの上書き辞書を読み込めませんでした: {error}");
                 (Self::bundled(version), Some(warning))
             }
         };

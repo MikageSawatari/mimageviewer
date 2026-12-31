@@ -1044,38 +1044,52 @@ impl App {
         }
         self.invalidate_final_prepare_decision(ctx);
         if crate::perf::is_enabled() {
-            let mut fields: Vec<(&'static str, serde_json::Value)> = vec![
-                ("request_id", pending.gpu_diagnostics.request_id().into()),
+            let mut fields: Vec<(&'static str, mimageviewer_safe_log::SafeValue)> = vec![
+                (
+                    "request_id",
+                    crate::perf_value!(pending.gpu_diagnostics.request_id()),
+                ),
                 (
                     "context",
-                    self.projected_viewer_context_id().serial().into(),
+                    crate::perf_value!(self.projected_viewer_context_id().serial()),
                 ),
-                ("idx", idx.into()),
-                ("pipeline", "edit".into()),
-                ("worker", true.into()),
-                ("display_takeover", display.into()),
-                ("prefetch", (!display).into()),
-                ("complete", true.into()),
-                ("ms", (worker_ms + load_texture_ms).into()),
-                ("worker_ms", worker_ms.into()),
-                ("clamp_ms", out.clamp_ms.into()),
-                ("load_texture_ms", load_texture_ms.into()),
-                ("upload_ms", load_texture_ms.into()),
-                ("w", base.resolution()[0].into()),
-                ("h", base.resolution()[1].into()),
+                ("idx", crate::perf_value!(idx)),
+                ("pipeline", crate::perf_value!("edit")),
+                ("worker", crate::perf_value!(true)),
+                ("display_takeover", crate::perf_value!(display)),
+                ("prefetch", crate::perf_value!((!display))),
+                ("complete", crate::perf_value!(true)),
+                ("ms", crate::perf_value!((worker_ms + load_texture_ms))),
+                ("worker_ms", crate::perf_value!(worker_ms)),
+                ("clamp_ms", crate::perf_value!(out.clamp_ms)),
+                ("load_texture_ms", crate::perf_value!(load_texture_ms)),
+                ("upload_ms", crate::perf_value!(load_texture_ms)),
+                ("w", crate::perf_value!(base.resolution()[0])),
+                ("h", crate::perf_value!(base.resolution()[1])),
             ];
             fields.extend([
                 (
                     "colorize_context",
-                    format!("{:?}", self.projected_viewer_context_id()).into(),
+                    crate::perf_value!(format!("{:?}", self.projected_viewer_context_id())),
                 ),
-                ("items_generation", self.items_generation.into()),
-                ("texture_id", format!("{:?}", final_texture_id).into()),
+                (
+                    "items_generation",
+                    crate::perf_value!(self.items_generation),
+                ),
+                (
+                    "texture_id",
+                    crate::perf_value!(format!("{:?}", final_texture_id)),
+                ),
             ]);
             if let Some(stats) = out.timing.colorize_stats {
                 fields.extend(stats.perf_fields());
             }
-            crate::perf::event("fs", "final_effect_worker", None, self.input_seq, &fields);
+            crate::perf_event!(
+                "fs",
+                "final_effect_worker",
+                seq = self.input_seq,
+                mimageviewer_safe_log::SafeFields::from_pairs(fields)
+            );
         }
         true
     }

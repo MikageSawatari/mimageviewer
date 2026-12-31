@@ -4,7 +4,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReclickNavigationOwner {
+pub(crate) enum ReclickNavigationOwner {
     PhysicalOrCollection,
     Classification,
     Pane,
@@ -25,7 +25,7 @@ pub(super) enum ReclickNavigationOwner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FolderPaneReclickRejection {
+pub(crate) enum FolderPaneReclickRejection {
     OtherContext,
     NotPhysicalListing,
     DifferentFolder,
@@ -329,8 +329,8 @@ impl App {
                 seq = 0,
                 {
                     "result": match result {
-                            Ok(()) => "accepted".to_owned(),
-                            Err(reason) => format!("{reason:?}"),
+                            Ok(()) => crate::perf_value!("accepted"),
+                            Err(reason) => crate::perf_value!(reason),
                         },
                     "ms": started.elapsed().as_secs_f64() * 1000.0,
                 },

@@ -34,7 +34,7 @@ pub fn run_infer_worker() -> ! {
     // init する。**worker は専用ファイル `trt-worker.log` に append**
     // (= 親の mimageviewer.log を truncate しない)。
     crate::logger::init_for_worker("trt-worker");
-    crate::logger::log(format!("[TRT-worker] 起動 (pid={})", std::process::id()));
+    crate::log!("[TRT-worker] 起動 (pid={})", std::process::id());
 
     // Windows: プロセス優先度を HIGH に設定。子プロセスのデフォルトは NORMAL で、
     // Phase 3 計測で worker session.run が main 比 +15 ms/tile かかる原因として

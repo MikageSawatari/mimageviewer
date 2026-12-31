@@ -9706,11 +9706,11 @@ impl App {
         if matches!(action, RingActionId::None | RingActionId::Unknown(_)) {
             return MouseButtonDispatchResult::default();
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[input-nav] source={source} mouse_button={} action={} context={context:?}",
             slot.log_name(),
             action.as_str()
-        ));
+        );
         let dispatched_action = action.clone();
         if let RingActionId::Key(key) = &action {
             let press = self.assigned_press(

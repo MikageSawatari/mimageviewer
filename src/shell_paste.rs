@@ -42,8 +42,17 @@ pub(crate) trait ForegroundApi {
         crate::perf::is_enabled()
     }
 
-    fn emit_after_invoke(&self, kind: &'static str, fields: &[(&str, serde_json::Value)]) {
-        crate::perf::event("shell_paste", kind, None, 0, fields);
+    fn emit_after_invoke(
+        &self,
+        kind: &'static str,
+        fields: &[(&str, mimageviewer_safe_log::SafeValue)],
+    ) {
+        crate::perf_event!(
+            "shell_paste",
+            kind,
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned())
+        );
     }
 }
 
@@ -61,33 +70,37 @@ fn after_invoke(main_hwnd: isize, started_from_main: Option<bool>, api: &dyn For
     api.emit_after_invoke(
         "foreground_after_invoke",
         &[
-            ("started_from_main", started_from_main.into()),
+            ("started_from_main", crate::perf_value!(started_from_main)),
             (
                 "foreground_class",
-                api.class_name(snapshot.foreground_hwnd).into(),
+                crate::perf_value!(api.class_name(snapshot.foreground_hwnd)),
             ),
             (
                 "root_owner_class",
-                api.class_name(snapshot.root_owner_hwnd).into(),
+                crate::perf_value!(api.class_name(snapshot.root_owner_hwnd)),
             ),
             (
                 "root_owner_is_main",
-                (snapshot.root_owner_hwnd == main_hwnd).into(),
+                crate::perf_value!((snapshot.root_owner_hwnd == main_hwnd)),
             ),
-            ("foreground_visible", snapshot.foreground_visible.into()),
-            ("main_enabled", snapshot.main_enabled.into()),
-            ("foreground_is_null", (!has_foreground).into()),
+            (
+                "foreground_visible",
+                crate::perf_value!(snapshot.foreground_visible),
+            ),
+            ("main_enabled", crate::perf_value!(snapshot.main_enabled)),
+            ("foreground_is_null", crate::perf_value!((!has_foreground))),
             (
                 "same_thread",
-                has_foreground
-                    .then_some(snapshot.foreground_thread == snapshot.main_thread)
-                    .into(),
+                crate::perf_value!(
+                    has_foreground.then_some(snapshot.foreground_thread == snapshot.main_thread)
+                ),
             ),
             (
                 "same_process",
-                has_foreground
-                    .then_some(snapshot.foreground_process == snapshot.current_process)
-                    .into(),
+                crate::perf_value!(
+                    has_foreground
+                        .then_some(snapshot.foreground_process == snapshot.current_process)
+                ),
             ),
         ],
     );

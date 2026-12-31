@@ -141,7 +141,7 @@ impl InternalByteCopyDeclineRecorder {
     }
 
     fn push_error(&mut self, error: String) {
-        crate::logger::log(error.clone());
+        crate::log!("content identity restore failed: {error}");
         self.report.errors.push(error);
     }
 }

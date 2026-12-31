@@ -506,7 +506,7 @@ fn execute(
                     },
                 ));
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "[sound_chain] replace before_current={} after_current={} before_counts={:?} after_counts={:?} before_types={} after_types={}",
                 before["currentPipeline"].as_str().unwrap_or("unknown"),
                 after["currentPipeline"].as_str().unwrap_or("unknown"),
@@ -514,7 +514,7 @@ fn execute(
                 prepared.after_counts,
                 state_types(&current),
                 state_types(&prepared.bytes)
-            ));
+            );
             let notice = match request {
                 SoundRequest::Apply { input, .. } => format!(
                     "AI アプリが mIV Sound の {:?} を組み直しました ({} 個のエフェクト)",

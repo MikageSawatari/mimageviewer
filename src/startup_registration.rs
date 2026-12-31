@@ -120,6 +120,16 @@ trait Registry: Send + 'static {
 #[cfg(all(windows, not(test)))]
 struct NativeRegistry;
 
+#[cfg(windows)]
+fn registry_error(stage: &'static str, error: std::io::Error) -> String {
+    crate::log!(
+        "startup registration: stage={stage} kind={:?} os={:?}",
+        error.kind(),
+        error.raw_os_error()
+    );
+    error.to_string()
+}
+
 #[cfg(all(windows, not(test)))]
 impl Registry for NativeRegistry {
     fn get(&mut self, name: &str) -> Result<Option<String>, String> {
@@ -130,15 +140,16 @@ impl Registry for NativeRegistry {
         {
             Ok(value) => Ok(Some(value)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(registry_error("read", error)),
         }
     }
     fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         use winreg::{RegKey, enums::HKEY_CURRENT_USER};
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
             .create_subkey(RUN_KEY)
-            .map_err(|e| e.to_string())?;
-        key.set_value(name, &value).map_err(|e| e.to_string())
+            .map_err(|e| registry_error("write", e))?;
+        key.set_value(name, &value)
+            .map_err(|e| registry_error("write", e))
     }
     fn remove(&mut self, name: &str) -> Result<(), String> {
         use winreg::{
@@ -151,7 +162,7 @@ impl Registry for NativeRegistry {
         {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(registry_error("remove", error)),
         }
     }
 }
@@ -741,5 +752,21 @@ mod tests {
         assert!(receive(&mut app.startup_registration).is_none());
         assert_eq!(app.startup_registration.status(), &Status::Off);
         assert!(!app.startup_registration.busy());
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn registration_failure_keeps_stage_and_os_code() {
+    let (_, lines) = crate::logger::capture_for_test(|| {
+        for stage in ["read", "write", "remove"] {
+            registry_error(stage, std::io::Error::from_raw_os_error(5));
+        }
+    });
+    assert_eq!(lines.len(), 3);
+    for (line, stage) in lines.iter().zip(["read", "write", "remove"]) {
+        assert!(line.contains(&format!("stage={stage}")));
+        assert!(line.contains("kind=PermissionDenied"));
+        assert!(line.contains("os=Some(5)"));
     }
 }

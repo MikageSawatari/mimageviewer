@@ -138,7 +138,13 @@ fn registration_inventory_detects_indentation_and_all_delimiters() {
 #[test]
 fn registered_types_and_hidden_macro_boundary_are_fixed() {
     let source = include_str!("../crates/safe-log/src/arguments.rs");
-    let actual = registered_types(source);
+    let actual = format!(
+        "{}\n{}",
+        registered_types(source),
+        include_str!("log_words.rs")
+            .replace("\r\n", "\n")
+            .trim_end()
+    );
     assert_eq!(
         actual,
         include_str!("../tests/fixtures/log-privacy-1372-registered.txt")
@@ -159,9 +165,10 @@ fn registered_types_and_hidden_macro_boundary_are_fixed() {
             path.display()
         );
         assert!(
-            !source_tokens::tokens(&source)
-                .windows(2)
-                .any(|window| window == ["register_words", "!"]),
+            path.ends_with("src/log_words.rs")
+                || !source_tokens::tokens(&source)
+                    .windows(2)
+                    .any(|window| window == ["register_words", "!"]),
             "Review registration in {}",
             path.display()
         );
@@ -176,6 +183,7 @@ fn gpu_adapter_info_constructors_are_fixed() {
         files_under(&root.join(directory), "rs", &mut paths);
     }
     let mut counts = BTreeMap::new();
+    let mut dxgi_counts = BTreeMap::new();
     for path in paths {
         let relative = path
             .strip_prefix(root)
@@ -186,6 +194,13 @@ fn gpu_adapter_info_constructors_are_fixed() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
+        let dxgi_count = source_tokens::tokens(&source)
+            .windows(3)
+            .filter(|w| *w == ["DxgiAdapterInfo", "::", "new"])
+            .count();
+        if dxgi_count != 0 {
+            dxgi_counts.insert(relative.clone(), dxgi_count);
+        }
         let count = source_tokens::tokens(&source)
             .windows(3)
             .filter(|w| *w == ["GpuAdapterInfo", "::", "new"])
@@ -200,8 +215,14 @@ fn gpu_adapter_info_constructors_are_fixed() {
             ("src/gpu_startup_diagnostics.rs".to_owned(), 1),
             ("src/lib.rs".to_owned(), 1),
             ("src/run_native_failure.rs".to_owned(), 2),
+            ("src/video/native_presenter/overlay_gpu.rs".to_owned(), 1),
+            ("src/video/native_presenter/render_core.rs".to_owned(), 1),
         ]),
         "GpuAdapterInfo::new inventory changed. 実際のアダプターから取った値だけを渡すこと"
+    );
+    assert_eq!(
+        dxgi_counts,
+        BTreeMap::from([("src/video/native_presenter/render_core.rs".to_owned(), 1),])
     );
 }
 

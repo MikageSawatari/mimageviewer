@@ -5,8 +5,6 @@
 //! labels primary pointer events as touch-derived when the exact
 //! egui-winit 0.33.3 synthetic-pointer signature is present.
 
-use std::fmt::Write as _;
-
 use crate::touch_input::{
     TapZoneGeometry, TouchCommand, TouchOwner, TouchPhase, TouchRecognizer, TouchSample,
 };
@@ -1856,17 +1854,20 @@ fn log_correlation_diagnostics(
     if !crate::touch_debug::touch_debug_enabled() {
         return;
     }
-    crate::logger::log(format_correlation_diagnostics(
-        viewport,
-        surface,
-        app_frame,
-        egui_pass,
-        pass_index,
-        drive_kind,
-        surface_match,
-        frame,
-        diagnostics,
-    ));
+    crate::log!(
+        "{}",
+        format_correlation_diagnostics(
+            viewport,
+            surface,
+            app_frame,
+            egui_pass,
+            pass_index,
+            drive_kind,
+            surface_match,
+            frame,
+            diagnostics,
+        )
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1880,49 +1881,48 @@ fn format_correlation_diagnostics(
     surface_match: bool,
     frame: &TouchFrame,
     diagnostics: &CorrelationDiagnostics,
-) -> String {
-    let mut ambiguity = String::new();
+) -> mimageviewer_safe_log::SafeText {
+    let mut ambiguity = crate::safe_format!("");
     for (index, cause) in diagnostics.ambiguity_causes.iter().enumerate() {
         if index != 0 {
-            ambiguity.push('|');
+            ambiguity.push(&crate::safe_format!("|"));
         }
         match cause.kind {
             AmbiguityCauseKind::PendingMismatch { pending } => {
-                let _ = write!(ambiguity, "pending_mismatch(pending={pending},event=");
+                ambiguity.push(&crate::safe_format!(
+                    "pending_mismatch(pending={pending},event="
+                ));
             }
             AmbiguityCauseKind::UnmatchedPrimary => {
-                ambiguity.push_str("unmatched_primary(event=");
+                ambiguity.push(&crate::safe_format!("unmatched_primary(event="));
             }
         }
-        write_diagnostic_event(&mut ambiguity, &cause.event);
-        ambiguity.push(')');
+        ambiguity.push(&format_diagnostic_event(&cause.event));
+        ambiguity.push(&crate::safe_format!(")"));
     }
     if ambiguity.is_empty() {
-        ambiguity.push_str("none");
+        ambiguity.push(&crate::safe_format!("none"));
     }
 
-    let mut command_kinds = String::new();
+    let mut command_kinds = crate::safe_format!("");
     for (index, command) in frame.commands().iter().enumerate() {
         if index != 0 {
-            command_kinds.push(',');
+            command_kinds.push(&crate::safe_format!(","));
         }
-        command_kinds.push_str(touch_command_name(command));
+        command_kinds.push(&crate::safe_format!("{}", touch_command_name(command)));
     }
 
-    let mut out = String::new();
-    let _ = write!(
-        out,
-        "[TOUCH-DEBUG] correlation viewport={viewport:?} surface={surface:?} app_frame={app_frame} egui_pass={egui_pass} pass_index={pass_index}"
-    );
-    let _ = write!(
-        out,
+    let mut out = crate::safe_format!("");
+    out.push(&crate::safe_format!(
+        "[TOUCH-DEBUG] correlation viewport={:?} surface={surface:?} app_frame={app_frame} egui_pass={egui_pass} pass_index={pass_index}", mimageviewer_safe_log::StableId::new(viewport.0.value())
+    ));
+    out.push(&crate::safe_format!(
         " drive={} surface_match={surface_match} ambiguous={} ambiguity=[{ambiguity}] cancel_stream_calls={}",
         drive_kind.label(),
         diagnostics.ambiguous(),
         diagnostics.cancel_stream_calls,
-    );
-    let _ = write!(
-        out,
+    ));
+    out.push(&crate::safe_format!(
         " pending={}->{} pointer_touch={}->{} owner={:?}->{:?}",
         diagnostics.before.pending,
         diagnostics.after.pending,
@@ -1930,15 +1930,14 @@ fn format_correlation_diagnostics(
         presence_name(diagnostics.after.pointer_touch),
         diagnostics.before.owner,
         diagnostics.after.owner,
-    );
-    let _ = write!(
-        out,
+    ));
+    out.push(&crate::safe_format!(
         " commands={}[{}] contacts={}->{}",
         frame.commands().len(),
         command_kinds,
         diagnostics.before.contacts,
         diagnostics.after.contacts,
-    );
+    ));
     out
 }
 
@@ -1958,7 +1957,7 @@ fn touch_command_name(command: &TouchCommand) -> &'static str {
     }
 }
 
-fn write_diagnostic_event(out: &mut String, event: &Event) {
+fn format_diagnostic_event(event: &Event) -> mimageviewer_safe_log::SafeText {
     match event {
         Event::Touch {
             device_id,
@@ -1967,14 +1966,22 @@ fn write_diagnostic_event(out: &mut String, event: &Event) {
             pos,
             ..
         } => {
-            let _ = write!(
-                out,
-                "Touch(device_id={} id={} phase={phase:?} pos=({:.1},{:.1}))",
-                device_id.0, id.0, pos.x, pos.y
-            );
+            let phase = match phase {
+                egui::TouchPhase::Start => "Start",
+                egui::TouchPhase::Move => "Move",
+                egui::TouchPhase::End => "End",
+                egui::TouchPhase::Cancel => "Cancel",
+            };
+            crate::safe_format!(
+                "Touch(device_id={} id={} phase={phase} pos=({:.1},{:.1}))",
+                mimageviewer_safe_log::StableId::new(device_id.0),
+                mimageviewer_safe_log::StableId::new(id.0),
+                pos.x,
+                pos.y
+            )
         }
         Event::PointerMoved(pos) => {
-            let _ = write!(out, "PointerMoved(pos=({:.1},{:.1}))", pos.x, pos.y);
+            crate::safe_format!("PointerMoved(pos=({:.1},{:.1}))", pos.x, pos.y)
         }
         Event::PointerButton {
             pos,
@@ -1982,20 +1989,21 @@ fn write_diagnostic_event(out: &mut String, event: &Event) {
             pressed,
             ..
         } => {
-            let _ = write!(
-                out,
-                "PointerButton(pos=({:.1},{:.1}) button={button:?} pressed={pressed})",
-                pos.x, pos.y
-            );
+            let button = match button {
+                PointerButton::Primary => "Primary",
+                PointerButton::Secondary => "Secondary",
+                PointerButton::Middle => "Middle",
+                PointerButton::Extra1 => "Extra1",
+                PointerButton::Extra2 => "Extra2",
+            };
+            crate::safe_format!(
+                "PointerButton(pos=({:.1},{:.1}) button={button} pressed={pressed})",
+                pos.x,
+                pos.y
+            )
         }
-        Event::PointerGone => out.push_str("PointerGone"),
-        _ => {
-            let event = format!("{event:?}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            out.push_str(&event);
-        }
+        Event::PointerGone => crate::safe_format!("PointerGone"),
+        _ => crate::safe_format!("OtherEvent"),
     }
 }
 
@@ -2600,13 +2608,28 @@ mod tests {
             &diagnostics,
         );
 
-        assert!(line.contains("surface=StillFullscreen app_frame=42 egui_pass=77 pass_index=1"));
-        assert!(line.contains("drive=commands surface_match=true ambiguous=false"));
-        assert!(line.contains("ambiguity=[none] cancel_stream_calls=0"));
-        assert!(line.contains("pending=None->None pointer_touch=absent->absent"));
-        assert!(line.contains("owner=Undecided->ViewerTapZone"));
-        assert!(line.contains("commands=1[ToggleChrome] contacts=0->0"));
-        assert!(!line.contains('\r') && !line.contains('\n'));
+        assert!(
+            line.as_str()
+                .contains("surface=StillFullscreen app_frame=42 egui_pass=77 pass_index=1")
+        );
+        assert!(
+            line.as_str()
+                .contains("drive=commands surface_match=true ambiguous=false")
+        );
+        assert!(
+            line.as_str()
+                .contains("ambiguity=[none] cancel_stream_calls=0")
+        );
+        assert!(
+            line.as_str()
+                .contains("pending=None->None pointer_touch=absent->absent")
+        );
+        assert!(line.as_str().contains("owner=Undecided->ViewerTapZone"));
+        assert!(
+            line.as_str()
+                .contains("commands=1[ToggleChrome] contacts=0->0")
+        );
+        assert!(!line.as_str().contains('\r') && !line.as_str().contains('\n'));
 
         let replay_frame = frame.replay_for_later_passes();
         let replay_diagnostics = diagnostics.replay_for_later_passes();
@@ -2621,9 +2644,9 @@ mod tests {
             &replay_frame,
             &replay_diagnostics,
         );
-        assert!(replay_line.contains("drive=replay"));
-        assert!(replay_line.contains("commands=0[]"));
-        assert!(replay_line.contains("cancel_stream_calls=0"));
+        assert!(replay_line.as_str().contains("drive=replay"));
+        assert!(replay_line.as_str().contains("commands=0[]"));
+        assert!(replay_line.as_str().contains("cancel_stream_calls=0"));
     }
 
     #[test]
@@ -2646,14 +2669,14 @@ mod tests {
         );
 
         assert!(frame.commands().is_empty());
-        assert!(line.contains("ambiguous=true"));
-        assert!(line.contains(
+        assert!(line.as_str().contains("ambiguous=true"));
+        assert!(line.as_str().contains(
             "pending_mismatch(pending=StartMoved,event=PointerButton(pos=(500.0,400.0) button=Primary pressed=true))"
         ));
-        assert!(line.contains(
+        assert!(line.as_str().contains(
             "unmatched_primary(event=PointerButton(pos=(500.0,400.0) button=Primary pressed=true))"
         ));
-        assert!(line.contains("cancel_stream_calls=2"));
+        assert!(line.as_str().contains("cancel_stream_calls=2"));
     }
 
     #[test]

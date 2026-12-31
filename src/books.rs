@@ -321,10 +321,10 @@ impl Drop for PreparedBookmarkMigration {
             return;
         };
         if let Err(error) = journal.discard_prepared() {
-            crate::logger::log(format!(
+            crate::log!(
                 "book bookmark migration journal discard failed job={}: {error}",
                 journal.job_id()
-            ));
+            );
         }
     }
 }
@@ -2631,7 +2631,7 @@ pub(crate) fn invalidate_recovered_book_video_plan(
                             }
                         }
                     }
-                    Err(error) => crate::logger::log(error),
+                    Err(error) => crate::log!("book operation failed: {error}"),
                 }
             }
         }

@@ -292,13 +292,8 @@ fn run_session_with_factory<'a>(
             question.chars().count()
         );
         let (result, llm_retired) = answer_question(index, &question, &mut client, lifetime);
-        crate::perf::event(
-            "help",
-            "search",
-            None,
-            request_id,
-            &search_metrics(question.chars().count(), start.elapsed()),
-        );
+        let metrics = search_metrics(question.chars().count(), start.elapsed());
+        crate::perf_event!("help", "search", seq = request_id, metrics);
         if lifetime.exit.load(Ordering::Acquire) {
             return;
         }
@@ -364,14 +359,8 @@ fn answer_question(
 }
 
 // This interface cannot accept submitted text or result bodies.
-fn search_metrics(
-    chars: usize,
-    elapsed: std::time::Duration,
-) -> [(&'static str, serde_json::Value); 2] {
-    [
-        ("chars", chars.into()),
-        ("ms", (elapsed.as_secs_f64() * 1000.0).into()),
-    ]
+fn search_metrics(chars: usize, elapsed: std::time::Duration) -> mimageviewer_safe_log::SafeFields {
+    crate::perf_fields!("chars": chars, "ms": elapsed.as_secs_f64() * 1000.0)
 }
 
 pub(crate) struct HelpAskWindow {
@@ -703,10 +692,9 @@ mod tests {
                 .any(|line| line.contains("help: search request_id=1"))
         );
         assert!(lines.iter().all(|line| !line.contains(marker)));
-        let metrics = serde_json::to_string(&search_metrics(
-            marker.chars().count(),
-            std::time::Duration::ZERO,
-        ))
+        let metrics = serde_json::to_string(
+            &search_metrics(marker.chars().count(), std::time::Duration::ZERO).as_value(),
+        )
         .unwrap();
         assert!(!metrics.contains(marker));
         assert!(metrics.contains("chars"));

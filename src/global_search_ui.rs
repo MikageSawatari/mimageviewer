@@ -3957,7 +3957,7 @@ impl App {
                         self.retire_smart_folder_payloads([Box::new((wish, prepared))
                             as crate::app::smart_folder::RetiredSmartFolderPayload]);
                     } else {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[RATING] stale search prepare context={:?} sequence={} latest={} surface={} facts={:?} current_facts={:?} prepared_session={} wish_session={} current_session={}",
                             wish.context,
                             wish.sequence,
@@ -3968,7 +3968,7 @@ impl App {
                             prepared.rating_provenance.session_generation,
                             wish.rating_write_generation,
                             self.rating_session_write_generation,
-                        ));
+                        );
                         #[cfg(test)]
                         {
                             prepare.metrics.stale_rejections += 1;

@@ -175,9 +175,12 @@ impl GridPreviewPlayer {
                     &path,
                     "open",
                     &[
-                        ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                        ("ok", source.is_ok().into()),
-                        ("cloud", cloud.into()),
+                        (
+                            "ms",
+                            crate::perf_value!((started.elapsed().as_secs_f64() * 1000.0)),
+                        ),
+                        ("ok", crate::perf_value!(source.is_ok())),
+                        ("cloud", crate::perf_value!(cloud)),
                     ],
                 );
             }
@@ -227,7 +230,12 @@ impl GridPreviewPlayer {
                                 perf(
                                     &path,
                                     "first_frame",
-                                    &[("ms", (started.elapsed().as_secs_f64() * 1000.0).into())],
+                                    &[(
+                                        "ms",
+                                        crate::perf_value!(
+                                            (started.elapsed().as_secs_f64() * 1000.0)
+                                        ),
+                                    )],
                                 );
                             }
                             _exit.wake.wake();
@@ -243,7 +251,7 @@ impl GridPreviewPlayer {
                 crate::log!("grid preview: {}: {error}", path.display());
                 worker_shared.lock().unwrap().open = PreviewOpenState::Failed;
                 if crate::perf::is_enabled() {
-                    perf(&path, "failed", &[("reason", "failed".into())]);
+                    perf(&path, "failed", &[("reason", crate::perf_value!("failed"))]);
                 }
             }
             if crate::perf::is_enabled() {
@@ -286,14 +294,14 @@ impl Drop for GridPreviewPlayer {
     }
 }
 
-fn perf(path: &Path, kind: &str, fields: &[(&str, serde_json::Value)]) {
+fn perf(path: &Path, kind: &str, fields: &[(&str, mimageviewer_safe_log::SafeValue)]) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "list_video_preview",
             kind,
-            Some(&path.display().to_string()),
-            0,
-            fields,
+            key = path,
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned())
         );
     }
 }

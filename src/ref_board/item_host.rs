@@ -138,7 +138,7 @@ impl NativeItemHost {
             self.record("item window/render operation", error);
         }
         if let Some(timing) = timing {
-            timing.finish(|| vec![("windows", creates.into())]);
+            timing.finish(|| vec![("windows", crate::perf_value!(creates))]);
         }
     }
     fn pair_window(&self, part: Part) -> Option<HWND> {
@@ -953,7 +953,10 @@ unsafe extern "system" fn item_proc(
             }
             WM_PAINT => {
                 if !ValidateRect(Some(hwnd), None).as_bool() {
-                    crate::logger::log(format!("[RefBoard] ValidateRect: {:?}", GetLastError()));
+                    {
+                        let __log_arg_0 = &(GetLastError());
+                        crate::log!("[RefBoard] ValidateRect: {:?}", __log_arg_0)
+                    };
                 }
                 LRESULT(0)
             }

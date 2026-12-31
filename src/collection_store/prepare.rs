@@ -463,31 +463,21 @@ pub(crate) fn prepare_collection_export(
         })
     })();
     if let Some(start) = perf_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "export_prepare",
-            None,
-            0,
-            &[
-                (
-                    "collection_id",
-                    serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-                ),
-                ("revision", serde_json::Value::from(snapshot.revision())),
-                ("entries", serde_json::Value::from(snapshot.entries.len())),
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "outcome",
-                    serde_json::Value::from(match &result {
+            seq = 0,
+            {
+                "collection_id": snapshot.collection_id().as_uuid(),
+                "revision": snapshot.revision(),
+                "entries": snapshot.entries.len(),
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "outcome": match &result {
                         Ok(_) => "ok",
                         Err(CollectionPrepareError::Cancelled) => "cancelled",
                         Err(_) => "error",
-                    }),
-                ),
-            ],
+                    },
+            },
         );
     }
     result

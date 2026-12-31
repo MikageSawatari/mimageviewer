@@ -2600,19 +2600,19 @@ fn handle_connection(
     let hello: ClientHello = match read_frame(&mut pipe, MAX_CONTROL_FRAME_BYTES) {
         Ok(hello) => hello,
         Err(error) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: stage=handshake_read connection_id={connection_id} error_kind={} error={error}",
                 frame_error_kind(&error)
-            ));
+            );
             return;
         }
     };
     let response = negotiate(hello.protocol_version);
     if let Err(error) = write_frame(&mut pipe, &response) {
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: stage=handshake_write connection_id={connection_id} error_kind={} error={error}",
             frame_error_kind(&error)
-        ));
+        );
         return;
     }
     if !response.accepted {
@@ -2635,11 +2635,11 @@ fn handle_connection(
         .spawn(move || {
             for response in reply_rx {
                 if let Err(error) = write_frame(&mut response_pipe, &response) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: stage=response_write connection_id={connection_id} request_id={} error_kind={} error={error}",
                         response.id(),
                         frame_error_kind(&error)
-                    ));
+                    );
                     break;
                 }
             }
@@ -2668,10 +2668,10 @@ fn handle_connection(
                 break;
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: stage=request_read connection_id={connection_id} error_kind={} error={error}",
                     frame_error_kind(&error)
-                ));
+                );
                 break;
             }
         };
@@ -3278,13 +3278,13 @@ fn reject_heavy_connection_work(
         HeavyEnqueueErrorKind::Shutdown => "queue_stopped",
         _ => "queue_rejected",
     };
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: {event} connection_id={connection_id} request_id={request_id} kind={request_kind_name} queue=heavy reason={} queued={} active={}{}",
         error.kind.log_reason(),
         state.queued,
         state.active,
         state.lane_fields
-    ));
+    );
     let stopped = error.kind == HeavyEnqueueErrorKind::Shutdown;
     respond_rejected_heavy_work(error);
     stopped
@@ -3409,7 +3409,7 @@ fn apply_page_demand(
         })
         .collect();
     let snapshot = wiring.registry.snapshot();
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: page_demand connection_id={connection_id} promote={} release={} page_jobs_active={} page_jobs_released={} page_jobs_prefetch_active={} page_jobs_foreground_active={}",
         request.promote.len(),
         request.release.len(),
@@ -3417,7 +3417,7 @@ fn apply_page_demand(
         snapshot.released(),
         snapshot.prefetch_active,
         snapshot.foreground_active,
-    ));
+    );
     mimageviewer_ipc::PageDemandResponse { promote, release }
 }
 

@@ -1223,7 +1223,11 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 if last_reason.as_ref() != Some(&reason) {
                     last_reason = Some(reason.clone());
                     drop(state);
-                    crate::log!("idle_prepare: waiting {reason:?}");
+                    crate::log!(
+                        "idle_prepare: waiting {} path={:?}",
+                        reason.log_word(),
+                        reason.log_path()
+                    );
                     continue;
                 }
                 state.status = Status::Waiting {
@@ -1380,7 +1384,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         // even on failure/panic; the backend's release must relinquish ownership.
         retained = (!releasing && work.has_resources()).then_some(kind);
         if let Err(failure) = &result {
-            crate::log!("idle_prepare: {kind:?} stopped: {failure:?}");
+            crate::log!("idle_prepare: {kind:?} stopped: {}", failure.log_word());
         }
         let uncounted = unavailable.is_some() && work.has_uncounted_changes(kind);
         let mut state = shared.state.lock().unwrap();

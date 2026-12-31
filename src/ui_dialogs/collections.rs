@@ -222,7 +222,7 @@ fn collection_ui_actor_rtt(
         {
             "source": "manager",
             "operation": operation,
-            "collection_id": collection_id.map(|id| id.as_uuid().to_string()),
+            "collection_id": collection_id.map(|id| id.as_uuid()),
             "minimum_revision": minimum_revision,
             "entries": entries,
             "ms": start.elapsed().as_secs_f64() * 1000.0,
@@ -3741,7 +3741,7 @@ impl App {
                     "export",
                     seq = 0,
                     {
-                        "collection_id": collection_id.as_uuid().to_string(),
+                        "collection_id": collection_id.as_uuid(),
                         "revision": collection_revision,
                         "entries": snapshot.entries.len(),
                         "ms": start.elapsed().as_secs_f64() * 1000.0,
@@ -4254,40 +4254,21 @@ impl App {
                 parse_collection_text(&text, &worker_path).map_err(|error| error.to_string())
             })();
             if let Some(start) = perf_start {
-                crate::perf::event(
-                    "collection",
-                    "import_parse",
-                    None,
-                    0,
-                    &[
-                        (
-                            "collection_id",
-                            serde_json::Value::from(collection_id.as_uuid().to_string()),
-                        ),
-                        ("revision", serde_json::Value::from(expected_revision)),
-                        ("bytes", serde_json::Value::from(bytes)),
-                        (
-                            "lines",
-                            serde_json::Value::from(
-                                result.as_ref().map_or(0, |preview| preview.lines().len()),
-                            ),
-                        ),
-                        (
-                            "ms",
-                            serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        (
-                            "outcome",
-                            serde_json::Value::from(if cancel.load(Ordering::Acquire) {
-                                "cancelled"
-                            } else if result.is_ok() {
-                                "ok"
-                            } else {
-                                "error"
-                            }),
-                        ),
-                    ],
-                );
+                {
+                    let fields = crate::perf_fields!(    "collection_id": collection_id.as_uuid(),
+                    "revision": expected_revision,
+                    "bytes": bytes,
+                    "lines": result.as_ref().map_or(0, |preview| preview.lines().len()),
+                    "ms": start.elapsed().as_secs_f64() * 1000.0,
+                    "outcome": if cancel.load(Ordering::Acquire) {
+                                                "cancelled"
+                                            } else if result.is_ok() {
+                                                "ok"
+                                            } else {
+                                                "error"
+                                            });
+                    crate::perf_event!("collection", "import_parse", seq = 0, fields)
+                };
             }
             result
         }) {
@@ -4346,7 +4327,7 @@ impl App {
                     "import_classify",
                     seq = 0,
                     {
-                        "collection_id": collection_id.as_uuid().to_string(),
+                        "collection_id": collection_id.as_uuid(),
                         "revision": revision,
                         "candidates": paths.len(),
                         "completed": prepared.len(),

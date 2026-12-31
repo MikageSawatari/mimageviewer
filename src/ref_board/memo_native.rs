@@ -462,7 +462,10 @@ unsafe extern "system" fn window_proc(
             if SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) == 0
                 && GetLastError().0 != 0
             {
-                crate::logger::log(format!("[RefBoard] memo window data: {:?}", GetLastError()));
+                {
+                    let __log_arg_0 = &(GetLastError());
+                    crate::log!("[RefBoard] memo window data: {:?}", __log_arg_0)
+                };
                 return LRESULT(0);
             }
         }

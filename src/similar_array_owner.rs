@@ -604,18 +604,24 @@ impl Shared {
             let observation = {
                 let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 match &*state {
-                    ArrayOwnerState::Closing { .. } => "Stopped".to_owned(),
-                    ArrayOwnerState::Faulted { published, failure } => format!(
-                        "Failed observed={:?} detail={failure}",
-                        published.as_ref().map(PublishedArray::stamp)
+                    ArrayOwnerState::Closing { .. } => crate::safe_format!("Stopped"),
+                    ArrayOwnerState::Faulted { published, failure } => crate::safe_format!(
+                        "Failed observed_seq={:?} operation={:?} detail={}",
+                        published
+                            .as_ref()
+                            .map(|array| array.stamp().through_change_seq),
+                        failure.operation,
+                        failure.detail
                     ),
                     ArrayOwnerState::Open(OpenArray {
                         view: ArrayView::Missing,
                         ..
-                    }) => "Missing".to_owned(),
-                    _ => format!(
-                        "Completed observed={:?}",
-                        state.published().map(PublishedArray::stamp)
+                    }) => crate::safe_format!("Missing"),
+                    _ => crate::safe_format!(
+                        "Completed observed_seq={:?}",
+                        state
+                            .published()
+                            .map(|array| array.stamp().through_change_seq)
                     ),
                 }
             };
@@ -662,7 +668,7 @@ impl Shared {
             }
             (ArrayOperation::Demand(_), None) => {
                 if let Err(error) = array::retire_legacy_sidecar(&self.data_dir) {
-                    crate::logger::log(error);
+                    crate::log!("similar array legacy sidecar retirement failed: {error}");
                 }
                 let loaded = array::load_for_owner(access, &db, &path)?;
                 let diagnostic = format!(

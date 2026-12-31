@@ -394,68 +394,74 @@ impl Drop for RemotePageStageGuard {
             .unwrap_or(remote_page_concurrency_on_enter(0));
         drop(self.lease.take());
         let mut extras = vec![
-            ("stage", serde_json::Value::from(self.stage.name())),
-            ("ms", serde_json::Value::from(ms)),
-            ("wait_ms", serde_json::Value::from(self.wait_ms)),
+            ("stage", crate::perf_value!(self.stage.name())),
+            ("ms", crate::perf_value!(ms)),
+            ("wait_ms", crate::perf_value!(self.wait_ms)),
             (
                 "active_others",
-                serde_json::Value::from(concurrency.active_others),
+                crate::perf_value!(concurrency.active_others),
             ),
-            (
-                "active_total",
-                serde_json::Value::from(concurrency.active_total),
-            ),
-            ("pixels", serde_json::Value::from(self.metrics.pixels)),
-            ("bytes", serde_json::Value::from(self.metrics.bytes)),
+            ("active_total", crate::perf_value!(concurrency.active_total)),
+            ("pixels", crate::perf_value!(self.metrics.pixels)),
+            ("bytes", crate::perf_value!(self.metrics.bytes)),
             (
                 "output_pixels",
-                serde_json::Value::from(self.metrics.output_pixels),
+                crate::perf_value!(self.metrics.output_pixels),
             ),
             (
                 "output_bytes",
-                serde_json::Value::from(self.metrics.output_bytes),
+                crate::perf_value!(self.metrics.output_bytes),
             ),
-            ("outcome", serde_json::Value::from(self.outcome)),
-            ("unaccounted_ms", serde_json::Value::from(unaccounted_ms)),
             (
-                "source_kind",
-                serde_json::Value::from(self.context.source_kind),
+                "outcome",
+                crate::perf_value!(if self.outcome == "ok" {
+                    "success"
+                } else {
+                    self.outcome
+                }),
             ),
-            ("priority", serde_json::Value::from(self.context.priority)),
-            (
-                "job_id",
-                serde_json::Value::from(self.context.job_id.clone()),
-            ),
+            ("unaccounted_ms", crate::perf_value!(unaccounted_ms)),
+            ("source_kind", crate::perf_value!(self.context.source_kind)),
+            ("priority", crate::perf_value!(self.context.priority)),
+            ("job_id", crate::perf_value!(self.context.job_id.clone())),
         ];
         if let Some(display_request_id) = self.context.display_request_id.as_ref() {
             extras.push((
                 "display_request_id",
-                serde_json::Value::from(display_request_id.clone()),
+                crate::perf_value!(display_request_id.clone()),
             ));
         }
         if let Some(phases) = phases {
             extras.push(("phases", phases));
         }
-        crate::perf::event("remote_page", "stage", Some(&self.context.key), 0, &extras);
+        crate::perf_event!(
+            "remote_page",
+            "stage",
+            optional_key = Some(&self.context.key),
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(extras)
+        );
     }
 }
 
 fn remote_page_phase_summary(
     stage_ms: f64,
     phases: &[(&'static str, f64)],
-) -> (Option<serde_json::Value>, f64) {
-    let mut phase_map = serde_json::Map::new();
+) -> (Option<mimageviewer_safe_log::SafeValue>, f64) {
+    let mut phase_map = std::collections::BTreeMap::new();
     let mut phase_ms = 0.0;
     for (name, ms) in phases {
         phase_ms += ms;
-        let accumulated = phase_map
-            .get(*name)
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0)
-            + ms;
-        phase_map.insert((*name).to_owned(), serde_json::Value::from(accumulated));
+        *phase_map.entry(*name).or_insert(0.0) += ms;
     }
-    let phases = (!phase_map.is_empty()).then(|| serde_json::Value::Object(phase_map));
+    let phases = (!phase_map.is_empty()).then(|| {
+        mimageviewer_safe_log::SafeFields::from_pairs(
+            phase_map
+                .into_iter()
+                .map(|(name, ms)| (name, crate::perf_value!(ms))),
+        )
+        .into_safe_value()
+    });
     (phases, (stage_ms - phase_ms).max(0.0))
 }
 
@@ -7151,7 +7157,7 @@ impl ContainerEngine {
             return Ok(None);
         }
         if source.is_some_and(|tree| validate_archive_scope_in_tree(&scope, tree).is_err()) {
-            crate::logger::log(UNSUPPORTED_COMPOSITION_NOTICE.to_owned());
+            crate::log!("この本のページ名では本の構成を使えません。構成を使わずに開きます。");
             return Ok(None);
         }
         let raw_pages = raw_pages();
@@ -16446,7 +16452,7 @@ pub(super) mod tests {
             remote_page_phase_summary(10.0, &[("decode", 2.0), ("decode", 3.0), ("display", 1.0)]);
 
         assert_eq!(
-            phases,
+            phases.map(mimageviewer_safe_log::SafeValue::into_value),
             Some(serde_json::json!({
                 "decode": 5.0,
                 "display": 1.0,

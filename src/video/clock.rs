@@ -406,19 +406,15 @@ fn log_clear_result(
     if !crate::perf::is_enabled() {
         return;
     }
-    let mut fields: Vec<(&str, serde_json::Value)> = Vec::with_capacity(4);
-    fields.push((
-        "completed_serial",
-        serde_json::Value::from(completed_serial as i64),
-    ));
+    let mut fields = crate::perf_fields!("completed_serial": completed_serial as i64);
     if let Some(s) = override_serial {
-        fields.push(("override_serial", serde_json::Value::from(s as i64)));
+        fields.insert("override_serial", crate::perf_value!(s as i64));
     }
     if let Some(t) = target {
-        fields.push(("target", serde_json::Value::from(t)));
+        fields.insert("target", crate::perf_value!(t));
     }
-    fields.push(("result", serde_json::Value::from(result)));
-    crate::perf::event("video", "seek_override_clear", None, 0, &fields);
+    fields.insert("result", crate::perf_value!(result));
+    crate::perf_event!("video", "seek_override_clear", fields);
 }
 
 impl AvClock {

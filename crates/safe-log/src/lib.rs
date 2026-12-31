@@ -177,6 +177,67 @@ impl<'a> GpuAdapterInfo<'a> {
     pub fn new(info: &'a wgpu::AdapterInfo) -> Self {
         Self(info)
     }
+
+    pub fn fields(&self) -> SafeFields {
+        let info = self.0;
+        let bounded = |value: &str| {
+            SafeValue(Value::String(
+                value
+                    .chars()
+                    .take(200)
+                    .map(|ch| if ch.is_control() { ' ' } else { ch })
+                    .collect(),
+            ))
+        };
+        SafeFields::from_pairs([
+            ("name", bounded(&info.name)),
+            ("vendor", SafeValue(Value::from(info.vendor))),
+            ("device", SafeValue(Value::from(info.device))),
+            ("backend", bounded(&format!("{:?}", info.backend))),
+            ("device_type", bounded(&format!("{:?}", info.device_type))),
+            ("driver", bounded(&info.driver)),
+            ("driver_info", bounded(&info.driver_info)),
+        ])
+    }
+}
+
+/// DXGI adapter description obtained from the native adapter query.
+#[cfg(feature = "windows")]
+pub struct DxgiAdapterInfo<'a>(&'a windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1);
+
+#[cfg(feature = "windows")]
+impl<'a> DxgiAdapterInfo<'a> {
+    pub fn new(desc: &'a windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> Self {
+        Self(desc)
+    }
+
+    pub fn fields(&self) -> SafeFields {
+        let desc = self.0;
+        let len = desc
+            .Description
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(&desc.Description[..len])
+            .chars()
+            .take(200)
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        SafeFields::from_pairs([
+            ("name", SafeValue(Value::String(name))),
+            ("vendor", SafeValue(Value::from(desc.VendorId))),
+            ("device", SafeValue(Value::from(desc.DeviceId))),
+            ("subsystem", SafeValue(Value::from(desc.SubSysId))),
+            ("revision", SafeValue(Value::from(desc.Revision))),
+            (
+                "luid",
+                SafeValue::array(
+                    [desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart as u32]
+                        .map(|part| SafeValue(Value::from(part))),
+                ),
+            ),
+        ])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +259,10 @@ impl SafeValue {
         ))
     }
 
+    pub fn string_text(&self) -> Option<SafeText> {
+        self.0.as_str().map(|text| SafeText(text.to_owned()))
+    }
+
     pub fn as_value(&self) -> &Value {
         &self.0
     }
@@ -213,6 +278,14 @@ pub struct SafeFields(Value);
 impl SafeFields {
     pub fn empty() -> Self {
         Self(Value::Object(Map::new()))
+    }
+
+    pub fn from_pairs<'a>(items: impl IntoIterator<Item = (&'a str, SafeValue)>) -> Self {
+        let mut fields = Self::empty();
+        for (name, value) in items {
+            fields.insert(name, value);
+        }
+        fields
     }
 
     pub fn insert(&mut self, name: &str, value: SafeValue) {

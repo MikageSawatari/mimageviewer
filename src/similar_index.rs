@@ -825,29 +825,17 @@ impl SimilarIndexManager {
                 let cpu_started = perf_started.and_then(|_| current_thread_cpu_100ns());
                 let trace_id = perf_started.map_or(0, |_| next_similar_query_trace_id());
                 if perf_started.is_some() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "similar_item",
                         "start",
-                        Some(&query_key),
-                        trace_id,
-                        &[
-                            (
-                                "scope_revision",
-                                serde_json::Value::from(stamp.scope_revision),
-                            ),
-                            (
-                                "publication_revision",
-                                serde_json::Value::from(stamp.publication_revision),
-                            ),
-                            (
-                                "snapshot_records",
-                                serde_json::Value::from(index.record_count() as u64),
-                            ),
-                            (
-                                "priority",
-                                serde_json::Value::from(current_thread_priority()),
-                            ),
-                        ],
+                        optional_key = Some(&query_key),
+                        seq = trace_id,
+                        {
+                            "scope_revision": stamp.scope_revision,
+                            "publication_revision": stamp.publication_revision,
+                            "snapshot_records": index.record_count() as u64,
+                            "priority": current_thread_priority(),
+                        },
                     );
                 }
                 #[cfg(test)]
@@ -1510,9 +1498,9 @@ impl ReconcileRunTelemetry {
         page_order_elapsed: Duration,
         memory_load_elapsed_us: u64,
         ack_elapsed: Duration,
-    ) -> String {
+    ) -> mimageviewer_safe_log::SafeText {
         // The eager memory load overlaps cleanup and the ack wait; these are not additive.
-        format!(
+        crate::safe_format!(
             "similar reconcile reused initial: skipped=true cleanup_ms={:.1} page_order_ms={:.1} memory_ms={:.1} ack_ms={:.1}",
             self.reused_cleanup_time.snapshot().total_us as f64 / 1000.0,
             page_order_elapsed.as_secs_f64() * 1000.0,
@@ -1521,10 +1509,13 @@ impl ReconcileRunTelemetry {
         )
     }
 
-    fn prefix(&self) -> String {
-        format!(
+    fn prefix(&self) -> mimageviewer_safe_log::SafeText {
+        crate::safe_format!(
             "job={}:{} kind={} reason={}",
-            self.config_epoch, self.start_event_seq, self.kind, self.reason
+            self.config_epoch,
+            self.start_event_seq,
+            self.kind,
+            self.reason
         )
     }
 
@@ -2113,16 +2104,16 @@ impl BookQueryRuntime<Arc<BookQuery>> for SchedulerBookQueryRuntime {
         let cpu_started = perf_started.and_then(|_| current_thread_cpu_100ns());
         let trace_id = perf_started.map_or(0, |_| next_similar_query_trace_id());
         if perf_started.is_some() {
-            crate::perf::event(
-                "similar_book",
-                "start",
-                Some(request.container_key()),
-                trace_id,
-                &[(
-                    "priority",
-                    serde_json::Value::from(current_thread_priority()),
-                )],
-            );
+            {
+                let fields = crate::perf_fields!(    "priority": current_thread_priority());
+                crate::perf_event!(
+                    "similar_book",
+                    "start",
+                    optional_key = Some(request.container_key()),
+                    seq = trace_id,
+                    fields
+                )
+            };
         }
         let SchedulerBookQueryObservation { terminal, stats } =
             self.execute_inner(&request, Arc::clone(&cancel), perf_started.is_some());
@@ -2132,73 +2123,31 @@ impl BookQueryRuntime<Arc<BookQuery>> for SchedulerBookQueryRuntime {
             let cpu_ms = cpu_started
                 .zip(current_thread_cpu_100ns())
                 .map(|(before, after)| after.saturating_sub(before) as f64 / 10_000.0);
-            crate::perf::event(
+            crate::perf_event!(
                 "similar_book",
                 "end",
-                Some(request.container_key()),
-                trace_id,
-                &[
-                    (
-                        "wall_ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "thread_cpu_ms",
-                        cpu_ms.map_or(serde_json::Value::Null, serde_json::Value::from),
-                    ),
-                    (
-                        "priority",
-                        serde_json::Value::from(current_thread_priority()),
-                    ),
-                    ("cancelled", serde_json::Value::from(cancelled)),
-                    ("active", serde_json::Value::from(!cancelled)),
-                    ("stale", serde_json::Value::from(cancelled)),
-                    (
-                        "terminal",
-                        serde_json::Value::from(book_query_terminal_label(&terminal)),
-                    ),
-                    ("hit_count", serde_json::Value::from(hit_count as u64)),
-                    (
-                        "override_count",
-                        serde_json::Value::from(override_count as u64),
-                    ),
-                    (
-                        "origin_page_count",
-                        serde_json::Value::from(stats.origin_page_count),
-                    ),
-                    (
-                        "origin_unique_signature_count",
-                        serde_json::Value::from(stats.origin_unique_signature_count),
-                    ),
-                    (
-                        "candidate_book_count_discovered",
-                        serde_json::Value::from(stats.candidate_book_count_discovered),
-                    ),
-                    (
-                        "candidate_book_count_retained",
-                        serde_json::Value::from(stats.candidate_book_count_retained),
-                    ),
-                    (
-                        "retained_candidate_page_count",
-                        serde_json::Value::from(stats.retained_candidate_page_count),
-                    ),
-                    (
-                        "origin_neighborhood_lookup_count",
-                        serde_json::Value::from(stats.origin_neighborhood_lookup_count),
-                    ),
-                    (
-                        "candidate_neighborhood_lookup_count",
-                        serde_json::Value::from(stats.candidate_neighborhood_lookup_count),
-                    ),
-                    (
-                        "origin_discovery_ms",
-                        book_query_elapsed_ms(stats.origin_discovery_elapsed),
-                    ),
-                    (
-                        "candidate_verification_ms",
-                        book_query_elapsed_ms(stats.candidate_verification_elapsed),
-                    ),
-                ],
+                optional_key = Some(request.container_key()),
+                seq = trace_id,
+                {
+                    "wall_ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "thread_cpu_ms": cpu_ms,
+                    "priority": current_thread_priority(),
+                    "cancelled": cancelled,
+                    "active": !cancelled,
+                    "stale": cancelled,
+                    "terminal": book_query_terminal_label(&terminal),
+                    "hit_count": hit_count as u64,
+                    "override_count": override_count as u64,
+                    "origin_page_count": stats.origin_page_count,
+                    "origin_unique_signature_count": stats.origin_unique_signature_count,
+                    "candidate_book_count_discovered": stats.candidate_book_count_discovered,
+                    "candidate_book_count_retained": stats.candidate_book_count_retained,
+                    "retained_candidate_page_count": stats.retained_candidate_page_count,
+                    "origin_neighborhood_lookup_count": stats.origin_neighborhood_lookup_count,
+                    "candidate_neighborhood_lookup_count": stats.candidate_neighborhood_lookup_count,
+                    "origin_discovery_ms": book_query_elapsed_ms(stats.origin_discovery_elapsed),
+                    "candidate_verification_ms": book_query_elapsed_ms(stats.candidate_verification_elapsed)
+                }
             );
         }
         terminal
@@ -2293,10 +2242,8 @@ impl SchedulerBookQueryRuntime {
     }
 }
 
-fn book_query_elapsed_ms(elapsed: Option<std::time::Duration>) -> serde_json::Value {
-    elapsed.map_or(serde_json::Value::Null, |elapsed| {
-        serde_json::Value::from(elapsed.as_secs_f64() * 1000.0)
-    })
+fn book_query_elapsed_ms(elapsed: Option<std::time::Duration>) -> Option<f64> {
+    elapsed.map(|elapsed| elapsed.as_secs_f64() * 1000.0)
 }
 
 fn item_query_terminal_label(query: &ItemQuery) -> &'static str {
@@ -3501,11 +3448,14 @@ impl SimilarIndexScheduler {
                 }
             }
             if reused_initial {
-                crate::logger::log(telemetry.reused_initial_log(
-                    page_order_elapsed,
-                    self.array.load_elapsed_us(),
-                    ack_elapsed,
-                ));
+                crate::log!(
+                    "{}",
+                    telemetry.reused_initial_log(
+                        page_order_elapsed,
+                        self.array.load_elapsed_us(),
+                        ack_elapsed,
+                    )
+                );
                 if crate::perf::is_enabled() {
                     crate::perf_event!("similar", "initial_scan_done", seq = 0, {"skipped": true});
                 }
@@ -10923,11 +10873,13 @@ mod tests {
             .reused_cleanup_time
             .observe(Duration::from_micros(1200));
         assert_eq!(
-            telemetry.reused_initial_log(
-                Duration::from_micros(300),
-                137_000,
-                Duration::from_micros(5000),
-            ),
+            telemetry
+                .reused_initial_log(
+                    Duration::from_micros(300),
+                    137_000,
+                    Duration::from_micros(5000),
+                )
+                .as_str(),
             "similar reconcile reused initial: skipped=true cleanup_ms=1.2 page_order_ms=0.3 memory_ms=137.0 ack_ms=5.0"
         );
     }

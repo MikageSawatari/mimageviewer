@@ -1497,11 +1497,14 @@ impl CatalogDb {
             .map(Some)
             .map_err(|error| error.to_string());
         }
-        crate::logger::log(format!(
-            "folder selection legacy catalog initialization failed: {}: {}",
-            db_path.display(),
-            initialization.unwrap_err()
-        ));
+        {
+            let __log_arg_1 = &(initialization.unwrap_err());
+            crate::log!(
+                "folder selection legacy catalog initialization failed: {}: {}",
+                db_path.display(),
+                __log_arg_1
+            )
+        };
         // Initialization can partially alter the schema before failing. Store
         // the post-attempt stamp so that this very attempt cannot trigger an
         // immediate retry on the next failed proof validation.

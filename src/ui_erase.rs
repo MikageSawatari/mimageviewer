@@ -3595,10 +3595,10 @@ impl App {
             Ok(()) => {
                 crate::log!("erase: auto-applying saved mask for idx={idx} context={context:?}")
             }
-            Err(reason) => crate::logger::log(format!(
+            Err(reason) => crate::log!(
                 "erase: auto-apply skipped reason={reason:?} idx={idx} context={context:?} key={:?}",
                 self.current_erase_result_key(idx)
-            )),
+            ),
         }
     }
 
@@ -4011,12 +4011,12 @@ impl App {
         if pending.items_generation != self.items_generation
             || pending.path_key != self.page_path_key(idx)
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: inpaint result discarded (stale: gen {} → {}, prefix={})",
                 pending.items_generation,
                 self.items_generation,
                 pending.purpose.origin()
-            ));
+            );
             return;
         }
         let current_input_generation = self.input_generation.get(&idx).copied().unwrap_or(0);
@@ -4024,7 +4024,7 @@ impl App {
         if pending.input_generation != current_input_generation
             || pending.mask_generation != current_mask_generation
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: {} inpaint result discarded (stale generation: input {} -> {}, mask {} -> {}, prefix={})",
                 if pending.purpose.is_preview() {
                     "preview"
@@ -4036,7 +4036,7 @@ impl App {
                 pending.mask_generation,
                 current_mask_generation,
                 pending.purpose.origin()
-            ));
+            );
             return;
         }
         // pixels と texture で同じ ColorImage を共有することで、UI スレッド上の
@@ -4080,11 +4080,11 @@ impl App {
                     texture: tex,
                 },
             );
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: preview inpaint complete ({} ms, prefix={})",
                 elapsed.as_millis(),
                 pending.purpose.origin()
-            ));
+            );
             if self.erase_inpaint_notification_pages().contains(&idx) {
                 self.show_feedback_toast("[補完プレビュー完了]".to_string());
             }
@@ -4113,11 +4113,11 @@ impl App {
                 self.clear_local_adjust_caches_for_idx(idx);
                 self.clear_conceal_caches(idx);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: inpaint complete ({} ms, prefix={})",
                 elapsed.as_millis(),
                 pending.purpose.origin()
-            ));
+            );
             if self.erase_inpaint_notification_pages().contains(&idx) {
                 self.show_feedback_toast("[補完完了]".to_string());
             }

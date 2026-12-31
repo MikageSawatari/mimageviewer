@@ -18041,13 +18041,13 @@ impl App {
                 AdjustScopeSelection::Standard => self.adjustment_standard_params(standard),
                 AdjustScopeSelection::Page => self.effective_params(fs_idx).clone(),
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "[adjust slot] capture slot={} idx={} scope={} {}",
                 crate::adjustment::slot_key_label(slot_idx),
                 fs_idx,
                 self.resolve_adjust_scope(fs_idx).label(),
                 crate::adjustment::color_log_summary(&params),
-            ));
+            );
             self.slot_save_dialog = Some((slot_idx, default_name, params));
         }
         if let Some(slot_idx) = load_from_slot {
@@ -18137,12 +18137,12 @@ impl App {
         }
 
         if confirmed && !name_input.trim().is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[adjust slot] save slot={} name=\"{}\" {}",
                 crate::adjustment::slot_key_label(slot_idx),
                 name_input.trim(),
                 crate::adjustment::color_log_summary(&params),
-            ));
+            );
             self.settings.preset_slots.slots[slot_idx] = Some(PresetSlot {
                 name: name_input.trim().to_string(),
                 params,

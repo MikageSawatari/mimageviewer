@@ -157,7 +157,7 @@ impl AutoTagListing {
         if let Some(last) = &mut self.last_request {
             last.response = None;
         }
-        crate::logger::log(&error);
+        crate::log!("auto_tag listing failed: {error}");
         Err(error)
     }
 
@@ -214,7 +214,7 @@ impl AutoTagListing {
                 (true, None)
             }
             Err(error) => {
-                crate::logger::log(&error);
+                crate::log!("auto_tag listing failed: {error}");
                 (false, Some(error))
             }
         }

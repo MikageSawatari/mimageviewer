@@ -144,11 +144,11 @@ impl App {
         self.prepare_page_edit_history_boundary();
         self.cancel_rating_membership_restore();
         if self.meta_undo.can_undo() || self.meta_undo.can_redo() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[UNDO] clear_meta_undo: drop {} undo, {} redo entries",
                 self.meta_undo.undo_len(),
                 self.meta_undo.redo_len(),
-            ));
+            );
             self.meta_undo.clear();
         }
         self.finish_meta_undo_boundary_cleanup();

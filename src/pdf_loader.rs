@@ -3917,7 +3917,7 @@ fn reply_stale_jobs(jobs: Vec<Job>) {
                 seq = 0,
                 {
                     "waited_ms": job.enqueued_at.elapsed().as_secs_f64() * 1000.0,
-                    "priority": format!("{:?}", job.priority),
+                    "priority": job.priority,
                 },
             );
         }
@@ -5016,7 +5016,7 @@ fn run_dispatcher(
                     {
                         "waited_ms": waited_ms,
                         "pid": pid,
-                        "priority": format!("{:?}", job.priority),
+                        "priority": job.priority,
                         "needs_open": needs_open,
                     },
                 );
@@ -5049,7 +5049,7 @@ fn run_dispatcher(
                     {
                         "wait_ms": wait_ms,
                         "pid": pid,
-                        "priority": format!("{:?}", job.priority),
+                        "priority": job.priority,
                         "needs_open": needs_open,
                     },
                 );
@@ -5091,7 +5091,7 @@ fn run_dispatcher(
                         seq = 0,
                         {
                             "open_ms": open_ms,
-                            "priority": format!("{:?}", job.priority),
+                            "priority": job.priority,
                             "pid": pid,
                             "open_in_flight": open_in_flight,
                             "ok": open_ok,
@@ -5135,7 +5135,7 @@ fn run_dispatcher(
                     seq = 0,
                     {
                         "pid": pid,
-                        "priority": format!("{:?}", job.priority),
+                        "priority": job.priority,
                         "needs_open": needs_open,
                         "expected_doc_reused": true,
                         "worker_doc_reused": worker.doc_reused,
@@ -6389,21 +6389,21 @@ fn render_page_resolved_target(
     let pool = get_pool();
     if perf_enabled {
         let busy_count = pool.workers_busy();
-        crate::perf::event(
+        crate::perf_event!(
             "pdf",
             "pool_send",
-            Some(&perf_key),
-            0,
-            &[
-                ("page", serde_json::Value::from(page_num)),
-                ("target_px", serde_json::Value::from(target_px)),
-                ("target_kind", serde_json::Value::from(target_kind)),
-                ("viewport_w", serde_json::Value::from(viewport_w)),
-                ("viewport_h", serde_json::Value::from(viewport_h)),
-                ("busy", serde_json::Value::from(busy_count)),
-                ("total", serde_json::Value::from(pool.worker_count())),
-                ("priority", serde_json::Value::from(format!("{priority:?}"))),
-            ],
+            optional_key = Some(&perf_key),
+            seq = 0,
+            {
+                "page": page_num,
+                "target_px": target_px,
+                "target_kind": target_kind,
+                "viewport_w": viewport_w,
+                "viewport_h": viewport_h,
+                "busy": busy_count,
+                "total": pool.worker_count(),
+                "priority": priority,
+            },
         );
     }
     let req = encode_render_request(&read.read_path, page_num, target, password, perf_enabled);

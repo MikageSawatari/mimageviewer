@@ -3604,7 +3604,7 @@ fn write_rgba_to_clipboard(
         let buf = match build_clipboard_dib(width, height, rgba) {
             Ok(buf) => buf,
             Err(error) => {
-                crate::logger::log(error.clone());
+                crate::log!("clipboard image write failed: {error}");
                 return ClipboardImageWriteResult::Failed(error);
             }
         };
@@ -3627,7 +3627,7 @@ fn write_rgba_to_clipboard(
         // Workers alone wait for the writer mutex; UI requests never do.
         let Ok(_lock) = CLIPBOARD_WRITE_MUTEX.lock() else {
             let error = "Clipboard image writer mutex poisoned".to_owned();
-            crate::logger::log(error.clone());
+            crate::log!("clipboard image write failed: {error}");
             return ClipboardImageWriteResult::Failed(error);
         };
         write_clipboard_if_latest(
@@ -3732,13 +3732,29 @@ trait ClipboardImageApi {
     fn register_origin(&mut self) -> Result<u32, Self::Error>;
     fn register_png(&mut self) -> Result<u32, Self::Error>;
     fn close(&mut self) -> Result<(), Self::Error>;
-    fn log(&mut self, message: String);
+    fn log_error(error: &Self::Error) -> mimageviewer_safe_log::SafeText;
+    fn log(&mut self, message: mimageviewer_safe_log::SafeText);
+}
+
+#[cfg(any(windows, test))]
+fn clipboard_log_role(role: &str) -> mimageviewer_safe_log::SafeText {
+    match role {
+        "image" => crate::safe_format!("image"),
+        "text" => crate::safe_format!("text"),
+        "PNG" => crate::safe_format!("PNG"),
+        "image origin" => crate::safe_format!("image origin"),
+        _ => crate::safe_format!("unknown"),
+    }
 }
 
 #[cfg(any(windows, test))]
 fn free_clipboard_memory<A: ClipboardImageApi>(api: &mut A, memory: A::Memory, role: &str) {
     if let Err(error) = api.free(memory) {
-        api.log(format!("Clipboard {role} free failed: {error}"));
+        api.log(crate::safe_format!(
+            "Clipboard {} free failed: {}",
+            clipboard_log_role(role),
+            A::log_error(&error)
+        ));
     }
 }
 
@@ -3752,18 +3768,30 @@ fn prepare_clipboard_memory<A: ClipboardImageApi>(
         Ok(memory) => memory,
         Err(error) => {
             let message = format!("Clipboard {role} allocation failed: {error}");
-            api.log(message.clone());
+            api.log(crate::safe_format!(
+                "Clipboard {} allocation failed: {}",
+                clipboard_log_role(role),
+                A::log_error(&error)
+            ));
             return Err(message);
         }
     };
     if let Err(error) = api.lock_and_copy(memory, bytes) {
         let message = format!("Clipboard {role} lock failed: {error}");
-        api.log(message.clone());
+        api.log(crate::safe_format!(
+            "Clipboard {} lock failed: {}",
+            clipboard_log_role(role),
+            A::log_error(&error)
+        ));
         free_clipboard_memory(api, memory, role);
         return Err(message);
     }
     if let Err(error) = api.unlock(memory) {
-        api.log(format!("Clipboard {role} unlock failed: {error}"));
+        api.log(crate::safe_format!(
+            "Clipboard {} unlock failed: {}",
+            clipboard_log_role(role),
+            A::log_error(&error)
+        ));
     }
     Ok(memory)
 }
@@ -3806,7 +3834,10 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
         let format = match api.register_png() {
             Ok(format) => format,
             Err(error) => {
-                api.log(format!("Clipboard PNG format registration failed: {error}"));
+                api.log(crate::safe_format!(
+                    "Clipboard PNG format registration failed: {}",
+                    A::log_error(&error)
+                ));
                 return None;
             }
         };
@@ -3816,7 +3847,11 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
     });
     if let Err(error) = api.open() {
         let message = format!("OpenClipboard for {role} failed: {error}");
-        api.log(message.clone());
+        api.log(crate::safe_format!(
+            "OpenClipboard for {} failed: {}",
+            clipboard_log_role(role),
+            A::log_error(&error)
+        ));
         free_clipboard_memory(api, memory, role);
         if let Some((_, memory)) = png_memory.take() {
             free_clipboard_memory(api, memory, "PNG");
@@ -3835,7 +3870,11 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
         match api.empty() {
             Err(error) => {
                 let message = format!("EmptyClipboard for {role} failed: {error}");
-                api.log(message.clone());
+                api.log(crate::safe_format!(
+                    "EmptyClipboard for {} failed: {}",
+                    clipboard_log_role(role),
+                    A::log_error(&error)
+                ));
                 free_clipboard_memory(api, memory, role);
                 ClipboardImageWriteResult::Failed(message)
             }
@@ -3844,13 +3883,20 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
                 if let Some((format, memory)) = png_memory.take()
                     && let Err(error) = api.set_data(format, memory)
                 {
-                    api.log(format!("SetClipboardData for PNG failed: {error}"));
+                    api.log(crate::safe_format!(
+                        "SetClipboardData for PNG failed: {}",
+                        A::log_error(&error)
+                    ));
                     free_clipboard_memory(api, memory, "PNG");
                 }
                 match api.set_data(format, memory) {
                     Err(error) => {
                         let message = format!("SetClipboardData for {role} failed: {error}");
-                        api.log(message.clone());
+                        api.log(crate::safe_format!(
+                            "SetClipboardData for {} failed: {}",
+                            clipboard_log_role(role),
+                            A::log_error(&error)
+                        ));
                         free_clipboard_memory(api, memory, role);
                         ClipboardImageWriteResult::Failed(message)
                     }
@@ -3858,16 +3904,18 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
                         // Marker failures must never undo or prevent the saved CF_DIB.
                         if let Some(nonce) = nonce {
                             match api.register_origin() {
-                                Err(error) => api.log(format!(
-                                    "Clipboard image origin format registration failed: {error}"
+                                Err(error) => api.log(crate::safe_format!(
+                                    "Clipboard image origin format registration failed: {}",
+                                    A::log_error(&error)
                                 )),
                                 Ok(format) => {
                                     if let Ok(marker) =
                                         prepare_clipboard_memory(api, nonce, "image origin")
                                         && let Err(error) = api.set_data(format, marker)
                                     {
-                                        api.log(format!(
-                                            "SetClipboardData for image origin failed: {error}"
+                                        api.log(crate::safe_format!(
+                                            "SetClipboardData for image origin failed: {}",
+                                            A::log_error(&error)
                                         ));
                                         free_clipboard_memory(api, marker, "image origin");
                                     }
@@ -3884,7 +3932,11 @@ fn write_clipboard_if_latest<A: ClipboardImageApi>(
         free_clipboard_memory(api, memory, "PNG");
     }
     if let Err(error) = api.close() {
-        api.log(format!("CloseClipboard for {role} failed: {error}"));
+        api.log(crate::safe_format!(
+            "CloseClipboard for {} failed: {}",
+            clipboard_log_role(role),
+            A::log_error(&error)
+        ));
     }
     copied
 }
@@ -4049,8 +4101,11 @@ impl ClipboardImageApi for NativeClipboardImageApi {
         unsafe { windows::Win32::System::DataExchange::CloseClipboard() }
     }
 
-    fn log(&mut self, message: String) {
-        crate::logger::log(message);
+    fn log_error(error: &Self::Error) -> mimageviewer_safe_log::SafeText {
+        crate::safe_format!("{error}")
+    }
+    fn log(&mut self, message: mimageviewer_safe_log::SafeText) {
+        crate::log!("{}", message);
     }
 }
 
@@ -8590,8 +8645,11 @@ mod clipboard_image_writer_tests {
             Ok(())
         }
 
-        fn log(&mut self, message: String) {
-            self.logs.push(message);
+        fn log_error(error: &Self::Error) -> mimageviewer_safe_log::SafeText {
+            crate::safe_format!("{error}")
+        }
+        fn log(&mut self, message: mimageviewer_safe_log::SafeText) {
+            self.logs.push(message.into_string());
         }
     }
 

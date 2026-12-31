@@ -414,7 +414,7 @@ pub(crate) fn report_install_result(result: Result<(), String>) {
             crate::log!("native exception logger: installed (logs/native-exception.log)")
         }
         Err(error) => {
-            crate::logger::log(&error);
+            crate::log!("native exception log failed: {error}");
             crate::log_writer::report_diagnostic_error(error);
         }
     }

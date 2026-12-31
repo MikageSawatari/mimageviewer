@@ -585,7 +585,7 @@ mod gpu_tests {
             }
             let placement = format!("[AI Sana placement] graph={name} kernels={counts:?}");
             eprintln!("{placement}");
-            crate::logger::log(placement);
+            crate::log!("[AI Sana placement] kernels={directml_kernels}");
         }
         assert!(
             directml_kernels > 0,

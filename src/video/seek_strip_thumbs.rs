@@ -2134,14 +2134,14 @@ fn process_window_request(
             .collect()
     };
     if !unresolved.is_empty() {
-        crate::logger::log(format!(
+        crate::log!(
             "[video-seek-strip] window {} left cells unresolved: exit={exit_reason} planned={:?} unresolved={unresolved:?}",
             request.id,
             planned_cells
                 .iter()
                 .map(|(index, _)| *index)
                 .collect::<Vec<_>>(),
-        ));
+        );
     }
     emit_decode(path, &request, runtime, &metrics, superseded);
 }
@@ -2380,38 +2380,23 @@ fn emit_decode(
             .as_ref()
             .map(SeekStripDecoder::decode_path)
             .unwrap_or("unavailable");
-        crate::perf::event(
+        crate::perf_event!(
             "video_strip",
             "decode",
-            Some(&key),
-            0,
-            &[
-                ("request_id", serde_json::Value::from(request.id)),
-                (
-                    "seek_ms",
-                    serde_json::Value::from(metrics.seek.as_secs_f64() * 1000.0),
-                ),
-                ("decode_ms", serde_json::Value::from(metrics.decode_ms())),
-                (
-                    "transform_ms",
-                    serde_json::Value::from(metrics.transform.as_secs_f64() * 1000.0),
-                ),
-                (
-                    "decoded_frames",
-                    serde_json::Value::from(metrics.decoded_frames as u64),
-                ),
-                (
-                    "published_cells",
-                    serde_json::Value::from(metrics.published_cells as u64),
-                ),
-                ("runs", serde_json::Value::from(metrics.runs as u64)),
-                ("superseded", serde_json::Value::from(superseded)),
-                (
-                    "discarded_cells",
-                    serde_json::Value::from(metrics.discarded_on_supersede as u64),
-                ),
-                ("decode_path", serde_json::Value::from(decode_path)),
-            ],
+            optional_key = Some(&key),
+            seq = 0,
+            {
+                "request_id": request.id,
+                "seek_ms": metrics.seek.as_secs_f64() * 1000.0,
+                "decode_ms": metrics.decode_ms(),
+                "transform_ms": metrics.transform.as_secs_f64() * 1000.0,
+                "decoded_frames": metrics.decoded_frames as u64,
+                "published_cells": metrics.published_cells as u64,
+                "runs": metrics.runs as u64,
+                "superseded": superseded,
+                "discarded_cells": metrics.discarded_on_supersede as u64,
+                "decode_path": decode_path,
+            },
         );
     }
 }

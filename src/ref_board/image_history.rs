@@ -240,18 +240,32 @@ pub(super) fn save(job: Job) -> Result<PathBuf, String> {
         vec![
             (
                 "pixels",
-                (u64::from(job.pixels.width()) * u64::from(job.pixels.height())).into(),
+                crate::perf_value!(
+                    (u64::from(job.pixels.width()) * u64::from(job.pixels.height()))
+                ),
             ),
             (
                 "encode_ms",
-                (timings.png.saturating_sub(timings.write).as_secs_f64() * 1000.0).into(),
+                crate::perf_value!(
+                    (timings.png.saturating_sub(timings.write).as_secs_f64() * 1000.0)
+                ),
             ),
-            ("write_ms", (timings.write.as_secs_f64() * 1000.0).into()),
+            (
+                "write_ms",
+                crate::perf_value!((timings.write.as_secs_f64() * 1000.0)),
+            ),
             (
                 "publish_ms",
-                (timings.publish.as_secs_f64() * 1000.0).into(),
+                crate::perf_value!((timings.publish.as_secs_f64() * 1000.0)),
             ),
-            ("result", if result.is_ok() { "ok" } else { "error" }.into()),
+            (
+                "result",
+                crate::perf_value!(if result.is_ok() {
+                    crate::safe_format!("ok")
+                } else {
+                    crate::safe_format!("error")
+                }),
+            ),
         ]
     });
     result

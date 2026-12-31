@@ -1636,23 +1636,30 @@ pub(crate) fn log_vst_button_probe(
                 && (GetWindowLongPtrW(HWND(raw as *mut _), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0)
                     != 0
         };
-        crate::logger::log(format!(
-            "[vst-button] edge={edge} foreground=0x{:x} pid={} editor=0x{:x} editor_alive={} foreground_editor={} editor_count={} owner=0x{:x} visible={} topmost={} iconic={} presenter=0x{:x} presenter_topmost={} hud=0x{:x} hud_topmost={} toggle_ran={toggle_ran}",
-            foreground.0 as u64,
-            foreground_pid,
-            editor_raw,
-            editor_alive,
-            foreground_editor.is_some(),
-            editor_hwnds.len(),
-            owner,
-            editor_alive && IsWindowVisible(editor).as_bool(),
-            editor_alive && topmost(editor_raw),
-            editor_alive && IsIconic(editor).as_bool(),
-            presenter_hwnd,
-            topmost(presenter_hwnd),
-            hud_hwnd,
-            topmost(hud_hwnd),
-        ));
+        {
+            let __log_arg_7 = &(editor_alive && IsWindowVisible(editor).as_bool());
+            let __log_arg_8 = &(editor_alive && topmost(editor_raw));
+            let __log_arg_9 = &(editor_alive && IsIconic(editor).as_bool());
+            let __log_arg_11 = &(topmost(presenter_hwnd));
+            let __log_arg_13 = &(topmost(hud_hwnd));
+            crate::log!(
+                "[vst-button] edge={edge} foreground=0x{:x} pid={} editor=0x{:x} editor_alive={} foreground_editor={} editor_count={} owner=0x{:x} visible={} topmost={} iconic={} presenter=0x{:x} presenter_topmost={} hud=0x{:x} hud_topmost={} toggle_ran={toggle_ran}",
+                foreground.0 as u64,
+                foreground_pid,
+                editor_raw,
+                editor_alive,
+                foreground_editor.is_some(),
+                editor_hwnds.len(),
+                owner,
+                __log_arg_7,
+                __log_arg_8,
+                __log_arg_9,
+                presenter_hwnd,
+                __log_arg_11,
+                hud_hwnd,
+                __log_arg_13,
+            )
+        };
     }
 }
 
@@ -1757,51 +1764,31 @@ impl AttachSpanProbe {
         self,
         attach_ok: bool,
         detach_ok: bool,
-    ) -> Option<Vec<(&'static str, serde_json::Value)>> {
+    ) -> Option<mimageviewer_safe_log::SafeFields> {
         if !self.enabled {
             return None;
         }
-        let samples = self
-            .samples
-            .into_iter()
-            .map(|sample| {
-                let serde_json::Value::Object(mut fields) = sample.modifiers.into_value() else {
-                    unreachable!("sided modifier snapshot must serialize as an object");
-                };
-                fields.insert(
-                    "point".to_owned(),
-                    serde_json::Value::from(sample.point.as_str()),
-                );
-                serde_json::Value::Object(fields)
-            })
-            .collect();
-        Some(vec![
-            ("this_tid", serde_json::Value::from(self.this_tid)),
-            (
-                "foreground_tid",
-                serde_json::Value::from(self.foreground_tid),
-            ),
-            (
-                "partner_is_miv_ui_thread",
-                serde_json::Value::from(self.partner_is_miv_ui_thread),
-            ),
-            ("attach_ok", serde_json::Value::from(attach_ok)),
-            ("detach_ok", serde_json::Value::from(detach_ok)),
-            ("samples", serde_json::Value::Array(samples)),
-        ])
+        let samples =
+            mimageviewer_safe_log::SafeValue::array(self.samples.into_iter().map(|sample| {
+                let mut fields = sample.modifiers.into_safe_fields();
+                fields.insert("point", crate::perf_value!(sample.point.as_str()));
+                fields.into_safe_value()
+            }));
+        Some(crate::perf_fields!(
+            "this_tid": self.this_tid,
+            "foreground_tid": self.foreground_tid,
+            "partner_is_miv_ui_thread": self.partner_is_miv_ui_thread,
+            "attach_ok": attach_ok,
+            "detach_ok": detach_ok,
+            "samples": samples,
+        ))
     }
 
     fn emit(self, attach_ok: bool, detach_ok: bool) {
         let Some(fields) = self.into_fields(attach_ok, detach_ok) else {
             return;
         };
-        crate::perf::event(
-            "native_presenter",
-            "attach_thread_input_probe",
-            None,
-            0,
-            &fields,
-        );
+        crate::perf_event!("native_presenter", "attach_thread_input_probe", fields);
     }
 }
 
@@ -3941,10 +3928,10 @@ mod tests {
         assert!(!native_browser_keydown_message_handled(WM_APPCOMMAND, 0xA6));
     }
 
-    fn attach_span_sample_points(fields: &[(&'static str, serde_json::Value)]) -> Vec<String> {
+    fn attach_span_sample_points(fields: &mimageviewer_safe_log::SafeFields) -> Vec<String> {
         fields
-            .iter()
-            .find_map(|(name, value)| (*name == "samples").then_some(value))
+            .as_value()
+            .get("samples")
             .and_then(serde_json::Value::as_array)
             .expect("attach span samples field")
             .iter()
@@ -3983,33 +3970,23 @@ mod tests {
             ]
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "this_tid").then_some(value)),
+            fields.as_value().get("this_tid"),
             Some(&serde_json::Value::from(10))
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "foreground_tid").then_some(value)),
+            fields.as_value().get("foreground_tid"),
             Some(&serde_json::Value::from(20))
         );
         assert_eq!(
-            fields.iter().find_map(|(name, value)| {
-                (*name == "partner_is_miv_ui_thread").then_some(value)
-            }),
+            fields.as_value().get("partner_is_miv_ui_thread"),
             Some(&serde_json::Value::Bool(true))
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "attach_ok").then_some(value)),
+            fields.as_value().get("attach_ok"),
             Some(&serde_json::Value::Bool(true))
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "detach_ok").then_some(value)),
+            fields.as_value().get("detach_ok"),
             Some(&serde_json::Value::Bool(true))
         );
     }

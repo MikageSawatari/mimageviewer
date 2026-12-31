@@ -7,7 +7,9 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use serde_json::{Map, Value, json};
+use mimageviewer_safe_log::{SafeFields, SafeValue, StableId};
+#[cfg(test)]
+use serde_json::Value;
 
 const COUNTER_CAPACITY: usize = 128;
 const SNAPSHOT_CAPACITY: usize = 32;
@@ -42,21 +44,23 @@ enum Scalar {
     Text(&'static str),
     Wide([u16; 32]),
     Rect([i32; 4]),
+    StableId(u64),
 }
 
 impl Scalar {
-    fn json(self) -> Value {
+    fn json(self) -> SafeValue {
         match self {
-            Self::U64(v) => v.into(),
-            Self::I64(v) => v.into(),
-            Self::F64(v) => v.into(),
-            Self::Bool(v) => v.into(),
-            Self::Text(v) => v.into(),
+            Self::U64(v) => crate::perf_value!(v),
+            Self::I64(v) => crate::perf_value!(v),
+            Self::F64(v) => crate::perf_value!(v),
+            Self::Bool(v) => crate::perf_value!(v),
+            Self::Text(v) => crate::perf_value!(v),
             Self::Wide(v) => {
                 let len = v.iter().position(|&unit| unit == 0).unwrap_or(v.len());
-                String::from_utf16_lossy(&v[..len]).into()
+                crate::perf_value!(String::from_utf16_lossy(&v[..len]))
             }
-            Self::Rect(v) => json!(v),
+            Self::Rect(v) => crate::perf_value!(v),
+            Self::StableId(v) => crate::perf_value!(StableId::new(v)),
         }
     }
 }
@@ -110,15 +114,19 @@ impl DiagnosticSample {
         self.push(name, Scalar::Rect(value))
     }
 
-    fn json(self) -> Value {
-        let mut map = Map::new();
+    pub(crate) fn stable_id(self, name: &'static str, value: u64) -> Self {
+        self.push(name, Scalar::StableId(value))
+    }
+
+    fn json(self) -> SafeValue {
+        let mut fields = SafeFields::empty();
         for (name, value) in self.fields[..self.len].iter().flatten() {
-            map.insert((*name).into(), value.json());
+            fields.insert(name, value.json());
         }
         if self.omitted_fields != 0 {
-            map.insert("omitted_fields".into(), self.omitted_fields.into());
+            fields.insert("omitted_fields", crate::perf_value!(self.omitted_fields));
         }
-        Value::Object(map)
+        fields.into_safe_value()
     }
 }
 
@@ -155,23 +163,17 @@ impl DiagnosticClock for PerfClock {
 }
 
 pub(crate) trait DiagnosticSink {
-    fn emit(&self, kind: &'static str, record: Value);
+    fn emit(&self, kind: &'static str, record: SafeFields);
 }
 
 pub(crate) struct PerfSink;
 
 impl DiagnosticSink for PerfSink {
-    fn emit(&self, kind: &'static str, record: Value) {
+    fn emit(&self, kind: &'static str, record: SafeFields) {
         if !crate::perf::is_enabled() {
             return;
         }
-        let extras: Vec<_> = record
-            .as_object()
-            .expect("diagnostic object")
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.clone()))
-            .collect();
-        crate::perf::event("native_diag", kind, None, 0, &extras);
+        crate::perf_event!("native_diag", kind, record);
     }
 }
 
@@ -183,8 +185,8 @@ struct Observation {
 }
 
 impl Observation {
-    fn json(self) -> Value {
-        json!({"observed_us": self.observed_us, "revision": self.revision, "sample": self.sample.json()})
+    fn json(self) -> SafeValue {
+        crate::perf_fields!("observed_us": self.observed_us, "revision": self.revision, "sample": self.sample.json()).into_safe_value()
     }
 }
 
@@ -288,55 +290,50 @@ impl State {
         }
     }
 
-    fn correlation(&self) -> Value {
-        json!({"output_id":self.output_id.get(), "window_epoch":self.window_epoch,
-            "target_role":self.target_role, "owner":self.owner})
+    fn correlation(&self) -> SafeFields {
+        crate::perf_fields!("output_id": self.output_id.get(), "window_epoch": self.window_epoch,
+            "target_role": self.target_role, "owner": self.owner)
     }
 
     fn flush(&mut self, end_us: u64, terminal: Option<&'static str>, sink: &impl DiagnosticSink) {
         for detail in self.details[..self.detail_count].iter().flatten() {
             let mut record = self.correlation();
-            let map = record.as_object_mut().unwrap();
-            map.insert("change_kind".into(), detail.kind.into());
-            map.insert("observation".into(), detail.observation.json());
+            record.insert("change_kind", crate::perf_value!(detail.kind));
+            record.insert("observation", detail.observation.json());
             sink.emit("change", record);
         }
         let mut record = self.correlation();
-        let map = record.as_object_mut().unwrap();
-        map.insert("interval_start_us".into(), self.interval_start_us.into());
-        map.insert("interval_end_us".into(), end_us.into());
-        map.insert(
-            "elapsed_us".into(),
-            end_us.saturating_sub(self.interval_start_us).into(),
+        record.insert(
+            "interval_start_us",
+            crate::perf_value!(self.interval_start_us),
         );
-        map.insert("terminal".into(), terminal.map_or(Value::Null, Into::into));
-        map.insert("revision".into(), self.revision.into());
-        let counters: Map<_, _> = self
-            .counters
-            .iter()
-            .flatten()
-            .map(|(name, n)| ((*name).into(), (*n).into()))
-            .collect();
-        map.insert("counters".into(), Value::Object(counters));
-        let changes: Vec<_> = self
-            .snapshots
-            .iter()
-            .flatten()
-            .map(|s| {
-                json!({"kind":s.kind, "total":s.total, "omitted":s.omitted,
-                "first":s.first.map(Observation::json), "last":s.last.map(Observation::json),
-                "latest":s.latest.json()})
-            })
-            .collect();
-        map.insert("changes".into(), changes.into());
-        map.insert("details_emitted".into(), self.detail_count.into());
-        map.insert(
-            "counter_slot_overflow".into(),
-            self.counter_slot_overflow.into(),
+        record.insert("interval_end_us", crate::perf_value!(end_us));
+        record.insert(
+            "elapsed_us",
+            crate::perf_value!(end_us.saturating_sub(self.interval_start_us)),
         );
-        map.insert(
-            "snapshot_slot_overflow".into(),
-            self.snapshot_slot_overflow.into(),
+        record.insert("terminal", crate::perf_value!(terminal));
+        record.insert("revision", crate::perf_value!(self.revision));
+        let mut counters = SafeFields::empty();
+        for (name, value) in self.counters.iter().flatten() {
+            counters.insert(name, crate::perf_value!(value));
+        }
+        record.insert("counters", counters.into_safe_value());
+        let changes = self.snapshots.iter().flatten().map(|s| {
+            crate::perf_fields!("kind": s.kind, "total": s.total, "omitted": s.omitted,
+                "first": s.first.map(Observation::json), "last": s.last.map(Observation::json),
+                "latest": s.latest.json())
+            .into_safe_value()
+        });
+        record.insert("changes", SafeValue::array(changes));
+        record.insert("details_emitted", crate::perf_value!(self.detail_count));
+        record.insert(
+            "counter_slot_overflow",
+            crate::perf_value!(self.counter_slot_overflow),
+        );
+        record.insert(
+            "snapshot_slot_overflow",
+            crate::perf_value!(self.snapshot_slot_overflow),
         );
         sink.emit("summary", record);
         self.interval_start_us = end_us;
@@ -526,7 +523,7 @@ pub(crate) mod test_support {
     }
     pub(crate) struct Sink;
     impl DiagnosticSink for Sink {
-        fn emit(&self, _: &'static str, _: Value) {}
+        fn emit(&self, _: &'static str, _: SafeFields) {}
     }
     pub(crate) fn recorder(enabled: bool) -> NativeDiagnostics<Clock, Sink> {
         NativeDiagnostics::with_backend(
@@ -549,7 +546,7 @@ pub(crate) mod test_support {
             .iter()
             .flatten()
             .find(|s| s.kind == kind)
-            .map(|s| s.latest.sample.json())
+            .map(|s| s.latest.sample.json().into_value())
     }
 }
 
@@ -579,8 +576,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct Sink(Rc<RefCell<Vec<(&'static str, Value)>>>);
     impl DiagnosticSink for Sink {
-        fn emit(&self, kind: &'static str, record: Value) {
-            self.0.borrow_mut().push((kind, record));
+        fn emit(&self, kind: &'static str, record: SafeFields) {
+            self.0.borrow_mut().push((kind, record.into_value()));
         }
     }
     fn fixture(id: u64, clock: &Clock, sink: &Sink) -> NativeDiagnostics<Clock, Sink> {
@@ -737,6 +734,6 @@ mod tests {
         assert_eq!(summary["counter_slot_overflow"], 3);
         assert_eq!(summary["snapshot_slot_overflow"], 1);
         assert_eq!(summary["changes"][0]["omitted"], 42);
-        assert_eq!(sample.json()["omitted_fields"], 1);
+        assert_eq!(sample.json().as_value()["omitted_fields"], 1);
     }
 }

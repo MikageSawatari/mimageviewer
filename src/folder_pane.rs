@@ -209,31 +209,40 @@ impl FolderPaneLabelGesture {
 }
 
 fn log_folder_pane_gesture(
-    kind: &str,
-    reason: impl std::fmt::Debug,
+    kind: &'static str,
+    reason: mimageviewer_safe_log::SafeText,
     previous: &str,
     path: &Path,
     pass: Option<u64>,
     time: Option<f64>,
     details: std::fmt::Arguments<'_>,
 ) {
-    let reason = format!("{reason:?}");
     let details = details.to_string();
-    crate::logger::log(format!(
+    crate::log!(
         "folder pane gesture {}: {} prev={} path={} pass={:?} t={:?} {}",
-        kind.replace('_', " "),
+        kind,
         reason,
         previous,
         path.display(),
         pass,
         time,
         details,
-    ));
+    );
     if crate::perf::is_enabled() {
         let path = path.to_string_lossy();
+        let event_kind = match kind {
+            "reset" => "gesture_reset",
+            "input_discard" => "gesture_input_discard",
+            "continuation_gate" => "gesture_continuation_gate",
+            "not_continued" => "gesture_not_continued",
+            "toggle" => "gesture_toggle",
+            "continued" => "gesture_continued",
+            "single" => "gesture_single",
+            _ => "gesture_unknown",
+        };
         crate::perf_event!(
             "folder_pane",
-            &format!("gesture_{kind}"),
+            event_kind,
             optional_key = Some(path.as_ref()),
             seq = 0,
             {
@@ -627,7 +636,7 @@ impl FolderPaneState {
         if let Some((previous, path)) = self.label_gesture.diagnostic_target() {
             log_folder_pane_gesture(
                 "reset",
-                reason,
+                crate::safe_format!("{reason:?}"),
                 previous,
                 path,
                 self.label_input.pass,
@@ -660,7 +669,7 @@ impl FolderPaneState {
         if let Some((previous, path)) = self.label_gesture.diagnostic_target() {
             log_folder_pane_gesture(
                 "input_discard",
-                reason,
+                crate::safe_format!("{reason:?}"),
                 previous,
                 path,
                 Some(pass),
@@ -678,7 +687,7 @@ impl FolderPaneState {
         if let Some((previous, path)) = self.label_gesture.diagnostic_target() {
             log_folder_pane_gesture(
                 "continuation_gate",
-                reason,
+                crate::safe_format!("{reason:?}"),
                 previous,
                 path,
                 self.label_input.pass,
@@ -785,7 +794,7 @@ impl FolderPaneState {
                 };
                 log_folder_pane_gesture(
                     "not_continued",
-                    reason,
+                    crate::safe_format!("{reason:?}"),
                     previous,
                     path,
                     self.label_input.pass,
@@ -877,7 +886,7 @@ impl FolderPaneState {
                             });
                         log_folder_pane_gesture(
                             "toggle",
-                            "SecondPressAccepted",
+                            crate::safe_format!("SecondPressAccepted"),
                             "AwaitingPress",
                             &anchor.path,
                             self.label_input.pass,
@@ -893,7 +902,7 @@ impl FolderPaneState {
                     } else {
                         log_folder_pane_gesture(
                             "continued",
-                            "AlreadyToggled",
+                            crate::safe_format!("AlreadyToggled"),
                             "AwaitingPress",
                             &anchor.path,
                             self.label_input.pass,
@@ -933,7 +942,7 @@ impl FolderPaneState {
                         .push(FolderPaneLabelResult::Single(path.clone()));
                     log_folder_pane_gesture(
                         "single",
-                        "FirstReleaseAccepted",
+                        crate::safe_format!("FirstReleaseAccepted"),
                         "FirstPress",
                         &path,
                         self.label_input.pass,
@@ -979,7 +988,7 @@ impl FolderPaneState {
         {
             log_folder_pane_gesture(
                 "reset",
-                idle_reason,
+                crate::safe_format!("{idle_reason:?}"),
                 previous,
                 &path,
                 self.label_input.pass,
@@ -2192,36 +2201,30 @@ fn emit_folder_pane_scan_perf(
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     let use_mtime = sort_order.uses_mtime();
     let mut fields = vec![
-        ("ms", serde_json::Value::from(ms)),
-        ("entries_seen", serde_json::Value::from(stats.entries_seen)),
-        (
-            "dirs_returned",
-            serde_json::Value::from(stats.dirs_returned),
-        ),
-        ("entry_errors", serde_json::Value::from(stats.entry_errors)),
+        ("ms", crate::perf_value!(ms)),
+        ("entries_seen", crate::perf_value!(stats.entries_seen)),
+        ("dirs_returned", crate::perf_value!(stats.dirs_returned)),
+        ("entry_errors", crate::perf_value!(stats.entry_errors)),
         (
             "file_type_errors",
-            serde_json::Value::from(stats.file_type_errors),
+            crate::perf_value!(stats.file_type_errors),
         ),
-        ("mtime_errors", serde_json::Value::from(stats.mtime_errors)),
-        ("canceled", serde_json::Value::from(stats.canceled)),
-        ("use_mtime", serde_json::Value::from(use_mtime)),
-        ("sort", serde_json::Value::from(format!("{sort_order:?}"))),
-        ("ok", serde_json::Value::from(result.is_ok())),
+        ("mtime_errors", crate::perf_value!(stats.mtime_errors)),
+        ("canceled", crate::perf_value!(stats.canceled)),
+        ("use_mtime", crate::perf_value!(use_mtime)),
+        ("sort", crate::perf_value!(sort_order)),
+        ("ok", crate::perf_value!(result.is_ok())),
     ];
     if let Err(err) = result {
-        fields.push((
-            "error_kind",
-            serde_json::Value::from(format!("{:?}", err.kind())),
-        ));
+        fields.push(("error_kind", crate::perf_value!(err.kind())));
     }
     let key = path.to_string_lossy();
-    crate::perf::event(
+    crate::perf_event!(
         "folder_pane",
         "scan_subfolders",
-        Some(key.as_ref()),
-        0,
-        &fields,
+        optional_key = Some(key.as_ref()),
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
     );
 }
 

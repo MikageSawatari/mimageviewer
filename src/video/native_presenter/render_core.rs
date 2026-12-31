@@ -18,7 +18,6 @@ use crate::seek_strip_menu::{
     seek_strip_menu_row_rect as native_seek_strip_menu_row_rect,
 };
 
-use serde_json::Value;
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, RECT, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
@@ -3657,13 +3656,13 @@ pub(super) struct NativeOverlayToast {
 static NEXT_NATIVE_TOAST_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeToastDropReason {
+pub(crate) enum NativeToastDropReason {
     NoEguiOverlay,
     EmptyText,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeToastEndReason {
+pub(crate) enum NativeToastEndReason {
     Expired {
         observation: NativeToastDeadlineObservation,
     },
@@ -3674,19 +3673,19 @@ enum NativeToastEndReason {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeToastNotDrawnReason {
+pub(crate) enum NativeToastNotDrawnReason {
     NoDrawingPass,
     HiddenOrTransparentInDrawingPass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeToastDrawReceipt {
+pub(crate) enum NativeToastDrawReceipt {
     NeverDrawn(NativeToastNotDrawnReason),
     Drawn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeToastDeadlineObservation {
+pub(crate) enum NativeToastDeadlineObservation {
     RenderPreparation,
     PresenterHidden,
     ExistingLoop,
@@ -3726,12 +3725,21 @@ impl NativeOverlayToast {
     }
 
     fn log_end(&self, reason: NativeToastEndReason) {
-        crate::logger::log(&format!(
-            "native-toast: stage=end toast_id={} reason={reason:?} elapsed_ms={:.3} draw_receipt={:?}",
+        let (observation, replacement_id) = match reason {
+            NativeToastEndReason::Expired { observation } => (Some(observation), None),
+            NativeToastEndReason::Replaced { by_id } => (None, Some(by_id)),
+            NativeToastEndReason::OverlayDestroyed => (None, None),
+        };
+        let draw_receipt = self.diagnostic_receipt.draw_receipt();
+        let not_drawn = match draw_receipt {
+            NativeToastDrawReceipt::NeverDrawn(reason) => Some(reason),
+            NativeToastDrawReceipt::Drawn => None,
+        };
+        crate::log!(
+            "native-toast: stage=end toast_id={} reason={reason:?} elapsed_ms={:.3} draw_receipt={draw_receipt:?} observation={observation:?} replacement_id={replacement_id:?} not_drawn={not_drawn:?}",
             self.id,
             self.started_at.elapsed().as_secs_f64() * 1000.0,
-            self.diagnostic_receipt.draw_receipt(),
-        ));
+        );
     }
 
     fn observe_deadline(&mut self, observation: NativeToastDeadlineObservation) {
@@ -7954,25 +7962,25 @@ impl NativeRenderCore {
                     .and_then(|adapter| adapter.GetDesc1());
                 let payload = match identity {
                     Ok(desc) => {
-                        let len = desc
-                            .Description
-                            .iter()
-                            .position(|unit| *unit == 0)
-                            .unwrap_or(desc.Description.len());
-                        serde_json::json!({"identity":"known", "luid":[desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart as u32],
-                            "vendor":desc.VendorId,"device":desc.DeviceId,"subsystem":desc.SubSysId,"revision":desc.Revision,
-                            "name":String::from_utf16_lossy(&desc.Description[..len]),"backend":"D3D11"})
+                        let mut fields =
+                            mimageviewer_safe_log::DxgiAdapterInfo::new(&desc).fields();
+                        fields.insert("identity", crate::perf_value!("known"));
+                        fields.insert("backend", crate::perf_value!("D3D11"));
+                        fields.into_safe_value()
                     }
                     Err(err) => {
-                        serde_json::json!({"identity":"unknown","reason":format!("{err:?}")})
+                        crate::perf_fields!("identity": "unknown", "reason": err).into_safe_value()
                     }
                 };
                 log_event(
                     "adapter_identity",
                     &[
-                        ("output_id", health.diagnostic_output_id().get().into()),
-                        ("window_epoch", window_epoch.into()),
-                        ("target_role", "video".into()),
+                        (
+                            "output_id",
+                            crate::perf_value!(health.diagnostic_output_id().get()),
+                        ),
+                        ("window_epoch", crate::perf_value!(window_epoch)),
+                        ("target_role", crate::perf_value!("video")),
                         ("adapter", payload),
                     ],
                 );
@@ -8194,8 +8202,8 @@ impl NativeRenderCore {
                             log_event(
                                 "egui_overlay_error",
                                 &[
-                                    ("error", Value::from(err.to_string())),
-                                    ("phase", Value::from("hud_path_fallback")),
+                                    ("error", crate::perf_value!(err)),
+                                    ("phase", crate::perf_value!("hud_path_fallback")),
                                 ],
                             );
                             active_topology = HostWindowTopology::PresenterOnly;
@@ -8247,10 +8255,7 @@ impl NativeRenderCore {
                             crate::log!(
                                 "native-presenter: egui overlay disabled after init failure: {err}"
                             );
-                            log_event(
-                                "egui_overlay_error",
-                                &[("error", Value::from(err.to_string()))],
-                            );
+                            log_event("egui_overlay_error", &[("error", crate::perf_value!(err))]);
                         }
                     }
                 }
@@ -8472,13 +8477,16 @@ impl NativeRenderCore {
             log_event(
                 "init",
                 &[
-                    ("width", Value::from(config.width as i64)),
-                    ("height", Value::from(config.height as i64)),
-                    ("buffer_count", Value::from(3)),
-                    ("latency", Value::from(1)),
-                    ("test_overlay", Value::from(config.test_overlay)),
-                    ("egui_overlay", Value::from(config.egui_overlay)),
-                    ("scale_filter", Value::from(config.scale_filter.perf_name())),
+                    ("width", crate::perf_value!(config.width as i64)),
+                    ("height", crate::perf_value!(config.height as i64)),
+                    ("buffer_count", crate::perf_value!(3)),
+                    ("latency", crate::perf_value!(1)),
+                    ("test_overlay", crate::perf_value!(config.test_overlay)),
+                    ("egui_overlay", crate::perf_value!(config.egui_overlay)),
+                    (
+                        "scale_filter",
+                        crate::perf_value!(config.scale_filter.perf_name()),
+                    ),
                 ],
             );
             crate::log!(
@@ -8489,8 +8497,11 @@ impl NativeRenderCore {
             log_event(
                 "video_scale_filter_selected",
                 &[
-                    ("scale_filter", Value::from(config.scale_filter.perf_name())),
-                    ("label", Value::from(config.scale_filter.label())),
+                    (
+                        "scale_filter",
+                        crate::perf_value!(config.scale_filter.perf_name()),
+                    ),
+                    ("label", crate::perf_value!(config.scale_filter.label())),
                 ],
             );
             Ok((this, active_topology, startup_window_intents))
@@ -8510,10 +8521,10 @@ impl NativeRenderCore {
         log_event(
             "initial_composition_ready",
             &[
-                ("commit_ok", Value::from(commit_ok)),
-                ("flush_ok", Value::from(flush_ok)),
-                ("commit_ms", Value::from(after_commit_ms)),
-                ("total_ms", Value::from(total_ms)),
+                ("commit_ok", crate::perf_value!(commit_ok)),
+                ("flush_ok", crate::perf_value!(flush_ok)),
+                ("commit_ms", crate::perf_value!(after_commit_ms)),
+                ("total_ms", crate::perf_value!(total_ms)),
             ],
         );
     }
@@ -8597,13 +8608,19 @@ impl NativeRenderCore {
             &[
                 (
                     "output_id",
-                    Value::from(self.health.diagnostic_output_id().get()),
+                    crate::perf_value!(self.health.diagnostic_output_id().get()),
                 ),
-                ("window_epoch", Value::from(self.window_epoch)),
-                ("width", Value::from(width as i64)),
-                ("height", Value::from(height as i64)),
-                ("surface_width", Value::from(self.surface_width as i64)),
-                ("surface_height", Value::from(self.surface_height as i64)),
+                ("window_epoch", crate::perf_value!(self.window_epoch)),
+                ("width", crate::perf_value!(width as i64)),
+                ("height", crate::perf_value!(height as i64)),
+                (
+                    "surface_width",
+                    crate::perf_value!(self.surface_width as i64),
+                ),
+                (
+                    "surface_height",
+                    crate::perf_value!(self.surface_height as i64),
+                ),
             ],
         );
         Ok(window_intents)
@@ -8653,7 +8670,7 @@ impl NativeRenderCore {
         self.update_video_visual_transform(self.width, self.height)?;
         log_event(
             "video_compact",
-            &[("compact", Value::from(self.video_compact))],
+            &[("compact", crate::perf_value!(self.video_compact))],
         );
         Ok(())
     }
@@ -8732,18 +8749,18 @@ impl NativeRenderCore {
             &[
                 (
                     "output_id",
-                    Value::from(self.health.diagnostic_output_id().get()),
+                    crate::perf_value!(self.health.diagnostic_output_id().get()),
                 ),
-                ("window_epoch", Value::from(self.window_epoch)),
-                ("sar_num", Value::from(self.sar_num as i64)),
-                ("sar_den", Value::from(self.sar_den as i64)),
+                ("window_epoch", crate::perf_value!(self.window_epoch)),
+                ("sar_num", crate::perf_value!(self.sar_num as i64)),
+                ("sar_den", crate::perf_value!(self.sar_den as i64)),
                 (
                     "rotation_degrees",
-                    Value::from(self.stream_orientation.rotation_degrees() as i64),
+                    crate::perf_value!(self.stream_orientation.rotation_degrees() as i64),
                 ),
                 (
                     "reflected",
-                    Value::from(self.stream_orientation.is_reflected()),
+                    crate::perf_value!(self.stream_orientation.is_reflected()),
                 ),
             ],
         );
@@ -9383,18 +9400,18 @@ impl NativeRenderCore {
         log_event(
             "video_scale_filter_selected",
             &[
-                ("scale_filter", Value::from(filter.perf_name())),
-                ("label", Value::from(filter.label())),
+                ("scale_filter", crate::perf_value!(filter.perf_name())),
+                ("label", crate::perf_value!(filter.label())),
                 (
                     "downscale_smoothing_percent",
-                    Value::from(self.downscale_smoothing_percent as i64),
+                    crate::perf_value!(self.downscale_smoothing_percent as i64),
                 ),
                 (
                     "anime4k_variant",
-                    Value::from(
+                    crate::perf_value!(
                         anime4k_variant
                             .map(|variant| variant.label())
-                            .unwrap_or("none"),
+                            .unwrap_or("none")
                     ),
                 ),
             ],
@@ -9767,27 +9784,33 @@ impl NativeRenderCore {
             return;
         }
         self.scale_fallback_count = self.scale_fallback_count.saturating_add(1);
-        crate::logger::log(format!(
+        crate::log!(
             "native-presenter: video scale fallback filter={} reason={} count={} {}",
             key.filter.perf_name(),
             reason.code(),
             self.scale_fallback_count,
             reason.detail()
-        ));
+        );
         log_event(
             "video_scale_fallback",
             &[
-                ("scale_filter", Value::from(key.filter.perf_name())),
-                ("reason", Value::from(reason.code())),
-                ("reason_detail", Value::from(reason.detail())),
+                ("scale_filter", crate::perf_value!(key.filter.perf_name())),
+                ("reason", crate::perf_value!(reason.code())),
+                ("reason_detail", crate::perf_value!(reason.detail())),
                 (
                     "fallback_count",
-                    Value::from(self.scale_fallback_count as i64),
+                    crate::perf_value!(self.scale_fallback_count as i64),
                 ),
-                ("source_width", Value::from(key.source_width as i64)),
-                ("source_height", Value::from(key.source_height as i64)),
-                ("target_width", Value::from(key.target_width as i64)),
-                ("target_height", Value::from(key.target_height as i64)),
+                ("source_width", crate::perf_value!(key.source_width as i64)),
+                (
+                    "source_height",
+                    crate::perf_value!(key.source_height as i64),
+                ),
+                ("target_width", crate::perf_value!(key.target_width as i64)),
+                (
+                    "target_height",
+                    crate::perf_value!(key.target_height as i64),
+                ),
             ],
         );
         self.active_scale_fallback = Some(ActiveVideoScaleFallback { key, reason });
@@ -10193,14 +10216,14 @@ impl NativeRenderCore {
             &[
                 (
                     "output_id",
-                    Value::from(self.health.diagnostic_output_id().get()),
+                    crate::perf_value!(self.health.diagnostic_output_id().get()),
                 ),
-                ("window_epoch", Value::from(self.window_epoch)),
-                ("surface_width", Value::from(new_w as i64)),
-                ("surface_height", Value::from(new_h as i64)),
+                ("window_epoch", crate::perf_value!(self.window_epoch)),
+                ("surface_width", crate::perf_value!(new_w as i64)),
+                ("surface_height", crate::perf_value!(new_h as i64)),
                 (
                     "surface_content",
-                    Value::from(match new_content {
+                    crate::perf_value!(match new_content {
                         VideoSurfaceContent::LegacySource { .. } => "legacy_source",
                         VideoSurfaceContent::DisplayResolved => "display_resolved",
                         VideoSurfaceContent::PanoramaResolved => "panorama_resolved",
@@ -10208,29 +10231,29 @@ impl NativeRenderCore {
                 ),
                 (
                     "scale_filter",
-                    Value::from(self.selected_scale_filter.perf_name()),
+                    crate::perf_value!(self.selected_scale_filter.perf_name()),
                 ),
                 (
                     "surface_swap_count",
-                    Value::from(self.surface_swap_count as i64),
+                    crate::perf_value!(self.surface_swap_count as i64),
                 ),
-                ("sar_num", Value::from(self.sar_num as i64)),
-                ("sar_den", Value::from(self.sar_den as i64)),
+                ("sar_num", crate::perf_value!(self.sar_num as i64)),
+                ("sar_den", crate::perf_value!(self.sar_den as i64)),
                 (
                     "rotation_degrees",
-                    Value::from(self.stream_orientation.rotation_degrees() as i64),
+                    crate::perf_value!(self.stream_orientation.rotation_degrees() as i64),
                 ),
                 (
                     "reflected",
-                    Value::from(self.stream_orientation.is_reflected()),
+                    crate::perf_value!(self.stream_orientation.is_reflected()),
                 ),
-                ("geom_ms", Value::from(geom_ms)),
-                ("commit_sync_ms", Value::from(commit_sync_ms)),
-                ("draw_wait_result", Value::from(draw_wait.name())),
-                ("draw_wait_ms", Value::from(draw_wait_ms)),
+                ("geom_ms", crate::perf_value!(geom_ms)),
+                ("commit_sync_ms", crate::perf_value!(commit_sync_ms)),
+                ("draw_wait_result", crate::perf_value!(draw_wait.name())),
+                ("draw_wait_ms", crate::perf_value!(draw_wait_ms)),
                 (
                     "retired_len",
-                    Value::from(self.retired_video_surfaces.len() as i64),
+                    crate::perf_value!(self.retired_video_surfaces.len() as i64),
                 ),
             ],
         );
@@ -10240,23 +10263,23 @@ impl NativeRenderCore {
             "video_surface_swap",
             "after_video_swap_chain_replace",
             &[
-                ("surface_width", Value::from(new_w as i64)),
-                ("surface_height", Value::from(new_h as i64)),
+                ("surface_width", crate::perf_value!(new_w as i64)),
+                ("surface_height", crate::perf_value!(new_h as i64)),
                 (
                     "retired_video_surfaces_len",
-                    Value::from(self.retired_video_surfaces.len() as i64),
+                    crate::perf_value!(self.retired_video_surfaces.len() as i64),
                 ),
                 (
                     "shared_texture_cache_len",
-                    Value::from(self.shared_texture_cache.len() as i64),
+                    crate::perf_value!(self.shared_texture_cache.len() as i64),
                 ),
                 (
                     "grade_intermediate_bytes",
-                    Value::from(grade_intermediate_bytes),
+                    crate::perf_value!(grade_intermediate_bytes),
                 ),
                 (
                     "resample_intermediate_bytes",
-                    Value::from(resample_intermediate_bytes),
+                    crate::perf_value!(resample_intermediate_bytes),
                 ),
             ],
         );
@@ -10837,25 +10860,28 @@ impl NativeRenderCore {
         }
     }
 
-    pub(crate) fn hud_debug_description(&self, regions: &[RECT]) -> Option<String> {
+    pub(crate) fn hud_debug_description(
+        &self,
+        regions: &[RECT],
+    ) -> Option<mimageviewer_safe_log::SafeText> {
         if !hud_debug_enabled() {
             return None;
         }
         let overlay = self.egui_overlay.as_ref()?;
-        let rects = regions
-            .iter()
-            .map(|rect| {
-                format!(
-                    "({},{} {}x{})",
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        Some(format!(
+        let mut rects = crate::safe_format!("");
+        for (index, rect) in regions.iter().enumerate() {
+            if index != 0 {
+                rects.push(&crate::safe_format!(", "));
+            }
+            rects.push(&crate::safe_format!(
+                "({},{} {}x{})",
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top
+            ));
+        }
+        Some(crate::safe_format!(
             "[HUD-DEBUG] regions changed n={} ptr={:?} top_bar={} hud_vis={} right={} jump={} vst3={} thumb={} pin={} rects=[{}]",
             regions.len(),
             overlay.pointer_pos,
@@ -11851,28 +11877,28 @@ impl NativeRenderCore {
         log_event(
             "pixel_probe",
             &[
-                ("path", Value::from(path)),
-                ("fence_gen", Value::from(fence_gen as i64)),
-                ("fence_value", Value::from(fence_value as i64)),
-                ("fence_wait_ms", Value::from(fence_wait_ms)),
-                ("source_b", Value::from(src.b as i64)),
-                ("source_g", Value::from(src.g as i64)),
-                ("source_r", Value::from(src.r as i64)),
-                ("source_a", Value::from(src.a as i64)),
-                ("source_x", Value::from(src.x as i64)),
-                ("source_y", Value::from(src.y as i64)),
-                ("source_width", Value::from(src.width as i64)),
-                ("source_height", Value::from(src.height as i64)),
-                ("source_format", Value::from(src.format as i64)),
-                ("backbuffer_b", Value::from(dst.b as i64)),
-                ("backbuffer_g", Value::from(dst.g as i64)),
-                ("backbuffer_r", Value::from(dst.r as i64)),
-                ("backbuffer_a", Value::from(dst.a as i64)),
-                ("backbuffer_x", Value::from(dst.x as i64)),
-                ("backbuffer_y", Value::from(dst.y as i64)),
-                ("backbuffer_width", Value::from(dst.width as i64)),
-                ("backbuffer_height", Value::from(dst.height as i64)),
-                ("backbuffer_format", Value::from(dst.format as i64)),
+                ("path", crate::perf_value!(path)),
+                ("fence_gen", crate::perf_value!(fence_gen as i64)),
+                ("fence_value", crate::perf_value!(fence_value as i64)),
+                ("fence_wait_ms", crate::perf_value!(fence_wait_ms)),
+                ("source_b", crate::perf_value!(src.b as i64)),
+                ("source_g", crate::perf_value!(src.g as i64)),
+                ("source_r", crate::perf_value!(src.r as i64)),
+                ("source_a", crate::perf_value!(src.a as i64)),
+                ("source_x", crate::perf_value!(src.x as i64)),
+                ("source_y", crate::perf_value!(src.y as i64)),
+                ("source_width", crate::perf_value!(src.width as i64)),
+                ("source_height", crate::perf_value!(src.height as i64)),
+                ("source_format", crate::perf_value!(src.format as i64)),
+                ("backbuffer_b", crate::perf_value!(dst.b as i64)),
+                ("backbuffer_g", crate::perf_value!(dst.g as i64)),
+                ("backbuffer_r", crate::perf_value!(dst.r as i64)),
+                ("backbuffer_a", crate::perf_value!(dst.a as i64)),
+                ("backbuffer_x", crate::perf_value!(dst.x as i64)),
+                ("backbuffer_y", crate::perf_value!(dst.y as i64)),
+                ("backbuffer_width", crate::perf_value!(dst.width as i64)),
+                ("backbuffer_height", crate::perf_value!(dst.height as i64)),
+                ("backbuffer_format", crate::perf_value!(dst.format as i64)),
             ],
         );
     }
@@ -12838,11 +12864,11 @@ impl NativeVideoCanvasBackground {
         log_event(
             "background_init",
             &[
-                ("width", Value::from(this.width as i64)),
-                ("height", Value::from(this.height as i64)),
-                ("color_r", Value::from(this.color[0] as i64)),
-                ("color_g", Value::from(this.color[1] as i64)),
-                ("color_b", Value::from(this.color[2] as i64)),
+                ("width", crate::perf_value!(this.width as i64)),
+                ("height", crate::perf_value!(this.height as i64)),
+                ("color_r", crate::perf_value!(this.color[0] as i64)),
+                ("color_g", crate::perf_value!(this.color[1] as i64)),
+                ("color_b", crate::perf_value!(this.color[2] as i64)),
             ],
         );
         Ok(this)
@@ -13270,19 +13296,21 @@ impl NativeEguiOverlay {
                 log_event(
                     "adapter_identity",
                     &[
-                        ("output_id", health.diagnostic_output_id().get().into()),
-                        ("window_epoch", window_epoch.into()),
-                        ("device_generation", device_generation.into()),
+                        (
+                            "output_id",
+                            crate::perf_value!(health.diagnostic_output_id().get()),
+                        ),
+                        ("window_epoch", crate::perf_value!(window_epoch)),
+                        ("device_generation", crate::perf_value!(device_generation)),
                         (
                             "target_role",
-                            if after_visual.is_some() {
+                            crate::perf_value!(if after_visual.is_some() {
                                 "presenter_overlay"
                             } else {
                                 "hud"
-                            }
-                            .into(),
+                            }),
                         ),
-                        ("adapter", identity.json()),
+                        ("adapter", identity.perf_value()),
                     ],
                 );
             }
@@ -13383,26 +13411,52 @@ impl NativeEguiOverlay {
         log_event(
             "egui_overlay_init",
             &[
-                ("width", Value::from(this.width as i64)),
-                ("height", Value::from(this.height as i64)),
-                ("format", Value::from(format!("{:?}", this.gpu.format))),
+                ("width", crate::perf_value!(this.width as i64)),
+                ("height", crate::perf_value!(this.height as i64)),
+                (
+                    "format",
+                    crate::perf_value!(match this.gpu.format {
+                        wgpu::TextureFormat::Bgra8Unorm => "Bgra8Unorm",
+                        wgpu::TextureFormat::Rgba8Unorm => "Rgba8Unorm",
+                        wgpu::TextureFormat::Bgra8UnormSrgb => "Bgra8UnormSrgb",
+                        wgpu::TextureFormat::Rgba8UnormSrgb => "Rgba8UnormSrgb",
+                        _ => "other",
+                    }),
+                ),
                 (
                     "present_mode",
-                    Value::from(format!("{:?}", this.gpu.present_mode)),
+                    crate::perf_value!(match this.gpu.present_mode {
+                        wgpu::PresentMode::AutoVsync => "AutoVsync",
+                        wgpu::PresentMode::Fifo => "Fifo",
+                        wgpu::PresentMode::Immediate => "Immediate",
+                        _ => "other",
+                    }),
                 ),
                 (
                     "alpha_mode",
-                    Value::from(format!("{:?}", this.gpu.alpha_mode)),
+                    crate::perf_value!(match this.gpu.alpha_mode {
+                        wgpu::CompositeAlphaMode::PreMultiplied => "PreMultiplied",
+                        wgpu::CompositeAlphaMode::Auto => "Auto",
+                        _ => "other",
+                    }),
                 ),
                 (
                     "adapter",
-                    Value::from(this.gpu.gpu_epoch.adapter().get_info().name),
+                    crate::perf_value!(mimageviewer_safe_log::GpuAdapterInfo::new(
+                        &this.gpu.gpu_epoch.adapter().get_info()
+                    )),
                 ),
-                ("device_generation", Value::from(device_generation)),
-                ("device_reused", Value::from(device_reused)),
-                ("configure_ms", Value::from(configure_ms)),
-                ("pixels_per_point", Value::from(this.pixels_per_point)),
-                ("visual_attached", Value::from(this.gpu.visual_attached)),
+                ("device_generation", crate::perf_value!(device_generation)),
+                ("device_reused", crate::perf_value!(device_reused)),
+                ("configure_ms", crate::perf_value!(configure_ms)),
+                (
+                    "pixels_per_point",
+                    crate::perf_value!(this.pixels_per_point),
+                ),
+                (
+                    "visual_attached",
+                    crate::perf_value!(this.gpu.visual_attached),
+                ),
             ],
         );
         Ok(this)
@@ -15329,11 +15383,11 @@ impl NativeEguiOverlayState {
             centered,
             timing,
         });
-        crate::logger::log(&format!(
+        crate::log!(
             "native-toast: stage=accept toast_id={id} centered={centered} linger_ms={:.3} window_epoch={}",
             timing.native_linger().as_secs_f64() * 1000.0,
             self.window_epoch,
-        ));
+        );
         self.dirty = true;
     }
 
@@ -15392,13 +15446,13 @@ impl NativeEguiOverlayState {
                 (rect.max.x * ppp).round() as i32,
                 (rect.max.y * ppp).round() as i32,
             ];
-            crate::logger::log(&format!(
+            crate::log!(
                 "native-toast: stage=first_draw toast_id={} proof=cpu_logical_draw elapsed_ms={:.3} rect_px={rect_px:?} hud_regions={} window_epoch={}",
                 toast.id,
                 toast.started_at.elapsed().as_secs_f64() * 1000.0,
                 self.compute_hud_regions().len(),
                 self.window_epoch,
-            ));
+            );
             NativeToastDrawReceipt::Drawn
         } else {
             NativeToastDrawReceipt::NeverDrawn(
@@ -19119,41 +19173,56 @@ impl NativeEguiOverlay {
             &[
                 (
                     "output_id",
-                    Value::from(self.gpu.health.diagnostic_output_id().get()),
+                    crate::perf_value!(self.gpu.health.diagnostic_output_id().get()),
                 ),
-                ("window_epoch", Value::from(state.window_epoch)),
-                ("width", Value::from(state.width as i64)),
-                ("height", Value::from(state.height as i64)),
-                ("input_events", Value::from(pending_event_count as i64)),
-                ("native_events", Value::from(event_count as i64)),
-                ("pixels_per_point", Value::from(ppp)),
-                ("first_render", Value::from(first_render)),
+                ("window_epoch", crate::perf_value!(state.window_epoch)),
+                ("width", crate::perf_value!(state.width as i64)),
+                ("height", crate::perf_value!(state.height as i64)),
+                (
+                    "input_events",
+                    crate::perf_value!(pending_event_count as i64),
+                ),
+                ("native_events", crate::perf_value!(event_count as i64)),
+                ("pixels_per_point", crate::perf_value!(ppp)),
+                ("first_render", crate::perf_value!(first_render)),
                 (
                     "device_generation",
-                    Value::from(self.gpu.gpu_epoch.generation()),
+                    crate::perf_value!(self.gpu.gpu_epoch.generation()),
                 ),
-                ("shapes", Value::from(shape_count as i64)),
-                ("paint_jobs", Value::from(paint_jobs.len() as i64)),
-                ("texture_set_count", Value::from(texture_set_count as i64)),
-                ("wants_pointer", Value::from(state.wants_pointer_input)),
-                ("wants_keyboard", Value::from(state.wants_keyboard_input)),
-                ("hud_visible", Value::from(hud_visible)),
-                ("perf_visible", Value::from(perf_visible)),
-                ("visual_attached", Value::from(self.gpu.visual_attached)),
-                ("egui_run_ms", Value::from(egui_run_ms)),
-                ("tessellate_ms", Value::from(tessellate_ms)),
-                ("gate_wait_ms", Value::from(gate_wait_ms)),
-                ("texture_update_ms", Value::from(texture_update_ms)),
-                ("surface_acquire_ms", Value::from(surface_acquire_ms)),
+                ("shapes", crate::perf_value!(shape_count as i64)),
+                ("paint_jobs", crate::perf_value!(paint_jobs.len() as i64)),
+                (
+                    "texture_set_count",
+                    crate::perf_value!(texture_set_count as i64),
+                ),
+                (
+                    "wants_pointer",
+                    crate::perf_value!(state.wants_pointer_input),
+                ),
+                (
+                    "wants_keyboard",
+                    crate::perf_value!(state.wants_keyboard_input),
+                ),
+                ("hud_visible", crate::perf_value!(hud_visible)),
+                ("perf_visible", crate::perf_value!(perf_visible)),
+                (
+                    "visual_attached",
+                    crate::perf_value!(self.gpu.visual_attached),
+                ),
+                ("egui_run_ms", crate::perf_value!(egui_run_ms)),
+                ("tessellate_ms", crate::perf_value!(tessellate_ms)),
+                ("gate_wait_ms", crate::perf_value!(gate_wait_ms)),
+                ("texture_update_ms", crate::perf_value!(texture_update_ms)),
+                ("surface_acquire_ms", crate::perf_value!(surface_acquire_ms)),
                 (
                     "buffer_update_encode_ms",
-                    Value::from(buffer_update_encode_ms),
+                    crate::perf_value!(buffer_update_encode_ms),
                 ),
-                ("submit_present_ms", Value::from(submit_present_ms)),
-                ("gpu_span_ms", Value::from(gpu_span_ms)),
+                ("submit_present_ms", crate::perf_value!(submit_present_ms)),
+                ("gpu_span_ms", crate::perf_value!(gpu_span_ms)),
                 (
                     "render_ms",
-                    Value::from(render_t0.elapsed().as_secs_f64() * 1000.0),
+                    crate::perf_value!(render_t0.elapsed().as_secs_f64() * 1000.0),
                 ),
             ],
         );
@@ -19790,10 +19859,10 @@ impl NativeEguiOverlayGpu {
             &[
                 (
                     "output_id",
-                    Value::from(self.health.diagnostic_output_id().get()),
+                    crate::perf_value!(self.health.diagnostic_output_id().get()),
                 ),
-                ("window_epoch", Value::from(window_epoch)),
-                ("attached", Value::from(self.visual_attached)),
+                ("window_epoch", crate::perf_value!(window_epoch)),
+                ("attached", crate::perf_value!(self.visual_attached)),
             ],
         );
         Ok(())
@@ -27880,10 +27949,10 @@ impl NativeTestOverlay {
         log_event(
             "overlay_init",
             &[
-                ("width", Value::from(this.width as i64)),
-                ("height", Value::from(this.height as i64)),
-                ("alpha_mode", Value::from("premultiplied")),
-                ("transparent", Value::from(transparent)),
+                ("width", crate::perf_value!(this.width as i64)),
+                ("height", crate::perf_value!(this.height as i64)),
+                ("alpha_mode", crate::perf_value!("premultiplied")),
+                ("transparent", crate::perf_value!(transparent)),
             ],
         );
         Ok(this)
@@ -28008,8 +28077,8 @@ impl NativeTestOverlay {
         log_event(
             "overlay_present",
             &[
-                ("width", Value::from(self.width as i64)),
-                ("height", Value::from(self.height as i64)),
+                ("width", crate::perf_value!(self.width as i64)),
+                ("height", crate::perf_value!(self.height as i64)),
             ],
         );
         Ok(())
@@ -28105,8 +28174,13 @@ impl NativeRenderCore {
     }
 }
 
-fn log_event(kind: &str, fields: &[(&str, Value)]) {
-    crate::perf::event("native_presenter", kind, None, 0, fields);
+fn log_event(kind: &str, fields: &[(&str, mimageviewer_safe_log::SafeValue)]) {
+    crate::perf_event!(
+        "native_presenter",
+        kind,
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned())
+    );
 }
 
 fn transform_geometry_for_surface(
@@ -28572,13 +28646,13 @@ fn compare_pixel_probe(
         log_event(
             "pixel_probe_match",
             &[
-                ("path", Value::from(path)),
-                ("x", Value::from(actual.x as i64)),
-                ("y", Value::from(actual.y as i64)),
-                ("b", Value::from(actual.b as i64)),
-                ("g", Value::from(actual.g as i64)),
-                ("r", Value::from(actual.r as i64)),
-                ("a", Value::from(actual.a as i64)),
+                ("path", crate::perf_value!(path)),
+                ("x", crate::perf_value!(actual.x as i64)),
+                ("y", crate::perf_value!(actual.y as i64)),
+                ("b", crate::perf_value!(actual.b as i64)),
+                ("g", crate::perf_value!(actual.g as i64)),
+                ("r", crate::perf_value!(actual.r as i64)),
+                ("a", crate::perf_value!(actual.a as i64)),
             ],
         );
         return Ok(());
@@ -28587,15 +28661,15 @@ fn compare_pixel_probe(
     log_event(
         "pixel_probe_mismatch",
         &[
-            ("path", Value::from(path)),
-            ("expected_b", Value::from(expected.b as i64)),
-            ("expected_g", Value::from(expected.g as i64)),
-            ("expected_r", Value::from(expected.r as i64)),
-            ("expected_a", Value::from(expected.a as i64)),
-            ("actual_b", Value::from(actual.b as i64)),
-            ("actual_g", Value::from(actual.g as i64)),
-            ("actual_r", Value::from(actual.r as i64)),
-            ("actual_a", Value::from(actual.a as i64)),
+            ("path", crate::perf_value!(path)),
+            ("expected_b", crate::perf_value!(expected.b as i64)),
+            ("expected_g", crate::perf_value!(expected.g as i64)),
+            ("expected_r", crate::perf_value!(expected.r as i64)),
+            ("expected_a", crate::perf_value!(expected.a as i64)),
+            ("actual_b", crate::perf_value!(actual.b as i64)),
+            ("actual_g", crate::perf_value!(actual.g as i64)),
+            ("actual_r", crate::perf_value!(actual.r as i64)),
+            ("actual_a", crate::perf_value!(actual.a as i64)),
         ],
     );
     Err(format!(

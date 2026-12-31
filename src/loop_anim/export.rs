@@ -485,52 +485,25 @@ fn log_export(request: &LoopAnimExportRequest, outcome: &LoopAnimExportOutcome, 
         }
         _ => None,
     };
-    crate::perf::event(
-        "loop_anim",
-        "export",
-        None,
-        0,
-        &[
-            (
-                "format",
-                encoding_format(request.options.format).label().into(),
-            ),
-            (
-                "size",
-                serde_json::json!(request.options.canvas_size(&request.doc)),
-            ),
-            (
-                "frames",
-                encoding_plan(&request.doc, &request.options).steps.into(),
-            ),
-            ("ms", (started.elapsed().as_secs_f64() * 1000.).into()),
-            ("output", serde_json::json!(output)),
-            ("bytes", serde_json::json!(bytes)),
-            (
-                "success",
-                matches!(outcome, LoopAnimExportOutcome::Published { .. }).into(),
-            ),
-            (
-                "skipped",
-                matches!(outcome, LoopAnimExportOutcome::Skipped { .. }).into(),
-            ),
-            (
-                "cancelled",
-                matches!(outcome, LoopAnimExportOutcome::Cancelled).into(),
-            ),
-            (
-                "recipe_saved",
-                matches!(
-                    outcome,
-                    LoopAnimExportOutcome::Published {
-                        recipe: RecipeSave::Saved { .. },
-                        ..
-                    }
-                )
-                .into(),
-            ),
-        ],
-    );
+    {
+        let fields = crate::perf_fields!(    "format": encoding_format(request.options.format).label(),
+        "size": request.options.canvas_size(&request.doc),
+        "frames": encoding_plan(&request.doc, &request.options).steps,
+        "ms": (started.elapsed().as_secs_f64() * 1000.),
+        "output": output,
+        "bytes": bytes,
+        "success": matches!(outcome, LoopAnimExportOutcome::Published { .. }),
+        "skipped": matches!(outcome, LoopAnimExportOutcome::Skipped { .. }),
+        "cancelled": matches!(outcome, LoopAnimExportOutcome::Cancelled),
+        "recipe_saved": matches!(
+                        outcome,
+                        LoopAnimExportOutcome::Published {
+                            recipe: RecipeSave::Saved { .. },
+                            ..
+                        }
+                    ));
+        crate::perf_event!("loop_anim", "export", seq = 0, fields)
+    };
 }
 
 #[cfg(test)]

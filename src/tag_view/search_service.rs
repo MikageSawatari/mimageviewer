@@ -44,22 +44,17 @@ impl SearchMetrics {
         if !crate::perf::is_enabled() {
             return;
         }
-        crate::perf::event(
-            "tag_view",
-            "search_ready",
-            None,
-            0,
-            &[
-                ("index", serde_json::json!(self.index.as_str())),
-                ("build_ms", serde_json::json!(self.build_ms)),
-                ("match_ms", serde_json::json!(self.match_ms)),
-                ("classify_ms", serde_json::json!(self.classify_ms)),
-                ("sidecars_ms", serde_json::json!(self.sidecars_ms)),
-                ("prepare_ms", serde_json::json!(self.prepare_ms)),
-                ("page_edits_ms", serde_json::json!(self.page_edits_ms)),
-                ("worker_ms", serde_json::json!(Self::elapsed(worker_start))),
-            ],
-        );
+        {
+            let fields = crate::perf_fields!(    "index": self.index.as_str(),
+    "build_ms": self.build_ms,
+    "match_ms": self.match_ms,
+    "classify_ms": self.classify_ms,
+    "sidecars_ms": self.sidecars_ms,
+    "prepare_ms": self.prepare_ms,
+    "page_edits_ms": self.page_edits_ms,
+    "worker_ms": Self::elapsed(worker_start));
+            crate::perf_event!("tag_view", "search_ready", seq = 0, fields)
+        };
     }
 }
 

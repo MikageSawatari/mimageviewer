@@ -340,7 +340,7 @@ fn editor_recent_read_error_is_redacted_in_written_file() {
     assert!(recent(&service).is_empty());
     drop(guard);
     let text = fs::read_to_string(temp.path().join("logs/v2/musicvideo.log")).unwrap();
-    assert!(text.starts_with("最近使ったプロジェクト read failed: <s "));
+    assert!(text.starts_with("最近使ったプロジェクト read failed: invalid JSON line=1 column="));
     let text = without_text_numbers(&text);
     for value in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
         assert!(!text.contains(value));

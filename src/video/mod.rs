@@ -4620,8 +4620,8 @@ impl Drop for NativeVideoOutput {
                         "native_output_drop_join",
                         "after_native_video_threads_join",
                         &[
-                            ("pump_join_ok", serde_json::Value::from(pump_join_ok)),
-                            ("render_join_ok", serde_json::Value::from(render_join_ok)),
+                            ("pump_join_ok", crate::perf_value!(pump_join_ok)),
+                            ("render_join_ok", crate::perf_value!(render_join_ok)),
                         ],
                     );
                 }) {
@@ -5405,43 +5405,37 @@ fn emit_native_vram_trace(
         &[
             (
                 "source_epoch",
-                serde_json::Value::from(source.source_epoch as i64),
+                crate::perf_value!(source.source_epoch as i64),
             ),
             (
                 "source_queue_len",
-                serde_json::Value::from(source.queue.len() as i64),
+                crate::perf_value!(source.queue.len() as i64),
             ),
             (
                 "video_rx_len",
-                serde_json::Value::from(source.video_rx.len() as i64),
+                crate::perf_value!(source.video_rx.len() as i64),
             ),
             (
                 "present_retire_len",
-                serde_json::Value::from(present_retire_len as i64),
+                crate::perf_value!(present_retire_len as i64),
             ),
             (
                 "shared_texture_cache_len",
-                serde_json::Value::from(presenter.shared_texture_cache_len() as i64),
+                crate::perf_value!(presenter.shared_texture_cache_len() as i64),
             ),
             (
                 "retired_video_surfaces_len",
-                serde_json::Value::from(presenter.retired_video_surface_len() as i64),
+                crate::perf_value!(presenter.retired_video_surface_len() as i64),
             ),
-            (
-                "surface_width",
-                serde_json::Value::from(surface_width as i64),
-            ),
-            (
-                "surface_height",
-                serde_json::Value::from(surface_height as i64),
-            ),
+            ("surface_width", crate::perf_value!(surface_width as i64)),
+            ("surface_height", crate::perf_value!(surface_height as i64)),
             (
                 "grade_intermediate_bytes",
-                serde_json::Value::from(grade_intermediate_bytes),
+                crate::perf_value!(grade_intermediate_bytes),
             ),
             (
                 "resample_intermediate_bytes",
-                serde_json::Value::from(resample_intermediate_bytes),
+                crate::perf_value!(resample_intermediate_bytes),
             ),
         ],
     );
@@ -8816,27 +8810,15 @@ impl NativePresentCompletion {
                 && log_now.duration_since(source.last_big_drift_emit_at)
                     >= Duration::from_millis(100);
             if regular || big_emit_ok {
-                let av_offset_for_log = av_offset_ms_opt
-                    .map(|v| serde_json::Value::from(v as f64))
-                    .unwrap_or(serde_json::Value::Null);
-                crate::perf::event(
-                    "video",
-                    "av_drift",
-                    None,
-                    0,
-                    &[
-                        ("video_pts", serde_json::Value::from(pts)),
-                        ("now_secs", serde_json::Value::from(now_for_drift)),
-                        ("drift_ms", serde_json::Value::from(av_drift_ms as f64)),
-                        ("av_offset_ms", av_offset_for_log),
-                        (
-                            "audio_lead_ms",
-                            serde_json::Value::from(audio_lead_ms as f64),
-                        ),
-                        ("audio_active", serde_json::Value::from(audio_active)),
-                        ("big_edge", serde_json::Value::from(big_edge)),
-                    ],
-                );
+                crate::perf_event!("video", "av_drift", seq = 0, {
+                    "video_pts": pts,
+                    "now_secs": now_for_drift,
+                    "drift_ms": av_drift_ms as f64,
+                    "av_offset_ms": av_offset_ms_opt.map(|value| value as f64),
+                    "audio_lead_ms": audio_lead_ms as f64,
+                    "audio_active": audio_active,
+                    "big_edge": big_edge,
+                });
                 if regular {
                     source.last_drift_log_at = log_now;
                 }
@@ -8912,114 +8894,43 @@ impl NativePresentCompletion {
                 || last_present_log.elapsed() > Duration::from_secs(1)
             {
                 *last_present_log = Instant::now();
-                crate::perf::event(
-                    "native_presenter",
-                    "fullscreen_present",
-                    None,
-                    0,
-                    &[
-                        ("pts", serde_json::Value::from(pts)),
-                        ("clock_now", serde_json::Value::from(now_for_drift)),
-                        (
-                            "audio_audible_pts",
-                            serde_json::json!(source.audio_diagnostics.load_audio_audible_pts()),
-                        ),
-                        (
-                            "playing",
-                            serde_json::Value::from(source.clock.is_playing()),
-                        ),
-                        (
-                            "source_epoch",
-                            serde_json::Value::from(source.source_epoch as i64),
-                        ),
-                        ("seek_serial", serde_json::Value::from(serial as i64)),
-                        ("frame_width", serde_json::Value::from(frame.width as i64)),
-                        ("frame_height", serde_json::Value::from(frame.height as i64)),
-                        (
-                            "surface_width",
-                            serde_json::Value::from(outcome.surface_width as i64),
-                        ),
-                        (
-                            "surface_height",
-                            serde_json::Value::from(outcome.surface_height as i64),
-                        ),
-                        (
-                            "shared_texture_gen",
-                            serde_json::Value::from(outcome.shared_texture_gen),
-                        ),
-                        ("fence_value", serde_json::Value::from(outcome.fence_value)),
-                        (
-                            "geometry_changed",
-                            serde_json::Value::from(outcome.geometry_changed),
-                        ),
-                        (
-                            "surface_swapped",
-                            serde_json::Value::from(outcome.surface_swapped),
-                        ),
-                        (
-                            "commit_sync_ms",
-                            serde_json::Value::from(outcome.commit_sync_ms),
-                        ),
-                        (
-                            "retire_queue_len",
-                            serde_json::Value::from(retire_len as i64),
-                        ),
-                        (
-                            "queue_len",
-                            serde_json::Value::from(source.queue.len() as i64),
-                        ),
-                        ("path", serde_json::Value::from(outcome.path)),
-                        (
-                            "shared_handle",
-                            serde_json::Value::from(outcome.shared_handle),
-                        ),
-                        (
-                            "shared_cache_hit",
-                            serde_json::Value::from(outcome.shared_cache_hit),
-                        ),
-                        ("wait_ms", serde_json::Value::from(outcome.wait_ms)),
-                        (
-                            "fence_wait_ms",
-                            serde_json::Value::from(outcome.fence_wait_ms),
-                        ),
-                        (
-                            "open_shared_ms",
-                            serde_json::Value::from(outcome.open_shared_ms),
-                        ),
-                        (
-                            "keyed_mutex_ms",
-                            serde_json::Value::from(outcome.keyed_mutex_ms),
-                        ),
-                        (
-                            "keyed_mutex_cast_ms",
-                            serde_json::Value::from(outcome.keyed_mutex_cast_ms),
-                        ),
-                        (
-                            "keyed_mutex_acquire_ms",
-                            serde_json::Value::from(outcome.keyed_mutex_acquire_ms),
-                        ),
-                        (
-                            "copy_call_ms",
-                            serde_json::Value::from(outcome.copy_call_ms),
-                        ),
-                        ("copy_ms", serde_json::Value::from(outcome.copy_ms)),
-                        (
-                            "present_waitable_ms",
-                            serde_json::Value::from(outcome.present_waitable_ms),
-                        ),
-                        (
-                            "present_call_ms",
-                            serde_json::Value::from(outcome.present_call_ms),
-                        ),
-                        ("present_ms", serde_json::Value::from(outcome.present_ms)),
-                        (
-                            "sync_interval",
-                            serde_json::Value::from(sync_interval as i64),
-                        ),
-                        ("total_ms", serde_json::Value::from(total_ms)),
-                        ("source_delta_ms", serde_json::Value::from(source_delta_ms)),
-                    ],
-                );
+                {
+                    let fields = crate::perf_fields!(    "pts": pts,
+    "clock_now": now_for_drift,
+    "audio_audible_pts": source.audio_diagnostics.load_audio_audible_pts(),
+    "playing": source.clock.is_playing(),
+    "source_epoch": source.source_epoch as i64,
+    "seek_serial": serial as i64,
+    "frame_width": frame.width as i64,
+    "frame_height": frame.height as i64,
+    "surface_width": outcome.surface_width as i64,
+    "surface_height": outcome.surface_height as i64,
+    "shared_texture_gen": outcome.shared_texture_gen,
+    "fence_value": outcome.fence_value,
+    "geometry_changed": outcome.geometry_changed,
+    "surface_swapped": outcome.surface_swapped,
+    "commit_sync_ms": outcome.commit_sync_ms,
+    "retire_queue_len": retire_len as i64,
+    "queue_len": source.queue.len() as i64,
+    "path": outcome.path,
+    "shared_handle": outcome.shared_handle,
+    "shared_cache_hit": outcome.shared_cache_hit,
+    "wait_ms": outcome.wait_ms,
+    "fence_wait_ms": outcome.fence_wait_ms,
+    "open_shared_ms": outcome.open_shared_ms,
+    "keyed_mutex_ms": outcome.keyed_mutex_ms,
+    "keyed_mutex_cast_ms": outcome.keyed_mutex_cast_ms,
+    "keyed_mutex_acquire_ms": outcome.keyed_mutex_acquire_ms,
+    "copy_call_ms": outcome.copy_call_ms,
+    "copy_ms": outcome.copy_ms,
+    "present_waitable_ms": outcome.present_waitable_ms,
+    "present_call_ms": outcome.present_call_ms,
+    "present_ms": outcome.present_ms,
+    "sync_interval": sync_interval as i64,
+    "total_ms": total_ms,
+    "source_delta_ms": source_delta_ms);
+                    crate::perf_event!("native_presenter", "fullscreen_present", seq = 0, fields)
+                };
             }
         }
     }
@@ -13819,7 +13730,7 @@ impl VideoPlayer {
         if autoplay && player.error.is_none() {
             player.begin_dsp_acquisition(LocalDspPosition::CurrentAfterMetadata);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[video-debug] VideoPlayer::open done path={} autoplay={} volume={:.2} normalize_gain={:.3} audio_preroll_suspended={} engine_state={} resume_secs={:?} video_rx_len={} audio_rx_len={}",
             player.path.display(),
             autoplay,
@@ -13830,7 +13741,7 @@ impl VideoPlayer {
             player.pending_resume_secs,
             player.decode.video_rx.len(),
             player.decode.audio_rx.len()
-        ));
+        );
         player
     }
 
@@ -14774,38 +14685,22 @@ impl VideoPlayer {
         }
     }
 
-    fn play_requested_perf_fields(&self) -> [(&'static str, serde_json::Value); 8] {
-        use serde_json::Value;
-        [
-            ("seek_serial", Value::from(self.clock.current_seek_serial())),
-            ("engine_state", Value::from(self.engine_state_name())),
-            ("clock_now", Value::from(self.clock.now_secs())),
-            (
-                "last_displayed_pts",
-                serde_json::json!(self.last_displayed_pts_secs()),
-            ),
-            (
-                "frame_step_active",
-                Value::from(self.is_frame_step_active()),
-            ),
-            ("is_seeking", Value::from(self.clock.is_seeking())),
-            (
-                "audio_audible_pts",
-                serde_json::json!(self.audio_diagnostics.load_audio_audible_pts()),
-            ),
-            ("video_rx_len", Value::from(self.decode.video_rx.len())),
-        ]
+    fn play_requested_perf_fields(&self) -> mimageviewer_safe_log::SafeFields {
+        crate::perf_fields!(
+            "seek_serial": self.clock.current_seek_serial(),
+            "engine_state": self.engine_state_name(),
+            "clock_now": self.clock.now_secs(),
+            "last_displayed_pts": self.last_displayed_pts_secs(),
+            "frame_step_active": self.is_frame_step_active(),
+            "is_seeking": self.clock.is_seeking(),
+            "audio_audible_pts": self.audio_diagnostics.load_audio_audible_pts(),
+            "video_rx_len": self.decode.video_rx.len(),
+        )
     }
 
     fn emit_play_requested_perf(&self) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "video",
-                "play_requested",
-                None,
-                0,
-                &self.play_requested_perf_fields(),
-            );
+            crate::perf_event!("video", "play_requested", self.play_requested_perf_fields());
         }
     }
 
@@ -15019,13 +14914,13 @@ impl VideoPlayer {
         if prev_intent != p || force_dispatch || needs_dsp_acquisition {
             self.dispatch_play_pause(p, continuation);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[video-debug] set_playing({p}) done: engine_state={} playing={} intent={} seek_serial={}",
             self.engine_state_name(),
             self.clock.is_playing(),
             self.intent_playing(),
             self.clock.current_seek_serial()
-        ));
+        );
     }
 
     // 配信が時計なしトランスコードへ移り、再生器から映像 tap / 音声 tap / ローカル出力
@@ -19940,8 +19835,8 @@ mod tests {
         let player =
             super::VideoPlayer::disconnected_for_test(std::path::PathBuf::from("step.mp4"), 10.0);
         player.set_last_displayed_pts_for_test(9.75);
-        let fields: std::collections::HashMap<_, _> =
-            player.play_requested_perf_fields().into_iter().collect();
+        let fields = player.play_requested_perf_fields();
+        let fields = fields.as_value().as_object().unwrap();
         assert_eq!(fields["last_displayed_pts"], serde_json::json!(9.75));
         assert_eq!(fields["frame_step_active"], serde_json::json!(false));
         assert!(fields["audio_audible_pts"].is_null());

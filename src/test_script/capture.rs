@@ -355,7 +355,7 @@ impl Coordinator {
                 .find(|window| window.viewport_id == shot.viewport_id);
             let pass = self.pass_epoch.get(&shot.viewport_id).copied();
             let passed = pass.is_some_and(|(epoch, _)| epoch == previous_epoch);
-            crate::logger::log(format!(
+            crate::log!(
                 "[capture-probe] pending frame={} batch={} shot={} role={} viewport={:?} expected={} residence={} presentation={:?} backend_token={:?} hwnd={:?} pass_previous_frame={} pass_kind={}",
                 self.probe_epoch,
                 shot.batch_id,
@@ -374,7 +374,7 @@ impl Coordinator {
                 window.and_then(|window| window.hwnd),
                 passed,
                 pass.map(|(_, kind)| kind).unwrap_or("none")
-            ));
+            );
         }
         self.note_pass(egui::ViewportId::ROOT, "root");
     }
@@ -386,11 +386,11 @@ impl Coordinator {
         self.pass_epoch
             .insert(viewport_id, (self.probe_epoch, kind));
         if eframe::miv_test_script_window_witness::capture_probe_detail_allowed() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[capture-probe] app_pass frame={} viewport={viewport_id:?} kind={kind} witness={:?}",
                 self.probe_epoch,
                 eframe::miv_test_script_window_witness::active()
-            ));
+            );
         }
     }
 

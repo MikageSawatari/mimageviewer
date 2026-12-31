@@ -517,7 +517,7 @@ fn completion_events_at(
             kind.to_owned(),
             fields
                 .iter()
-                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .map(|(name, value)| ((*name).to_owned(), value.as_value().clone()))
                 .collect(),
         ));
     });

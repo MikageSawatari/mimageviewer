@@ -1428,12 +1428,12 @@ impl WaveWorkerRuntime {
         {
             self.coarse = if let Some(scale) = CoarseScale::for_duration(duration_secs) {
                 if scale.bin_secs > COARSE_BIN_SECS {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[wave] coarse column coarsened: duration {duration_secs:.0}s at {:.3}s per bin, {} bins, {:.1} MiB",
                         scale.bin_secs,
                         scale.bin_count,
                         scale.bytes() as f64 / (1024.0 * 1024.0)
-                    ));
+                    );
                 }
                 let mut coarse = CoarseWaveform::new(duration_secs, scale);
                 let cache_t0 = Instant::now();
@@ -2249,25 +2249,15 @@ fn emit_wave_perf(
 
 fn emit_wave_coarse_cache(loaded_chunks: usize, total_chunks: usize, elapsed: Duration) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             stringify!(video_strip),
             stringify!(wave_coarse_cache),
-            None,
-            0,
-            &[
-                (
-                    stringify!(loaded_chunks),
-                    serde_json::Value::from(loaded_chunks as u64),
-                ),
-                (
-                    stringify!(total_chunks),
-                    serde_json::Value::from(total_chunks as u64),
-                ),
-                (
-                    stringify!(elapsed_ms),
-                    serde_json::Value::from(elapsed.as_secs_f64() * 1000.0),
-                ),
-            ],
+            seq = 0,
+            {
+                "loaded_chunks": loaded_chunks as u64,
+                "total_chunks": total_chunks as u64,
+                "elapsed_ms": elapsed.as_secs_f64() * 1000.0,
+            },
         );
     }
 }
@@ -2282,42 +2272,20 @@ fn emit_wave_coarse_chunk(
     total_chunks: usize,
 ) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             stringify!(video_strip),
             stringify!(wave_coarse_chunk),
-            None,
-            0,
-            &[
-                (stringify!(outcome), serde_json::Value::from("success")),
-                (
-                    stringify!(chunk_index),
-                    serde_json::Value::from(chunk_index as u64),
-                ),
-                (
-                    stringify!(decode_ms),
-                    serde_json::Value::from(decode.as_secs_f64() * 1000.0),
-                ),
-                (
-                    stringify!(analyze_ms),
-                    serde_json::Value::from(analyze.as_secs_f64() * 1000.0),
-                ),
-                (
-                    stringify!(discarded_non_audio_streams),
-                    serde_json::Value::from(discarded_non_audio_streams as u64),
-                ),
-                (
-                    stringify!(covered_chunks),
-                    serde_json::Value::from(covered_chunks as u64),
-                ),
-                (
-                    stringify!(failed_chunks),
-                    serde_json::Value::from(failed_chunks as u64),
-                ),
-                (
-                    stringify!(total_chunks),
-                    serde_json::Value::from(total_chunks as u64),
-                ),
-            ],
+            seq = 0,
+            {
+                "outcome": "success",
+                "chunk_index": chunk_index as u64,
+                "decode_ms": decode.as_secs_f64() * 1000.0,
+                "analyze_ms": analyze.as_secs_f64() * 1000.0,
+                "discarded_non_audio_streams": discarded_non_audio_streams as u64,
+                "covered_chunks": covered_chunks as u64,
+                "failed_chunks": failed_chunks as u64,
+                "total_chunks": total_chunks as u64,
+            },
         );
     }
 }
@@ -2330,73 +2298,33 @@ fn emit_wave_coarse_chunk_failure(
     total_chunks: usize,
 ) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             stringify!(video_strip),
             stringify!(wave_coarse_chunk),
-            None,
-            0,
-            &[
-                (stringify!(outcome), serde_json::Value::from("failed")),
-                (
-                    stringify!(chunk_index),
-                    serde_json::Value::from(chunk_index as u64),
-                ),
-                (stringify!(reason), serde_json::Value::from(reason)),
-                (
-                    stringify!(covered_chunks),
-                    serde_json::Value::from(covered_chunks as u64),
-                ),
-                (
-                    stringify!(failed_chunks),
-                    serde_json::Value::from(failed_chunks as u64),
-                ),
-                (
-                    stringify!(total_chunks),
-                    serde_json::Value::from(total_chunks as u64),
-                ),
-            ],
+            seq = 0,
+            {
+                "outcome": "failed",
+                "chunk_index": chunk_index as u64,
+                "reason": reason,
+                "covered_chunks": covered_chunks as u64,
+                "failed_chunks": failed_chunks as u64,
+                "total_chunks": total_chunks as u64,
+            },
         );
     }
 }
 
 fn emit_wave_coarse_serve(coarse: &CoarseWaveform, signature: WaveRequestSignature) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
-            stringify!(video_strip),
-            stringify!(wave_coarse_serve),
-            None,
-            0,
-            &[
-                (
-                    stringify!(coverage_ratio),
-                    serde_json::Value::from(coarse.coverage_ratio()),
-                ),
-                (
-                    stringify!(covered_chunks),
-                    serde_json::Value::from(coarse.coverage.marked_count() as u64),
-                ),
-                (
-                    stringify!(failed_chunks),
-                    serde_json::Value::from(coarse.failed.marked_count() as u64),
-                ),
-                (
-                    stringify!(total_chunks),
-                    serde_json::Value::from(coarse.coverage.chunk_count as u64),
-                ),
-                (
-                    stringify!(complete),
-                    serde_json::Value::from(coarse.is_complete()),
-                ),
-                (
-                    stringify!(raster_span_secs),
-                    serde_json::Value::from(signature.span_secs()),
-                ),
-                (
-                    stringify!(visible_span_secs),
-                    serde_json::Value::from(signature.visible_span_secs()),
-                ),
-            ],
-        );
+        crate::perf_event!("video_strip", "wave_coarse_serve", {
+            "coverage_ratio": coarse.coverage_ratio(),
+            "covered_chunks": coarse.coverage.marked_count() as u64,
+            "failed_chunks": coarse.failed.marked_count() as u64,
+            "total_chunks": coarse.coverage.chunk_count as u64,
+            "complete": coarse.is_complete(),
+            "raster_span_secs": signature.span_secs(),
+            "visible_span_secs": signature.visible_span_secs(),
+        });
     }
 }
 

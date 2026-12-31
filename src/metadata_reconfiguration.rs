@@ -302,24 +302,23 @@ fn startup_integrity_check(stores: &Stores, owner_rows: usize) -> Result<Integri
     let counts = IntegrityCounts::new(owner_rows, not_ok_rows, &searcher)?;
     let integrity_check_ms = started.elapsed().as_secs_f64() * 1000.0;
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "startup",
             "fts_integrity_check",
-            None,
-            0,
-            &[
-                ("feature_enabled", true.into()),
-                ("owner_rows", counts.owner_rows.into()),
-                ("not_ok_rows", counts.not_ok_rows.into()),
-                ("ok_rows", counts.ok_rows.into()),
-                ("segments", counts.segments.into()),
-                ("live_docs", counts.live_docs.into()),
-                ("integrity_check_ms", integrity_check_ms.into()),
-                ("missing_suspected", counts.missing_suspected().into()),
-            ],
+            seq = 0,
+            {
+                "feature_enabled": true,
+                "owner_rows": counts.owner_rows,
+                "not_ok_rows": counts.not_ok_rows,
+                "ok_rows": counts.ok_rows,
+                "segments": counts.segments,
+                "live_docs": counts.live_docs,
+                "integrity_check_ms": integrity_check_ms,
+                "missing_suspected": counts.missing_suspected(),
+            },
         );
     }
-    crate::logger::log(format!(
+    crate::log!(
         "fts startup integrity: owner_rows={}, not_ok_rows={}, ok_rows={}, segments={}, live_docs={}, integrity_check_ms={integrity_check_ms:.3}, missing_suspected={} (count only, not path integrity)",
         counts.owner_rows,
         counts.not_ok_rows,
@@ -327,7 +326,7 @@ fn startup_integrity_check(stores: &Stores, owner_rows: usize) -> Result<Integri
         counts.segments,
         counts.live_docs,
         counts.missing_suspected()
-    ));
+    );
     if counts.missing_suspected() {
         stores.reporter.report(
             "startup integrity",

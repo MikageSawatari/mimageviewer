@@ -616,24 +616,29 @@ impl App {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         if cfg!(test) || crate::perf::is_enabled() {
             let fields = [
-                ("origin", serde_json::Value::from(origin.perf_tag())),
+                ("origin", crate::perf_value!(origin.perf_tag())),
                 (
                     "ms",
-                    serde_json::Value::from(started_at.elapsed().as_secs_f64() * 1000.0),
+                    crate::perf_value!(started_at.elapsed().as_secs_f64() * 1000.0),
                 ),
-                ("outcome", serde_json::Value::from(outcome.perf_tag())),
+                ("outcome", crate::perf_value!(outcome.perf_tag())),
             ];
             #[cfg(test)]
             SHELL_PASTE_END_FIELDS.with_borrow_mut(|events| {
                 events.push(
                     fields
                         .iter()
-                        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                        .map(|(key, value)| ((*key).to_owned(), value.as_value().clone()))
                         .collect::<serde_json::Map<_, _>>()
                         .into(),
                 );
             });
-            crate::perf::event("shell_paste", "end", None, perf_seq, &fields);
+            crate::perf_event!(
+                "shell_paste",
+                "end",
+                seq = perf_seq,
+                mimageviewer_safe_log::SafeFields::from_pairs(fields)
+            );
         }
     }
 }

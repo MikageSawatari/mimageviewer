@@ -173,7 +173,7 @@ impl App {
                 }
             }
             (false, true) => {
-                self.restore_main_when_tray_unavailable(ctx, "tray disabled");
+                self.restore_main_when_tray_unavailable(ctx, "tray_disabled");
                 // 停止: Drop 実装がスレッド shutdown を処理する。
                 self.tray_controller = None;
                 if let Some(mgr) = self.indexer_init.as_ref() {
@@ -768,7 +768,7 @@ impl App {
             .as_ref()
             .is_some_and(|controller| !controller.is_available())
         {
-            self.restore_main_when_tray_unavailable(ctx, "tray registration failed");
+            self.restore_main_when_tray_unavailable(ctx, "tray_registration_failed");
             return;
         }
         // イベント drop を考慮し、必ず atomic から最新状態を reconcile する (Codex P3)。

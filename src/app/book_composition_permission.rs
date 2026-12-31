@@ -852,17 +852,12 @@ impl App {
                 PresentationDecision::Allowed(_) => "presentation_allowed",
                 PresentationDecision::Hidden => "presentation_hidden",
             };
-            crate::perf::event(
-                "book_composition",
-                kind,
-                None,
-                self.input_seq,
-                &[
-                    ("context_id", self.spread_shift_context_id().serial().into()),
-                    ("items_generation", self.items_generation.into()),
-                    ("demand", format!("{demand:?}").into()),
-                ],
-            );
+            {
+                let fields = crate::perf_fields!(    "context_id": self.spread_shift_context_id().serial(),
+    "items_generation": self.items_generation,
+    "demand": format!("{demand:?}"));
+                crate::perf_event!("book_composition", kind, seq = self.input_seq, fields)
+            };
         }
         decision
     }

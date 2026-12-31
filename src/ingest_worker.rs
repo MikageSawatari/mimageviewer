@@ -246,17 +246,17 @@ impl<'a> IngestSession<'a> {
             Err(error) => Err(error.clone()),
         };
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "ingest",
                 "derived_text_read",
-                Some(key),
-                0,
-                &[
-                    ("store", kind.descriptor().file.into()),
-                    ("success", result.is_ok().into()),
-                    ("text_bytes", result.as_ref().map_or(0, String::len).into()),
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ],
+                optional_key = Some(key),
+                seq = 0,
+                {
+                    "store": kind.descriptor().file,
+                    "success": result.is_ok(),
+                    "text_bytes": result.as_ref().map_or(0, String::len),
+                    "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                },
             );
         }
         result.unwrap_or_else(|error| {

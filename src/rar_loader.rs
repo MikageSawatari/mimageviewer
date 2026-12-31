@@ -427,7 +427,7 @@ pub(crate) fn inspect_for_direct_read_cancelable_traced(
                 "origin": origin.diagnostic_label(),
                 "ms": elapsed_ms,
                 "scanned_entries": scanned_entries,
-                "error_kind": format!("{:?}", error.kind()),
+                "error_kind": error.kind(),
             },
         ),
     }
@@ -632,7 +632,7 @@ pub(crate) fn enumerate_image_entries_detailed_traced(
                 seq = input_seq,
                 {
                     "ms": elapsed_ms,
-                    "error_kind": format!("{:?}", error.kind()),
+                    "error_kind": error.kind(),
                 },
             )
         }

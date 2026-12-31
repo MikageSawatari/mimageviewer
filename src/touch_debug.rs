@@ -332,7 +332,7 @@ pub(crate) fn log_win32_message(
                     "ERROR".to_string()
                 };
                 let flags = info.pointerFlags;
-                crate::logger::log(format!(
+                crate::log!(
                     "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} pointer_id={} \
                      type={} screen=({},{}) client={} flags=0x{:08x} \
                      in_contact={} in_range={} primary={} canceled={}",
@@ -349,9 +349,9 @@ pub(crate) fn log_win32_message(
                     flags & POINTER_FLAG_INRANGE == POINTER_FLAG_INRANGE,
                     flags & POINTER_FLAG_PRIMARY == POINTER_FLAG_PRIMARY,
                     flags & POINTER_FLAG_CANCELED == POINTER_FLAG_CANCELED,
-                ));
+                );
             }
-            Err(err) => crate::logger::log(format!(
+            Err(err) => crate::log!(
                 "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} pointer_id={} \
                  type={} pointer_info=ERROR({err})",
                 window.label(),
@@ -359,20 +359,20 @@ pub(crate) fn log_win32_message(
                 message_name(msg),
                 pointer_id,
                 pointer_type_text,
-            )),
+            ),
         }
         return;
     }
 
     if matches!(msg, WM_TOUCH | WM_GESTURE) {
-        crate::logger::log(format!(
+        crate::log!(
             "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} wparam=0x{:x} lparam=0x{:x}",
             window.label(),
             hwnd.0,
             message_name(msg),
             wparam.0,
             lparam.0,
-        ));
+        );
         return;
     }
 
@@ -400,7 +400,7 @@ pub(crate) fn log_win32_message(
 
     let mut source = INPUT_MESSAGE_SOURCE::default();
     match unsafe { GetCurrentInputMessageSource(&mut source) } {
-        Ok(()) => crate::logger::log(format!(
+        Ok(()) => crate::log!(
             "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} source_device={}({}) \
              source_origin={}({})",
             window.label(),
@@ -410,13 +410,13 @@ pub(crate) fn log_win32_message(
             source.deviceType.0,
             origin_label(source.originId),
             source.originId.0,
-        )),
-        Err(err) => crate::logger::log(format!(
+        ),
+        Err(err) => crate::log!(
             "[TOUCH-DEBUG] win32 window={} hwnd={:p} msg={} input_source=ERROR({err})",
             window.label(),
             hwnd.0,
             message_name(msg),
-        )),
+        ),
     }
 }
 

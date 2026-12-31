@@ -454,11 +454,11 @@ fn execute_ai_colorize_stage(
     let input = match input {
         SanaInputSource::Ready(input) => {
             if input.kind != service.input_kind() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI colorize] page input kind mismatch: input={:?}, plan={:?}",
                     input.kind,
                     service.input_kind()
-                ));
+                );
                 debug_assert_eq!(
                     input.kind,
                     service.input_kind(),

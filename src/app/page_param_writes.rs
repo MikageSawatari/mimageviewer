@@ -429,35 +429,18 @@ impl App {
             let (db_ms, db_cycles) = db_cost.unwrap();
             let (runtime_ms, runtime_cycles) = runtime_cost.unwrap();
             let (publish_time, publish_cycles) = publish_start.unwrap();
-            crate::perf::event(
-                "adjust",
-                "bulk_page_write",
-                None,
-                0,
-                &[
-                    ("n", serde_json::json!(writes.len())),
-                    ("db_ms", serde_json::json!(db_ms)),
-                    ("db_cycles", serde_json::json!(db_cycles)),
-                    ("runtime_ms", serde_json::json!(runtime_ms)),
-                    ("runtime_cycles", serde_json::json!(runtime_cycles)),
-                    (
-                        "publish_ms",
-                        serde_json::json!(publish_time.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "publish_cycles",
-                        serde_json::json!(Self::thread_cycles_now().saturating_sub(publish_cycles)),
-                    ),
-                    (
-                        "total_ms",
-                        serde_json::json!(time.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "total_cycles",
-                        serde_json::json!(Self::thread_cycles_now().saturating_sub(cycles)),
-                    ),
-                ],
-            );
+            {
+                let fields = crate::perf_fields!(    "n": writes.len(),
+    "db_ms": db_ms,
+    "db_cycles": db_cycles,
+    "runtime_ms": runtime_ms,
+    "runtime_cycles": runtime_cycles,
+    "publish_ms": publish_time.elapsed().as_secs_f64() * 1000.0,
+    "publish_cycles": Self::thread_cycles_now().saturating_sub(publish_cycles),
+    "total_ms": time.elapsed().as_secs_f64() * 1000.0,
+    "total_cycles": Self::thread_cycles_now().saturating_sub(cycles));
+                crate::perf_event!("adjust", "bulk_page_write", seq = 0, fields)
+            };
         }
     }
 }

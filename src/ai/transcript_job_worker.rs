@@ -64,6 +64,20 @@ pub enum TranscriptItemOutcome {
     Cancelled,
 }
 
+impl TranscriptItemOutcome {
+    fn log_word(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::AlreadyCreated => "AlreadyCreated",
+            Self::NoAudio => "NoAudio",
+            Self::Failed => "Failed",
+            Self::FailedWritten => "FailedWritten",
+            Self::Discarded => "Discarded",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
 pub enum TranscriptWorkerEvent {
     Started { _handle: KillHandle },
     Progress { processed_ms: u64, duration_ms: u64 },
@@ -218,17 +232,27 @@ fn clock() -> Option<Instant> {
     crate::perf::is_enabled().then(Instant::now)
 }
 
-fn stage(kind: &str, started: Option<Instant>, id: u64, extras: &[(&str, serde_json::Value)]) {
+fn stage(
+    kind: &str,
+    started: Option<Instant>,
+    id: u64,
+    extras: &[(&str, mimageviewer_safe_log::SafeValue)],
+) {
     let Some(started) = started else { return };
     let mut values = vec![
         (
             "elapsed_ms",
-            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+            crate::perf_value!(started.elapsed().as_secs_f64() * 1000.0),
         ),
-        ("request_id", serde_json::json!(id)),
+        ("request_id", crate::perf_value!(id)),
     ];
     values.extend_from_slice(extras);
-    crate::perf::event("transcript", kind, None, 0, &values);
+    crate::perf_event!(
+        "transcript",
+        kind,
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(values)
+    );
 }
 
 fn run(
@@ -280,7 +304,7 @@ fn run(
         "model_load",
         started,
         0,
-        &[("success", serde_json::json!(loaded.is_ok()))],
+        &[("success", crate::perf_value!(loaded.is_ok()))],
     );
     loaded.map_err(|e| e.to_string())?;
     if control.cancel.load(Ordering::Acquire) {
@@ -315,7 +339,7 @@ fn run(
                 // commit後の取消を見てこの通知を捨ててはいけない。
                 let sent = send(events, repaint, TranscriptWorkerEvent::ItemDone(outcome));
                 let done_at = Instant::now();
-                timing.done(&format!("{outcome:?}"), received_at, done_at);
+                timing.done(outcome.log_word(), received_at, done_at);
                 if !sent {
                     break;
                 }
@@ -420,7 +444,7 @@ fn process_item(
         "infer_file",
         started,
         request_id,
-        &[("success", serde_json::json!(inferred.is_ok()))],
+        &[("success", crate::perf_value!(inferred.is_ok()))],
     );
     if cancel.load(Ordering::Acquire) {
         return Ok(TranscriptItemOutcome::Cancelled);
@@ -531,17 +555,17 @@ fn infer(
                         window_started,
                         request_id,
                         &[
-                            ("start_ms", serde_json::json!(window.start_ms)),
-                            ("read_end_ms", serde_json::json!(window.read_end_ms)),
-                            ("join_ms", serde_json::json!(window.join_ms)),
-                            ("segments", serde_json::json!(window.segments.len())),
+                            ("start_ms", crate::perf_value!(window.start_ms)),
+                            ("read_end_ms", crate::perf_value!(window.read_end_ms)),
+                            ("join_ms", crate::perf_value!(window.join_ms)),
+                            ("segments", crate::perf_value!(window.segments.len())),
                             (
                                 "utf8_discarded_bytes",
-                                serde_json::json!(window.utf8_discarded_bytes),
+                                crate::perf_value!(window.utf8_discarded_bytes),
                             ),
                             (
                                 "utf8_discarded_fragments",
-                                serde_json::json!(window.utf8_discarded_fragments),
+                                crate::perf_value!(window.utf8_discarded_fragments),
                             ),
                         ],
                     );
@@ -633,7 +657,7 @@ fn save(
         "save",
         started,
         request_id,
-        &[("success", serde_json::json!(saved.is_ok()))],
+        &[("success", crate::perf_value!(saved.is_ok()))],
     );
     // commit後にはcancelを再検査しない。保存済み通知はStoppingでも必ず採用する。
     match saved.map_err(|e| e.to_string())? {

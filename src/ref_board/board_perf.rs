@@ -6,6 +6,8 @@
 //! to the interval containing its end (an exact boundary belongs to the next
 //! interval). Empty intervals are skipped; the timer flushes completed windows
 //! without input, and shutdown flushes the remaining partial window.
+use mimageviewer_safe_log::{SafeFields, SafeValue};
+#[cfg(test)]
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -86,7 +88,7 @@ impl Kind {
         )
     }
 }
-type Extras = Vec<(&'static str, Value)>;
+type Extras = Vec<(&'static str, SafeValue)>;
 #[derive(Debug)]
 struct Report {
     kind: &'static str,
@@ -141,7 +143,12 @@ fn runtime() -> Option<Rc<Runtime>> {
                 Rc::new(Runtime::new(
                     Box::new(move || start.elapsed()),
                     Box::new(|report| {
-                        crate::perf::event("ref_board", report.kind, None, 0, &report.extras);
+                        crate::perf_event!(
+                            "ref_board",
+                            report.kind,
+                            seq = 0,
+                            SafeFields::from_pairs(report.extras)
+                        );
                     }),
                 ))
             })
@@ -175,7 +182,7 @@ impl Runtime {
                 self.emit_window(samples, false);
             }
         } else {
-            let mut fields = vec![("ms", Value::from(elapsed.as_secs_f64() * 1000.0))];
+            let mut fields = vec![("ms", crate::perf_value!(elapsed.as_secs_f64() * 1000.0))];
             fields.extend(extras);
             (self.output)(Report {
                 kind: kind.name(),
@@ -203,12 +210,16 @@ impl Runtime {
         if samples.is_empty() {
             return;
         }
-        let stages = samples.into_iter().map(|(kind, s)| (kind.name().to_owned(), serde_json::json!({
-            "count":s.count, "sum_ms":s.sum.as_secs_f64()*1000.0, "max_ms":s.max.as_secs_f64()*1000.0
-        }))).collect::<serde_json::Map<_, _>>();
+        let stages = SafeFields::from_pairs(samples.into_iter().map(|(kind, sample)| (
+            kind.name(),
+            crate::perf_fields!("count": sample.count, "sum_ms": sample.sum.as_secs_f64()*1000.0, "max_ms": sample.max.as_secs_f64()*1000.0).into_safe_value(),
+        )));
         (self.output)(Report {
             kind: "board_window",
-            extras: vec![("final", final_window.into()), ("stages", stages.into())],
+            extras: vec![
+                ("final", crate::perf_value!(final_window)),
+                ("stages", stages.into_safe_value()),
+            ],
         });
     }
 }
@@ -318,7 +329,7 @@ impl TestSession {
                     Value::Object(
                         r.extras
                             .iter()
-                            .map(|(key, value)| (key.to_string(), value.clone()))
+                            .map(|(key, value)| (key.to_string(), value.as_value().clone()))
                             .collect(),
                     ),
                 )

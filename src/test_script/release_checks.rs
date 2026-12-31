@@ -100,6 +100,116 @@ pub(crate) fn take_quit_after_finish() -> bool {
         .and_then(|mut s| s.as_mut().map(|s| std::mem::take(&mut s.quit_after_finish)))
         .unwrap_or(false)
 }
+fn qa_perf_fields(value: &Value) -> mimageviewer_safe_log::SafeFields {
+    use mimageviewer_safe_log::{SafeFields, SafeValue};
+
+    fn scalar(value: &Value) -> Option<SafeValue> {
+        match value {
+            Value::Null => Some(crate::perf_value!(None::<u64>)),
+            Value::Bool(value) => Some(crate::perf_value!(value)),
+            Value::Number(value) => {
+                if let Some(value) = value.as_u64() {
+                    Some(crate::perf_value!(value))
+                } else if let Some(value) = value.as_i64() {
+                    Some(crate::perf_value!(value))
+                } else {
+                    value.as_f64().map(|value| crate::perf_value!(value))
+                }
+            }
+            Value::String(value) => Some(crate::perf_value!(value)),
+            _ => None,
+        }
+    }
+
+    fn fields(value: &Value, names: &[&'static str]) -> SafeFields {
+        let mut fields = SafeFields::empty();
+        for &name in names {
+            if let Some(value) = value.get(name).and_then(scalar) {
+                fields.insert(name, value);
+            }
+        }
+        fields
+    }
+
+    let mut proof = fields(
+        value,
+        &[
+            "case_id",
+            "pid",
+            "executable",
+            "data_dir",
+            "seed_kind",
+            "normal_producer",
+            "pin_saved",
+            "saved_cache",
+            "folder_path",
+            "key",
+            "completed",
+            "actual_hits",
+            "granted",
+            "app_pid",
+            "root_hwnd",
+            "runner_pid",
+            "flush_complete",
+            "request_id",
+            "idx",
+            "items_gen",
+            "evaluated_display_px",
+            "input_seq",
+            "worker_pending",
+            "image_backlog_contains_request",
+            "window_visible",
+            "close_sequence",
+            "origin",
+            "from_cache",
+            "should_save",
+            "force_cache",
+            "pressed",
+            "repeat",
+            "ctrl",
+            "shift",
+            "alt",
+            "target_viewport",
+            "target_hwnd",
+            "text",
+            "loading_complete",
+            "cache_check_unix_ms",
+            "native_message",
+            "included",
+            "first",
+            "started",
+            "start_t",
+            "end_t",
+            "model",
+            "backend",
+            "pack",
+        ],
+    );
+    if let Some(targets) = value.get("targets").and_then(Value::as_array) {
+        proof.insert(
+            "targets",
+            SafeValue::array(targets.iter().map(|target| {
+                fields(
+                    target,
+                    &[
+                        "key",
+                        "idx",
+                        "items_gen",
+                        "cache_base_key",
+                        "catalog_absent",
+                        "catalog_scope",
+                        "catalog_row_key",
+                        "catalog_folder_path",
+                        "cache_map_absent",
+                    ],
+                )
+                .into_safe_value()
+            })),
+        );
+    }
+    proof
+}
+
 pub(crate) fn trace(kind: &str, mut value: Value) {
     let id = session()
         .lock()
@@ -108,11 +218,7 @@ pub(crate) fn trace(kind: &str, mut value: Value) {
         .or_else(|| STARTUP.get().map(|s| s.case_id.clone()));
     if let (Some(id), Some(fields)) = (id, value.as_object_mut()) {
         fields.insert("case_id".into(), Value::String(id));
-        let extras: Vec<_> = fields
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        crate::perf::event("qa", kind, None, 0, &extras);
+        crate::perf_event!("qa", kind, seq = 0, qa_perf_fields(&value));
         // Record after publishing: this conservative clock cannot place evidence
         // earlier than its perf event. Setup polling reads memory, never the log.
         if let Some(t) = crate::perf::program_start().map(|start| start.elapsed().as_secs_f64()) {
