@@ -5098,7 +5098,13 @@ fn process_load_request_with_provider(
     };
 
     let verified_source_bytes = match req.relative_page_provenance.as_ref() {
-        Some(provenance) => match with_verified_relative_page_bytes(provenance, |bytes| bytes) {
+        Some(provenance) => match if crate::editor_format::is_editor_path(load_path) {
+            provenance
+                .open_verified()
+                .map(|file| VerifiedSource::Editor(file.into_opened()))
+        } else {
+            with_verified_relative_page_bytes(provenance, VerifiedSource::Bytes)
+        } {
             Ok(bytes) => Some(bytes),
             Err(error) => {
                 crate::logger::log(format!(
@@ -7253,6 +7259,11 @@ fn cover_pdf_page_sizes(
     }
 }
 
+pub(crate) enum VerifiedSource {
+    Bytes(Vec<u8>),
+    Editor(crate::image_decode::OpenedFile),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_one_cached(
     virtual_folder_parent: Option<&VirtualFolderParent>,
@@ -7263,7 +7274,7 @@ pub(crate) fn load_one_cached(
     preloaded_zip_bytes: Option<Vec<u8>>,
     // manifest relative page の検証済み同一ハンドルから読み出した bytes。
     // Some のとき通常ファイル path を decoder へ渡してはならない。
-    verified_source_bytes: Option<Vec<u8>>,
+    verified_source_bytes: Option<VerifiedSource>,
     pdf_page: Option<u32>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
     pdf_credential: &crate::pdf_passwords::PdfCredential,
@@ -7382,6 +7393,11 @@ pub(crate) fn load_one_cached(
     let mut byte_orientation: u16 = 1;
     let mut render_ms: Option<f64> = None;
     let has_verified_source = verified_source_bytes.is_some();
+    let (verified_source_bytes, verified_editor) = match verified_source_bytes {
+        Some(VerifiedSource::Bytes(bytes)) => (Some(bytes), None),
+        Some(VerifiedSource::Editor(file)) => (None, Some(file)),
+        None => (None, None),
+    };
     let is_raw = zip_entry
         .map(|entry| crate::raw_format::is_raw_path(Path::new(entry)))
         .unwrap_or_else(|| crate::raw_format::is_raw_path(path));
@@ -7694,6 +7710,37 @@ pub(crate) fn load_one_cached(
                 res.image
             })
             .map_err(|e| image::ImageError::IoError(e))
+    } else if let Some(file) = verified_editor.as_ref() {
+        let source = crate::image_decode::Source::Handle {
+            file,
+            hint: path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(""),
+        };
+        let result = if is_susie_only_ext(&ext_lower(path)) {
+            crate::image_decode::susie(source, priority, cancel.cloned())
+                .map_err(image::ImageError::IoError)
+        } else {
+            crate::image_decode::decode(
+                source,
+                crate::avif_decoder::Workload::Background,
+                priority,
+                cancel,
+            )
+        };
+        result.map(|decoded| {
+            decode_source = decoded.decoder;
+            decoded_orientation = decoded.orientation;
+            if decoded.orientation == crate::image_decode::Orientation::NeedsExif {
+                byte_orientation = file
+                    .bytes()
+                    .ok()
+                    .map(read_exif_orientation_from_bytes)
+                    .unwrap_or(1);
+            }
+            decoded.image
+        })
     } else if let Some(bytes) = verified_source_bytes {
         if auto_cover_crop.is_some() {
             auto_jpeg_bytes = Some(bytes.clone());
@@ -8159,6 +8206,8 @@ pub(crate) fn load_one_cached(
                     pdf_render_validity.clone(),
                     cancel_policy,
                 )
+            } else if let Some(file)=verified_editor.as_ref(){
+                decode_cover_auto_analysis_image(crate::image_decode::Source::Handle{file,hint:path.to_str().unwrap_or("")},Some(&img),cancel)
             } else if let Some(bytes) = auto_jpeg_bytes.as_deref() {
                 decode_cover_auto_analysis_image(
                     crate::image_decode::Source::Bytes {

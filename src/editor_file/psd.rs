@@ -1,0 +1,686 @@
+use super::*;
+use flate2::read::ZlibDecoder;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const PSD_EDGE: u32 = 30_000;
+const PSB_EDGE: u32 = 300_000;
+const MAX_RESOURCES: u64 = 64 * 1024 * 1024;
+const MAX_ICC: u64 = 16 * 1024 * 1024;
+const MAX_JPEG: u64 = 16 * 1024 * 1024;
+const JPEG_EDGE: u32 = 2048;
+const MAX_CHANNELS: u16 = 56;
+
+#[derive(Clone, Copy)]
+struct Resource {
+    pos: u64,
+    len: u64,
+}
+struct Header {
+    dims: [u32; 2],
+    version: u16,
+    channels: u16,
+    depth: u16,
+    mode: u16,
+    len: u64,
+    composite: u64,
+    real: bool,
+    alpha: bool,
+    palette: Option<[u8; 768]>,
+    transparent: Option<u16>,
+    icc: Option<Resource>,
+    thumb: Option<(Resource, bool)>,
+}
+fn length(r: &mut impl Read, version: u16) -> Result<u64> {
+    if version == 2 {
+        be64(r)
+    } else {
+        be32(r).map(u64::from)
+    }
+}
+fn header(r: &mut (impl Read + Seek), composite: bool) -> Result<Header> {
+    let len = file_len(r)?;
+    if read_array::<4>(r)? != *b"8BPS" {
+        return Err(Error::NotFormat);
+    }
+    let version = be16(r)?;
+    if !matches!(version, 1 | 2) {
+        return Err(Error::UnsupportedMode);
+    }
+    if read_array::<6>(r)? != [0; 6] {
+        return Err(Error::Corrupt);
+    }
+    let channels = be16(r)?;
+    let h = be32(r)?;
+    let w = be32(r)?;
+    let depth = be16(r)?;
+    let mode = be16(r)?;
+    if channels == 0 || channels > MAX_CHANNELS || w == 0 || h == 0 {
+        return Err(Error::Corrupt);
+    }
+    if w > if version == 1 { PSD_EDGE } else { PSB_EDGE }
+        || h > if version == 1 { PSD_EDGE } else { PSB_EDGE }
+    {
+        return Err(Error::TooLarge);
+    }
+    let color_len = u64::from(be32(r)?);
+    let color_end = end_at(r.stream_position()?, color_len, len)?;
+    let palette = if mode == 2 && color_len == 768 {
+        Some(read_array(r)?)
+    } else {
+        None
+    };
+    r.seek(SeekFrom::Start(color_end))?;
+    let res_len = u64::from(be32(r)?);
+    if res_len > MAX_RESOURCES {
+        return Err(Error::TooLarge);
+    }
+    let res_end = end_at(r.stream_position()?, res_len, len)?;
+    let mut result = Header {
+        dims: [w, h],
+        version,
+        channels,
+        depth,
+        mode,
+        len,
+        composite: 0,
+        real: true,
+        alpha: false,
+        palette,
+        transparent: None,
+        icc: None,
+        thumb: None,
+    };
+    while r.stream_position()? < res_end {
+        end_at(r.stream_position()?, 7, res_end)?;
+        if read_array::<4>(r)? != *b"8BIM" {
+            return Err(Error::Corrupt);
+        }
+        let id = be16(r)?;
+        let n = u64::from(read_array::<1>(r)?[0]);
+        skip(r, n + (n + 1) % 2, res_end)?;
+        end_at(r.stream_position()?, 4, res_end)?;
+        let n = u64::from(be32(r)?);
+        let pos = r.stream_position()?;
+        let end = end_at(pos, n + n % 2, res_end)?;
+        let resource = Resource { pos, len: n };
+        match id {
+            1057 if n >= 5 => {
+                skip(r, 4, end)?;
+                result.real = read_array::<1>(r)?[0] != 0;
+            }
+            1047 if n >= 2 => {
+                result.transparent = Some(be16(r)?);
+            }
+            1039 if n <= MAX_ICC => {
+                result.icc = Some(resource);
+            }
+            1036 | 1033 if n >= 28 && n - 28 <= MAX_JPEG => {
+                if result.thumb.is_none() || id == 1036 {
+                    result.thumb = Some((resource, id == 1033));
+                }
+            }
+            _ => {}
+        }
+        r.seek(SeekFrom::Start(end))?;
+    }
+    if !composite {
+        return Ok(result);
+    }
+    let layer_len = length(r, version)?;
+    let layer_end = end_at(r.stream_position()?, layer_len, len)?;
+    if layer_len != 0 {
+        // Parse the main layer-info count, then the global mask and tagged blocks.
+        let info_len = length(r, version)?;
+        let info_end = end_at(r.stream_position()?, info_len, layer_end)?;
+        if info_len >= 2 {
+            result.alpha = (be16(r)? as i16) < 0;
+        }
+        r.seek(SeekFrom::Start(info_end))?;
+        if end_at(info_end, 4, layer_end).is_ok() {
+            let global = u64::from(be32(r)?);
+            if skip(r, global, layer_end).is_ok() {
+                while let Ok(pos) = r.stream_position() {
+                    if end_at(pos, 12, layer_end).is_err() {
+                        break;
+                    }
+                    let Ok(sig) = read_array::<4>(r) else {
+                        break;
+                    };
+                    if sig != *b"8BIM" && sig != *b"8B64" {
+                        break;
+                    }
+                    let Ok(key) = read_array::<4>(r) else {
+                        break;
+                    };
+                    let wide = version == 2
+                        && matches!(
+                            &key,
+                            b"LMsk"
+                                | b"Lr16"
+                                | b"Lr32"
+                                | b"Layr"
+                                | b"Mt16"
+                                | b"Mt32"
+                                | b"Mtrn"
+                                | b"Alph"
+                                | b"FMsk"
+                                | b"lnk2"
+                                | b"FEid"
+                                | b"FXid"
+                                | b"PxSD"
+                        );
+                    let Ok(n) = length(r, if wide { 2 } else { 1 }) else {
+                        break;
+                    };
+                    let Ok(body) = r.stream_position() else {
+                        break;
+                    };
+                    let Some(padded) = n.checked_add(n % 2) else {
+                        break;
+                    };
+                    let Ok(end) = end_at(body, padded, layer_end) else {
+                        break;
+                    };
+                    if matches!(&key, b"Mtrn" | b"Mt16" | b"Mt32") {
+                        result.alpha = true;
+                    }
+                    if matches!(&key, b"Lr16" | b"Lr32" | b"Layr") && n >= 2 {
+                        if let Ok(count) = be16(r) {
+                            result.alpha |= (count as i16) < 0;
+                        }
+                    }
+                    if r.seek(SeekFrom::Start(end)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    result.composite = layer_end;
+    Ok(result)
+}
+impl Header {
+    fn layout(&self, limits: Limits) -> Result<(usize, usize, usize)> {
+        if !self.real || self.len.saturating_sub(self.composite) <= 2 {
+            return Err(Error::NoComposite);
+        }
+        let base = match (self.mode, self.depth) {
+            (0, 1) | (1 | 8, 8 | 16 | 32) | (2, 8) => 1,
+            (3, 8 | 16 | 32) | (9, 8 | 16) => 3,
+            (4, 8 | 16) => 4,
+            _ => return Err(Error::UnsupportedMode),
+        };
+        if usize::from(self.channels) < base || self.mode == 2 && self.palette.is_none() {
+            return Err(Error::Corrupt);
+        }
+        let needed = base + usize::from(self.alpha && usize::from(self.channels) > base);
+        let size = limits.size(
+            self.dims,
+            if self.version == 1 {
+                PSD_EDGE
+            } else {
+                PSB_EDGE
+            },
+        )?;
+        Ok((base, needed, size))
+    }
+    fn row_len(&self) -> Result<usize> {
+        let bits = u64::from(self.dims[0]) * u64::from(self.depth);
+        usize::try_from(bits.div_ceil(8)).map_err(|_| Error::TooLarge)
+    }
+}
+pub(super) fn plan(r: &mut (impl Read + Seek), limits: Limits) -> Result<[u32; 2]> {
+    let h = header(r, true)?;
+    h.layout(limits)?;
+    r.seek(SeekFrom::Start(h.composite))?;
+    if be16(r)? > 3 {
+        return Err(Error::UnsupportedMode);
+    }
+    Ok(h.dims)
+}
+fn packbits(
+    r: &mut impl Read,
+    length: u64,
+    out: &mut [u8],
+    cancel: Option<&AtomicBool>,
+) -> Result<()> {
+    let mut input = r.take(length);
+    let mut pos = 0usize;
+    while input.limit() > 0 {
+        checkpoint(cancel)?;
+        let n = read_array::<1>(&mut input)?[0] as i8;
+        match n {
+            -128 => {}
+            0..=127 => {
+                let count = n as usize + 1;
+                let end = pos.checked_add(count).ok_or(Error::Corrupt)?;
+                input.read_exact(out.get_mut(pos..end).ok_or(Error::Corrupt)?)?;
+                pos = end;
+            }
+            _ => {
+                let count = (1i16 - i16::from(n)) as usize;
+                let end = pos.checked_add(count).ok_or(Error::Corrupt)?;
+                let value = read_array::<1>(&mut input)?[0];
+                out.get_mut(pos..end).ok_or(Error::Corrupt)?.fill(value);
+                pos = end;
+            }
+        }
+    }
+    if pos != out.len() {
+        return Err(Error::Corrupt);
+    }
+    Ok(())
+}
+fn prediction(row: &mut [u8], depth: u16) -> Result<()> {
+    match depth {
+        8 | 32 => {
+            let mut prev = 0u8;
+            for b in row {
+                *b = b.wrapping_add(prev);
+                prev = *b;
+            }
+        }
+        16 => {
+            let mut prev = 0u16;
+            for pair in row.chunks_exact_mut(2) {
+                prev = prev.wrapping_add(u16::from_be_bytes([pair[0], pair[1]]));
+                pair.copy_from_slice(&prev.to_be_bytes());
+            }
+        }
+        _ => return Err(Error::UnsupportedMode),
+    }
+    Ok(())
+}
+fn srgb(x: f64) -> f64 {
+    if x <= 0.0031308 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1. / 2.4) - 0.055
+    }
+}
+fn quant(x: f64) -> u8 {
+    (x.clamp(0., 1.) * 255.).round() as u8
+}
+fn sample(row: &[u8], x: usize, depth: u16, color: bool, predicted: bool) -> Result<u8> {
+    Ok(match depth {
+        1 => {
+            let set = *row.get(x / 8).ok_or(Error::Corrupt)? & (128 >> (x % 8)) != 0;
+            if set != color { 255 } else { 0 }
+        }
+        8 => *row.get(x).ok_or(Error::Corrupt)?,
+        16 => {
+            let b = row.get(x * 2..x * 2 + 2).ok_or(Error::Corrupt)?;
+            ((u32::from(u16::from_be_bytes([b[0], b[1]])) * 255 + 32767) / 65535) as u8
+        }
+        32 => {
+            let b = if predicted {
+                let w = row.len() / 4;
+                [
+                    *row.get(x).ok_or(Error::Corrupt)?,
+                    *row.get(x + w).ok_or(Error::Corrupt)?,
+                    *row.get(x + w * 2).ok_or(Error::Corrupt)?,
+                    *row.get(x + w * 3).ok_or(Error::Corrupt)?,
+                ]
+            } else {
+                row.get(x * 4..x * 4 + 4)
+                    .ok_or(Error::Corrupt)?
+                    .try_into()
+                    .map_err(|_| Error::Corrupt)?
+            };
+            let v = f64::from(f32::from_bits(u32::from_be_bytes(b))).clamp(0., 1.);
+            quant(if color { srgb(v) } else { v })
+        }
+        _ => return Err(Error::UnsupportedMode),
+    })
+}
+fn lab(p: &mut [u8]) {
+    let l = f64::from(p[0]) * 100. / 255.;
+    let a = f64::from(p[1]) - 128.;
+    let b = f64::from(p[2]) - 128.;
+    let fy = (l + 16.) / 116.;
+    let f = |v: f64| {
+        if v > 6. / 29. {
+            v * v * v
+        } else {
+            3. * (6. / 29_f64).powi(2) * (v - 4. / 29.)
+        }
+    };
+    let x = 0.96422 * f(fy + a / 500.);
+    let y = f(fy);
+    let z = 0.82521 * f(fy - b / 200.);
+    // Bradford D50 -> D65, then XYZ -> linear sRGB.
+    let [x, y, z] = [
+        0.9555766 * x - 0.0230393 * y + 0.0631636 * z,
+        -0.0282895 * x + 1.0099416 * y + 0.0210077 * z,
+        0.0122982 * x - 0.0204830 * y + 1.3299098 * z,
+    ];
+    p[0] = quant(srgb(3.2404542 * x - 1.5371385 * y - 0.4985314 * z));
+    p[1] = quant(srgb(-0.9692660 * x + 1.8760108 * y + 0.0415560 * z));
+    p[2] = quant(srgb(0.0556434 * x - 0.2040259 * y + 1.0572252 * z));
+}
+fn convert_cmyk(
+    output: &mut [u8],
+    width: usize,
+    icc: Option<&[u8]>,
+    cancel: Option<&AtomicBool>,
+) -> Result<()> {
+    let transform = icc.and_then(|icc| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let profile = moxcms::ColorProfile::new_from_slice_with_options(
+                icc,
+                moxcms::ParsingOptions {
+                    max_profile_size: MAX_ICC as usize + 1,
+                    ..Default::default()
+                },
+            )
+            .ok()?;
+            if profile.color_space != moxcms::DataColorSpace::Cmyk {
+                return None;
+            }
+            profile
+                .create_transform_8bit(
+                    moxcms::Layout::Rgba,
+                    &moxcms::ColorProfile::new_srgb(),
+                    moxcms::Layout::Rgb,
+                    moxcms::TransformOptions::default(),
+                )
+                .ok()
+        }))
+        .ok()
+        .flatten()
+    });
+    let mut ink = buffer(width * 4)?;
+    let mut rgb = buffer(width * 3)?;
+    for row in output.chunks_exact_mut(width * 4) {
+        checkpoint(cancel)?;
+        let ok = if let Some(transform) = transform.as_ref() {
+            for (d, s) in ink.iter_mut().zip(row.iter()) {
+                *d = 255 - *s;
+            }
+            if !catch_unwind(AssertUnwindSafe(|| transform.transform(&ink, &mut rgb)))
+                .is_ok_and(|r| r.is_ok())
+            {
+                return Err(Error::IccTransform);
+            }
+            true
+        } else {
+            false
+        };
+        for (i, p) in row.chunks_exact_mut(4).enumerate() {
+            if ok {
+                p[..3].copy_from_slice(&rgb[i * 3..i * 3 + 3]);
+            } else {
+                let k = u16::from(p[3]);
+                for c in &mut p[..3] {
+                    *c = ((u16::from(*c) * k + 127) / 255) as u8;
+                }
+            }
+            p[3] = 255;
+        }
+    }
+    Ok(())
+}
+struct Rows<'a> {
+    h: &'a Header,
+    base: usize,
+    needed: usize,
+    output: &'a mut [u8],
+    icc: Option<&'a [u8]>,
+    cancel: Option<&'a AtomicBool>,
+}
+impl Rows<'_> {
+    fn read(
+        &mut self,
+        reader: &mut impl Read,
+        compression: u16,
+        lengths: Option<&[u32]>,
+        channels: usize,
+    ) -> Result<()> {
+        let w = self.h.dims[0] as usize;
+        let height = self.h.dims[1] as usize;
+        let mut row = buffer(self.h.row_len()?)?;
+        for c in 0..channels {
+            for y in 0..height {
+                checkpoint(self.cancel)?;
+                if compression == 1 {
+                    packbits(
+                        reader,
+                        u64::from(
+                            *lengths
+                                .and_then(|v| v.get(c * height + y))
+                                .ok_or(Error::Corrupt)?,
+                        ),
+                        &mut row,
+                        self.cancel,
+                    )?;
+                } else {
+                    reader.read_exact(&mut row)?;
+                }
+                if c >= self.needed {
+                    continue;
+                }
+                if compression == 3 {
+                    prediction(&mut row, self.h.depth)?;
+                }
+                let line = self
+                    .output
+                    .get_mut(y * w * 4..(y + 1) * w * 4)
+                    .ok_or(Error::Corrupt)?;
+                for (x, p) in line.chunks_exact_mut(4).enumerate() {
+                    let value = sample(&row, x, self.h.depth, c < self.base, compression == 3)?;
+                    if c == self.base {
+                        p[3] = value;
+                    } else if self.base == 1 {
+                        if let Some(palette) = self.h.palette.as_ref() {
+                            let i = usize::from(value);
+                            p[..3].copy_from_slice(&[
+                                palette[i],
+                                palette[i + 256],
+                                palette[i + 512],
+                            ]);
+                            if self.h.transparent == Some(u16::from(value)) {
+                                p[3] = 0;
+                            }
+                        } else {
+                            p[..3].fill(value);
+                        }
+                    } else {
+                        p[c] = value;
+                    }
+                }
+            }
+            if c + 1 == self.base {
+                if self.h.mode == 4 {
+                    convert_cmyk(self.output, w, self.icc, self.cancel)?;
+                }
+                if self.h.mode == 9 {
+                    for line in self.output.chunks_exact_mut(w * 4) {
+                        checkpoint(self.cancel)?;
+                        for p in line.chunks_exact_mut(4) {
+                            lab(p);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+pub(super) fn decode(
+    r: &mut (impl Read + Seek),
+    limits: Limits,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+) -> Result<Raster> {
+    match decode_with_icc(r, limits, workload, cancel, true) {
+        Err(Error::IccTransform) => decode_with_icc(r, limits, workload, cancel, false),
+        result => result,
+    }
+}
+fn decode_with_icc(
+    r: &mut (impl Read + Seek),
+    limits: Limits,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+    use_icc: bool,
+) -> Result<Raster> {
+    checkpoint(cancel)?;
+    let h = header(r, true)?;
+    let (base, needed, size) = h.layout(limits)?;
+    let _permit = GATE.acquire(h.dims, workload, cancel)?;
+    let icc = if h.mode == 4 && use_icc {
+        if let Some(res) = h.icc {
+            r.seek(SeekFrom::Start(res.pos))?;
+            let mut b = buffer(res.len as usize)?;
+            r.read_exact(&mut b)?;
+            Some(b)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    r.seek(SeekFrom::Start(h.composite))?;
+    let compression = be16(r)?;
+    let mut output = buffer(size)?;
+    for p in output.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    let mut rows = Rows {
+        h: &h,
+        base,
+        needed,
+        output: &mut output,
+        icc: icc.as_deref(),
+        cancel,
+    };
+    let height = h.dims[1] as usize;
+    let channels = usize::from(h.channels);
+    match compression {
+        0 => {
+            let planes = h.row_len()? as u64 * height as u64 * channels as u64;
+            if end_at(r.stream_position()?, planes, h.len)? != h.len {
+                return Err(Error::Corrupt);
+            }
+            rows.read(r, 0, None, needed)?;
+            skip(
+                r,
+                h.row_len()? as u64 * height as u64 * (channels - needed) as u64,
+                h.len,
+            )?;
+        }
+        1 => {
+            let table_count = channels * height;
+            end_at(
+                r.stream_position()?,
+                table_count as u64 * if h.version == 1 { 2 } else { 4 },
+                h.len,
+            )?;
+            let mut lengths = Vec::new();
+            lengths
+                .try_reserve_exact(needed * height)
+                .map_err(|_| Error::TooLarge)?;
+            let mut total = 0u64;
+            let mut skipped = 0u64;
+            for i in 0..table_count {
+                if i % height == 0 {
+                    checkpoint(cancel)?;
+                }
+                let n = if h.version == 1 {
+                    u32::from(be16(r)?)
+                } else {
+                    be32(r)?
+                };
+                total = total.checked_add(u64::from(n)).ok_or(Error::Corrupt)?;
+                if i < needed * height {
+                    lengths.push(n);
+                } else {
+                    skipped += u64::from(n);
+                }
+            }
+            if end_at(r.stream_position()?, total, h.len)? != h.len {
+                return Err(Error::Corrupt);
+            }
+            rows.read(r, 1, Some(&lengths), needed)?;
+            skip(r, skipped, h.len)?;
+        }
+        2 | 3 => {
+            let compressed = h.len - r.stream_position()?;
+            let mut reader = ZlibDecoder::new(r.take(compressed));
+            rows.read(&mut reader, compression, None, channels)?;
+            if reader.read(&mut [0])? != 0 || reader.total_in() != compressed {
+                return Err(Error::Corrupt);
+            }
+        }
+        _ => return Err(Error::UnsupportedMode),
+    }
+    if needed > base && matches!(h.mode, 1 | 3 | 8) {
+        for row in output.chunks_exact_mut(h.dims[0] as usize * 4) {
+            checkpoint(cancel)?;
+            for p in row.chunks_exact_mut(4) {
+                let a = i32::from(p[3]);
+                for c in &mut p[..3] {
+                    *c = if a == 0 {
+                        0
+                    } else {
+                        ((i32::from(*c) * 255 - (255 - a) * 255 + a / 2) / a).clamp(0, 255) as u8
+                    };
+                }
+            }
+        }
+    }
+    Ok(Raster {
+        image: DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(h.dims[0], h.dims[1], output).ok_or(Error::Corrupt)?,
+        ),
+        preview: None,
+    })
+}
+pub(super) fn preview(
+    r: &mut (impl Read + Seek),
+    limits: Limits,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+) -> Result<Raster> {
+    let h = header(r, false)?;
+    let (res, bgr) = h.thumb.ok_or(Error::NoComposite)?;
+    r.seek(SeekFrom::Start(res.pos))?;
+    let format = be32(r)?;
+    let w = be32(r)?;
+    let height = be32(r)?;
+    let _row = be32(r)?;
+    let _total = be32(r)?;
+    let compressed = u64::from(be32(r)?);
+    let bits = be16(r)?;
+    let planes = be16(r)?;
+    if format != 1 || bits != 24 || planes != 1 || compressed != res.len - 28 {
+        return Err(Error::Corrupt);
+    }
+    limits.size([w, height], JPEG_EDGE)?;
+    let _permit = GATE.acquire([w, height], workload, cancel)?;
+    let mut bytes = buffer(compressed as usize)?;
+    r.read_exact(&mut bytes)?;
+    let mut image = catch_unwind(AssertUnwindSafe(|| -> Result<image::RgbaImage> {
+        let decoder =
+            image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).map_err(image_error)?;
+        if decoder.dimensions() != (w, height) {
+            return Err(Error::Corrupt);
+        }
+        Ok(DynamicImage::from_decoder(decoder)
+            .map_err(image_error)?
+            .into_rgba8())
+    }))
+    .map_err(|_| Error::Corrupt)??;
+    if bgr {
+        for p in image.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+    }
+    checkpoint(cancel)?;
+    Ok(Raster {
+        image: DynamicImage::ImageRgba8(image),
+        preview: Some(EmbeddedPreview {
+            original: Some(h.dims),
+        }),
+    })
+}

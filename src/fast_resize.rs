@@ -226,7 +226,7 @@ pub fn probe_dims(path: &std::path::Path) -> Option<[usize; 2]> {
             .developed_dims;
         return Some([dims[0] as usize, dims[1] as usize]);
     }
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Path(path),
         crate::avif_decoder::Workload::Background,
     ) {
@@ -249,7 +249,7 @@ pub fn probe_dims_from_bytes(bytes: &[u8], extension: &str) -> Option<[usize; 2]
         return Some([dims[0] as usize, dims[1] as usize]);
     }
     let hint = format!("page.{extension}");
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Bytes { bytes, hint: &hint },
         crate::avif_decoder::Workload::Background,
     ) {

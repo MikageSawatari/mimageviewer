@@ -102,13 +102,17 @@ pub(crate) fn decode_cover_auto_analysis_image(
                     None
                 }
             }
+            Source::Handle { file, .. } => file
+                .bytes()
+                .ok()
+                .filter(|bytes| bytes.len() as u64 <= MAX_TURBOJPEG_INPUT_SIZE),
             Source::Bytes { .. } => None,
         };
         if let Some(bytes) = bytes {
             check_cancel(cancel)?;
             let metadata = match source {
                 Source::Path(path) => metadata::from_path_bytes(path, bytes),
-                Source::Bytes { .. } => metadata::from_bytes(bytes),
+                Source::Bytes { .. } | Source::Handle { .. } => metadata::from_bytes(bytes),
             };
             exif = Some(metadata);
             match decode_jpeg_turbo_scaled_with_orientation(
@@ -153,6 +157,16 @@ pub(crate) fn decode_cover_auto_analysis_image(
     let metadata = exif.unwrap_or_else(|| match source {
         Source::Path(path) => metadata::from_path(path),
         Source::Bytes { bytes, .. } => metadata::from_bytes(bytes),
+        Source::Handle { file, .. } => {
+            if crate::editor_format::is_editor_ext(source.extension()) {
+                Default::default()
+            } else {
+                file.bytes()
+                    .ok()
+                    .map(metadata::from_bytes)
+                    .unwrap_or_default()
+            }
+        }
     });
     let orientation = metadata.orientation;
     let mut decoder = crate::stats::DecodeSource::Native;
@@ -486,6 +500,11 @@ mod tests {
                 let legacy = match source {
                     Source::Path(path) => read_exif_orientation(path),
                     Source::Bytes { bytes, .. } => read_exif_orientation_from_bytes(bytes),
+                    Source::Handle { file, .. } => file
+                        .bytes()
+                        .ok()
+                        .map(read_exif_orientation_from_bytes)
+                        .unwrap_or(1),
                 };
                 let expected = crate::image_decode::decode(
                     source,

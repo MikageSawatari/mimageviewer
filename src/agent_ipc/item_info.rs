@@ -705,7 +705,7 @@ pub(super) fn bytes_dimensions(bytes: &[u8], name: &str) -> Option<(u32, u32)> {
             .developed_dims;
         return Some((dims[0], dims[1]));
     }
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Bytes { bytes, hint: name },
         crate::avif_decoder::Workload::Background,
     ) {

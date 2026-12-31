@@ -138,7 +138,7 @@ psd.rs    clip.rs    zip_based.rs (kra / ora)
 | マルチチャンネル、32bit の CMYK / Lab | 読まない (§5.3 へ) |
 | 透明の戻し | Photoshop は白と混ぜて保存する (ImageMagick の実装の注釈)。RGB とグレーで透明があると決まった時だけ、白を引いて戻す。透明度 0 の画素は計算せず、色も 0 にする |
 
-`moxcms` は中に `panic` する所が残っている。ICC の組み立てと変換を `catch_unwind` で囲み、失敗は「ICC が無い」と同じに扱う。
+`moxcms` は中に `panic` する所が残っている。ICC の組み立てと変換を `catch_unwind` で囲み、失敗は「ICC が無い」と同じに扱う。行の変換中に失敗した場合は、同一ハンドルから計算式で完成の絵を作り直す。
 
 **.clip** (公開の資料 2 つだけを使う。CLIP STUDIO のプログラムは解析しない)
 
@@ -194,9 +194,9 @@ psd.rs    clip.rs    zip_based.rs (kra / ora)
 | RLE | 出力の 1 行の長さを厳密に守る。圧縮後の長さは「最短の書き方の最大」では切らない (無駄のある正しい書き方を弾くため)。行の長さの合計が、区画に残っている量を超えればエラー |
 | ZIP / 予測 | 必要な量だけ展開し、それ以上は展開しない |
 | .clip の `CHNKSQLi` | 256 MiB。位置と長さがファイルの中に収まること |
-| SQLite | 接続を開いた直後、表を調べる前に設定する: 値の長さ 64 MiB・SQL の長さ・列の数・式の深さの上限、`trusted_schema` を無効、防御モード、`cell_size_check=ON`、命令数の打ち切り (`progress_handler`)。`PRAGMA table_list` で種類が `table` の物だけを読む (ビュー・仮想表は読まない)。生成列は `table_xinfo` で除く |
+| SQLite | 接続を開いた直後、表を調べる前に設定する: 値の長さ 64 MiB・SQL の長さ 64 KiB・列の数 256・式の深さ 64 の上限、`trusted_schema` を無効、防御モード、`cell_size_check=ON`、命令数の打ち切り (`progress_handler`、1,000 命令ごとに 10,000 回まで)。`PRAGMA table_list` で種類が `table` の物だけを読む (ビュー・仮想表は読まない)。生成列は `table_xinfo` で除く |
 | .kra / .ora | ZIP の読み取りは `zip` crate を使わず、上限付きの小さい読み取りを自前で持つ。`zip` 2.4.2 は、件数を調べる前に、ファイルが名乗る項目数の分のメモリーを確保するため (`src/read.rs:706`)。必要なのは名前の決まった数件だけ。終端の記録は末尾 65,557 バイトの中だけを探す。ファイル 2 GiB・目次 64 MiB・項目 65,534 件まで、ZIP64 の終端・分割・暗号化は読まない。圧縮は無圧縮と Deflate だけ (`flate2`)。`mergedimage.png` は、書かれている大きさと実際に読んだ量の両方を 512 MiB で切り、CRC を確かめる。XML は 4 MiB まで、外部の実体は使わない |
-| PNG (.clip / .kra / .ora の中身) | 見出しを読んだ時点で画素と辺を調べ、`image` の `Limits` に確保の上限を渡してからデコードする。16bit は 8bit へ |
+| PNG (.clip / .kra / .ora の中身) | 見出しを読んだ時点で画素と辺を調べ、`image` の `Limits` に確保の上限を渡してからデコードする。16bit は 8bit へ。16bit は `image` の寸法・確保上限を確認し、`png` の `STRIP_16` で展開する (全画素の u16 バッファを確保しない) |
 | 呼び出し元の `budget` | 出力の上限をこの値まで下げる |
 
 512 MiB は 1 枚の出力の大きさで、mIV 全体のメモリーの上限ではない。

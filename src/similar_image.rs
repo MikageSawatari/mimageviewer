@@ -204,6 +204,40 @@ pub fn proxy_from_source_with_raw(
         ProxySource::File {
             path,
             verified_bytes,
+        } if verified_bytes.is_none() && crate::editor_format::is_editor_path(path) => {
+            let source = crate::image_decode::Source::Path(path);
+            let decoded = crate::image_decode::decode(
+                source,
+                crate::avif_decoder::Workload::Background,
+                false,
+                cancel,
+            )
+            .map_err(|e| {
+                if is_cancelled(cancel) {
+                    ProxyError::Cancelled
+                } else {
+                    ProxyError::Decode(e.to_string())
+                }
+            })?;
+            let method = match decoded.decoder {
+                crate::stats::DecodeSource::Wic => DecodeMethod::Wic,
+                crate::stats::DecodeSource::Susie => DecodeMethod::Susie,
+                _ => DecodeMethod::Image,
+            };
+            let image = decoded.oriented(source);
+            Ok(finish(
+                &image,
+                image.dimensions(),
+                SimilarImageFormat::from_filename(path.to_string_lossy().as_ref()),
+                method,
+                1,
+                1,
+                None,
+            ))
+        }
+        ProxySource::File {
+            path,
+            verified_bytes,
         } => {
             let owned;
             let bytes = match verified_bytes {
@@ -335,8 +369,26 @@ fn decode_full(
         bytes,
         hint: filename_hint,
     };
+    let file_path =
+        file_path.filter(|_| !crate::editor_format::is_editor_path(Path::new(filename_hint)));
     struct VerifiedFileBackend<'a>(Option<&'a Path>);
     impl crate::image_decode::Backend for VerifiedFileBackend<'_> {
+        fn editor(
+            &self,
+            source: crate::image_decode::Source<'_>,
+            workload: crate::avif_decoder::Workload,
+            budget: Option<u64>,
+            cancel: Option<&AtomicBool>,
+        ) -> Result<crate::editor_file::Raster, crate::editor_file::Error> {
+            crate::image_decode::Backend::editor(
+                &crate::image_decode::System,
+                source,
+                workload,
+                budget,
+                cancel,
+            )
+        }
+
         fn avif(
             &self,
             source: crate::image_decode::Source<'_>,

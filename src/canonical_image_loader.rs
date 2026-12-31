@@ -36,6 +36,10 @@ use crate::fs_animation::{
 pub const CANONICAL_RASTER_MAX_LONG_EDGE: u32 = 8192;
 
 pub enum CanonicalImageSource<'a> {
+    VerifiedEditor {
+        path: &'a Path,
+        file: &'a crate::image_decode::OpenedFile,
+    },
     File {
         path: &'a Path,
         verified_bytes: Option<&'a [u8]>,
@@ -297,6 +301,19 @@ trait FallbackDecoder {
     ) -> Result<image::DynamicImage, crate::avif_decoder::Error> {
         crate::avif_decoder::decode_bytes(bytes, workload)
     }
+    fn susie_decoded(
+        &self,
+        source: crate::image_decode::Source<'_>,
+        options: CanonicalDecodeOptions<'_>,
+    ) -> std::io::Result<crate::image_decode::Decoded> {
+        use crate::image_decode::Source;
+        match source {
+            Source::Path(path) => self.susie_path(path, options),
+            Source::Bytes { bytes, hint } => self.susie_bytes(hint, bytes, options),
+            Source::Handle { file, hint } => self.susie_bytes(hint, file.bytes()?, options),
+        }
+        .map(|image| crate::image_decode::Decoded::legacy(image, crate::stats::DecodeSource::Susie))
+    }
     fn wic_path(&self, path: &Path) -> Option<image::DynamicImage>;
     fn wic_bytes(&self, bytes: &[u8], extension: &str) -> Option<image::DynamicImage>;
     fn susie_path(
@@ -313,6 +330,22 @@ trait FallbackDecoder {
 }
 
 impl<T: FallbackDecoder> crate::image_decode::Backend for T {
+    fn editor(
+        &self,
+        source: crate::image_decode::Source<'_>,
+        workload: crate::avif_decoder::Workload,
+        budget: Option<u64>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<crate::editor_file::Raster, crate::editor_file::Error> {
+        crate::image_decode::Backend::editor(
+            &crate::image_decode::System,
+            source,
+            workload,
+            budget,
+            cancel,
+        )
+    }
+
     fn avif(
         &self,
         source: crate::image_decode::Source<'_>,
@@ -322,6 +355,15 @@ impl<T: FallbackDecoder> crate::image_decode::Backend for T {
         match source {
             crate::image_decode::Source::Path(path) => self.avif_path(path, workload),
             crate::image_decode::Source::Bytes { bytes, .. } => self.avif_bytes(bytes, workload),
+            crate::image_decode::Source::Handle { file, .. } => self.avif_bytes(
+                file.bytes().map_err(|e| {
+                    crate::avif_decoder::Error::local(
+                        crate::avif_decoder::Stage::Read,
+                        e.to_string(),
+                    )
+                })?,
+                workload,
+            ),
         }
     }
     fn wic(
@@ -334,6 +376,9 @@ impl<T: FallbackDecoder> crate::image_decode::Backend for T {
             crate::image_decode::Source::Bytes { bytes, .. } => {
                 self.wic_bytes(bytes, source.extension())
             }
+            crate::image_decode::Source::Handle { file, .. } => {
+                self.wic_bytes(file.bytes().ok()?, source.extension())
+            }
         }
     }
 }
@@ -341,6 +386,19 @@ impl<T: FallbackDecoder> crate::image_decode::Backend for T {
 struct SystemFallbackDecoder;
 
 impl FallbackDecoder for SystemFallbackDecoder {
+    fn susie_decoded(
+        &self,
+        source: crate::image_decode::Source<'_>,
+        options: CanonicalDecodeOptions<'_>,
+    ) -> std::io::Result<crate::image_decode::Decoded> {
+        crate::image_decode::susie_with_context(
+            source,
+            options.susie_priority,
+            options.susie_cancel.cloned(),
+            options.cancel.map(Arc::as_ref),
+            options.avif_workload,
+        )
+    }
     fn wic_path(&self, path: &Path) -> Option<image::DynamicImage> {
         crate::wic_decoder::decode_to_dynamic_image(path)
     }
@@ -383,6 +441,7 @@ impl FallbackDecoder for SystemFallbackDecoder {
 pub struct CanonicalResolvedSource<'a> {
     path: &'a Path,
     bytes: Option<Cow<'a, [u8]>>,
+    opened: Option<&'a crate::image_decode::OpenedFile>,
     filename_hint: Cow<'a, str>,
     extension: String,
     raw_fingerprint: Option<crate::raw::RawSourceFingerprint>,
@@ -394,6 +453,22 @@ impl<'a> CanonicalResolvedSource<'a> {
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Self, CanonicalDecodeError> {
         match source {
+            CanonicalImageSource::VerifiedEditor { path, file } => Ok(Self {
+                raw_fingerprint: None,
+                path,
+                bytes: None,
+                opened: Some(file),
+                filename_hint: path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(Cow::Borrowed)
+                    .unwrap_or_else(|| Cow::Borrowed("")),
+                extension: path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
+            }),
             CanonicalImageSource::File {
                 path,
                 verified_bytes,
@@ -401,6 +476,7 @@ impl<'a> CanonicalResolvedSource<'a> {
                 raw_fingerprint: None,
                 path,
                 bytes: verified_bytes.map(Cow::Borrowed),
+                opened: None,
                 filename_hint: path
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -443,6 +519,7 @@ impl<'a> CanonicalResolvedSource<'a> {
                     raw_fingerprint: None,
                     path: archive_path,
                     bytes: Some(Cow::Owned(bytes)),
+                    opened: None,
                     filename_hint: Cow::Borrowed(entry_name),
                     extension,
                 })
@@ -754,21 +831,28 @@ fn decode_canonical_resolved_to(
     // 失敗したときは連鎖のどこで何が起きたかを持って返す。Susie のエラーを捨てると、
     // 「拡張子が認識されない」という image クレートの文面だけが残り、Susie を試した
     // ことすら伝わらない (バックログ 2.21 の誤読の原因)。
-    let raster_source = match bytes {
-        Some(bytes) => crate::image_decode::Source::Bytes {
+    let raster_source = match (bytes, source.opened) {
+        (Some(bytes), _) => crate::image_decode::Source::Bytes {
             bytes,
             hint: &source.filename_hint,
         },
-        None => crate::image_decode::Source::Path(source.path),
+        (_, Some(file)) => crate::image_decode::Source::Handle {
+            file,
+            hint: &source.filename_hint,
+        },
+        (None, None) => crate::image_decode::Source::Path(source.path),
     };
     let decoded = crate::image_decode::primary_with_backend(
         raster_source,
         options.avif_workload,
         None,
         cancel,
-        || match bytes {
-            Some(bytes) => image::load_from_memory(bytes),
-            None => image::open(source.path),
+        || match raster_source {
+            crate::image_decode::Source::Bytes { bytes, .. } => image::load_from_memory(bytes),
+            crate::image_decode::Source::Path(path) => image::open(path),
+            crate::image_decode::Source::Handle { file, .. } => {
+                image::load_from_memory(file.bytes()?)
+            }
         },
         fallbacks,
     )
@@ -778,14 +862,8 @@ fn decode_canonical_resolved_to(
                 CanonicalCancelStage::SourceReadComplete,
             ));
         }
-        let susie = match bytes {
-            Some(bytes) => fallbacks.susie_bytes(&source.filename_hint, bytes, options),
-            None => fallbacks.susie_path(source.path, options),
-        };
-        susie
-            .map(|image| {
-                crate::image_decode::Decoded::legacy(image, crate::stats::DecodeSource::Susie)
-            })
+        fallbacks
+            .susie_decoded(raster_source, options)
             .map_err(|susie_error| {
                 CanonicalDecodeError::Decode(DecodeChainFailure {
                     primary,
@@ -831,6 +909,7 @@ pub(crate) fn materialization_is_animated(path: &Path, bytes: Option<&[u8]>) -> 
     let resolved = CanonicalResolvedSource {
         path,
         bytes: bytes.map(Cow::Borrowed),
+        opened: None,
         filename_hint: Cow::Borrowed(""),
         extension,
         raw_fingerprint: None,
@@ -839,6 +918,9 @@ pub(crate) fn materialization_is_animated(path: &Path, bytes: Option<&[u8]>) -> 
 }
 
 fn probe_static_animation(source: &CanonicalResolvedSource<'_>) -> CanonicalStaticAnimation {
+    if source.opened.is_some() {
+        return CanonicalStaticAnimation::Still;
+    }
     let probe = |reader: &mut dyn Read| match source.extension.as_str() {
         "gif" => gif_has_multiple_frames(reader).then_some(CanonicalAnimatedFormat::Gif),
         "png" => apng_has_multiple_frames(reader).then_some(CanonicalAnimatedFormat::Apng),

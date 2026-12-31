@@ -2713,11 +2713,12 @@ fn collect_zip_entry_dims(
         if Path::new(&entry_name)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("avif"))
+            || crate::editor_format::is_editor_path(Path::new(&entry_name))
         {
             match crate::zip_loader::read_entry_bytes(container_path, &entry_name)
                 .ok()
                 .and_then(|bytes| {
-                    crate::image_decode::avif_dimensions(
+                    crate::image_decode::builtin_dimensions(
                         crate::image_decode::Source::Bytes {
                             bytes: &bytes,
                             hint: &entry_name,
@@ -2773,7 +2774,7 @@ pub(crate) fn file_image_dims(path: &Path) -> Option<(u32, u32)> {
             .developed_dims;
         return Some((dims[0], dims[1]));
     }
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Path(path),
         crate::avif_decoder::Workload::Background,
     ) {

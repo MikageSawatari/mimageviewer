@@ -444,6 +444,7 @@ ttf-parser = "0.25"
 fontdb = "0.23"
 ab_glyph = "0.2"
 flate2 = "1"
+moxcms = "0.8.2"
 local-adjust-core = { path = "crates/local-adjust-core" }
 # テキスト注釈 (吹き出し/テキスト/スタンプ/メッセージウィンドウ) の純ロジック。
 # egui 非依存。bake_overlay_with_stamps / scale_scene 等を本体から呼ぶ (統合計画
@@ -464,7 +465,7 @@ music-core = { path = "crates/music-core" }
 resvg = "0.45"
 rexif = "0.7"
 rayon = "1.10"
-rusqlite = { version = "0.31", features = ["bundled", "hooks", "backup"] }
+rusqlite = { version = "0.31", features = ["bundled", "hooks", "backup", "serialize", "limits"] }
 sha2 = "0.10"
 url = "2"
 # CF_HTML uses a browser-grade HTML parser; inline background-image values use

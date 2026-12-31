@@ -4133,6 +4133,7 @@ dependencies = [
  "mimageviewer-ipc",
  "mimalloc",
  "miv-startup",
+ "moxcms",
  "music-core",
  "musicvideo-core",
  "naga 27.0.3",

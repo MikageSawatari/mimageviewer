@@ -92305,7 +92305,29 @@ impl App {
                 emit_exit("cancel_after_acquire");
                 return;
             }
-            let verified_source_bytes = match relative_page_provenance.as_ref() {
+            let editor_handle = if crate::editor_format::is_editor_path(&path) {
+                match relative_page_provenance
+                    .as_ref()
+                    .map(|p| p.open_verified())
+                    .transpose()
+                {
+                    Ok(file) => file.map(|file| file.into_opened()),
+                    Err(error) => {
+                        crate::logger::log(format!(
+                            "  fs relative bookmark page rejected: {error}"
+                        ));
+                        let _ = tx.send(FsLoadResult::Failed);
+                        emit_exit("relative_page_rejected");
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let verified_source_bytes = match relative_page_provenance
+                .as_ref()
+                .filter(|_| editor_handle.is_none())
+            {
                 Some(provenance) => {
                     match Self::with_verified_fullscreen_relative_page_bytes(provenance, |bytes| {
                         bytes
@@ -92344,12 +92366,27 @@ impl App {
             // ローカル画像ファイルはヘッダ数バイトで寸法が取れる (数 ms)。
             // 本デコード前にホバーバーへサイズ / ダウンスケール警告を出すため先行送信。
             if pdf_page.is_none() && zip_entry.is_none() && !crate::raw_format::is_raw_path(&path) {
-                let dims = match verified_source_bytes.as_deref() {
-                    Some(bytes) => crate::fast_resize::probe_dims_from_bytes(
-                        bytes,
-                        path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
-                    ),
-                    None => crate::fast_resize::probe_dims(&path),
+                let dims = if let Some(file) = editor_handle.as_ref() {
+                    crate::image_decode::builtin_dimensions(
+                        crate::image_decode::Source::Handle {
+                            file,
+                            hint: path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(""),
+                        },
+                        crate::avif_decoder::Workload::Display,
+                    )
+                    .and_then(|result| result.ok())
+                    .map(|(w, h)| [w as usize, h as usize])
+                } else {
+                    match verified_source_bytes.as_deref() {
+                        Some(bytes) => crate::fast_resize::probe_dims_from_bytes(
+                            bytes,
+                            path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
+                        ),
+                        None => crate::fast_resize::probe_dims(&path),
+                    }
                 };
                 if let Some(dims) = dims {
                     let _ = tx.send(FsLoadResult::DimsOnly { source_dims: dims });
@@ -92507,6 +92544,8 @@ impl App {
                     archive_path: &path,
                     entry_name,
                 }
+            } else if let Some(file) = editor_handle.as_ref() {
+                CanonicalImageSource::VerifiedEditor { path: &path, file }
             } else {
                 CanonicalImageSource::File {
                     path: &path,

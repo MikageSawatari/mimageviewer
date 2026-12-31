@@ -917,6 +917,15 @@ fn decode_fetched(path: &Path) -> Result<(image::DynamicImage, String), String> 
             // contract when native AVIF fails. No unbounded Susie admission.
             struct FetchBackend<'a>(&'a Path);
             impl crate::image_decode::Backend for FetchBackend<'_> {
+                fn editor(
+                    &self,
+                    _: crate::image_decode::Source<'_>,
+                    _: crate::avif_decoder::Workload,
+                    _: Option<u64>,
+                    _: Option<&std::sync::atomic::AtomicBool>,
+                ) -> Result<crate::editor_file::Raster, crate::editor_file::Error> {
+                    Err(crate::editor_file::Error::NotFormat)
+                }
                 fn avif(
                     &self,
                     source: crate::image_decode::Source<'_>,
