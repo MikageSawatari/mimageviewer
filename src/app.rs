@@ -827,6 +827,9 @@ pub(crate) mod book_composition_runtime;
 mod image_folder_zip_operation;
 pub(crate) use book_composition_editor::CompositionEditorCloseReason;
 pub(crate) mod canvas_gesture;
+#[cfg(test)]
+#[path = "app/exit_edit_commit_tests.rs"]
+mod exit_edit_commit_tests;
 pub(crate) mod normalize;
 pub(crate) mod page_edit_admission;
 #[cfg(test)]
