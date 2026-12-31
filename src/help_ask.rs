@@ -267,7 +267,7 @@ fn run_session_with_factory<'a>(
                     if lifetime.exit.load(Ordering::Acquire) {
                         return;
                     }
-                    crate::logger::log("help: chat preparation failed");
+                    crate::log!("help: chat preparation failed");
                     Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed))
                 }
             }

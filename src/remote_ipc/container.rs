@@ -9162,9 +9162,7 @@ impl ContainerEngine {
                 Err(error) => {
                     // The catalog only accelerates decoding and stores generated thumbnails.
                     // CacheOnly still cannot generate source pixels when the cache is absent.
-                    crate::logger::log(format!(
-                        "remote_ipc: container catalog open failed: {error}"
-                    ));
+                    crate::log!("remote_ipc: container catalog open failed: {error}");
                     None
                 }
             }

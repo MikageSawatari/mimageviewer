@@ -1089,9 +1089,7 @@ pub(crate) fn create_session_directml_only_profiled(
                                 || message.contains("Memcpy")
                                 || message.contains("memcpy")
                             {
-                                crate::logger::log(crate::safe_format!(
-                                    "[AI Sana ORT] [{id}] {message}"
-                                ));
+                                crate::log!("[AI Sana ORT] [{id}] {message}");
                             }
                         },
                     ))

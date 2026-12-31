@@ -16,6 +16,24 @@
 //! let _ = SafeFields(serde_json::json!({"secret": "secret"}));
 //! ```
 //! ```compile_fail
+//! use mimageviewer_safe_log::__private::{FormatParts, literal};
+//! struct Parts;
+//! impl FormatParts for Parts { const PARTS: &'static [&'static str] = &["fixed"]; }
+//! let text = std::hint::black_box("%E3");
+//! let _ = literal::<Parts, 0>(text);
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::__private::{FormatParts, literal};
+//! struct Parts;
+//! impl FormatParts for Parts { const PARTS: &'static [&'static str] = &["a", "b"]; }
+//! let index = std::hint::black_box(0usize);
+//! let _ = literal::<Parts, {index}>();
+//! ```
+//! ```compile_fail
+//! use mimageviewer_safe_log::__private::Spec;
+//! let _ = Spec { fill: "%", ..Spec::default() };
+//! ```
+//! ```compile_fail
 //! use mimageviewer_safe_log::__private::finish;
 //! let _ = finish(format_args!("{}", String::from("secret")));
 //! ```
@@ -170,6 +188,10 @@ impl SafeFields {
         &self.0
     }
 
+    pub fn into_safe_value(self) -> SafeValue {
+        SafeValue(self.0)
+    }
+
     pub fn into_value(self) -> Value {
         self.0
     }
@@ -187,7 +209,13 @@ pub fn dependency_message(args: fmt::Arguments<'_>) -> SafeText {
     if let Some(text) = args.as_str() {
         return literal_with_sections(text, sections::sections());
     }
-    SafeText(format!("<v n{}>", args.to_string().len()))
+    let mut count = formatting::Counter::default();
+    let _ = fmt::write(&mut count, args);
+    dependency_length(count.0)
+}
+
+pub fn dependency_length(chars: usize) -> SafeText {
+    SafeText(format!("<v n{chars}>"))
 }
 
 pub fn legacy_text(site: &Location<'_>, len: usize) -> SafeText {
@@ -201,14 +229,16 @@ pub fn legacy_value(value: &Value) -> SafeValue {
         match value {
             Value::Null | Value::Bool(_) => value.clone(),
             Value::Number(number) => {
-                // Even with serde_json's arbitrary_precision feature unified by
-                // another caller, accept only a syntactically valid JSON number.
-                let text = number.to_string();
-                match serde_json::from_str::<Value>(&text) {
-                    Ok(Value::Number(_)) if !text.bytes().any(|b| b.is_ascii_whitespace()) => {
-                        Value::Number(number.clone())
-                    }
-                    _ => Value::String(format!("<v n{}>", text.chars().count())),
+                if let Some(value) = number.as_i64() {
+                    Value::from(value)
+                } else if let Some(value) = number.as_u64() {
+                    Value::from(value)
+                } else if let Some(value) = number.as_f64().filter(|value| value.is_finite()) {
+                    Value::from(value)
+                } else {
+                    let mut count = formatting::Counter::default();
+                    let _ = fmt::write(&mut count, format_args!("{number}"));
+                    Value::String(dependency_length(count.0).into_string())
                 }
             }
             Value::String(text) => Value::String(redact::text(text)),
@@ -273,10 +303,10 @@ impl<'a> ScriptMarker<'a> {
 pub mod __private {
     use super::*;
     pub use crate::arguments::*;
-    pub use crate::formatting::{Align, Mode, Sign, Spec};
+    pub use crate::formatting::{Align, FormatParts, Mode, Sign, Spec};
 
-    pub fn literal(text: &str) -> SafeText {
-        literal_with_sections(text, sections::sections())
+    pub fn literal<P: FormatParts, const INDEX: usize>() -> SafeText {
+        literal_with_sections(P::PARTS[INDEX], sections::sections())
     }
 
     pub fn finish(parts: &[SafeText]) -> SafeText {

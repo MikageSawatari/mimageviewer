@@ -1498,7 +1498,7 @@ fn shutdown_deadline() -> std::time::Instant {
 /// Stop both diagnostic writers and report whether they finished successfully
 /// within the shared deadline. Call only after all log producers have stopped.
 pub fn finish_logs_until(deadline: std::time::Instant) -> bool {
-    logger::log("logging shutdown requested");
+    crate::log!("logging shutdown requested");
     let logs_saved = log_writer::shutdown_until(deadline);
     let startup_saved = miv_startup::shutdown_until(deadline);
     logs_saved && startup_saved

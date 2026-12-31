@@ -1243,6 +1243,15 @@ pub(crate) mod test_support {
         crate::logger::install_test_clock(writer.service.clock);
         crate::perf::install_test_clock(writer.service.perf.get().unwrap().start);
     }
+    pub(super) fn oversize_line() -> SafeText {
+        let chunk = safe_format!("{:1024}", 0);
+        let mut line = safe_format!("");
+        for _ in 0..=RECORD_BYTES / 1024 {
+            line.push(&chunk);
+        }
+        line
+    }
+
     pub fn writer(root: &Path, record_limit: usize, payload_limit: usize) -> TestWriter {
         let service = Service::new(record_limit, payload_limit);
         service
@@ -1309,7 +1318,7 @@ pub(crate) mod test_support {
             self.service.shutdown(Instant::now() + BARRIER_WAIT)
         }
         pub fn force_drop(&self) {
-            let _ = self.submit_normal(safe_format!("{:width$}", 0, width = RECORD_BYTES + 1));
+            let _ = self.submit_normal(oversize_line());
         }
         pub fn pause_dequeue(&self) -> Pause {
             let pause = self.pause("dequeue");

@@ -399,9 +399,12 @@ mod tests {
                     "QUESTION_PRIVATE_MARKER",
                 )
                 .unwrap_err();
-            crate::logger::log(e.to_string());
+            assert!(!e.to_string().contains("PRIVATE_MARKER"));
+            crate::log!("chat fake failure: {}", e.to_string());
         });
-        assert!(lines.iter().all(|line| !line.contains("PRIVATE_MARKER")));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("chat fake failure: <s "));
+        assert!(!lines[0].contains("PRIVATE_MARKER"));
     }
 }
 

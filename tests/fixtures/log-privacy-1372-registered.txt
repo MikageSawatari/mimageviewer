@@ -44,3 +44,6 @@ impl Known for RoundedBytes {
 sensitive!(crate::ScriptMarker<'_>, value => value.0.to_owned());
 impl sealed::Sealed for SafeText {
 impl Known for SafeText {
+impl<T: RegisteredWord + ?Sized> RegisteredWord for &T {
+impl<T: RegisteredWord + ?Sized> RegisteredWord for &mut T {
+impl<T: RegisteredWord> RegisteredWord for Option<T> {

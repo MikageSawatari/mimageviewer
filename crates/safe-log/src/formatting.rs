@@ -34,16 +34,43 @@ pub enum Sign {
     Minus,
 }
 
+pub trait FormatParts {
+    const PARTS: &'static [&'static str];
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spec<'a> {
-    pub fill: &'a str,
-    pub align: Align,
-    pub sign: Sign,
-    pub alternate: bool,
-    pub zero: bool,
-    pub width: Option<usize>,
-    pub precision: Option<usize>,
-    pub mode: Mode,
+    fill: &'a str,
+    pub(crate) align: Align,
+    pub(crate) sign: Sign,
+    pub(crate) alternate: bool,
+    pub(crate) zero: bool,
+    pub(crate) width: Option<usize>,
+    pub(crate) precision: Option<usize>,
+    pub(crate) mode: Mode,
+}
+
+impl Spec<'static> {
+    pub fn new<P: FormatParts, const FILL: usize>(
+        align: Align,
+        sign: Sign,
+        alternate: bool,
+        zero: bool,
+        width: Option<usize>,
+        precision: Option<usize>,
+        mode: Mode,
+    ) -> Self {
+        Self {
+            fill: P::PARTS[FILL],
+            align,
+            sign,
+            alternate,
+            zero,
+            width,
+            precision,
+            mode,
+        }
+    }
 }
 
 impl Spec<'_> {

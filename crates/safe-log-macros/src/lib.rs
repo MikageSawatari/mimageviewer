@@ -53,6 +53,7 @@ struct Expansion {
     used: Vec<bool>,
     explicit_count: usize,
     next: usize,
+    parts: Vec<LitStr>,
 }
 
 impl Expansion {
@@ -65,6 +66,7 @@ impl Expansion {
             used: vec![false; explicit_count],
             explicit_count,
             next: 0,
+            parts: Vec::new(),
         }
     }
 
@@ -164,23 +166,20 @@ impl Expansion {
             "p" => ("Pointer", "show_pointer"),
             _ => return Err(self.error("unknown format specification")),
         };
-        let fill = LitStr::new(fill, self.span);
+        let fill = self.part_index(fill);
+        let parts_type = parts_type();
         let align = Ident::new(align, Span::mixed_site());
         let sign = Ident::new(sign, Span::mixed_site());
         let mode = Ident::new(mode, Span::mixed_site());
         let method = Ident::new(method, Span::mixed_site());
         Ok((
             quote! {
-                ::mimageviewer_safe_log::__private::Spec {
-                    fill: #fill,
-                    align: ::mimageviewer_safe_log::__private::Align::#align,
-                    sign: ::mimageviewer_safe_log::__private::Sign::#sign,
-                    alternate: #alternate,
-                    zero: #zero,
-                    width: #width,
-                    precision: #precision,
-                    mode: ::mimageviewer_safe_log::__private::Mode::#mode,
-                }
+                ::mimageviewer_safe_log::__private::Spec::new::<#parts_type, #fill>(
+                    ::mimageviewer_safe_log::__private::Align::#align,
+                    ::mimageviewer_safe_log::__private::Sign::#sign,
+                    #alternate, #zero, #width, #precision,
+                    ::mimageviewer_safe_log::__private::Mode::#mode,
+                )
             },
             method,
         ))
@@ -220,9 +219,16 @@ impl Expansion {
         }
     }
 
-    fn literal(&self, text: &str) -> Tokens {
-        let literal = LitStr::new(text, self.span);
-        quote!(::mimageviewer_safe_log::__private::literal(#literal))
+    fn part_index(&mut self, text: &str) -> usize {
+        let index = self.parts.len();
+        self.parts.push(LitStr::new(text, self.span));
+        index
+    }
+
+    fn literal(&mut self, text: &str) -> Tokens {
+        let index = self.part_index(text);
+        let parts_type = parts_type();
+        quote!(::mimageviewer_safe_log::__private::literal::<#parts_type, #index>())
     }
 
     fn placeholder(&mut self, body: &str) -> Result<Tokens> {
@@ -289,11 +295,17 @@ impl Expansion {
         let bindings = (0..self.args.len()).map(binding);
         let args = &self.args;
         // Match scrutinee borrows preserve the temporaries and evaluate arguments once, in order.
-        Ok(quote! {
+        let parts_type = parts_type();
+        let literals = &self.parts;
+        Ok(quote! {{
+            struct #parts_type;
+            impl ::mimageviewer_safe_log::__private::FormatParts for #parts_type {
+                const PARTS: &'static [&'static str] = &[#(#literals),*];
+            }
             match (#(&(#args),)*) {
                 (#(#bindings,)*) => ::mimageviewer_safe_log::__private::finish(&[#(#parts),*])
             }
-        })
+        }})
     }
 }
 
@@ -304,6 +316,10 @@ fn alignment(c: char) -> Option<&'static str> {
         '^' => Some("Center"),
         _ => None,
     }
+}
+
+fn parts_type() -> Ident {
+    Ident::new("__SafeLogFormatParts", Span::mixed_site())
 }
 
 fn binding(index: usize) -> Ident {

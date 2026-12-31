@@ -52,17 +52,17 @@ impl log::Log for ProductDiagnostics {
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            if record.level() == log::Level::Error
+            let gpu_body = if record.level() == log::Level::Error
                 && crate::gpu_startup_diagnostics::is_gpu_target(record.target())
             {
-                let line = format!(
-                    "[{}] {}: {}",
-                    record.level(),
-                    record.target(),
-                    record.args()
-                );
+                let mut body = String::new();
+                let _ = std::fmt::write(&mut body, *record.args());
+                let line = format!("[{}] {}: {body}", record.level(), record.target());
                 crate::gpu_startup_diagnostics::error_line(&line);
-            }
+                Some(body)
+            } else {
+                None
+            };
             let target = record.target();
             let component = if target.starts_with("tantivy::") {
                 "tantivy"
@@ -82,7 +82,11 @@ impl log::Log for ProductDiagnostics {
             let level = record.level().as_str();
             crate::log!(
                 "[{level}] {component}: {}",
-                mimageviewer_safe_log::dependency_message(*record.args())
+                match gpu_body {
+                    Some(body) if record.args().as_str().is_none() =>
+                        mimageviewer_safe_log::dependency_length(body.chars().count()),
+                    _ => mimageviewer_safe_log::dependency_message(*record.args()),
+                }
             );
         }
     }
@@ -163,10 +167,32 @@ fn gpu_startup_fake_logger_routes_complete_lines_but_attributes_only_root_thread
     })
     .join()
     .unwrap();
+    struct Counted<'a>(&'a std::cell::Cell<usize>);
+    impl std::fmt::Display for Counted<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.set(self.0.get() + 1);
+            f.write_str("\u{79d8}\u{5bc6}")
+        }
+    }
+    let calls = std::cell::Cell::new(0);
+    let (_, lines) = capture_for_test(|| {
+        PRODUCT_DIAGNOSTICS.log(
+            &log::Record::builder()
+                .level(log::Level::Error)
+                .target("wgpu_hal")
+                .args(format_args!("{}", Counted(&calls)))
+                .build(),
+        );
+    });
+    assert_eq!(calls.get(), 1);
+    assert_eq!(lines, ["[ERROR] wgpu_hal: <v n2>"]);
     let snapshot = gpu::stop_snapshot();
     assert_eq!(
         snapshot.lines,
-        ["[ERROR] wgpu_hal: enumeration failure before device"]
+        [
+            "[ERROR] wgpu_hal: enumeration failure before device",
+            "[ERROR] wgpu_hal: \u{79d8}\u{5bc6}"
+        ]
     );
     assert!(!PRODUCT_DIAGNOSTICS.enabled(&metadata));
     gpu::begin(crate::wgpu_backend_policy::GpuBackendRequest::Auto);
@@ -449,7 +475,7 @@ pub fn log(msg: impl AsRef<str>) {
     if is_enabled() {
         write(legacy_text(
             std::panic::Location::caller(),
-            msg.as_ref().len(),
+            msg.as_ref().chars().count(),
         ));
     }
 }
@@ -578,7 +604,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let mut state = egui_winit::State::new(
-            ctx,
+            ctx.clone(),
             egui::ViewportId::ROOT,
             &NoDisplay,
             Some(1.0),
@@ -614,14 +640,14 @@ mod tests {
             "tantivy::indexer",
             "egui_wgpu::surface_window_limit",
         ] {
-            log::info!(target: target, "rm55 filtered ordinary info {target}");
+            log::info!(target: target, "rm55 filtered ordinary info");
         }
         for target in [
             "egui_winit::pointer_input_observer::diagnostic",
             "eframe::native_window_input::diagnostic",
         ] {
-            log::warn!(target: target, "rm55 filtered diagnostic warning {target}");
-            log::debug!(target: target, "rm55 filtered diagnostic debug {target}");
+            log::warn!(target: target, "rm55 filtered diagnostic warning");
+            log::debug!(target: target, "rm55 filtered diagnostic debug");
         }
         for target in ["tantivy::indexer", "egui_wgpu::surface_window_limit"] {
             log::warn!(target: target, "rm55 retained warning {target}");
@@ -637,13 +663,25 @@ mod tests {
             Instant::now() + std::time::Duration::from_secs(5)
         ));
         let text = std::fs::read_to_string(directory.path().join("logs/mimageviewer.log")).unwrap();
-        assert!(
-            text.lines()
-                .filter(|line| line
-                    .contains("[INFO] egui_winit::pointer_input_observer::diagnostic: <v n"))
-                .count()
-                >= 2
-        );
+        let pointer_lines: Vec<_> = text
+            .lines()
+            .filter(|line| {
+                line.contains("[INFO] egui_winit::pointer_input_observer::diagnostic: <v n")
+            })
+            .collect();
+        assert_eq!(pointer_lines.len(), 2);
+        for reason in ["PointerPositionUnavailable", "ObserverNotInstalled"] {
+            let expected = format!(
+                "[detached-activation] boundary=normalized_input source=ClientClick decision={reason} input=Pressed(Mouse) viewport={:?} registration={:?}",
+                egui::ViewportId::ROOT,
+                ctx.viewport_registration(egui::ViewportId::ROOT)
+            );
+            assert!(
+                pointer_lines
+                    .iter()
+                    .any(|line| line.contains(&format!("<v n{}>", expected.chars().count())))
+            );
+        }
         assert!(!text.contains("decision=PointerPositionUnavailable"));
         assert!(!text.contains("decision=ObserverNotInstalled"));
         assert!(
@@ -814,6 +852,16 @@ mod tests {
             "[ERROR] egui_wgpu::surface_window_limit: <v n{}>",
             "Failed to constrain test HWND".len()
         )));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.contains("] [WARN] ")
+                    || line.contains("] [ERROR] ")
+                    || line.contains("] [INFO] ")
+                    || line.contains("] [DEBUG] ")
+                    || line.contains("] [TRACE] "))
+                .count(),
+            2
+        );
         assert!(!text.contains("unrelated renderer warning"));
         assert!(!text.contains("filtered informational message"));
         assert!(

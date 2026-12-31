@@ -262,6 +262,15 @@ pub fn write(cat: &str, kind: &str, key: Option<SafeText>, seq: u64, mut fields:
     if !is_enabled() {
         return;
     }
+    let publication = crate::log_writer::publication(crate::log_writer::Sink::Perf);
+    #[cfg(not(test))]
+    if publication.is_none() {
+        return;
+    }
+    #[cfg(test)]
+    if publication.is_none() && !CAPTURED_LINES.with_borrow(|lines| lines.is_some()) {
+        return;
+    }
     let t = START
         .get()
         .map_or(0.0, |start| start.elapsed().as_secs_f64());
@@ -274,7 +283,7 @@ pub fn write(cat: &str, kind: &str, key: Option<SafeText>, seq: u64, mut fields:
             lines.push(line.as_str().to_owned());
         }
     });
-    let Some(publication) = crate::log_writer::publication(crate::log_writer::Sink::Perf) else {
+    let Some(publication) = publication else {
         return;
     };
     publication.submit(line, t, tid, std::panic::Location::caller());

@@ -449,60 +449,33 @@ impl App {
                 options.mipmap_mode.is_some(),
             ))
         });
-        crate::perf::event(
-            "fs",
-            "final_prepare_registered",
-            None,
-            self.input_seq,
-            &[
-                ("request_id", pending.gpu_diagnostics.request_id().into()),
-                (
-                    "context",
-                    self.projected_viewer_context_id().serial().into(),
-                ),
-                ("idx", key.edit_key.idx.into()),
-                ("pipeline", "edit".into()),
-                ("stage", stage.into()),
-                (
-                    "requested_position",
-                    pending.gpu_diagnostics.requested_position().into(),
-                ),
-                (
-                    "demand_position",
-                    self.final_prepare_key_position(key)
-                        .map_or("unknown", crate::ui_fullscreen::FinalUnitPosition::as_str)
-                        .into(),
-                ),
-                (
-                    "renderer",
-                    self.wgpu_render_state
-                        .as_ref()
-                        .map(|state| state.renderer.read().diag_id().into())
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                (
-                    "texture",
-                    texture
-                        .map(|texture| format!("{:?}", texture.id()).into())
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("params_hash", key.params_hash.into()),
-                ("items_generation", pending.items_generation.into()),
-                ("source_generation", key.edit_key.source_gen.into()),
-                ("origin", "speculative".into()),
-                ("speculative", (!display).into()),
-                ("display_takeover", display.into()),
-                ("shared", shared.into()),
-                ("bytes", bytes.into()),
-                ("new_bytes", (if shared { 0 } else { bytes }).into()),
-                ("options", format!("{options:?}").into()),
-                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-                ("load_texture_ms", load_texture_ms.into()),
-                ("worker_ms", worker_ms.into()),
-                ("clamp_ms", clamp_ms.into()),
-                ("published", false.into()),
-            ],
-        );
+        crate::perf_event!("fs", "final_prepare_registered", seq = self.input_seq, {
+            "request_id": pending.gpu_diagnostics.request_id(),
+            "context": self.projected_viewer_context_id().serial(),
+            "idx": key.edit_key.idx,
+            "pipeline": "edit",
+            "stage": stage,
+            "requested_position": pending.gpu_diagnostics.requested_position(),
+            "demand_position": self.final_prepare_key_position(key)
+                .map_or("unknown", crate::ui_fullscreen::FinalUnitPosition::as_str),
+            "renderer": self.wgpu_render_state.as_ref().map(|state| state.renderer.read().diag_id()),
+            "texture": texture.map(|texture| format!("{:?}", texture.id())),
+            "params_hash": key.params_hash,
+            "items_generation": pending.items_generation,
+            "source_generation": key.edit_key.source_gen,
+            "origin": "speculative",
+            "speculative": !display,
+            "display_takeover": display,
+            "shared": shared,
+            "bytes": bytes,
+            "new_bytes": if shared { 0 } else { bytes },
+            "options": format!("{options:?}"),
+            "outer_frame": self.speculative_gpu_frame.frame,
+            "load_texture_ms": load_texture_ms,
+            "worker_ms": worker_ms,
+            "clamp_ms": clamp_ms,
+            "published": false,
+        });
     }
     /// An editing request always revokes B's publication before handing control
     /// to the existing Enter/Switch/Resume owner. Never merge a continuation.

@@ -1785,7 +1785,10 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
     assert_eq!(disposition["reason"], "Cancelled(NextPriority)");
     assert_eq!(disposition["disposition"], "cancelled");
     assert_eq!(disposition["state"], "computing");
-    assert_eq!(disposition["composite_key"], format!("{cancelled_key:?}"));
+    assert_eq!(
+        disposition["composite_key"],
+        crate::perf_value!(format!("{cancelled_key:?}")).into_value()
+    );
     let started = events
         .iter()
         .find(|row| row["kind"] == "final_prepare_cpu_started" && row["request_id"] == cancelled_id)
@@ -1795,11 +1798,9 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
         disposition["context"], started["context"],
         "main context serial zero is valid"
     );
-    assert!(
-        disposition["edit_key"]
-            .as_str()
-            .unwrap()
-            .contains("EditResultKey")
+    assert_eq!(
+        disposition["edit_key"],
+        crate::perf_value!(format!("{:?}", cancelled_key.edit_key)).into_value()
     );
     assert!(
         disposition["entry"]

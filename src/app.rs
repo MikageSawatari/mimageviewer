@@ -6858,19 +6858,15 @@ fn emit_edit_materialize_ms(
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
-        "edit_materialize",
-        kind,
-        key,
-        seq,
-        &[
-            ("stage", serde_json::Value::from(stage)),
-            (
-                "ms",
-                serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-            ),
-        ],
+    let fields = crate::perf_fields!(
+        "stage": stage,
+        "ms": t0.elapsed().as_secs_f64() * 1000.0,
     );
+    if let Some(key) = key {
+        crate::perf_event!("edit_materialize", kind, key = key, seq = seq, fields);
+    } else {
+        crate::perf_event!("edit_materialize", kind, seq = seq, fields);
+    }
 }
 
 fn run_local_materialize(
@@ -16760,26 +16756,13 @@ struct MusicAnalysisPerf<'a> {
 impl Drop for MusicAnalysisPerf<'_> {
     fn drop(&mut self) {
         if let Some(started) = self.started {
-            crate::perf::event(
-                "music_analysis",
-                "end",
-                None,
-                self.run_id,
-                &[
-                    ("run_id", self.run_id.into()),
-                    (
-                        "total_ms",
-                        (started.elapsed().as_secs_f64() * 1000.0).into(),
-                    ),
-                    ("stage", self.stage.into()),
-                    (
-                        "cancelled",
-                        self.cancel
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                            .into(),
-                    ),
-                ],
-            );
+            crate::perf_event!("music_analysis", "end", seq = self.run_id, {
+            "run_id": self.run_id,
+            "total_ms": (started.elapsed().as_secs_f64() * 1000.0),
+            "stage": self.stage,
+            "cancelled": self.cancel
+                                        .load(std::sync::atomic::Ordering::Relaxed),
+            });
         }
     }
 }
@@ -16830,21 +16813,12 @@ fn run_music_analysis(
     let probe_started = perf_enabled.then(std::time::Instant::now);
     let probe_result = crate::audio_decode::probe_audio_file(path, stream_index);
     if let Some(started) = probe_started {
-        crate::perf::event(
-            "music_analysis",
-            "probe",
-            None,
-            run_id,
-            &[
-                ("run_id", run_id.into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                (
-                    "duration_secs",
-                    probe_result.as_ref().ok().map(|p| p.duration_secs).into(),
-                ),
-                ("ok", probe_result.is_ok().into()),
-            ],
-        );
+        crate::perf_event!("music_analysis", "probe", seq = run_id, {
+        "run_id": run_id,
+        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+        "duration_secs": probe_result.as_ref().ok().map(|p| p.duration_secs),
+        "ok": probe_result.is_ok(),
+        });
     }
     if let Ok(probe) = probe_result {
         total_dur = probe.duration_secs;
@@ -16941,21 +16915,15 @@ fn run_music_analysis(
         },
     );
     if let Some(started) = decode_started {
-        crate::perf::event(
-            "music_analysis",
-            "decode_done",
-            None,
-            run_id,
-            &[
-                ("run_id", run_id.into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("frames", pcm.decoded_frames().into()),
-                ("ok", decode_result.is_ok().into()),
-                ("cancelled", cancel.load(Ordering::Relaxed).into()),
-                ("partial_count", partial_count.into()),
-                ("partial_ms", partial_ms.into()),
-            ],
-        );
+        crate::perf_event!("music_analysis", "decode_done", seq = run_id, {
+        "run_id": run_id,
+        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+        "frames": pcm.decoded_frames(),
+        "ok": decode_result.is_ok(),
+        "cancelled": cancel.load(Ordering::Relaxed),
+        "partial_count": partial_count,
+        "partial_ms": partial_ms,
+        });
     }
     // これ以上 append しないことを表明する (UI 下段の「解析中」表示を止める)。cancel / error 時も
     // 立てるが、その場合 UI は既にこの Arc を手放している (music_pcm=None) ので実害はない。
@@ -16989,17 +16957,11 @@ fn run_music_analysis(
             })
         });
         if let Some(started) = timeline_started {
-            crate::perf::event(
-                "music_analysis",
-                "timeline_final",
-                None,
-                run_id,
-                &[
-                    ("run_id", run_id.into()),
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                    ("bins", ta.as_ref().map_or(0, |ta| ta.bins.len()).into()),
-                ],
-            );
+            crate::perf_event!("music_analysis", "timeline_final", seq = run_id, {
+            "run_id": run_id,
+            "ms": (started.elapsed().as_secs_f64() * 1000.0),
+            "bins": ta.as_ref().map_or(0, |ta| ta.bins.len()),
+            });
         }
         if let Some(ta) = ta {
             let _ = tx.send(MusicAnalysisMsg::TimelineComplete {
@@ -17008,16 +16970,10 @@ fn run_music_analysis(
             });
         }
     } else if perf_enabled {
-        crate::perf::event(
-            "music_analysis",
-            "skip_analyze",
-            None,
-            run_id,
-            &[
-                ("run_id", run_id.into()),
-                ("hit_meta_matched", (hit_meta == fresh_meta).into()),
-            ],
-        );
+        crate::perf_event!("music_analysis", "skip_analyze", seq = run_id, {
+        "run_id": run_id,
+        "hit_meta_matched": (hit_meta == fresh_meta),
+        });
     }
     // Pcm は既にデコード開始前に送信済み (共有 Arc に append してきた)。ここでは再送しない。
     // §1.1162: decode remains necessary for spectrum even with cached bass.
@@ -17029,19 +16985,10 @@ fn run_music_analysis(
         perf.stage = "bass_finished";
     } else {
         if perf_enabled {
-            crate::perf::event(
-                "music_analysis",
-                "skip_bass",
-                None,
-                run_id,
-                &[
-                    ("run_id", run_id.into()),
-                    (
-                        "reason",
-                        if bass_threads == 0 { "off" } else { "cached" }.into(),
-                    ),
-                ],
-            );
+            crate::perf_event!("music_analysis", "skip_bass", seq = run_id, {
+            "run_id": run_id,
+            "reason": if bass_threads == 0 { "off" } else { "cached" },
+            });
         }
         perf.stage = if bass_threads == 0 {
             "bass_off"
@@ -90946,20 +90893,14 @@ impl App {
                 );
             });
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "music_analysis",
-                "ensure",
-                None,
-                run_id,
-                &[
-                    ("run_id", run_id.into()),
-                    ("lru_hit", (!want_analysis).into()),
-                    ("bass_cached", bass_from_cache.into()),
-                    ("bass_mode", bass_mode.as_str().into()),
-                    ("stream_index", worker_stream_index.into()),
-                    ("spawned", spawned.is_ok().into()),
-                ],
-            );
+            crate::perf_event!("music_analysis", "ensure", seq = run_id, {
+            "run_id": run_id,
+            "lru_hit": (!want_analysis),
+            "bass_cached": bass_from_cache,
+            "bass_mode": bass_mode.as_str(),
+            "stream_index": worker_stream_index,
+            "spawned": spawned.is_ok(),
+            });
         }
         if spawned.is_ok() {
             self.music_analysis_pending = Some(MusicAnalysisPending {

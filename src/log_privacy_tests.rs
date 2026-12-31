@@ -1,3 +1,5 @@
+mod source_tokens;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -42,8 +44,13 @@ fn legacy_call_inventory_is_exact() {
     let mut counts = BTreeMap::new();
     for path in source_files() {
         let source = std::fs::read_to_string(&path).unwrap();
-        let normal = source.matches(concat!("logger::", "log(")).count();
-        let perf = source.matches(concat!("perf::", "event(")).count();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let (normal, perf) =
+            source_tokens::legacy_counts(&relative, &source_tokens::tokens(&source));
         if normal + perf != 0 {
             let path = path
                 .strip_prefix(root)
@@ -71,7 +78,7 @@ fn legacy_call_inventory_is_exact() {
 fn registered_types_and_hidden_macro_boundary_are_fixed() {
     let source = include_str!("../crates/safe-log/src/arguments.rs");
     let registration = regex::Regex::new(
-        r"(?m)^(?:integer!\([\s\S]*?\);|(?:float|debug_plain|display_debug_plain|sensitive|tuple)!\([^\n]*\);|impl[^\n]*(?:sealed::Sealed for|Known for)[^\n]*\{)"
+        r"(?m)^(?:(?:integer|float|debug_plain|display_debug_plain|sensitive|tuple)!\([\s\S]*?\);|impl[^{};]*?(?:sealed::Sealed\s+for|Known\s+for|RegisteredWord\s+for)[^{};]*\{)"
     ).unwrap();
     let actual = registration
         .find_iter(source)
@@ -98,7 +105,9 @@ fn registered_types_and_hidden_macro_boundary_are_fixed() {
             path.display()
         );
         assert!(
-            !source.contains(concat!("register_", "words!(")),
+            !source_tokens::tokens(&source)
+                .windows(2)
+                .any(|window| window == ["register_words", "!"]),
             "Review registration in {}",
             path.display()
         );
@@ -298,98 +307,243 @@ fn writer_submit_requires_safe_text() {
 
 #[test]
 fn distribution_never_enables_script_markers() {
+    use toml_edit::{DocumentMut, Item};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = include_str!("../Cargo.toml")
-        .parse::<toml_edit::DocumentMut>()
-        .unwrap();
-    let features = manifest["features"].as_table().unwrap();
-    assert!(
-        !features
-            .get("default")
-            .and_then(|v| v.as_array())
-            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("test-script")))
-    );
-    let enables_marker: Vec<_> = features
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str() == Some("mimageviewer-safe-log/test-script"))
-                .then_some(name)
-        })
-        .collect();
-    assert_eq!(enables_marker, ["test-script"]);
-    let dependency = &manifest["dependencies"]["mimageviewer-safe-log"];
-    assert!(
-        !dependency["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v.as_str() == Some("test-script"))
-    );
-    let safe_manifest = include_str!("../crates/safe-log/Cargo.toml")
-        .parse::<toml_edit::DocumentMut>()
-        .unwrap();
-    assert!(
-        safe_manifest["features"]["default"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    let mut manifests = Vec::new();
-    for directory in ["crates", "tools", "vendor/egui-wgpu", "vendor/eframe"] {
+    let mut manifests = vec![root.join("Cargo.toml")];
+    for directory in [
+        "crates",
+        "tools",
+        "vendor/egui-wgpu",
+        "vendor/eframe",
+        "vendor/egui-winit",
+        "vendor/egui",
+        "vendor/epaint",
+    ] {
         files_under(&root.join(directory), "toml", &mut manifests);
     }
-    for path in manifests
+    let documents: BTreeMap<_, _> = manifests
         .into_iter()
-        .filter(|p| p.file_name().unwrap() == "Cargo.toml")
-    {
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            !text.contains("mimageviewer-safe-log/test-script"),
-            "{}",
-            path.display()
-        );
-        if text.contains("safe-log") {
-            let document = text.parse::<toml_edit::DocumentMut>().unwrap();
-            for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-                if let Some(dependencies) = document.get(section).and_then(|item| item.as_table()) {
-                    for (name, dependency) in dependencies.iter() {
-                        let package = dependency
-                            .get("package")
-                            .and_then(|item| item.as_str())
-                            .unwrap_or(name);
-                        if package == "mimageviewer-safe-log" {
-                            assert!(
-                                !dependency
-                                    .get("features")
-                                    .and_then(|item| item.as_array())
-                                    .is_some_and(|array| array
-                                        .iter()
-                                        .any(|feature| feature.as_str() == Some("test-script"))),
-                                "{}",
-                                path.display()
-                            );
-                        }
+        .filter(|path| path.file_name().unwrap() == "Cargo.toml")
+        .map(|path| {
+            (
+                path.canonicalize().unwrap(),
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .parse::<DocumentMut>()
+                    .unwrap(),
+            )
+        })
+        .collect();
+
+    fn strings(item: Option<&Item>) -> Vec<&str> {
+        item.and_then(Item::as_array)
+            .into_iter()
+            .flat_map(|array| array.iter())
+            .filter_map(|v| v.as_str())
+            .collect()
+    }
+
+    fn dependencies(doc: &DocumentMut) -> Vec<(&str, &Item)> {
+        let mut tables = Vec::new();
+        for section in ["dependencies", "build-dependencies", "dev-dependencies"] {
+            if let Some(table) = doc.get(section).and_then(Item::as_table) {
+                tables.push(table);
+            }
+            if let Some(targets) = doc.get("target").and_then(Item::as_table) {
+                for (_, target) in targets.iter() {
+                    if let Some(table) = target.get(section).and_then(Item::as_table) {
+                        tables.push(table);
                     }
                 }
             }
         }
+        if let Some(table) = doc
+            .get("workspace")
+            .and_then(|workspace| workspace.get("dependencies"))
+            .and_then(Item::as_table)
+        {
+            tables.push(table);
+        }
+        tables.into_iter().flat_map(|table| table.iter()).collect()
     }
+
+    fn visit(
+        documents: &BTreeMap<PathBuf, DocumentMut>,
+        path: &Path,
+        feature: &str,
+        visited: &mut BTreeSet<(PathBuf, String)>,
+    ) -> bool {
+        if !visited.insert((path.to_owned(), feature.to_owned())) {
+            return false;
+        }
+        let Some(doc) = documents.get(path) else {
+            return false;
+        };
+        let package = doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(Item::as_str);
+        if feature == "test-script"
+            && matches!(package, Some("mimageviewer" | "mimageviewer-safe-log"))
+        {
+            return true;
+        }
+        let entries = strings(doc.get("features").and_then(|f| f.get(feature)));
+        let deps = dependencies(doc);
+        for entry in entries {
+            let dep_name = entry.strip_prefix("dep:").unwrap_or(entry);
+            if let Some((alias, dependency_feature)) = dep_name.split_once('/') {
+                let alias = alias.trim_end_matches('?');
+                for (name, dep) in deps.iter().filter(|(name, _)| *name == alias) {
+                    let package = dep.get("package").and_then(Item::as_str).unwrap_or(name);
+                    if package == "mimageviewer-safe-log" && dependency_feature == "test-script" {
+                        return true;
+                    }
+                    if let Some(local) = dep.get("path").and_then(Item::as_str) {
+                        let local = path
+                            .parent()
+                            .unwrap()
+                            .join(local)
+                            .join("Cargo.toml")
+                            .canonicalize()
+                            .unwrap();
+                        if visit(documents, &local, dependency_feature, visited) {
+                            return true;
+                        }
+                    }
+                }
+            } else if !entry.starts_with("dep:") && visit(documents, path, entry, visited) {
+                return true;
+            }
+        }
+        false
+    }
+
+    // Check every local dependency declaration, including target-specific tables
+    // and renamed packages. Any explicit safe-log/test-script dependency feature
+    // would leak through feature unification, even if not named test-script locally.
+    for (path, doc) in &documents {
+        for (alias, dep) in dependencies(doc) {
+            let package = dep.get("package").and_then(Item::as_str).unwrap_or(alias);
+            for feature in strings(dep.get("features")) {
+                assert!(
+                    !(package == "mimageviewer-safe-log" && feature == "test-script"),
+                    "{}",
+                    path.display()
+                );
+                if let Some(local) = dep.get("path").and_then(Item::as_str) {
+                    let local = path
+                        .parent()
+                        .unwrap()
+                        .join(local)
+                        .join("Cargo.toml")
+                        .canonicalize()
+                        .unwrap();
+                    assert!(
+                        !visit(&documents, &local, feature, &mut BTreeSet::new()),
+                        "{} dependency {alias}/{feature}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        let is_main = path == &root.join("Cargo.toml").canonicalize().unwrap();
+        let is_safe = doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(Item::as_str)
+            == Some("mimageviewer-safe-log");
+        if let Some(features) = doc.get("features").and_then(Item::as_table) {
+            for (feature, _) in features.iter() {
+                if feature == "test-script" && (is_main || is_safe) {
+                    continue;
+                }
+                assert!(
+                    !visit(&documents, path, feature, &mut BTreeSet::new()),
+                    "{} feature {feature}",
+                    path.display()
+                );
+            }
+        }
+    }
+    let main = root.join("Cargo.toml").canonicalize().unwrap();
+    for feature in ["default", "portable"] {
+        assert!(!visit(&documents, &main, feature, &mut BTreeSet::new()));
+    }
+    assert!(
+        strings(
+            documents[&main]
+                .get("features")
+                .and_then(|f| f.get("test-script"))
+        )
+        .contains(&"mimageviewer-safe-log/test-script")
+    );
+
     for script in [
         include_str!("../scripts/build-release.ps1"),
         include_str!("../scripts/build-dist.ps1"),
+        include_str!("../scripts/build-portable.ps1"),
     ] {
         for line in script
             .lines()
             .filter(|line| !line.trim_start().starts_with('#'))
         {
-            assert!(!line.contains("test-script"));
             assert!(!line.contains("--all-features"));
         }
     }
+    let release = include_str!("../scripts/build-release.ps1");
+    let dist = include_str!("../scripts/build-dist.ps1");
+    assert!(
+        !release
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .any(|line| line.contains("test-script"))
+    );
+    assert!(
+        !dist
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .any(|line| line.contains("test-script"))
+    );
+    let portable = include_str!("../scripts/build-portable.ps1");
+    assert!(portable.contains(
+        "$coreFeatures = if ($SmokeTestScript) { 'portable,test-script' } else { 'portable' }"
+    ));
+    assert_eq!(
+        portable
+            .lines()
+            .filter(
+                |line| line.contains("& cargo build") && line.contains("--features $coreFeatures")
+            )
+            .count(),
+        1
+    );
+    for line in portable
+        .lines()
+        .filter(|line| line.contains("& cargo") && line.contains("--features"))
+    {
+        assert!(
+            line.contains("--features $coreFeatures")
+                || line.contains("--features embedded-web-assets"),
+            "{line}"
+        );
+    }
+    let remote = documents
+        .iter()
+        .find(|(_, doc)| {
+            doc.get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(Item::as_str)
+                == Some("mimageviewer-remote")
+        })
+        .unwrap()
+        .0;
+    assert!(!visit(
+        &documents,
+        remote,
+        "embedded-web-assets",
+        &mut BTreeSet::new()
+    ));
 }
 
 #[cfg(feature = "test-script")]
@@ -399,15 +553,196 @@ fn script_marker_reaches_both_capture_sinks() {
     let (_, normal) = crate::logger::capture_for_test(|| {
         crate::log!(
             "[test-script] {}",
-            mimageviewer_safe_log::ScriptMarker::new(&marker)
+            crate::test_script::script_log_text(&marker)
         );
     });
     assert_eq!(normal, [format!("[test-script] {marker}")]);
     let (_, perf) = crate::perf::capture_for_test(|| {
-        crate::perf_event!("test_script", "step", {
-            "message": mimageviewer_safe_log::ScriptMarker::new(&marker),
-        });
+        crate::test_script::emit_perf_step(&marker);
     });
     let event: Value = serde_json::from_str(&perf[0]).unwrap();
     assert_eq!(event["message"], marker.as_str());
+}
+#[test]
+fn content_words_are_not_passed_to_safe_logging() {
+    let doc = include_str!("../docs/log-privacy-1372-content-words.md");
+    let table =
+        include_str!("../tests/fixtures/log-privacy-1372-content-words.tsv").replace("\r\n", "\n");
+    let backticks = regex::Regex::new(r"`([A-Za-z_]\w*(?:::\w+)*)`").unwrap();
+    let files = regex::Regex::new(r"`([^`]+)`").unwrap();
+    let mut scope = String::new();
+    let mut rows = Vec::new();
+    for line in doc.lines().filter(|line| line.starts_with("| ")) {
+        let columns: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+        if columns.len() != 3 {
+            continue;
+        }
+        let names: Vec<_> = backticks
+            .captures_iter(columns[1])
+            .map(|cap| cap[1].to_owned())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        let paths: Vec<_> = files
+            .captures_iter(columns[0])
+            .map(|cap| cap[1].to_owned())
+            .collect();
+        if !paths.is_empty() {
+            scope = paths.join(",");
+        }
+        for name in names {
+            rows.push(format!("{name}\t{scope}\t{}", columns[2]));
+        }
+    }
+    assert_eq!(
+        rows.join("\n"),
+        table.trim_end(),
+        "Content word inventory differs from the design companion"
+    );
+
+    let rules: Vec<_> = table
+        .lines()
+        .map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            (
+                fields.next().unwrap(),
+                fields.next().unwrap(),
+                fields.next().unwrap(),
+            )
+        })
+        .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for path in source_files() {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let ts = source_tokens::tokens(&source);
+        for (i, token) in ts.iter().enumerate() {
+            if !matches!(
+                *token,
+                "log" | "safe_format" | "perf_event" | "perf_fields" | "perf_value"
+            ) {
+                continue;
+            }
+            let Some(args) = source_tokens::arguments(&ts, i) else {
+                continue;
+            };
+            for &(name, scope, reason) in &rules {
+                // This lexical check cannot infer types of arbitrary local variables,
+                // resolve aliases or trace a value passed through another function.
+                // Common methods require a qualified type or a receiver/context clue.
+                let found = if let Some((ty, method)) = name.split_once("::") {
+                    args.windows(3).any(|w| w == [ty, "::", method])
+                        || (args.contains(&ty) && args.windows(2).any(|w| w == [".", method]))
+                        || (ty == "PanoProjection"
+                            && args.windows(3).any(|w| w == ["projection", ".", method]))
+                        || (ty == "ImageCategory"
+                            && args.windows(3).any(|w| w == ["category", ".", method]))
+                        || ((relative.contains("cover_auto")
+                            || relative.contains("cover_crop")
+                            || relative.ends_with("thumb_loader.rs"))
+                            && args.windows(3).any(|w| {
+                                w[1] == "."
+                                    && w[2] == method
+                                    && match ty {
+                                        "AutoCropDecline" | "TwoPanelDecline"
+                                        | "PageAspectDecline" => {
+                                            matches!(w[0], "decline" | "reason")
+                                        }
+                                        "AutoCropLayout" => w[0] == "layout",
+                                        "AutoCropMethod" => w[0] == "method",
+                                        "AutoCropSuccess" => w[0] == "success",
+                                        "PhotoLikeReason" => w[0] == "reason",
+                                        _ => false,
+                                    }
+                            }))
+                        || ((relative.contains("tagger")
+                            || relative.contains("auto_tag")
+                            || relative.contains("tag_dictionary"))
+                            && matches!(ty, "TaggerCategory" | "AutoTagCategory")
+                            && args.windows(3).any(|w| w == ["category", ".", method]))
+                        || (ty == "VideoSphericalProjection"
+                            && args.windows(3).any(|w| w == ["projection", ".", method]))
+                        || (ty == "UnresolvedInputSafety"
+                            && args.windows(3).any(|w| w == ["safety", ".", method]))
+                } else if matches!(name, "description" | "short_description" | "display_name") {
+                    args.windows(3).any(|w| {
+                        w[1] == "."
+                            && w[2] == name
+                            && matches!(w[0], "projection" | "exif" | "metadata")
+                    }) || (scope.split(',').any(|file| file == relative)
+                        && args.windows(2).any(|w| w == [".", name]))
+                } else {
+                    args.contains(&name)
+                };
+                assert!(
+                    !found,
+                    "{relative}: {token}! argument uses {name}: {reason}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_normal_entry_does_not_receive_already_safe_text() {
+    for path in source_files() {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let ts = source_tokens::tokens(&source);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (i, owner) in source_tokens::legacy_calls(&relative, &ts) {
+            if owner != "logger" {
+                continue;
+            }
+            let mut end = i + 2;
+            let mut depth = 1;
+            while end < ts.len() && depth > 0 {
+                match ts[end] {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+            let args = &ts[i + 2..end];
+            assert!(
+                !args.windows(2).any(|w| w == ["safe_format", "!"])
+                    && !args.iter().any(|arg| matches!(
+                        *arg,
+                        "safe_log_detail"
+                            | "script_log_text"
+                            | "complete_line"
+                            | "suspect_line"
+                            | "saved_pdf_completion_not_received_message"
+                            | "target_log"
+                            | "video_upscale_task_window_observation"
+                    )),
+                "{}: already-safe text must use the typed sink",
+                path.display()
+            );
+        }
+    }
+}
+
+#[cfg(not(feature = "test-script"))]
+#[test]
+fn script_markers_are_redacted_without_feature() {
+    let marker = "script marker with spaces";
+    assert!(
+        crate::test_script::script_log_text(marker)
+            .as_str()
+            .starts_with("<s ")
+    );
+    let (_, perf) = crate::perf::capture_for_test(|| crate::test_script::emit_perf_step(marker));
+    let event: Value = serde_json::from_str(&perf[0]).unwrap();
+    assert!(event["message"].as_str().unwrap().starts_with("<s "));
 }

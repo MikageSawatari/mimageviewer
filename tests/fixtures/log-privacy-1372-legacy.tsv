@@ -11,10 +11,9 @@ src/agent_registration.rs	1	0
 src/ai/asr_worker.rs	1	0
 src/ai/auto_tag_job_worker.rs	4	1
 src/ai/caption_job_worker.rs	10	1
-src/ai/chat_worker.rs	1	0
 src/ai/denoise.rs	2	2
 src/ai/detect/ultralytics.rs	0	1
-src/ai/directml.rs	6	0
+src/ai/directml.rs	5	0
 src/ai/display_probe.rs	2	1
 src/ai/failure_notice.rs	5	0
 src/ai/final_pipeline.rs	2	1
@@ -42,7 +41,7 @@ src/ai/upscale_selection.rs	1	1
 src/ai/vlm_worker.rs	1	0
 src/ai/worker_gpu.rs	1	0
 src/ai_caption_db.rs	1	0
-src/app.rs	510	124
+src/app.rs	510	116
 src/app/agent_favorite.rs	2	0
 src/app/agent_operations.rs	2	3
 src/app/agent_settings.rs	2	1
@@ -84,7 +83,7 @@ src/app/display_mirror.rs	1	0
 src/app/drive_jump.rs	3	1
 src/app/duration_metadata.rs	0	3
 src/app/facet_name_filter.rs	2	1
-src/app/final_prepare.rs	1	7
+src/app/final_prepare.rs	1	6
 src/app/final_prepare_budget.rs	0	6
 src/app/folder_manual_order.rs	6	0
 src/app/folder_pane_reclick.rs	2	1
@@ -100,7 +99,6 @@ src/app/main_drop.rs	8	2
 src/app/mask_detect.rs	4	3
 src/app/metadata_import_refresh.rs	3	1
 src/app/metadata_ops.rs	5	6
-src/app/music_bass.rs	0	2
 src/app/native_video.rs	145	17
 src/app/operation_script_runtime.rs	1	1
 src/app/operation_script_runtime/events.rs	1	2
@@ -111,8 +109,7 @@ src/app/page_param_writes.rs	0	1
 src/app/pin_materialization.rs	6	0
 src/app/pinned_search.rs	1	0
 src/app/plane_view.rs	1	0
-src/app/prepared_edit.rs	2	5
-src/app/prepared_edit/rejection.rs	0	1
+src/app/prepared_edit.rs	2	4
 src/app/prepared_search.rs	0	1
 src/app/presentation_transition.rs	1	0
 src/app/quick_folder_missing.rs	2	0
@@ -141,7 +138,7 @@ src/app/viewport_retirement.rs	4	0
 src/app/vram_accounting.rs	0	1
 src/app_icon.rs	1	0
 src/archive_cache.rs	2	0
-src/archive_converter.rs	10	0
+src/archive_converter.rs	9	0
 src/asr_addon.rs	1	0
 src/audio_decode.rs	2	0
 src/audio_thumbnail.rs	5	0
@@ -252,7 +249,7 @@ src/gpu_info/diagnostic_sampler.rs	2	0
 src/gpu_lanczos.rs	0	1
 src/gpu_startup_diagnostics.rs	1	0
 src/grid_input_diagnostics.rs	0	2
-src/help_ask.rs	3	3
+src/help_ask.rs	2	3
 src/hq_model_addon.rs	3	0
 src/idle_prepare/auto_tags.rs	2	0
 src/idle_prepare/captions.rs	3	0
@@ -276,12 +273,13 @@ src/items_generation_cache.rs	1	0
 src/key_debug.rs	1	0
 src/key_input.rs	4	4
 src/keymap.rs	0	2
-src/lib.rs	32	3
+src/lib.rs	31	3
 src/light_v6_colorize_addon.rs	2	0
 src/local_adjust_db.rs	2	0
 src/local_adjust_write_worker.rs	2	1
 src/log_privacy_tests.rs	1	2
-src/logger.rs	0	1
+src/log_writer/tests.rs	0	1
+src/logger.rs	3	1
 src/loop_anim/derive.rs	0	1
 src/loop_anim/draft_writer.rs	2	0
 src/loop_anim/export.rs	2	1
@@ -310,9 +308,11 @@ src/native_name_dialog.rs	2	0
 src/open_with.rs	9	0
 src/operation_script/loader.rs	2	0
 src/pdf_loader.rs	17	12
-src/perf.rs	1	0
-src/perf/close_nav.rs	1	0
-src/perf/memory.rs	1	0
+src/perf.rs	1	1
+src/perf/close_nav.rs	1	3
+src/perf/memory.rs	1	2
+src/perf/stall.rs	0	1
+src/perf/wait_witness.rs	0	1
 src/pipeline_debug.rs	3	0
 src/plane_view_wgpu.rs	0	3
 src/plane_view_wgpu/export.rs	0	2
@@ -346,7 +346,7 @@ src/ref_board/store_worker.rs	8	0
 src/remote_ipc/ai_job.rs	2	0
 src/remote_ipc/archive_job.rs	5	0
 src/remote_ipc/collections.rs	9	0
-src/remote_ipc/container.rs	55	1
+src/remote_ipc/container.rs	54	1
 src/remote_ipc/mod.rs	2	0
 src/remote_ipc/persistent_collections.rs	0	3
 src/remote_ipc/pipe.rs	42	0
@@ -360,7 +360,6 @@ src/rename_key_migration/converted_archives.rs	1	1
 src/ring_shortcut.rs	1	0
 src/rotation_cache.rs	1	1
 src/rotation_db.rs	1	0
-src/run_native_failure.rs	1	0
 src/runtime_cleanup.rs	3	0
 src/sana_colorize_addon.rs	2	0
 src/save_with_metadata/batch_metadata.rs	1	0
@@ -519,7 +518,6 @@ src/video/stream/encoder.rs	4	1
 src/video/stream/segmenter.rs	2	0
 src/video/stream/session.rs	2	0
 src/video/stream/video_tap.rs	1	0
-src/video/swscale_helpers.rs	1	0
 src/video/thumbnail.rs	9	1
 src/video/tile_thumb_cache.rs	3	0
 src/video/tile_thumbnails.rs	9	0

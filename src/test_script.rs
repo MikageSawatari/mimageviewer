@@ -2978,16 +2978,16 @@ fn native_top_panorama_click_receipt_to_rhai_map(
 
 /// Script text reaches the log verbatim only in opt-in test-script builds.
 #[cfg(feature = "test-script")]
-fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
+pub(crate) fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
     crate::safe_format!("{}", mimageviewer_safe_log::ScriptMarker::new(message))
 }
 
 #[cfg(not(feature = "test-script"))]
-fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
+pub(crate) fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
     crate::safe_format!("{}", message.to_owned())
 }
 
-fn emit_perf_step(message: &str) {
+pub(crate) fn emit_perf_step(message: &str) {
     if !crate::perf::is_enabled() {
         return;
     }
@@ -8100,8 +8100,10 @@ mod tests {
                         ["suspend", "record", "cleanup", "terminal", "flushed"]
                     );
                     let log = std::fs::read_to_string(logs.join("mimageviewer.log")).unwrap();
-                    assert!(log.contains("run_native failed: kind="));
-                    assert!(log.contains("logging shutdown requested"));
+                    assert!(
+                        log.find("run_native failed: kind=").unwrap()
+                            < log.find("logging shutdown requested").unwrap()
+                    );
                     assert!(!directory.join("exit-record.json").exists());
                     std::fs::write(directory.join("main-boundary-saved"), b"saved").unwrap();
                 });

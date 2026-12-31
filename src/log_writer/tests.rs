@@ -79,7 +79,7 @@ fn oversize_restores_reservations_without_waiting() {
     assert!(!submit(
         &service,
         Sink::Normal,
-        safe_format!("{:width$}", 0, width = RECORD_BYTES + 1)
+        test_support::oversize_line()
     ));
     assert_eq!(service.drops[0][2].count.load(Ordering::Acquire), 1);
     assert_eq!(service.records.load(Ordering::Acquire), 0);
@@ -1359,4 +1359,70 @@ fn perf_rotation_checkpoint_uses_file_limit_without_counting_itself() {
         perf.written_bytes - before,
         (current.lines().next().unwrap().len() + 1) as u64
     );
+}
+
+#[test]
+fn actual_perf_publications_hold_cutoff_until_submit() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "log_writer::tests::perf_publication_cutoff_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "isolated real perf writer"]
+fn perf_publication_cutoff_child() {
+    let directory = tempfile::tempdir().unwrap();
+    let writer = test_support::writer(directory.path(), 32, 65536);
+    test_support::install_global(&writer);
+    for (seq, legacy) in [(1, true), (2, false)] {
+        let registered = writer.pause("publication-registered");
+        let producer = std::thread::spawn(move || {
+            if legacy {
+                crate::perf::event("test", "cutoff", None, seq, &[]);
+            } else {
+                crate::perf::write("test", "cutoff", None, seq, SafeFields::empty());
+            }
+        });
+        registered.entered();
+        let control = writer.pause("control");
+        let service = writer.service.clone();
+        let (completed, result) = mpsc::channel();
+        let barrier = std::thread::spawn(move || {
+            completed
+                .send(service.barrier(format!("perf-cutoff-{seq}"), "test"))
+                .unwrap();
+        });
+        control.entered();
+        drop(control);
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(30)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        let before_submit = writer.service.clock();
+        drop(registered);
+        producer.join().unwrap();
+        let delivery = result.recv_timeout(BARRIER_WAIT).unwrap().unwrap();
+        barrier.join().unwrap();
+        assert_eq!(delivery.checkpoint.perf_dropped_total, 0);
+        let text = snapshot_text(delivery.perf.unwrap());
+        let event = text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["kind"] == "cutoff" && row["seq"] == seq)
+            .unwrap();
+        assert!(event["t"].as_f64().unwrap() + 0.001 >= before_submit);
+    }
+    assert!(writer.shutdown());
 }

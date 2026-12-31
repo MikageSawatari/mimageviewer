@@ -713,29 +713,16 @@ impl App {
         request: (u64, &'static str),
     ) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "fs",
-                "final_prepare_cpu_pressure",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "context",
-                        self.projected_viewer_context_id().serial().into(),
-                    ),
-                    ("idx", key.edit_key.idx.into()),
-                    ("request_id", request.0.into()),
-                    ("requested_position", request.1.into()),
-                    (
-                        "demand_position",
-                        self.final_prepare_key_position(key)
-                            .map_or("unknown", FinalUnitPosition::as_str)
-                            .into(),
-                    ),
-                    ("reason", reason.into()),
-                    ("location", location.into()),
-                ],
-            );
+            crate::perf_event!("fs", "final_prepare_cpu_pressure", seq = self.input_seq, {
+                "context": self.projected_viewer_context_id().serial(),
+                "idx": key.edit_key.idx,
+                "request_id": request.0,
+                "requested_position": request.1,
+                "demand_position": self.final_prepare_key_position(key)
+                    .map_or("unknown", FinalUnitPosition::as_str),
+                "reason": reason,
+                "location": location,
+            });
         }
     }
 

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct FailureReport {
     pub kind: &'static str,
     pub log_detail: String,
+    safe_log_detail: mimageviewer_safe_log::SafeText,
     pub dialog_body: String,
 }
 
@@ -95,6 +96,7 @@ fn report_with_gpu(
     let mut report = FailureReport {
         kind,
         log_detail: format!("run_native failed: kind={kind} detail={detail}"),
+        safe_log_detail: crate::safe_format!("run_native failed: kind={kind} detail={detail}"),
         dialog_body: format!(
             "{first_line}\n\n{guidance}次のフォルダーのログを添えてお知らせください。\n{logs_dir_display}\n\n詳細: {kind}: {short}"
         ),
@@ -119,6 +121,27 @@ fn report_with_gpu(
             _ => None,
         };
         report.dialog_body.push_str(&gpu.dialog(stage));
+        let stage_name = match stage.or(gpu.stage) {
+            Some(Stage::WindowCreate) => "WindowCreate",
+            Some(Stage::Instance) => "Instance",
+            Some(Stage::AdapterEnumeration) => "AdapterEnumeration",
+            Some(Stage::AdapterSelection) => "AdapterSelection",
+            Some(Stage::Device) => "DeviceRequest",
+            Some(Stage::SurfaceCreate) => "SurfaceCreate",
+            Some(Stage::SurfaceCapabilities) => "SurfaceCapabilities",
+            Some(Stage::PipelineCreate) => "PipelineCreate",
+            Some(Stage::SurfaceConfigure) => "SurfaceConfigure",
+            Some(Stage::TextureDelivery) => "TextureDelivery",
+            Some(Stage::Buffers) => "Buffers",
+            Some(Stage::Encode) => "Encode",
+            Some(Stage::SurfaceAcquire) => "SurfaceAcquire",
+            Some(Stage::QueueSubmit) => "QueueSubmit",
+            Some(Stage::Present) => "Present",
+            None => "unknown",
+        };
+        report.safe_log_detail.push(&crate::safe_format!(
+            "; gpu diagnostic stage={stage_name} details={gpu:?}"
+        ));
         report
             .log_detail
             .push_str(&format!("; gpu diagnostic={gpu:?}"));
@@ -142,7 +165,7 @@ impl ExitEffects for NativeExit {
         crate::set_ui_heartbeat_suspended(true, "run_native returned; shutting down".into());
     }
     fn record(&mut self, report: &FailureReport) {
-        crate::logger::log(&report.log_detail);
+        crate::log!("{}", report.safe_log_detail);
         miv_startup::record_detail("run_native.failure.kind", report.kind);
     }
     fn terminal(&mut self, outcome: miv_startup::Outcome) {
@@ -249,6 +272,9 @@ pub(crate) fn finish_run_native(
             report
                 .log_detail
                 .push_str(&format!("; logs directory unavailable: {error}"));
+            report.safe_log_detail.push(&crate::safe_format!(
+                "; logs directory unavailable: {error}"
+            ));
         }
         effects.record(&report);
         report
@@ -374,9 +400,12 @@ mod tests {
                 assert_eq!(self.events.borrow().last(), Some(&"flushed"));
                 let saved = std::fs::read_to_string(self.path).unwrap();
                 assert!(saved.contains("run_native failed: kind=Wgpu.UnsupportedSurface"));
-                assert!(saved.contains("injected startup GPU"));
+                assert!(!saved.contains("injected startup GPU"));
                 assert!(saved.contains("SurfaceCapabilities"));
-                assert!(saved.contains("logging shutdown requested"));
+                assert!(
+                    saved.find("run_native failed: kind=").unwrap()
+                        < saved.find("logging shutdown requested").unwrap()
+                );
                 assert!(body.contains("injected startup GPU"));
                 assert!(body.contains("段階: SurfaceCapabilities"));
                 assert!(body.contains("--gpu-backend vulkan"));
@@ -429,9 +458,12 @@ mod tests {
         );
         let saved = std::fs::read_to_string(&log_path).unwrap();
         assert!(saved.contains("run_native failed: kind=Wgpu.UnsupportedSurface"));
-        assert!(saved.contains("injected startup GPU"));
+        assert!(!saved.contains("injected startup GPU"));
         assert!(saved.contains("SurfaceCapabilities"));
-        assert!(saved.contains("logging shutdown requested"));
+        assert!(
+            saved.find("run_native failed: kind=").unwrap()
+                < saved.find("logging shutdown requested").unwrap()
+        );
         assert_eq!(shown.borrow().len(), usize::from(mode == "dialog"));
     }
 

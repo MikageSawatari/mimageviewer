@@ -767,6 +767,14 @@ fn tray_start_1417_window_state_diagnostic_logs_transitions_and_saved_values() {
             ctx.run_pass(input, |ctx| app.track_window_rect(ctx))
                 .drop_without_applying_deltas();
         }
+        assert!(matches!(
+            app.startup_window_geometry,
+            crate::startup_window_geometry::StartupWindowGeometry::Complete
+        ));
+        assert!(!app.last_window_maximized);
+        assert_eq!(app.settings.window_size, Some([1000.0, 700.0]));
+        assert_eq!(app.settings.window_pos, Some([20.0, 40.0]));
+        assert_eq!(app.native_window_state_for_log(), (None, None, None));
         app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
     });
     let transitions: Vec<_> = lines

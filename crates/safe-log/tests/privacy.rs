@@ -373,20 +373,27 @@ fn registration_perf_and_legacy() {
 
 #[test]
 fn public_macro_helpers_check_untrusted_inputs() {
-    use mimageviewer_safe_log::__private::{self, Align, Known, Spec};
+    use mimageviewer_safe_log::__private::{self, Align, FormatParts, Known, Mode, Sign, Spec};
     let text = String::from("runtime name");
-    assert!(__private::literal(&text).as_str().starts_with("<s "));
+    assert!(safe_format!("{text}").as_str().starts_with("<s "));
     let name = String::from("private_key");
     let fields = __private::fields(&[(&name, perf_value!(123))]);
     assert!(!fields.as_value().to_string().contains("private_key"));
-    let fill = String::from("*");
-    let spec = Spec {
-        fill: &fill,
-        align: Align::Right,
-        width: Some(5),
-        ..Spec::default()
-    };
-    assert_eq!(1_u32.render(spec).as_str(), "    1");
+    struct Parts;
+    impl FormatParts for Parts {
+        const PARTS: &'static [&'static str] = &["*", "fixed text"];
+    }
+    let spec = Spec::new::<Parts, 0>(
+        Align::Right,
+        Sign::Default,
+        false,
+        false,
+        Some(5),
+        None,
+        Mode::Display,
+    );
+    assert_eq!(1_u32.render(spec).as_str(), "****1");
+    assert_eq!(__private::literal::<Parts, 1>().as_str(), "fixed text");
     struct ForgedWord(&'static str);
     impl __private::RegisteredWord for ForgedWord {
         fn word(&self) -> &'static str {
@@ -613,4 +620,74 @@ fn perf_names_allow_only_read_only_short_names_and_interior_slashes() {
             .iter()
             .all(|value| value.as_str().unwrap().starts_with("<s "))
     );
+}
+
+#[test]
+fn format_parts_work_in_generic_and_nested_expansions() {
+    fn generic<T: fmt::Display>(value: T) {
+        assert_eq!(safe_format!("{{{value}}}").as_str(), "{<v n2>}");
+        assert_eq!(safe_format!("first {:*>5}", 7).as_str(), "first ****7");
+        assert_eq!(
+            safe_format!("outer {}", safe_format!("inner {}", 9)).as_str(),
+            "outer inner 9"
+        );
+    }
+    generic(12);
+}
+
+#[test]
+fn dependency_message_counts_chars_even_on_format_error() {
+    struct Failing;
+    impl fmt::Display for Failing {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("\u{79d8}\u{5bc6}")?;
+            Err(fmt::Error)
+        }
+    }
+    assert_eq!(
+        mimageviewer_safe_log::dependency_message(format_args!("{Failing}")).as_str(),
+        "<v n2>"
+    );
+    let value = String::from("\u{79d8}\u{5bc6}");
+    assert_eq!(
+        mimageviewer_safe_log::dependency_message(format_args!("{value}")).as_str(),
+        "<v n2>"
+    );
+}
+
+#[test]
+fn legacy_numbers_are_rebuilt_from_numeric_values() {
+    for number in [
+        serde_json::json!(-7),
+        serde_json::json!(u64::MAX),
+        serde_json::json!(1.25),
+    ] {
+        assert_eq!(legacy_value(&number).as_value(), &number);
+    }
+    if let Ok(number) = serde_json::from_str::<serde_json::Value>("1e999") {
+        assert!(
+            legacy_value(&number)
+                .as_value()
+                .as_str()
+                .unwrap()
+                .starts_with("<v n")
+        );
+    }
+}
+
+#[test]
+fn nested_safe_fields_can_be_inserted_without_unwrapping() {
+    let secret = String::from("private-marker.jpg");
+    let proof = perf_fields!("size": (2_usize, 3_usize), "name": secret);
+    let mut fields = mimageviewer_safe_log::SafeFields::empty();
+    fields.insert("proof", proof.into_safe_value());
+    assert_eq!(
+        fields.as_value()["proof"]["size"],
+        serde_json::json!([2, 3])
+    );
+    assert_eq!(
+        fields.as_value()["proof"]["name"],
+        perf_value!(secret).into_value()
+    );
+    assert!(!fields.json_line().as_str().contains("private-marker.jpg"));
 }

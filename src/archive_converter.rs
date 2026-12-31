@@ -697,19 +697,23 @@ fn log_conversion_failure(
     dst: &Path,
     error: &ConvertError,
 ) {
-    if matches!(
-        error,
-        ConvertError::Cancelled | ConvertError::PasswordRequired | ConvertError::BadPassword
-    ) {
-        return;
-    }
     let native_error = match error {
         ConvertError::Io(error) => error.raw_os_error(),
         _ => None,
     };
-    crate::logger::log(format!(
-        "archive_converter: failed operation={operation} src={src:?} tmp={tmp_path:?} dst={dst:?} native_error={native_error:?} error={error:?} detail={error}"
-    ));
+    let error_kind = match error {
+        ConvertError::Io(error) => crate::safe_format!("{:?}", error.kind()),
+        ConvertError::Archive(_) => crate::safe_format!("Archive"),
+        ConvertError::PasswordUnsupported => crate::safe_format!("PasswordUnsupported"),
+        ConvertError::NoImages => crate::safe_format!("NoImages"),
+        ConvertError::TooLarge => crate::safe_format!("TooLarge"),
+        ConvertError::Cancelled | ConvertError::PasswordRequired | ConvertError::BadPassword => {
+            return;
+        }
+    };
+    crate::log!(
+        "archive_converter: failed operation={operation} src={src:?} tmp={tmp_path:?} dst={dst:?} native_error={native_error:?} error={error_kind} detail={error}"
+    );
 }
 
 fn verify_output_zip(
