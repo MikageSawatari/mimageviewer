@@ -166,6 +166,7 @@ mimageviewer/
 - **RAW（内蔵 LibRaw）**: DNG, CR2, CR3, NEF, NRW, ARW, SRF, SR2, RAF, ORF, RW2, PEF, PTX, RWL, IIQ, CRW, SRW, 3FR, ERF, KDC, DCR, MRW, MOS
   - Nikon HE/HE* と JPEG XL 圧縮 DNG は現像非対応。使える埋め込みプレビューは表示可能。
 - **AVIF 内蔵**: libavif + dav1d + libyuv。RGBA8・clap/irot/imir 適用済み。失敗時は WIC → Susie
+- **画像編集ソフト (内蔵)**: PSD, PSB, CLIP, KRA, ORA の完成の絵。失敗時は WIC → Susie → 埋め込みの小さい絵
 - **WIC 経由**: HEIC, HEIF, JXL, TIFF, TIF
 - **動画（サムネイルのみ）**: MP4, AVI, MOV, MKV, WMV, MPG, MPEG
 
