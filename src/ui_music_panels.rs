@@ -3983,7 +3983,7 @@ fn draw_music_playback_row_with_popup(
         );
     }
     // 再生速度: 動画/音楽共有の speed ボタン + プリセット popup (Inc 5c-B2)。
-    // 左クリックで popup をトグル、右クリック / ダブルクリックで x1。動画と同じ 11
+    // 左クリックで popup をトグル、ダブルクリックで x1。動画と同じ 11
     // プリセット (`PLAYBACK_SPEED_CHOICES`) / ラベル形式 (`format_playback_speed`) に揃う。
     // 速度ボタン幅は動画 native HUD の speed_w (= btn_size * 1.55) に揃える (Inc 7 ③)。
 
@@ -4470,7 +4470,6 @@ fn draw_music_falling_control(
             } else {
                 let _ = response.hover_tip_dark(
                     state.button_tooltip(
-                        false,
                         keymap
                             .ui_chord_label(crate::keymap::KeyAction::VideoPartVolumeToggle)
                             .as_deref(),
@@ -4537,11 +4536,11 @@ fn draw_music_falling_control(
             if !open {
                 let shortcut =
                     keymap.ui_chord_label(crate::keymap::KeyAction::VideoNormalizeToggle);
-                let _ = norm_resp.hover_tip_dark(chrome.norm_popup.button_tooltip(
-                    norm_ui_state,
-                    false,
-                    shortcut.as_deref(),
-                ));
+                let _ = norm_resp.hover_tip_dark(
+                    chrome
+                        .norm_popup
+                        .button_tooltip(norm_ui_state, shortcut.as_deref()),
+                );
             } else {
                 let id = music_control_id(bar_scope, fs_idx, item, place).with("popup");
                 norm_action = draw_norm_popup(

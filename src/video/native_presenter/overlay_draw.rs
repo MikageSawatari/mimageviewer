@@ -8364,7 +8364,6 @@ struct QuantizedSliderAppearance {
     fill_color: egui::Color32,
     knob_color: egui::Color32,
     enabled: bool,
-    reset_on_secondary_click: bool,
     knob_radius: f32,
     track_half_height: f32,
 }
@@ -8386,7 +8385,6 @@ fn draw_quantized_slider(
         fill_color,
         knob_color,
         enabled,
-        reset_on_secondary_click,
         knob_radius,
         track_half_height,
     } = appearance;
@@ -8427,10 +8425,7 @@ fn draw_quantized_slider(
     let mut shown_step = None;
     let (position, input) = if !enabled {
         (position, None)
-    } else if response.double_clicked()
-        || response.triple_clicked()
-        || (reset_on_secondary_click && response.secondary_clicked())
-    {
+    } else if response.double_clicked() || response.triple_clicked() {
         (reset_position, Some(QuantizedSliderInput::Reset))
     } else if (held || response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked())
         && track.width() > 0.0
@@ -8684,7 +8679,6 @@ pub(crate) fn draw_norm_popup(
                     fill_color: fill,
                     knob_color: ink,
                     enabled: state.enabled,
-                    reset_on_secondary_click: false,
                     knob_radius: NORM_POPUP_KNOB_RADIUS,
                     track_half_height: 2.5,
                 },
@@ -9264,7 +9258,6 @@ pub(crate) fn draw_part_popup(
                         },
                         knob_color: if state.enabled && !muted { ink } else { gray },
                         enabled: state.enabled,
-                        reset_on_secondary_click: true,
                         knob_radius: NORM_POPUP_KNOB_RADIUS,
                         track_half_height: 2.5,
                     },
@@ -10111,16 +10104,35 @@ mod norm_popup_1377_tests {
                 button(at(0.72), false, egui::PointerButton::Secondary),
                 3.1
             ),
-            Some(A::SetLevel(0, 100))
+            None
         );
+        let mut failures = Vec::new();
+        for (time, expected_reset) in [(4.0, false), (4.1, true), (4.2, true)] {
+            run(
+                state,
+                button(at(0.72), true, egui::PointerButton::Primary),
+                time,
+            );
+            let action = run(
+                state,
+                button(at(0.72), false, egui::PointerButton::Primary),
+                time + 0.01,
+            );
+            if (action == Some(A::SetLevel(0, 100))) != expected_reset {
+                failures.push(format!(
+                    "click at {time}: {action:?}, expected reset={expected_reset}"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
         state.enabled = false;
         state.track = PartTrackState::Off;
-        run(state, vec![], 4.0);
+        run(state, vec![], 5.0);
         assert!(
             run(
                 state,
                 button(at(0.0), true, egui::PointerButton::Primary),
-                4.1
+                5.1
             )
             .is_none()
         );
@@ -10368,7 +10380,6 @@ fn draw_speed_fine_controls(
             fill_color: QUANTIZED_SLIDER_FILL_COLOR,
             knob_color: ui.visuals().widgets.noninteractive.fg_stroke.color,
             enabled: true,
-            reset_on_secondary_click: false,
             knob_radius: 6.0,
             track_half_height: 3.0,
         },

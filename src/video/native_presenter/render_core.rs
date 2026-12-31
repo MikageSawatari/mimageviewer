@@ -21080,14 +21080,11 @@ fn draw_native_falling_control(
                     if open && !view.norm_popup.enabled {
                         commands.push(NativeOverlayCommand::NormPopup(NormPopupAction::Enable));
                     }
-                } else if norm_resp.secondary_clicked() {
-                    commands.push(NativeOverlayCommand::NormPopup(NormPopupAction::Disable));
                 }
             }
             if !open {
                 let _ = norm_resp.hover_tip_dark(view.norm_popup.button_tooltip(
                     norm_ui_state,
-                    true,
                     shortcut_labels.and_then(|labels| labels.normalize.as_deref()),
                 ));
             } else if let Some(action) = draw_norm_popup(
@@ -21107,7 +21104,6 @@ fn draw_native_falling_control(
             popup.write_child(PlaybackChildKind::Norm, before, open, place);
         }
         HudItem::Part => {
-            use crate::video::normalize_types::PartPopupAction;
             let state = view.part_popup;
             let scanning = normalize_ui_state.modal_active();
             let response = ui.interact(
@@ -21134,8 +21130,6 @@ fn draw_native_falling_control(
                     if open && let Some(action) = state.open_action() {
                         commands.push(NativeOverlayCommand::PartPopup(action));
                     }
-                } else if response.secondary_clicked() {
-                    commands.push(NativeOverlayCommand::PartPopup(PartPopupAction::Disable));
                 }
             }
             if open {
@@ -21156,10 +21150,9 @@ fn draw_native_falling_control(
                     commands.push(NativeOverlayCommand::PartPopup(action));
                 }
             } else {
-                let _ = response.hover_tip_dark(state.button_tooltip(
-                    true,
-                    shortcut_labels.and_then(|labels| labels.part.as_deref()),
-                ));
+                let _ = response.hover_tip_dark(
+                    state.button_tooltip(shortcut_labels.and_then(|labels| labels.part.as_deref())),
+                );
                 if before {
                     finish_part_popup_controls(&ctx, native_part_popup_id(place));
                 }
@@ -22177,18 +22170,13 @@ mod chrome_suppression_interaction_tests {
                         frame(&mut state);
                     }
                     assert!(state.last_drawn_child_popup_rect.is_some());
-                    // Secondary click uses the same action from both placements.
-                    pointer(&mut state, pos);
-                    let mut commands = Vec::new();
-                    for pressed in [true, false] {
-                        state.pending_events.push(egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Secondary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        });
-                        commands.extend(frame(&mut state).commands.clone());
-                    }
+                    let check = state
+                        .egui_ctx
+                        .read_response(native_part_popup_id(place).with("enable"))
+                        .unwrap()
+                        .rect
+                        .center();
+                    let commands = click(&mut state, check);
                     assert!(commands.iter().any(|c| matches!(
                         c,
                         NativeOverlayCommand::PartPopup(PartPopupAction::Disable)
@@ -22540,50 +22528,72 @@ mod chrome_suppression_interaction_tests {
                     .iter()
                     .all(|c| !matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
             );
-            // Compare the complete native secondary-button path on both placements.
-            let mut counts = Vec::new();
+        }
+
+        #[test]
+        fn norm_popup_1406_primary_checkbox_controls_both_placements() {
+            use crate::video::normalize_types::{
+                NormPopupState, NormTrackState, NormalizeOverlayState, NormalizeUiState,
+            };
+            let mut failures = Vec::new();
             for panel in [true, false] {
-                if !panel {
-                    state.resize_dimensions(2000, 720);
-                    for _ in 0..4 {
-                        frame(&mut state);
-                    }
-                }
-                let pos = control(
-                    &state,
-                    Item::Norm,
-                    if panel {
+                let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut state = narrow();
+                    let place = if panel {
                         NativeControlPlace::Panel
                     } else {
                         NativeControlPlace::Bar
-                    },
-                );
-                pointer(&mut state, pos);
-                frame(&mut state);
-                let mut commands = Vec::new();
-                for pressed in [true, false] {
-                    state.pending_events.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Secondary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                    commands.extend(frame(&mut state).commands.clone());
+                    };
+                    if !panel {
+                        state.resize_dimensions(1400, 720);
+                    }
+                    for _ in 0..4 {
+                        frame(&mut state);
+                    }
+                    if panel {
+                        open_panel(&mut state);
+                    }
+                    let pos = control(&state, Item::Norm, place);
+                    let actions = click(&mut state, pos);
+                    assert!(actions.iter().any(|c| matches!(
+                        c,
+                        NativeOverlayCommand::NormPopup(NormPopupAction::Enable)
+                    )));
+                    for (enabled, expected) in [
+                        (true, NormPopupAction::Disable),
+                        (false, NormPopupAction::Enable),
+                    ] {
+                        state.set_normalize_state(NormalizeOverlayState {
+                            ui_state: if enabled {
+                                NormalizeUiState::OnApplied { gain_db: -1.9 }
+                            } else {
+                                NormalizeUiState::Off
+                            },
+                            popup: NormPopupState {
+                                enabled,
+                                level: 60,
+                                track: NormTrackState::Range(15.0),
+                            },
+                            ..Default::default()
+                        });
+                        for _ in 0..4 {
+                            frame(&mut state);
+                        }
+                        let check = state
+                            .egui_ctx
+                            .read_response(native_norm_popup_id(place).with("enable"))
+                            .unwrap()
+                            .rect
+                            .center();
+                        let actions = click(&mut state, check);
+                        assert!(actions.iter().any(|c| matches!(c, NativeOverlayCommand::NormPopup(a) if *a == expected)), "{expected:?}: {actions:?}");
+                    }
+                }));
+                if attempt.is_err() {
+                    failures.push(format!("panel={panel}"));
                 }
-                assert!(!commands.iter().any(|c| matches!(
-                    c,
-                    NativeOverlayCommand::NormPopup(NormPopupAction::Enable)
-                )));
-                counts.push(
-                    commands
-                        .iter()
-                        .filter(|c| {
-                            matches!(c, NativeOverlayCommand::NormPopup(NormPopupAction::Disable))
-                        })
-                        .count(),
-                );
             }
-            assert_eq!(counts, vec![1, 1]);
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
         }
 
         #[test]
@@ -23139,6 +23149,124 @@ mod chrome_suppression_interaction_tests {
                 !state.speed_wheel_target(speed, egui::Modifiers::NONE),
                 "off-clip portion cannot change speed"
             );
+        }
+
+        /// Deliver a real native press/release batch to the CPU overlay, then
+        /// return only the button events that the production forwarding accepts.
+        pub(crate) fn native_volume_popup_right_click_for_test(
+            part: bool,
+            panel: bool,
+            slider: bool,
+            enabled: bool,
+            split: bool,
+        ) -> Result<
+            (
+                Vec<NativeOverlayCommand>,
+                Vec<crate::video::native_window::NativeVideoMouseButtonEvent>,
+            ),
+            String,
+        > {
+            use crate::video::native_window::{
+                NativeVideoMouseButton, NativeVideoMouseButtonEvent,
+            };
+            use crate::video::normalize_types::{
+                NormPopupState, NormTrackState, NormalizeOverlayState, NormalizeUiState,
+                PartPopupState, PartTrackState,
+            };
+            let mut target = CpuOverlayBatchTarget::new(false);
+            target.state = narrow();
+            let state = &mut target.state;
+            let place = if panel {
+                NativeControlPlace::Panel
+            } else {
+                NativeControlPlace::Bar
+            };
+            if !panel {
+                state.resize_dimensions(1400, 720);
+            }
+            state.set_normalize_state(NormalizeOverlayState {
+                ui_state: if enabled {
+                    NormalizeUiState::OnApplied { gain_db: -1.9 }
+                } else {
+                    NormalizeUiState::Off
+                },
+                popup: NormPopupState {
+                    enabled,
+                    level: 60,
+                    track: NormTrackState::Range(15.0),
+                },
+                part: PartPopupState {
+                    enabled,
+                    availability: crate::stem_addon::PartAvailability::Available,
+                    track: PartTrackState::Ready,
+                    levels: [60, 80, 100, 100],
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            for _ in 0..4 {
+                frame(state);
+            }
+            if panel {
+                open_panel(state);
+            }
+            let mut pos = control(state, if part { Item::Part } else { Item::Norm }, place);
+            if slider {
+                click(state, pos);
+                for _ in 0..4 {
+                    frame(state);
+                }
+                let id = if part {
+                    native_part_popup_id(place).with(("level", 0usize))
+                } else {
+                    native_norm_popup_id(place).with("level")
+                };
+                pos = state
+                    .egui_ctx
+                    .read_response(id)
+                    .expect("popup slider")
+                    .rect
+                    .center();
+            }
+            let pixels_per_point = state.egui_ctx.pixels_per_point();
+            let events = [true, false].map(|down| {
+                NativeVideoWindowEvent::MouseButton(NativeVideoMouseButtonEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(if down { 1 } else { 2 }),
+                    owner: crate::video::native_window::test_mouse_input_owner(),
+                    button: NativeVideoMouseButton::Right,
+                    down,
+                    double_click: false,
+                    x: (pos.x * pixels_per_point).round() as i32,
+                    y: (pos.y * pixels_per_point).round() as i32,
+                    shift: false,
+                    ctrl: false,
+                    #[cfg(feature = "test-script")]
+                    smoke_metadata: None,
+                })
+            });
+            let mut commands = Vec::new();
+            let mut forwarded = Vec::new();
+            for batch in events.chunks(if split { 1 } else { 2 }) {
+                let run = run_native_event_batch(&mut target, batch)?;
+                let outcome = NativeOverlayInputOutcome {
+                    routing: run.routing,
+                    event_dispositions: run.event_dispositions,
+                    commands: run.commands,
+                    window_intents: run.window_intents,
+                    hud_regions: Vec::new(),
+                    #[cfg(feature = "test-script")]
+                    ui_smoke_command_attributions: Vec::new(),
+                };
+                for (index, event) in batch.iter().enumerate() {
+                    if outcome.should_forward_to_ui(index, event) {
+                        if let NativeVideoWindowEvent::MouseButton(button) = event {
+                            forwarded.push(*button);
+                        }
+                    }
+                }
+                commands.extend(outcome.commands);
+            }
+            Ok((commands, forwarded))
         }
 
         pub(crate) fn native_volume_drag_source_switch_for_test(
@@ -37461,3 +37589,6 @@ pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::na
 #[cfg(test)]
 #[path = "left_panel_lock_tests.rs"]
 mod left_panel_lock_tests;
+
+#[cfg(test)]
+pub(crate) use chrome_suppression_interaction_tests::playback_overflow_tests::native_volume_popup_right_click_for_test;

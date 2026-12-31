@@ -234,8 +234,8 @@ impl PartPopupState {
         }
     }
 
-    pub(crate) fn button_tooltip(self, video: bool, shortcut: Option<&str>) -> String {
-        let mut text = if !self.available() {
+    pub(crate) fn button_tooltip(self, shortcut: Option<&str>) -> String {
+        let text = if !self.available() {
             "パート別の音量。クリックで設定".to_owned()
         } else if !self.enabled {
             "パート別の音量 オフ。クリックでオンにして設定".to_owned()
@@ -252,22 +252,14 @@ impl PartPopupState {
             };
             format!("パート別の音量 オン ({status})。クリックで設定")
         };
-        if video && self.enabled {
-            text.push_str("。右クリックでオフ");
-        }
         crate::keymap::format_shortcut_label(&text, shortcut)
     }
 }
 
 impl NormPopupState {
     /// Button description follows the setting even while a lookup is pending.
-    pub(crate) fn button_tooltip(
-        self,
-        state: NormalizeUiState,
-        video: bool,
-        shortcut: Option<&str>,
-    ) -> String {
-        let mut text = if !self.enabled {
+    pub(crate) fn button_tooltip(self, state: NormalizeUiState, shortcut: Option<&str>) -> String {
+        let text = if !self.enabled {
             "音量ノーマライズ オフ。クリックでオンにして設定".to_owned()
         } else {
             let value = match state {
@@ -282,9 +274,6 @@ impl NormPopupState {
                 value.replace('-', "−")
             )
         };
-        if video && self.enabled {
-            text.push_str("。右クリックでオフ");
-        }
         crate::keymap::format_shortcut_label(&text, shortcut)
     }
 }
@@ -310,12 +299,7 @@ mod tests {
         assert_eq!(state.open_action(), Some(PartPopupAction::Enable));
         state.enabled = true;
         assert_eq!(state.open_action(), None);
-        assert!(
-            state
-                .button_tooltip(true, None)
-                .contains("右クリックでオフ")
-        );
-        assert!(!state.button_tooltip(false, None).contains("右クリック"));
+        assert!(!state.button_tooltip(None).contains("右クリック"));
         let mut progress = NormalizeProgressSnapshot {
             pts_processed_ms: 380,
             duration_ms: 1000,
@@ -341,35 +325,47 @@ mod tests {
         );
         let unassigned =
             crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoNormalizeToggle = none\n");
-        for video in [false, true] {
-            for enabled in [false, true] {
-                let popup = NormPopupState {
-                    enabled,
-                    ..Default::default()
-                };
-                let state = NormalizeUiState::OnApplied { gain_db: -1.9 };
-                let expected = match (enabled, video) {
-                    (false, _) => "音量ノーマライズ オフ。クリックでオンにして設定",
-                    (true, false) => "音量ノーマライズ オン (−1.9 dB)。クリックで設定",
-                    (true, true) => {
-                        "音量ノーマライズ オン (−1.9 dB)。クリックで設定。右クリックでオフ"
-                    }
-                };
-                assert_eq!(
-                    popup.button_tooltip(
-                        state,
-                        video,
-                        unassigned.ui_chord_label(action).as_deref(),
-                    ),
-                    expected,
-                );
-                let shortcut = assigned.ui_chord_label(action).unwrap();
-                assert_eq!(
-                    popup.button_tooltip(state, video, Some(&shortcut)),
-                    crate::keymap::format_shortcut_label(expected, Some(&shortcut)),
-                );
+        let mut failures = Vec::new();
+        for enabled in [false, true] {
+            let popup = NormPopupState {
+                enabled,
+                ..Default::default()
+            };
+            let state = NormalizeUiState::OnApplied { gain_db: -1.9 };
+            let expected = if enabled {
+                "音量ノーマライズ オン (−1.9 dB)。クリックで設定"
+            } else {
+                "音量ノーマライズ オフ。クリックでオンにして設定"
+            };
+            for keymap in [&assigned, &unassigned] {
+                let shortcut = keymap.ui_chord_label(action);
+                let actual = popup.button_tooltip(state, shortcut.as_deref());
+                let expected = crate::keymap::format_shortcut_label(expected, shortcut.as_deref());
+                if actual != expected || actual.contains("右クリック") {
+                    failures.push(format!(
+                        "enabled={enabled} shortcut={shortcut:?}: {actual:?} != {expected:?}"
+                    ));
+                }
             }
         }
+        for enabled in [false, true] {
+            for availability in [
+                crate::stem_addon::PartAvailability::Available,
+                crate::stem_addon::PartAvailability::Missing,
+            ] {
+                let popup = PartPopupState {
+                    enabled,
+                    availability,
+                    ..Default::default()
+                };
+                if popup.button_tooltip(None).contains("右クリック") {
+                    failures.push(format!(
+                        "Part enabled={enabled} availability={availability:?}"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
@@ -379,27 +375,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            state.button_tooltip(NormalizeUiState::Off, false, None),
+            state.button_tooltip(NormalizeUiState::Off, None),
             "音量ノーマライズ オン (未測定)。クリックで設定"
         );
         assert_eq!(
-            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: -1.9 }, false, None),
+            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: -1.9 }, None),
             "音量ノーマライズ オン (−1.9 dB)。クリックで設定"
         );
         assert_eq!(
-            state.button_tooltip(
-                NormalizeUiState::ProvisionalApplied { gain_db: -1.9 },
-                false,
-                None,
-            ),
+            state.button_tooltip(NormalizeUiState::ProvisionalApplied { gain_db: -1.9 }, None,),
             "音量ノーマライズ オン (仮の値 −1.9 dB)。クリックで設定"
         );
         assert_eq!(
-            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: 0.5 }, true, None),
-            "音量ノーマライズ オン (+0.5 dB)。クリックで設定。右クリックでオフ"
+            state.button_tooltip(NormalizeUiState::OnApplied { gain_db: 0.5 }, None),
+            "音量ノーマライズ オン (+0.5 dB)。クリックで設定"
         );
         assert_eq!(
-            NormPopupState::default().button_tooltip(NormalizeUiState::Off, true, None),
+            NormPopupState::default().button_tooltip(NormalizeUiState::Off, None),
             "音量ノーマライズ オフ。クリックでオンにして設定"
         );
     }

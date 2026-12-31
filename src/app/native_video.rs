@@ -21822,6 +21822,74 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn stem_1406_native_volume_popup_secondary_only_reaches_viewer_menu() {
+        use crate::ring_shortcut::{RightDragContext, RightDragMode, ViewerShortRightClickAction};
+        use crate::video::native_presenter::NativeOverlayCommand;
+        let _serial = crate::key_input::lock_test_input();
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let mut failures = Vec::new();
+        for part in [false, true] {
+            for panel in [false, true] {
+                for (slider, enabled) in [(false, false), (false, true), (true, true)] {
+                    for split in [false, true] {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let (commands, events) = crate::video::native_presenter::native_volume_popup_right_click_for_test(
+                                part, panel, slider, enabled, split
+                            ).unwrap();
+                            assert!(
+                                commands.iter().all(|c| !matches!(
+                                    c,
+                                    NativeOverlayCommand::NormPopup(_)
+                                        | NativeOverlayCommand::PartPopup(_)
+                                )),
+                                "{commands:?}"
+                            );
+                            assert_eq!(
+                                events.iter().map(|event| event.down).collect::<Vec<_>>(),
+                                vec![true, false]
+                            );
+                            let (mut app, idx) = setup_seek_app();
+                            let ctx = egui::Context::default();
+                            app.settings.audio_normalize_enabled = enabled;
+                            app.settings.audio_normalize_boost_level = 60;
+                            app.stem_setup.part_model_for_test(true);
+                            app.settings.audio_stem_enabled = enabled;
+                            app.settings.audio_stem_vocal_levels = [60, 80];
+                            app.sync_part_configuration();
+                            app.settings.ring_shortcuts.set_right_drag_mode(
+                                RightDragContext::VideoFullscreen,
+                                RightDragMode::Disabled,
+                            );
+                            app.settings
+                                .ring_shortcuts
+                                .set_viewer_short_right_click_action(
+                                    RightDragContext::VideoFullscreen,
+                                    ViewerShortRightClickAction::ContextMenu,
+                                );
+                            let mut menu_edges = Vec::new();
+                            for event in events {
+                                let close = app.handle_native_video_mouse_button(&ctx, idx, event);
+                                assert!(close.is_none());
+                                menu_edges.push(app.fs_context_menu_idx);
+                            }
+                            assert_eq!(menu_edges, vec![None, Some(idx)]);
+                            assert_eq!(app.fullscreen_idx, Some(idx));
+                            assert_eq!(app.settings.audio_normalize_enabled, enabled);
+                            assert_eq!(app.settings.audio_stem_enabled, enabled);
+                            assert_eq!(app.settings.audio_normalize_boost_level, 60);
+                            assert_eq!(app.settings.audio_stem_vocal_levels, [60, 80]);
+                        }));
+                        if let Err(error) = result {
+                            failures.push(format!("part={part} panel={panel} slider={slider} enabled={enabled} split={split}: {}", error.downcast_ref::<String>().map(String::as_str).or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or("panic")));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn playback_overflow_bar_volume_source_switch_discards_commit_and_preview_commit() {
         for preview in [false, true] {
             let (mut app, idx) = setup_seek_app();
