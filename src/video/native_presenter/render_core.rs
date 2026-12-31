@@ -2433,6 +2433,15 @@ struct NativeBottomFrontRegions {
     bar_speed: Option<egui::Rect>,
 }
 
+/// Owner of the latest right-button press. It changes only at a press: after a lost
+/// capture the synthetic release is followed by the physical one, and App must see neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NormSecondaryPress {
+    App,
+    Held,
+    Released,
+}
+
 impl NativeBottomFrontRegions {
     /// None is a pointer operation, which excludes all three surfaces.
     fn owns(self, pos: egui::Pos2, wheel: Option<egui::Modifiers>) -> bool {
@@ -3300,8 +3309,8 @@ struct NativeEguiOverlayState {
     pending_pointer_termination: Option<NativePointerTermination>,
     /// Start by deferring to App; only this overlay's swallowed presses block a pair.
     previous_primary_press_forwarded: bool,
-    /// The current right-button pair belongs to the Norm control (1377).
-    norm_secondary_press_owned: bool,
+    /// Who the latest right-button press belongs to (1377).
+    norm_secondary_press: NormSecondaryPress,
     native_touch: crate::video::native_touch::NativeTouchAdapter,
     panorama_pose: Option<PanoPose>,
     video_zoom_scale: Option<f32>,
@@ -13103,7 +13112,7 @@ impl NativeEguiOverlayState {
             pending_events: Vec::new(),
             pending_pointer_termination: None,
             previous_primary_press_forwarded: true,
-            norm_secondary_press_owned: false,
+            norm_secondary_press: NormSecondaryPress::App,
             native_touch: crate::video::native_touch::NativeTouchAdapter::default(),
             panorama_pose: None,
             video_zoom_scale: None,
@@ -14192,26 +14201,26 @@ impl NativeEguiOverlayState {
             && button.button == NativeVideoMouseButton::Right
         {
             let pos = self.native_pos(button.x, button.y);
-            let owned = if button.down {
-                self.norm_secondary_press_owned = self.norm_secondary_target(pos);
-                self.norm_secondary_press_owned
-            } else {
-                let owned = std::mem::take(&mut self.norm_secondary_press_owned);
-                if owned
-                    && !matches!(
-                        button.receipt.origin,
-                        crate::mouse_seek_debug::NativeVideoInputOrigin::Win32MouseCleanup { .. }
-                    )
-                    && !self.normalize_state.ui_state.modal_active()
+            if button.down {
+                self.norm_secondary_press = if self.norm_secondary_target(pos) {
+                    NormSecondaryPress::Held
+                } else {
+                    NormSecondaryPress::App
+                };
+            } else if self.norm_secondary_press == NormSecondaryPress::Held {
+                self.norm_secondary_press = NormSecondaryPress::Released;
+                if !matches!(
+                    button.receipt.origin,
+                    crate::mouse_seek_debug::NativeVideoInputOrigin::Win32MouseCleanup { .. }
+                ) && !self.normalize_state.ui_state.modal_active()
                     && self.norm_secondary_target(pos)
                 {
                     self.pending_overlay_commands
                         .push(NativeOverlayCommand::NormPopup(NormPopupAction::Disable));
                     self.dirty = true;
                 }
-                owned
-            };
-            if owned {
+            }
+            if self.norm_secondary_press != NormSecondaryPress::App {
                 disposition = NativeOverlayInputDisposition::OverlayRegion;
             }
         }
@@ -22017,13 +22026,12 @@ mod chrome_suppression_interaction_tests {
                     assert_eq!(
                         right_batch_1377(
                             &mut target,
-                            &[right_1377(norm, true), cleanup],
+                            &[right_1377(norm, true), cleanup, right_1377(norm, false)],
                             together,
-                            &[false, false],
+                            &[false, false, false],
                         ),
                         0
                     );
-                    assert!(!target.state.norm_secondary_press_owned);
 
                     // A second OS press must classify its own position, even when marked double-click.
                     let mut second_down = right_1377(speed, true);
@@ -22044,7 +22052,6 @@ mod chrome_suppression_interaction_tests {
                         ),
                         1
                     );
-                    assert!(!target.state.norm_secondary_press_owned);
 
                     let mut second_down = right_1377(norm, true);
                     if let NativeVideoWindowEvent::MouseButton(button) = &mut second_down {
