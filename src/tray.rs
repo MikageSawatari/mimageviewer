@@ -1213,7 +1213,7 @@ mod tests {
             model::{Workspace, WorkspaceId},
             service::{Availability, RefBoardSnapshot, ServiceCommand},
         };
-        use tray_icon::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
+        use tray_icon::menu::{CheckMenuItem, ContextMenu, IsMenuItem, Menu, MenuEvent, MenuItem};
         use windows::Win32::Foundation::{HWND, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WM_COMMAND, WS_POPUP,
@@ -1241,7 +1241,7 @@ mod tests {
                     .unwrap()
                 })
             }
-            fn command(&self, item: &MenuItem) {
+            fn command(&self, item: &dyn IsMenuItem) {
                 let id: u16 = item.id().0.parse().unwrap();
                 unsafe { SendMessageW(self.0, WM_COMMAND, Some(WPARAM(id as usize)), None) };
             }
@@ -1275,11 +1275,11 @@ mod tests {
 
         let menu = Menu::new();
         let open = MenuItem::new("open", true, None);
-        let pause = MenuItem::new("pause", true, None);
+        let pause = CheckMenuItem::new("pause", true, false, None);
         let toggle = MenuItem::new("toggle", true, None);
         let movable = MenuItem::new("movable", true, None);
         let bring = MenuItem::new("bring", true, None);
-        for item in [&open, &pause, &toggle, &movable] {
+        for item in [&open as &dyn IsMenuItem, &pause, &toggle, &movable] {
             menu.append(item).unwrap();
         }
         let board = WorkspaceId(1);
@@ -1310,11 +1310,10 @@ mod tests {
         // once, just as the production thread does. SendMessageW is synchronous.
         let (event_tx, events) = crossbeam_channel::unbounded();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if handler(&event) {
-                let _ = event_tx.try_send(event.id);
-            }
+            handler(&event);
+            let _ = event_tx.try_send(event.id);
         }));
-        let dispatch = |window: &HiddenWindow, item: &MenuItem| {
+        let dispatch = |window: &HiddenWindow, item: &dyn IsMenuItem| {
             window.command(item);
             let id = events
                 .try_recv()
@@ -1355,6 +1354,13 @@ mod tests {
         )
         .unwrap();
         dispatch(&second, &toggle);
+        dispatch(&second, &open);
+        dispatch(&second, &pause);
+        assert!(pause.is_checked(), "muda toggles the displayed checkmark");
+        sync_tray_checkmark(&AtomicBool::new(false), pause.is_checked(), |checked| {
+            pause.set_checked(checked);
+        });
+        assert!(!pause.is_checked());
         first.command(&toggle);
         assert!(events.is_empty());
 
