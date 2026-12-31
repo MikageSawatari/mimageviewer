@@ -64,6 +64,7 @@ impl PreviousRunReport {
 
 struct Shared {
     state: AtomicU8,
+    session_ending: AtomicBool,
     writer: OnceLock<std::thread::Thread>,
     report: OnceLock<PreviousRunReport>,
     report_taken: AtomicBool,
@@ -83,6 +84,7 @@ impl Shared {
     fn new() -> Self {
         Self {
             state: AtomicU8::new(RUNNING),
+            session_ending: AtomicBool::new(false),
             writer: OnceLock::new(),
             report: OnceLock::new(),
             report_taken: AtomicBool::new(false),
@@ -116,6 +118,15 @@ impl Shared {
         if let Some(context) = self.repaint.get() {
             context.request_repaint();
         }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SessionEndingHandle(Arc<Shared>);
+impl SessionEndingHandle {
+    pub(crate) fn mark(&self) {
+        self.0.session_ending.store(true, Ordering::Release);
+        self.0.wake();
     }
 }
 
@@ -262,6 +273,13 @@ impl GuiRunDiagnostics {
         }
     }
 
+    pub(crate) fn session_ending_handle(&self) -> Option<SessionEndingHandle> {
+        match &self.owner {
+            Owner::Inert => None,
+            Owner::Admitted { shared, .. } => Some(SessionEndingHandle(shared.clone())),
+        }
+    }
+
     /// Main's last explicit boundary, using the deadline already spent by the
     /// other log writers. No join, retries, fresh budget, or UI-frame wait.
     pub fn finish_until(&mut self, outcome: GuiRunOutcome, deadline: Instant) -> bool {
@@ -366,6 +384,7 @@ impl RunIdentity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum RunState {
     Running,
+    SessionEnding,
     ReturnedOk,
     ReturnedError,
 }
@@ -477,7 +496,7 @@ fn previous_report_with_native(
     .ok()?;
     if record.schema != SCHEMA
         || record.identity != reference.current
-        || record.state != RunState::Running
+        || !matches!(record.state, RunState::Running | RunState::SessionEnding)
         || record.last_recorded_utc_ms < record.identity.core_started_utc_ms
         || record.last_recorded_utc_ms > now_ms()
         || record
@@ -506,6 +525,9 @@ fn previous_report_with_native(
                 })
         })
         .unwrap_or_default();
+    if record.state == RunState::SessionEnding && panic.is_empty() && native.is_empty() {
+        return None;
+    }
     Some(format_report_with_observations(
         &record, &panic, &devices, &native,
     ))
@@ -1086,6 +1108,7 @@ fn writer_sampling_with_setup(
     loop {
         match shared.state.load(Ordering::Acquire) {
             RUNNING => {
+                save_session_ending(&path, &mut record, shared)?;
                 let new_device_event = observe_devices(shared, identity, &mut device_writer);
                 let now = shared.checkpoint.elapsed_ms();
                 let active = shared.checkpoint.active();
@@ -1110,7 +1133,7 @@ fn writer_sampling_with_setup(
                     None => std::thread::park(),
                 }
             }
-            ABANDONED => return Ok(()),
+            ABANDONED => return save_session_ending(&path, &mut record, shared),
             terminal => {
                 observe_devices(shared, identity, &mut device_writer);
                 record.state = if terminal == RETURNED_OK {
@@ -1124,6 +1147,17 @@ fn writer_sampling_with_setup(
             }
         }
     }
+}
+
+// Keep the existing lifecycle state and checkpoint. Publish the session mark
+// immediately, without waiting for the next scheduled sample.
+fn save_session_ending(path: &Path, record: &mut Record, shared: &Shared) -> io::Result<()> {
+    if record.state == RunState::Running && shared.session_ending.load(Ordering::Acquire) {
+        record.state = RunState::SessionEnding;
+        record.last_recorded_utc_ms = now_ms();
+        replace(path, record)?;
+    }
+    Ok(())
 }
 
 fn observe_devices(
@@ -1413,7 +1447,7 @@ pub(crate) mod test_support {
         match record(directory)?.state {
             RunState::ReturnedOk => Some(GuiRunOutcome::ReturnedOk),
             RunState::ReturnedError => Some(GuiRunOutcome::ReturnedError),
-            RunState::Running => None,
+            RunState::Running | RunState::SessionEnding => None,
         }
     }
 
@@ -1573,6 +1607,125 @@ mod tests {
             assert!(next.report_handle().unwrap().take_report().is_none());
             finish(&mut next, GuiRunOutcome::ReturnedOk);
         }
+    }
+
+    #[test]
+    fn session_end_1448_idle_writer_marks_and_normal_return_overwrites() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut owner = GuiRunDiagnostics::new();
+        test_support::admit(&mut owner, directory.path());
+        let handle = owner.session_ending_handle().unwrap().clone();
+        handle.mark();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // Idle writer has no scheduled sampling; the mark must wake it.
+        loop {
+            if test_support::record(directory.path())
+                .is_some_and(|record| record.state == RunState::SessionEnding)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "session mark was not published");
+            std::thread::yield_now();
+        }
+        let Owner::Admitted { shared, .. } = &owner.owner else {
+            panic!("missing fixture")
+        };
+        assert_eq!(shared.state.load(Ordering::Acquire), RUNNING);
+        finish(&mut owner, GuiRunOutcome::ReturnedOk);
+        assert_eq!(
+            test_support::terminal(directory.path()),
+            Some(GuiRunOutcome::ReturnedOk)
+        );
+    }
+
+    #[test]
+    fn session_end_1448_abandoned_writer_persists_mark_and_reports_only_crash_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = tempfile::tempdir().unwrap();
+        let identity = test_support::identity();
+        let shared = Arc::new(Shared::new());
+        SessionEndingHandle(shared.clone()).mark();
+        // Exercise the case where the owner disappeared before the first writer iteration.
+        shared.state.store(ABANDONED, Ordering::Release);
+        writer_sampling(directory.path(), identity, &shared, |_| {
+            (
+                MemorySample::default(),
+                shared.checkpoint.stamp(),
+                shared.checkpoint.stamp(),
+            )
+        })
+        .unwrap();
+        let mut record = test_support::record(directory.path()).unwrap();
+        assert_eq!(record.state, RunState::SessionEnding);
+        let reference = read_reference(directory.path()).unwrap();
+        let private = directory.path().join(identity.name());
+        let report =
+            || previous_report_with_native(directory.path(), &reference, Some(logs.path()));
+        assert!(report().is_none());
+
+        let stamp = Stamp {
+            utc_ms: now_ms(),
+            run_elapsed_ms: 20,
+        };
+        device_loss::Writer::open(&private)
+            .unwrap()
+            .append(
+                identity,
+                device_loss::DeviceObservation {
+                    device_id: 1,
+                    stamp,
+                    reason: device_loss::DeviceReason::Unknown,
+                },
+            )
+            .unwrap();
+        assert!(
+            report().is_none(),
+            "device evidence alone is not a crash record"
+        );
+        let panic_path = private.join("panic-events.log");
+        std::fs::write(
+            &panic_path,
+            format!(
+                "miv-panic 1 1 {} {} {} {} {} 20 1 1\n",
+                identity.run,
+                identity.core_pid,
+                identity.core_started_utc_ms,
+                identity.core_started_ticks,
+                stamp.utc_ms
+            ),
+        )
+        .unwrap();
+        let panic_report = report().expect("panic must still be reported");
+        assert!(
+            panic_report
+                .body()
+                .contains("プログラム内部のエラー（詳細不明）")
+        );
+        std::fs::remove_file(panic_path).unwrap();
+
+        let fields = format!(
+            "schema=1 run={} pid={} start_utc_ms={} start_ticks={} role=core",
+            identity.run,
+            identity.core_pid,
+            identity.core_started_utc_ms,
+            identity.core_started_ticks
+        );
+        let event = format!(
+            "[SystemTime {{ intervals: {} }}] NATIVE EXCEPTION chance=first code=0xC0000005 flags=0x0 address=0x1234 thread=4 version=4.10.0 exe_base=0x0 ntdll_base=0x0 {fields}\n",
+            (stamp.utc_ms + 11_644_473_600_000) * 10_000
+        );
+        let native_path = logs.path().join("native-exception.log");
+        std::fs::write(&native_path, &event).unwrap();
+        assert!(
+            report().is_none(),
+            "uncorrelated native evidence must not trigger a report"
+        );
+        std::fs::write(&native_path, format!("NATIVE RUN {fields}\n{event}")).unwrap();
+        assert!(report().unwrap().body().contains("アクセス違反"));
+        std::fs::remove_file(native_path).unwrap();
+        record.state = RunState::Running;
+        replace(&private.join("state.json"), &record).unwrap();
+        assert!(report().is_some(), "a Running record still warns");
     }
 
     #[test]

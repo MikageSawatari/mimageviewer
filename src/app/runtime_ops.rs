@@ -540,6 +540,16 @@ impl App {
     /// scroll_settle helper 群を inherent impl に逃がす都合上、本体を inherent
     /// メソッドに移して trait impl 側から委譲する。
     pub(super) fn on_exit_inner(&mut self) {
+        self.on_exit_inner_with_dsp_wait(
+            #[cfg(windows)]
+            |app, deadline| app.dsp_processing.wait_for_exit_quiescence(deadline),
+        );
+    }
+
+    pub(super) fn on_exit_inner_with_dsp_wait(
+        &mut self,
+        #[cfg(windows)] wait_for_dsp: impl FnOnce(&Self, std::time::Instant) -> bool,
+    ) {
         self.sana_colorize.shutdown();
         self.finish_ring_picker_before_persistence();
         // Normal root-close admission already waited through registration and
@@ -559,22 +569,34 @@ impl App {
         // 仮想ページの展開要求を止めて worker を回収した後、process 単位 temp を掃除する。
         // 先に temp を消すと、終了と競合した worker が同じパスへ書き戻して孤児を残す。
         self.shutdown_external_tool_materializer();
-        // VST3 プラグイン内部状態 (= EQ カーブ / chunk) と GUI ウィンドウ位置 / サイズを
-        // bridge から snapshot して settings.json に永続化する。終了前に取らないと再起動時に
-        // 全部 default に戻る。bridge teardown は eframe の Drop で走るので、ここで先に
-        // query して結果を settings に書き込んでから持続化する順序が必要。
+        // Stop new DSP work at the existing boundary, before capturing resume positions.
+        // Sound's cached window rectangle belongs in the first settings save.
         #[cfg(windows)]
-        {
+        let dsp_deadline = {
             self.sync_native_video_main_cloak(false);
             self.save_effetune_gui_rect();
             self.cancel_remote_video_stream_state(
                 mimageviewer_ipc::VideoStreamErrorCode::Failed,
                 "アプリを終了しています",
             );
-            let quiesced = self
-                .dsp_processing
-                .quiesce_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(2));
-            if quiesced {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            self.dsp_processing.begin_exit_quiescence();
+            deadline
+        };
+        self.stop_video_upscale_queue_for_exit();
+        self.cancel_smart_folder_pending();
+        // 再生中の動画 / 音声の現在位置を resume map に確定してから保存する
+        // (角度⑤ Sol P2: `close_fullscreen` を経ない終了では最後の再生位置が
+        // settings 保存に乗らず、前回 capture 時点の値へ巻き戻っていた)。
+        self.save_all_video_resume_positions();
+        #[cfg(windows)]
+        self.save_detached_video_resume_positions_for_exit();
+        self.persist_window_state_and_flush(crate::app::PersistScope::ProcessIsStopping);
+        // Preserve settings and pending edits even if the plugin host is slow.
+        // Bridge teardown still belongs to Drop; only wait and snapshot here.
+        #[cfg(windows)]
+        {
+            if wait_for_dsp(self, dsp_deadline) {
                 let effetune_exit = self.effetune.begin_exit_capture();
                 // T22: state snapshot has its own bounded host deadline.
                 let states =
@@ -590,15 +612,6 @@ impl App {
                 );
             }
         }
-        self.stop_video_upscale_queue_for_exit();
-        self.cancel_smart_folder_pending();
-        // 再生中の動画 / 音声の現在位置を resume map に確定してから保存する
-        // (角度⑤ Sol P2: `close_fullscreen` を経ない終了では最後の再生位置が
-        // settings 保存に乗らず、前回 capture 時点の値へ巻き戻っていた)。
-        self.save_all_video_resume_positions();
-        #[cfg(windows)]
-        self.save_detached_video_resume_positions_for_exit();
-        self.persist_window_state_and_flush(crate::app::PersistScope::ProcessIsStopping);
         // Metadata cancellation has harvested its committed batch and the last normal
         // resume has been enqueued. Only the outer process owner joins the shift FIFO.
         self.transfer_spread_shift_exit_ownership();
@@ -609,5 +622,125 @@ impl App {
                 "[RENAME-MIG] exit journal flush remained unsaved: {error}"
             ));
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod session_end_tests {
+    use super::*;
+    use crate::settings::{Settings, SmartFolderDefinition, SmartFolderRule, Vst3PluginEntry};
+    use crate::video::dsp::bridge::{Bridge, Event};
+    use crate::video::dsp::coordinator::DspOwner;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    #[test]
+    fn session_end_1448_settings_and_edits_saved_before_wait_and_preserved_after_vst_capture() {
+        let mut env = crate::app::setup_app_for_test();
+        let folder = env.tmp.path().to_path_buf();
+        let path = folder.join("clip.mp4");
+        let key = crate::adjustment_db::normalize_path(&path);
+        env.current_folder = Some(folder.clone());
+        env.items_are_drive_list = false;
+        env.settings.last_folder = Some(folder.clone());
+        env.items = vec![GridItem::Video(path.clone())];
+        env.selected = Some(0);
+        env.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(crate::video::VideoPlayer::disconnected_for_test(path, 40.0)),
+                load_seq: 0,
+            },
+        );
+        let mut definition = SmartFolderDefinition::new("old name");
+        definition
+            .rules
+            .push(SmartFolderRule::new(folder, false, Default::default()));
+        env.settings.smart_folders = vec![definition.clone()];
+        definition.name = "edited name".into();
+        env.smart_folder_editor_draft = Some(definition);
+        env.settings.vst3_enabled = true;
+        env.settings.vst3_plugins = vec![Vst3PluginEntry {
+            path: "fake-host".into(),
+            bypass: false,
+            state: Some("QQ==".into()),
+            user_hidden: false,
+            gui_pos: None,
+            gui_size: None,
+        }];
+        let (host, commands, events) = Bridge::fake_host_for_test();
+        env.dsp_bridge.install_fake_host_for_test(host);
+        env.dsp_bridge.mark_enabled_without_bridge_for_test();
+
+        let owner = DspOwner::Local {
+            pump_instance: 1,
+            epoch: 1,
+        };
+        let request = env.dsp_processing.reserve(owner).unwrap();
+        assert!(
+            env.dsp_processing
+                .wait_handoff(request, Instant::now(), &AtomicBool::new(false))
+                .unwrap()
+                .grant()
+        );
+        let permit = env.dsp_processing.permit(request).unwrap();
+        let assert_saved = |saved: &Settings| {
+            assert_eq!(saved.last_cursor_name.as_deref(), Some("clip.mp4"));
+            assert_eq!(
+                saved
+                    .video_resume_positions
+                    .get(&key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
+                Some(&40.0)
+            );
+            assert_eq!(saved.smart_folders[0].name, "edited name");
+        };
+
+        env.on_exit_inner_with_dsp_wait(|app, _deadline| {
+            // The first save must have landed while the original block is still in flight.
+            assert!(!app.dsp_processing.wait_for_exit_quiescence(Instant::now()));
+            assert!(app.dsp_processing.reserve(owner).is_none());
+            assert!(app.dsp_processing.permit(request).is_none());
+            let saved = Settings::load();
+            assert_saved(&saved);
+            assert_eq!(saved.vst3_plugins[0].state.as_deref(), Some("QQ=="));
+            assert!(
+                commands.try_recv().is_err(),
+                "VST query preceded persistence"
+            );
+            events.emit(Event::PluginState {
+                state: "Qg==".into(),
+                slot_id: 0,
+                request_id: None,
+                error: None,
+            });
+            drop(permit);
+            app.dsp_processing.wait_for_exit_quiescence(Instant::now())
+        });
+        assert_eq!(commands.try_recv().unwrap()["cmd"], "query_state");
+        let saved = Settings::load();
+        assert_saved(&saved);
+        assert_eq!(saved.vst3_plugins[0].state.as_deref(), Some("Qg=="));
+    }
+
+    #[test]
+    fn session_end_1448_dsp_admission_stops_before_resume_capture() {
+        // The disconnected resume fixture cannot observe DSP admission during
+        // position capture. Check the production order at that call boundary.
+        let body = include_str!("runtime_ops.rs")
+            .split_once("fn on_exit_inner_with_dsp_wait(")
+            .unwrap()
+            .1
+            .split_once("self.transfer_spread_shift_exit_ownership()")
+            .unwrap()
+            .0;
+        let stop = body
+            .find("self.dsp_processing.begin_exit_quiescence()")
+            .unwrap();
+        let resume = body.find("self.save_all_video_resume_positions()").unwrap();
+        let persist = body.find("self.persist_window_state_and_flush(").unwrap();
+        let wait = body.find("wait_for_dsp(self, dsp_deadline)").unwrap();
+        assert!(stop < resume && resume < persist && persist < wait);
+        assert!(body[..stop].contains("std::time::Duration::from_secs(2)"));
     }
 }

@@ -257,6 +257,32 @@ fn parked_key_run_is_registered_before_actual_rating_handler() {
 
 #[cfg(windows)]
 #[test]
+fn session_end_1448_pending_local_adjustment_and_sidecar_saved_before_dsp_wait() {
+    let (mut app, _) = pages(&["session-end"]);
+    let target = app.page_adjustment_target_for_idx(0).unwrap();
+    let before = app.local_adjust_page_layers[&0].clone();
+    assert!(app.nudge_selected_local_adjust_shape_from_shortcut(0, 0.125, 0.0));
+    let after = app.local_adjust_page_layers[&0].clone();
+    assert_ne!(before, after);
+    assert!(app.has_pending_local_adjust_edit());
+
+    app.on_exit_inner_with_dsp_wait(|app, _| {
+        assert!(!app.has_pending_local_adjust_edit());
+        assert!(app.local_adjust_write_handle.is_none());
+        assert!(app.local_adjust_write_pending.is_empty());
+        assert_saved(app, &target, &after);
+        let (folder, item_key) = target.sidecar_coords.as_ref().unwrap();
+        let sidecar = crate::sidecar::SidecarFile::load(folder);
+        assert_eq!(
+            sidecar.items()[item_key].local_adjust_layers.as_ref(),
+            Some(&after)
+        );
+        false // Leave the plugin hosts unqueried, as on a DSP timeout.
+    });
+}
+
+#[cfg(windows)]
+#[test]
 fn stopping_flushes_parked_key_run_and_cancels_mounted_unfinished_lasso() {
     let (mut app, paths) = pages(&["a", "b"]);
     let target_a = app.page_adjustment_target_for_idx(0).unwrap();
