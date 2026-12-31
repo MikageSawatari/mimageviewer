@@ -721,6 +721,14 @@ impl Stage1Value for TextContrast {
         ])
     }
 }
+impl Stage1Value for crate::i18n::UiLanguage {
+    fn candidates() -> Option<Vec<(Self, String)>> {
+        Some(vec![
+            (Self::Japanese, Self::Japanese.label().into()),
+            (Self::Korean, Self::Korean.label().into()),
+        ])
+    }
+}
 impl Stage1Value for AppIconColor {
     fn candidates() -> Option<Vec<(Self, String)>> {
         Some(

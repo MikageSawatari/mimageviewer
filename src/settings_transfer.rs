@@ -424,6 +424,7 @@ preferences_policy! {
         notification_duration: NotificationDuration => ("通知の表示時間", |v, _raw| !matches!(v, NotificationDuration::Unknown), plain, plain);
         preferences_restore_position: bool => ("環境設定の前回位置を復元", |_, _| true, plain, plain);
         text_contrast: TextContrast => ("文字コントラスト", |v, _raw| matches!(v, TextContrast::Standard | TextContrast::Strong), plain, plain);
+        ui_language: crate::i18n::UiLanguage => ("UI 言語", |v, _raw| matches!(v, crate::i18n::UiLanguage::Japanese | crate::i18n::UiLanguage::Korean), plain, plain);
         raw_brightness: crate::raw::RawBrightness => ("RAW の明るさ", |v, _raw| matches!(v, crate::raw::RawBrightness::MatchPreview | crate::raw::RawBrightness::None), plain, plain);
         ai_feature_mode: AiFeatureMode => ("AI利用範囲", |_, _| true, plain, plain);
         upscale_select_slots: crate::ai::upscale_slots::UpscaleSelectSlots => ("アップスケールの選択の型", valid_upscale_select_slots, plain, plain);

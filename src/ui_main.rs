@@ -11808,7 +11808,7 @@ impl App {
             .menu_command_label(MenuCommandId::SettingsOperationCustomize);
         let settings_preferences_menu_label = self
             .keymap
-            .first_chord_action_label(tr("環境設定…"), KeyAction::GridOpenPreferences);
+            .first_chord_action_label(crate::i18n::tr("環境設定…"), KeyAction::GridOpenPreferences);
         let help_open_manual_menu_label = self
             .keymap
             .menu_command_label(MenuCommandId::HelpOpenManual);
