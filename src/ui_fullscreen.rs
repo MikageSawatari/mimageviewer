@@ -2768,6 +2768,7 @@ struct VideoAudioExitKeyDiagnosticInputs {
     fs_idx: usize,
     pass: u64,
     video_audio_mode: Option<usize>,
+    text_input: bool,
     action_peek: bool,
     z_press: DiagnosticChordPressSnapshot,
     fullscreen_summary: Option<FullscreenShortcutSummary>,
@@ -2804,15 +2805,17 @@ impl VideoAudioExitKeyDiagnosticRecord {
         if z.win32_any_key_down_source != Some(z.viewport) {
             z.win32_any_key_down_source = None;
         }
-        if matches!(
-            self.outcome,
-            VideoAudioExitKeyOutcome::MusicViewInactive
-                | VideoAudioExitKeyOutcome::ContextMenuOpen
-                | VideoAudioExitKeyOutcome::ImeInputActive
-                | VideoAudioExitKeyOutcome::KeyboardInputWanted
-                | VideoAudioExitKeyOutcome::BookmarkModalOpen
-                | VideoAudioExitKeyOutcome::NormalizeModalActive
-        ) {
+        if self.inputs.text_input
+            || matches!(
+                self.outcome,
+                VideoAudioExitKeyOutcome::MusicViewInactive
+                    | VideoAudioExitKeyOutcome::ContextMenuOpen
+                    | VideoAudioExitKeyOutcome::ImeInputActive
+                    | VideoAudioExitKeyOutcome::KeyboardInputWanted
+                    | VideoAudioExitKeyOutcome::BookmarkModalOpen
+                    | VideoAudioExitKeyOutcome::NormalizeModalActive
+            )
+        {
             self.inputs.action_peek = false;
             z.result = false;
             z.win32_viewport_key_down = false;
@@ -2946,7 +2949,7 @@ fn log_video_audio_exit_key_outcome(
         inputs
             .fullscreen_summary
             .as_ref()
-            .map(|summary| &summary.text)
+            .and_then(FullscreenShortcutSummary::log_text)
     );
 }
 
@@ -10789,13 +10792,54 @@ struct FullscreenShortcutSummary {
     z_down: bool,
 }
 
+impl FullscreenShortcutSummary {
+    fn log_text(&self) -> Option<&mimageviewer_safe_log::SafeText> {
+        (!self.text.is_empty()).then_some(&self.text)
+    }
+}
+
+fn log_fullscreen_shortcut_summary(
+    ctx: &egui::Context,
+    source: &'static str,
+    summary: &FullscreenShortcutSummary,
+) {
+    if let Some(text) = summary.log_text() {
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        let foreground = current_foreground_hwnd();
+        crate::log!(
+            "[fs-key] source={source} focused={focused} foreground=0x{foreground:x} keys={text}"
+        );
+    }
+}
+
+pub(crate) fn fullscreen_key_diagnostic_text_input(ctx: &egui::Context) -> bool {
+    ctx.egui_wants_keyboard_input()
+        || egui_ime::ime_input_active(ctx)
+        || crate::keyboard_input::text_input_at_pass_start(ctx).is_some()
+        || matches!(
+            crate::keyboard_input::cached_keyboard_owner(ctx),
+            Some(crate::keyboard_input::KeyboardOwner::TextInput { .. })
+        )
+}
+
 fn fullscreen_shortcut_event_summary(
     ctx: &egui::Context,
     keymap: &Keymap,
     active_scopes: &[CommandScope],
 ) -> Option<FullscreenShortcutSummary> {
+    let text_input = fullscreen_key_diagnostic_text_input(ctx);
+    fullscreen_shortcut_event_summary_with_text_input(ctx, keymap, active_scopes, text_input)
+}
+
+fn fullscreen_shortcut_event_summary_with_text_input(
+    ctx: &egui::Context,
+    keymap: &Keymap,
+    active_scopes: &[CommandScope],
+    text_input: bool,
+) -> Option<FullscreenShortcutSummary> {
     ctx.input(|input| {
         let mut text = crate::safe_format!("");
+        let mut matched = false;
         let mut z_down = false;
         for event in &input.events {
             let egui::Event::Key {
@@ -10813,13 +10857,17 @@ fn fullscreen_shortcut_event_summary(
             {
                 continue;
             }
+            matched = true;
             z_down |= *key == egui::Key::Z && *pressed;
+            let named_key = crate::focus_debug::non_printable_key(*key)
+                || crate::focus_debug::diagnostic_chord(*key, *modifiers);
+            if text_input && !named_key {
+                continue;
+            }
             if !text.is_empty() {
                 text.push(&crate::safe_format!(","));
             }
-            let label = if crate::focus_debug::non_printable_key(*key)
-                || crate::focus_debug::diagnostic_chord(*key, *modifiers)
-            {
+            let label = if named_key {
                 crate::focus_debug::key_label(*key)
             } else {
                 crate::safe_format!("printable")
@@ -10843,7 +10891,7 @@ fn fullscreen_shortcut_event_summary(
                 modifiers.mac_cmd
             ));
         }
-        (!text.is_empty()).then_some(FullscreenShortcutSummary { text, z_down })
+        matched.then_some(FullscreenShortcutSummary { text, z_down })
     })
 }
 
@@ -31665,13 +31713,7 @@ impl App {
                         if let Some(keys) =
                             fullscreen_shortcut_event_summary(ctx, &self.keymap, active_scopes)
                         {
-                            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-                            { let __log_arg_1 = &(current_foreground_hwnd()); crate::log!(
-                                "[fs-key] source=fullscreen focused={} foreground=0x{:x} keys={}",
-                                focused,
-                                __log_arg_1,
-                                keys.text
-                            ) };
+                            log_fullscreen_shortcut_summary(ctx, "fullscreen", &keys);
                         }
                         let key_action = if root_overflow_frame == FsRootOverflowFrame::EditorAdopted {
                             FsKeyAction::default()
@@ -36407,16 +36449,7 @@ impl App {
             if let Some(keys) =
                 fullscreen_shortcut_event_summary(ctx, &self.keymap, FS_VIDEO_ACTIVE_SCOPES)
             {
-                let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-                {
-                    let __log_arg_1 = &(current_foreground_hwnd());
-                    crate::log!(
-                        "[fs-key] source=native-backdrop focused={} foreground=0x{:x} keys={}",
-                        focused,
-                        __log_arg_1,
-                        keys.text
-                    )
-                };
+                log_fullscreen_shortcut_summary(ctx, "native-backdrop", &keys);
             }
             // Codex 2周目 P1: ノーマライズスキャン中なら handle_native_video_key_event の
             // ESC は cancel ルートに乗る。直後の `consume_key` で ESC を取るとフォールバック側で
@@ -38056,16 +38089,7 @@ impl App {
             return false;
         };
 
-        let root_focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-        {
-            let __log_arg_1 = &(current_foreground_hwnd());
-            crate::log!(
-                "[fs-key] source=root focused={} foreground=0x{:x} keys={}",
-                root_focused,
-                __log_arg_1,
-                keys.text
-            )
-        };
+        log_fullscreen_shortcut_summary(ctx, "root", &keys);
 
         let spread_pair = self.resolve_visible_spread_pair(fs_idx);
         let is_spread_double = matches!(spread_pair, SpreadPair::Double { .. });
@@ -40750,6 +40774,7 @@ impl App {
                     fs_idx,
                     pass: ctx.cumulative_pass_nr(),
                     video_audio_mode: self.video_audio_mode,
+                    text_input: fullscreen_key_diagnostic_text_input(ctx),
                     action_peek: self
                         .keymap
                         .diagnostic_peek_action_press(ctx, KeyAction::VideoToggleAudioMode),
@@ -77446,6 +77471,7 @@ mod tests {
                 fs_idx: 1,
                 pass: 1,
                 video_audio_mode: Some(1),
+                text_input: false,
                 action_peek: saw_z,
                 z_press: DiagnosticChordPressSnapshot {
                     viewport: egui::ViewportId::ROOT,
@@ -77466,6 +77492,84 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fullscreen_summary_omits_typing_but_preserves_probe_and_z_down() {
+        let summary = |key, modifiers, text_input| {
+            let ctx = egui::Context::default();
+            let mut result = None;
+            let (_, lines) = crate::logger::capture_for_test(|| {
+                let _ = ctx.run_pass(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        result = fullscreen_shortcut_event_summary_with_text_input(
+                            ctx,
+                            &Keymap::default(),
+                            FS_VIDEO_ACTIVE_SCOPES,
+                            text_input,
+                        );
+                        if let Some(summary) = &result {
+                            for source in ["fullscreen", "native-backdrop", "root"] {
+                                log_fullscreen_shortcut_summary(ctx, source, summary);
+                            }
+                        }
+                    },
+                );
+            });
+            (result, lines)
+        };
+        let (z, z_lines) = summary(egui::Key::Z, egui::Modifiers::NONE, true);
+        let (a, a_lines) = summary(egui::Key::A, egui::Modifiers::NONE, true);
+        let z = z.expect("Z still wakes the shortcut probe");
+        assert!(z.z_down);
+        assert!(z.log_text().is_none());
+        assert!(
+            a.as_ref()
+                .and_then(FullscreenShortcutSummary::log_text)
+                .is_none()
+        );
+        assert!(z_lines.is_empty());
+        assert_eq!(z_lines, a_lines);
+        let (normal, normal_lines) = summary(egui::Key::Z, egui::Modifiers::NONE, false);
+        let normal = normal.unwrap();
+        assert!(normal.z_down);
+        assert!(
+            normal
+                .log_text()
+                .unwrap()
+                .as_str()
+                .starts_with("printable:down")
+        );
+        assert_eq!(normal_lines.len(), 3);
+        assert!(
+            normal_lines
+                .iter()
+                .all(|line| line.contains("keys=printable:down"))
+        );
+        let arrow = summary(egui::Key::ArrowRight, egui::Modifiers::NONE, true)
+            .0
+            .unwrap();
+        assert!(
+            arrow
+                .log_text()
+                .unwrap()
+                .as_str()
+                .starts_with("ArrowRight:down")
+        );
+        let chord = summary(egui::Key::Z, egui::Modifiers::CTRL, true)
+            .0
+            .unwrap();
+        assert!(chord.log_text().unwrap().as_str().starts_with("Z:down"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn video_audio_exit_diagnostic_does_not_distinguish_typing_z() {
@@ -77481,6 +77585,13 @@ mod tests {
         assert_eq!(z.inputs.z_press, other.inputs.z_press);
         assert!(!z.inputs.saw_z_or_action_press());
         assert!(!other.inputs.saw_z_or_action_press());
+
+        let mut focus_changed =
+            video_audio_exit_diagnostic_record(VideoAudioExitKeyOutcome::ActionNotConsumed, true);
+        focus_changed.inputs.text_input = true;
+        focus_changed.redact_unowned_key();
+        assert_eq!(focus_changed.inputs.z_press, other.inputs.z_press);
+        assert!(!focus_changed.inputs.saw_z_or_action_press());
     }
 
     #[cfg(windows)]

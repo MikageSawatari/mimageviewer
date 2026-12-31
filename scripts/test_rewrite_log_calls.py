@@ -85,6 +85,23 @@ perf::event("ui", "frame", None, 2, &[("name", json!({(name): 1}))]);'''
             if rewritten != source:
                 self.assertIn("let __log_arg_", rewritten, expression)
 
+    def test_command_output_is_not_moved_into_lazy_logging(self):
+        source = ('let mut command = std::process::Command::new("example.exe");\n'
+                  'crate::logger::log(format!("success={}", command.output().is_ok()));')
+        rewritten, records = self.rewrite(source)
+        self.assertEqual(rewritten, source)
+        self.assertEqual([record[2] for record in records], ['evaluation'])
+
+    def test_metadata_presence_and_orientation_are_not_logged(self):
+        root = Path(__file__).resolve().parents[1]
+        ingest = (root / 'src/ingest_worker.rs').read_text(encoding='utf-8')
+        for field in ('"has_text"', '"has_png_prompt"', '"stored_text_bytes"', '"text_bytes"'):
+            self.assertNotIn(field, ingest)
+        for name in ('thumbnail.rs', 'seek_strip_thumbs.rs', 'tile_thumbnails.rs'):
+            source = (root / 'src/video' / name).read_text(encoding='utf-8')
+            for field in ('orientation=', 'orientation_rotation=', 'orientation_reflected='):
+                self.assertNotIn(field, source, name)
+
     def test_redacted_display_integrity_document_identity(self):
         from analyze_perf import cmd_display_integrity
         from contextlib import redirect_stdout

@@ -249,12 +249,9 @@ impl<'a> IngestSession<'a> {
             crate::perf_event!(
                 "ingest",
                 "derived_text_read",
-                optional_key = Some(key),
                 seq = 0,
                 {
                     "store": kind.descriptor().file,
-                    "success": result.is_ok(),
-                    "has_text": result.as_ref().is_ok_and(|text| !text.is_empty()),
                     "ms": (started.elapsed().as_secs_f64() * 1000.0),
                 },
             );
@@ -592,19 +589,6 @@ impl<'a> IngestSession<'a> {
         if matches!(kind, IndexKind::Video | IndexKind::Audio) {
             norms.transcript =
                 self.derived_text(crate::derived_text::DerivedTextKind::Transcript, &cand.key);
-        }
-        if crate::perf::is_enabled() {
-            let (stored_total_bytes, png_prompt_bytes) = norms.stored_text_byte_sizes();
-            crate::perf_event!(
-                "index",
-                "stored_text_bytes",
-                optional_key = Some(&cand.key),
-                seq = 0,
-                {
-                    "has_text": stored_total_bytes != 0,
-                    "has_png_prompt": png_prompt_bytes != 0,
-                },
-            );
         }
         Ok(IndexDoc {
             display_path: cand.abs_path.to_string_lossy().into_owned(),

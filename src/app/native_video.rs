@@ -1312,6 +1312,19 @@ fn format_native_video_key_diagnostic(
 }
 
 #[cfg(windows)]
+fn native_video_key_diagnostic_allowed_while_typing(
+    key: crate::video::native_window::NativeVideoKeyEvent,
+) -> bool {
+    matches!(key.virtual_key, 0x08 | 0x09 | 0x0D | 0x1B | 0x21..=0x28 | 0x2D | 0x2E | 0x70..=0x87 | 0xA6..=0xAC)
+        || (key.ctrl
+            && !key.alt
+            && matches!(
+                key.virtual_key,
+                0x41 | 0x43 | 0x46 | 0x4C | 0x56 | 0x58 | 0x59 | 0x5A
+            ))
+}
+
+#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct NativeVideoKeyRepeatBatch {
     first: NativeVideoKeyDiagnosticRecord,
@@ -13436,9 +13449,13 @@ impl App {
         fs_idx: usize,
         key: crate::video::native_window::NativeVideoKeyEvent,
     ) -> Option<super::DetachedCloseOwner> {
-        let seq = NATIVE_VIDEO_KEY_SEQUENCE
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .wrapping_add(1);
+        let seq = (!crate::ui_fullscreen::fullscreen_key_diagnostic_text_input(ctx)
+            || native_video_key_diagnostic_allowed_while_typing(key))
+        .then(|| {
+            NATIVE_VIDEO_KEY_SEQUENCE
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .wrapping_add(1)
+        });
         let presentation = self.viewer_presentation;
         let video_audio_mode = self.video_audio_mode;
         let music_vst_shell = self.music_vst_shell.is_some();
@@ -13473,17 +13490,19 @@ impl App {
             };
             crate::mouse_seek_debug::log_app_key(key.receipt, route_outcome);
         }
-        log_native_video_key_diagnostic(NativeVideoKeyDiagnosticRecord {
-            seq,
-            fs_idx,
-            presentation,
-            video_audio_mode,
-            music_vst_shell,
-            foreground_hwnd,
-            presenter_hwnd,
-            key,
-            outcome,
-        });
+        if let Some(seq) = seq {
+            log_native_video_key_diagnostic(NativeVideoKeyDiagnosticRecord {
+                seq,
+                fs_idx,
+                presentation,
+                video_audio_mode,
+                music_vst_shell,
+                foreground_hwnd,
+                presenter_hwnd,
+                key,
+                outcome,
+            });
+        }
         close_owner
     }
 
@@ -24118,6 +24137,21 @@ mod native_video_key_observation_tests {
             line.as_str(),
             "[native-video-key] seq=42 virtual_key=0x5A scan_code=0x002C extended=true ctrl=true shift=false alt=true repeat=false fs_idx=7 presentation=detached video_audio_mode=Some(7) music_vst_shell=true foreground_hwnd=0xA1 presenter_hwnd=0xB2 outcome=action:VideoToggleAudioMode"
         );
+    }
+
+    #[test]
+    fn native_video_key_diagnostic_omits_printable_keys_while_typing() {
+        let mut key = diagnostic_record(1, false, NativeVideoKeyOutcome::NoMatch).key;
+        key.ctrl = false;
+        key.alt = false;
+        assert!(!native_video_key_diagnostic_allowed_while_typing(key));
+        key.virtual_key = 0x41;
+        assert!(!native_video_key_diagnostic_allowed_while_typing(key));
+        key.ctrl = true;
+        assert!(native_video_key_diagnostic_allowed_while_typing(key));
+        key.ctrl = false;
+        key.virtual_key = 0x27;
+        assert!(native_video_key_diagnostic_allowed_while_typing(key));
     }
 
     #[test]

@@ -2607,7 +2607,7 @@ impl SeekStripDecoder {
             (dst_w, dst_h)
         };
         crate::log!(
-            "video-seek-strip-thumbs decoder ready: codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation_rotation={} orientation_reflected={}",
+            "video-seek-strip-thumbs decoder ready: codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{}",
             mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             decoder.decoder_log_name(),
             crate::video::decoder::decode_path_log(if decoder.hw_decode_active() {
@@ -2623,8 +2623,6 @@ impl SeekStripDecoder {
             scaled_h,
             dst_w,
             dst_h,
-            orientation.rotation_degrees(),
-            orientation.is_reflected(),
         );
 
         Ok(Self {

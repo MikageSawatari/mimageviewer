@@ -14,6 +14,22 @@ const FRAME_BYTES: u64 = (9 + 8 * 10) * 16;
 // One uniform plus the 1x1 R8 fallback for unused preview bindings.
 const DRAW_BYTES: u64 = FRAME_BYTES + 1;
 
+fn upload_unit_log_text(unit: UploadUnit) -> mimageviewer_safe_log::SafeText {
+    let (kind, slot) = match unit {
+        UploadUnit::Mask(slot) => ("Mask", slot),
+        UploadUnit::FlowField(slot) => ("FlowField", slot),
+        UploadUnit::DistanceField(slot) => ("DistanceField", slot),
+        UploadUnit::LayerUniforms(slot) => ("LayerUniforms", slot),
+    };
+    match slot {
+        SlotId::Layer(id) => crate::safe_format!(
+            "{kind}(Layer({}))",
+            mimageviewer_safe_log::StableId::new(u64::from(id))
+        ),
+        SlotId::Freeze => crate::safe_format!("{kind}(Freeze)"),
+    }
+}
+
 /// All dimensions are exact allocations (including padded readback rows).
 pub(crate) fn export_allocation_bytes(size: [u32; 2]) -> u64 {
     u64::from(size[0]) * u64::from(size[1]) * 4
@@ -386,7 +402,7 @@ impl LoopAnimGpuSet {
                 seq = 0,
                 {
                     "ms": started.elapsed().as_secs_f64() * 1000.,
-                    "unit": { let (kind, slot) = match unit { UploadUnit::Mask(slot) => ("Mask", slot), UploadUnit::FlowField(slot) => ("FlowField", slot), UploadUnit::DistanceField(slot) => ("DistanceField", slot), UploadUnit::LayerUniforms(slot) => ("LayerUniforms", slot) }; match slot { SlotId::Layer(id) => crate::safe_format!("{kind}(Layer({id}))"), SlotId::Freeze => crate::safe_format!("{kind}(Freeze)") } },
+                    "unit": upload_unit_log_text(unit),
                 },
             );
         }
@@ -1358,6 +1374,22 @@ impl LoopAnimFrameRenderer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upload_unit_log_preserves_kind_and_numbers_persistent_layer() {
+        let first = upload_unit_log_text(UploadUnit::LayerUniforms(SlotId::Layer(3)));
+        let next = upload_unit_log_text(UploadUnit::LayerUniforms(SlotId::Layer(4)));
+        assert!(first.as_str().starts_with("LayerUniforms(Layer(<s "));
+        assert_ne!(first, next);
+        assert_eq!(
+            first,
+            upload_unit_log_text(UploadUnit::LayerUniforms(SlotId::Layer(3)))
+        );
+        assert_eq!(
+            upload_unit_log_text(UploadUnit::Mask(SlotId::Freeze)).as_str(),
+            "Mask(Freeze)"
+        );
+    }
+
     use super::*;
 
     #[test]

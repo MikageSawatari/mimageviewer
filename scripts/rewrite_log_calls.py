@@ -139,7 +139,7 @@ def escape_format_braces(literal):
 # Only read operations whose evaluation can safely be omitted when logging is disabled.
 READ_METHODS = set('''as_ref as_deref as_str as_path as_os_str as_ptr as_bytes
     display to_string_lossy to_str to_string to_owned clone len is_empty is_some
-    is_none is_ok is_err get unwrap_or unwrap_or_default
+    is_none is_ok is_err get
     clamp abs round floor ceil saturating_add saturating_sub saturating_mul
     wrapping_add wrapping_sub as_secs as_secs_f32 as_secs_f64 as_millis as_micros
     as_nanos elapsed duration_since checked_duration_since width height x y
@@ -152,33 +152,33 @@ READ_METHODS = set('''as_ref as_deref as_str as_path as_os_str as_ptr as_bytes
     retained_pdf_page_cache_bytes retained_final_ai_cache_bytes
     retained_final_ai_image_bytes projected_viewer_context_id request_id
     diagnostic_generation elapsed_ms code prefix revision video_rx_len audio_rx_len
-    images_len legacy_len line file err as_bool stream_id audio_stream_id
+    images_len legacy_len line file as_bool stream_id audio_stream_id
     audio_request_id native_source_epoch origin_secs saturating_duration_since
     mul_add
     resolution pixels allocated_bytes allocated_cpu_bytes buffer_count surface
     primary_count display_name perf_key key storage_key context_id viewport_id
     diagnostic_id presentation is_visible current_position
     retained_cross_session_cache_entries managed_gpu_texture_count
-    stage_label device_error_category_label normalize_gain pending_frames
+    stage_label device_error_category_label pending_frames
     audio_tx_queued_secs pending_video_pts_span_ms total_audio_buffer_secs
     audio_processed_secs audio_raw_pending_secs video_pacing_now_secs channels
     hw_decode_active d3d11va_supported d3d11va_config decoder_name
-    hex model_id as_saved display_label output path hresult_hex vram_budget_mode
+    hex model_id as_saved display_label path hresult_hex vram_budget_mode
     aspect_layout current_viewer_session_is_detached_or_switching
     detached_viewer_window_id log_label item_id log_name job_id missing_suspected
-    canonical_name log_reason active released is_preview origin
+    canonical_name log_reason is_preview origin
     work_admission_label viewer_navigation_order allocated_cpu_buffers
-    cumulative_frame_nr name_width_auto pos offset travel_y owner clip_rect
+    cumulative_frame_nr name_width_auto pos travel_y owner clip_rect
     undo_len redo_len total_latency_samples bytes_read ch_layout description
     process_id decode_ms record_count collection_id generation edit_result_generation_observed
     requested_position input_kind source_texture_id paint_texture_id page_turn_destination
     viewer_unit_mode pixels_per_point current_erase_result_key
     audio_preroll_suspended clamped_audio_normalize_target_lufs_milli
     last_displayed_pts_secs native_committed_generation playback_speed applied_gain_db
-    is_enabled active_slot_count rejected needs_postprocessing reserved_bytes
-    source_size cached_latency_samples_value worker_count ok
-    canvas_size descriptor bypasses_cache scanned reused sequence
-    contains_rect expand intent_playing total_bytes'''.split())
+    is_enabled active_slot_count needs_postprocessing reserved_bytes
+    source_size cached_latency_samples_value worker_count
+    canvas_size descriptor bypasses_cache sequence
+    contains_rect intent_playing total_bytes'''.split())
 READ_FUNCTIONS = set('''Some Ok Err from from_secs from_millis from_micros
     from_nanos from_secs_f64 from_secs_f32 from_bits try_from size_of
     min max clamp current_thread_id_num engine_state_code_name elapsed_micros
