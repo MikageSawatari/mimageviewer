@@ -42,6 +42,7 @@ use crate::editing_addon::{
     self, IndexEntry, PackIndex, PackManifest, validate_pack_relpath, validate_safe_filename,
     validate_version_dirname,
 };
+use crate::owned_files::unix_to_ymdhms;
 
 /// pack アセットが置かれる GitHub Releases ベース URL。
 ///
@@ -190,30 +191,42 @@ impl Drop for InstallHandle {
     }
 }
 
+/// Respect the UI acceptance order before taking the lock for the complete installation.
+fn run_after_removal(previous: Option<JoinHandle<()>>, body: impl FnOnce()) {
+    editing_addon::wait_for_removal(previous);
+    let _guard = editing_addon::PACK_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    body();
+}
+
 /// インストールを開始する。worker thread を spawn する。
 pub fn start_install() -> InstallHandle {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_for_thread = cancel.clone();
     let tx_for_spawn_error = tx.clone();
+    let previous_removal = editing_addon::take_pending_removal();
     let spawn_result = thread::Builder::new()
         .name("editing-pack-installer".to_string())
         .spawn(move || {
-            let cancel_inner = cancel_for_thread.clone();
-            let tx_inner = tx.clone();
-            match run_install(cancel_inner, &tx_inner) {
-                Ok(()) => {}
-                Err(e) => {
-                    // cancel フラグが立っていれば Cancelled、そうでなければ Error。
-                    if cancel_for_thread.load(Ordering::SeqCst) {
-                        // staging の中途半端な展開物を best-effort で掃除 (.partial は残す)。
-                        let _ = fs::remove_dir_all(staging_dir());
-                        let _ = tx.send(InstallProgress::Cancelled);
-                    } else {
-                        let _ = tx.send(InstallProgress::Error { message: e });
+            run_after_removal(previous_removal, || {
+                let cancel_inner = cancel_for_thread.clone();
+                let tx_inner = tx.clone();
+                match run_install(cancel_inner, &tx_inner) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        // cancel フラグが立っていれば Cancelled、そうでなければ Error。
+                        if cancel_for_thread.load(Ordering::SeqCst) {
+                            // staging の中途半端な展開物を best-effort で掃除 (.partial は残す)。
+                            let _ = fs::remove_dir_all(staging_dir());
+                            let _ = tx.send(InstallProgress::Cancelled);
+                        } else {
+                            let _ = tx.send(InstallProgress::Error { message: e });
+                        }
                     }
                 }
-            }
+            })
         });
     let join = match spawn_result {
         Ok(join) => Some(join),
@@ -312,11 +325,7 @@ fn run_install(cancel: Arc<AtomicBool>, tx: &mpsc::Sender<InstallProgress>) -> R
     // 検証完了後・配置直前の遅い cancel も拾う (ここを過ぎると install は確定する)。Codex P3。
     check_cancel(&cancel)?;
     let _ = tx.send(InstallProgress::Installing);
-    install_staging(&staging, &entry.version)?;
-
-    // ── (6) sentinel + active.json ──
-    write_install_sentinel(&entry.version)?;
-    write_active_pointer(&entry.version)?;
+    install_staging_at(&editing_addon::addon_root(), &staging, &entry.version)?;
 
     // ── (7) .partial zip を削除 (検証済み、resume 不要) ──
     let _ = fs::remove_file(&partial);
@@ -735,51 +744,30 @@ fn collect_files_rel(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(
     Ok(())
 }
 
-/// `staging` を `packs/<version>/` へ配置する。
-///
-/// 既存の同 version pack を上書きする場合、「remove → rename」の隙間でクラッシュすると
-/// 動作中 pack を失う。これを避けるため、既存があれば一旦 `<dir>.old-<ts>` へ rename して
-/// 退避 → staging を本番名へ rename → 退避を削除、の順で行う。配置確定後に sentinel /
-/// active.json を書くので、本関数の途中失敗では active pack は壊れない。Codex P2。
-fn install_staging(staging: &Path, version: &str) -> Result<(), String> {
-    let final_dir = editing_addon::pack_dir(version);
-    if let Some(parent) = final_dir.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create packs root: {e}"))?;
-    }
-    let backup: Option<PathBuf> = if final_dir.exists() {
-        let b = final_dir.with_file_name(format!("{version}.old-{}", utc_now_iso8601_compact()));
-        fs::rename(&final_dir, &b).map_err(|e| format!("backup old pack dir: {e}"))?;
-        Some(b)
-    } else {
-        None
-    };
-    match fs::rename(staging, &final_dir) {
-        Ok(()) => {
-            // 退避した旧 pack を掃除 (best-effort、失敗してもインストールは成功)。
-            if let Some(b) = backup {
-                let _ = fs::remove_dir_all(&b);
-            }
-            Ok(())
-        }
-        Err(e) => {
-            // rename 失敗。退避した旧 pack を戻して元状態へ復旧する。
-            if let Some(b) = backup {
-                let _ = fs::rename(&b, &final_dir);
-            }
-            Err(format!("install (rename staging): {e}"))
+/// Retire the old pack, publish the new one, then clean up only the old manifest's files.
+/// The caller owns PACK_WRITE_LOCK until installation and cancellation cleanup finish.
+fn install_staging_at(root: &Path, staging: &Path, version: &str) -> Result<(), String> {
+    let destination = root.join("packs").join(version);
+    let backup = crate::owned_files::replace_dir("editing pack", staging, &destination)?;
+    write_install_sentinel(root, version)?;
+    write_active_pointer(root, version)?;
+    if let Some(backup) = backup {
+        if let Err(error) = editing_addon::remove_pack_files(&backup) {
+            crate::logger::log(format!(
+                "[editing pack] Keeping backup {}: {error}",
+                backup.display()
+            ));
+        } else {
+            crate::owned_files::remove_empty_root("editing pack", &backup);
         }
     }
-}
-
-/// ファイル名に使える詰めた timestamp (YYYYMMDDThhmmssZ)。`.old-<ts>` 退避用。
-fn utc_now_iso8601_compact() -> String {
-    utc_now_iso8601().replace([':', '-'], "")
+    Ok(())
 }
 
 /// INSTALL_OK sentinel を atomic 書き込み (tmp → rename)。
-fn write_install_sentinel(version: &str) -> Result<(), String> {
-    let sentinel = editing_addon::install_sentinel_path(version);
-    let dir = editing_addon::pack_dir(version);
+fn write_install_sentinel(root: &Path, version: &str) -> Result<(), String> {
+    let dir = root.join("packs").join(version);
+    let sentinel = dir.join("INSTALL_OK");
     let tmp = dir.join("INSTALL_OK.tmp");
     let body = serde_json::json!({
         "version": version,
@@ -796,10 +784,9 @@ fn write_install_sentinel(version: &str) -> Result<(), String> {
 }
 
 /// `active.json` を atomic 書き込みして version を指す。
-fn write_active_pointer(version: &str) -> Result<(), String> {
-    let root = editing_addon::addon_root();
-    fs::create_dir_all(&root).map_err(|e| format!("create addon root: {e}"))?;
-    let pointer = editing_addon::active_pointer_path();
+fn write_active_pointer(root: &Path, version: &str) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|e| format!("create addon root: {e}"))?;
+    let pointer = root.join("active.json");
     let tmp = root.join("active.json.tmp");
     let body = serde_json::json!({
         "schema": 1,
@@ -861,56 +848,389 @@ fn utc_now_iso8601() -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-fn unix_to_ymdhms(mut secs: u64) -> (u32, u32, u32, u32, u32, u32) {
-    let sec = (secs % 60) as u32;
-    secs /= 60;
-    let min = (secs % 60) as u32;
-    secs /= 60;
-    let hour = (secs % 24) as u32;
-    secs /= 24;
-    let mut days = secs;
-    let mut year: u32 = 1970;
-    loop {
-        let dy: u64 = if is_leap(year) { 366 } else { 365 };
-        if days < dy {
-            break;
-        }
-        days -= dy;
-        year += 1;
-    }
-    let leap = is_leap(year);
-    let mdays: [u32; 12] = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut month: u32 = 1;
-    let mut day = days as u32 + 1;
-    for &dm in &mdays {
-        if day <= dm {
-            break;
-        }
-        day -= dm;
-        month += 1;
-    }
-    (year, month, day, hour, min, sec)
-}
-
-fn is_leap(y: u32) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-}
-
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn stage_fixture(root: &Path, font: &str) -> PathBuf {
+        let staging = root.join("downloads/staging");
+        fs::create_dir_all(staging.join("fonts")).unwrap();
+        fs::write(staging.join("fonts").join(font), b"owned").unwrap();
+        let manifest = serde_json::json!({
+            "schema": 1, "pack_id": "editing-base", "version": "1.0",
+            "files": [{ "path": format!("fonts\\{font}"), "kind": "font", "sha256": "0".repeat(64) }]
+        });
+        fs::write(
+            staging.join("pack-manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        staging
+    }
+
+    #[test]
+    fn editing_removal_and_reinstall_preserve_own_fonts_and_conflicting_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        let pack = root.join("packs/1.0");
+        {
+            let _guard = editing_addon::PACK_WRITE_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let staging = stage_fixture(&root, "first.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+            fs::write(pack.join("fonts/second.ttf"), b"user").unwrap();
+            let staging = stage_fixture(&root, "second.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        }
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        let backup = fs::read_dir(root.join("packs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path != &pack)
+            .unwrap();
+        assert_eq!(fs::read(backup.join("fonts/second.ttf")).unwrap(), b"user");
+        assert!(!backup.join("fonts/first.ttf").exists());
+        fs::write(pack.join("fonts/user.ttf"), b"user").unwrap();
+        fs::write(root.join("downloads/model.zip.partial"), b"owned").unwrap();
+        for dir in [&root, &root.join("packs"), &pack, &root.join("downloads")] {
+            fs::write(dir.join("memo.txt"), b"user").unwrap();
+        }
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert_eq!(
+            editing_addon::addon_status_at(&root),
+            editing_addon::AddonStatus::Missing
+        );
+        assert!(pack.join("fonts/user.ttf").is_file());
+        assert!(!pack.join("fonts/second.ttf").exists());
+        assert!(!root.join("downloads/model.zip.partial").exists());
+        for dir in [&root, &root.join("packs"), &pack, &root.join("downloads")] {
+            assert_eq!(fs::read(dir.join("memo.txt")).unwrap(), b"user");
+        }
+        for _ in 0..2 {
+            let _guard = editing_addon::PACK_WRITE_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let staging = stage_fixture(&root, "second.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+            assert!(editing_addon::addon_status_at(&root).is_installed());
+        }
+        let backups: Vec<_> = fs::read_dir(root.join("packs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir() && path != &pack)
+            .collect();
+        assert_eq!(backups.len(), 2);
+        assert!(
+            backups
+                .iter()
+                .all(|path| fs::read_dir(path).unwrap().next().is_some())
+        );
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert!(backup.join("fonts/second.ttf").is_file());
+    }
+
+    #[test]
+    fn editing_removal_waits_for_installation_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        let guard = editing_addon::PACK_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let staging = stage_fixture(&root, "first.ttf");
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_root = root.clone();
+        let worker = std::thread::spawn(move || {
+            assert!(matches!(
+                editing_addon::PACK_WRITE_LOCK.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            started_tx.send(()).unwrap();
+            editing_addon::remove_installed_files(&worker_root).unwrap();
+            done_tx.send(()).unwrap();
+        });
+        started_rx.recv().unwrap();
+        install_staging_at(&root, &staging, "1.0").unwrap();
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert!(done_rx.try_recv().is_err());
+        drop(guard);
+        done_rx.recv().unwrap();
+        worker.join().unwrap();
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn editing_install_waits_for_accepted_removal_before_locking() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "old.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+
+        let (delete_tx, delete_rx) = mpsc::channel();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let removal_root = root.clone();
+        let removal = thread::spawn(move || {
+            delete_rx.recv().unwrap();
+            editing_addon::remove_installed_files(&removal_root).unwrap();
+        });
+        let install_root = root.clone();
+        let installer = thread::spawn(move || {
+            accepted_tx.send(()).unwrap();
+            run_after_removal(Some(removal), || {
+                assert!(!install_root.exists());
+                let staging = stage_fixture(&install_root, "new.ttf");
+                install_staging_at(&install_root, &staging, "1.0").unwrap();
+            });
+        });
+        accepted_rx.recv().unwrap();
+        delete_tx.send(()).unwrap();
+        installer.join().unwrap();
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert!(root.join("packs/1.0/fonts/new.ttf").is_file());
+    }
+
+    #[test]
+    fn editing_install_wrapper_holds_lock_until_body_finishes() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            run_after_removal(None, || {
+                entered_tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+            })
+        });
+        entered_rx.recv().unwrap();
+        assert!(matches!(
+            editing_addon::PACK_WRITE_LOCK.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        finish_tx.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_reinstall_through_packs_junction_cleans_empty_backup() {
+        use std::os::windows::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        let target = temp.path().join("target");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&target).unwrap();
+        let packs = root.join("packs");
+        let _junction = crate::addon::TestJunction::new(&packs, &target);
+        run_after_removal(None, || {
+            for font in ["first.ttf", "second.ttf"] {
+                let staging = stage_fixture(&root, font);
+                install_staging_at(&root, &staging, "1.0").unwrap();
+            }
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert_eq!(
+            fs::read(target.join("1.0/fonts/second.ttf")).unwrap(),
+            b"owned"
+        );
+        assert!(!target.join("1.0/fonts/first.ttf").exists());
+        let names: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("1.0")]);
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert!(target.is_dir());
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "second.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        fs::write(target.join("1.0/fonts/user.ttf"), b"user").unwrap();
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert_eq!(
+            editing_addon::addon_status_at(&root),
+            editing_addon::AddonStatus::Missing
+        );
+        assert!(!target.join("1.0/fonts/second.ttf").exists());
+        assert!(!target.join("1.0/INSTALL_OK").exists());
+        assert!(!target.join("1.0/pack-manifest.json").exists());
+        assert_eq!(
+            fs::read(target.join("1.0/fonts/user.ttf")).unwrap(),
+            b"user"
+        );
+        assert!(target.is_dir());
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "third.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert_eq!(
+            fs::read(target.join("1.0/fonts/third.ttf")).unwrap(),
+            b"owned"
+        );
+        assert!(
+            fs::read_dir(&target)
+                .unwrap()
+                .any(|entry| { entry.unwrap().path().join("fonts/user.ttf").is_file() })
+        );
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_remove_and_reinstall_through_downloads_junction() {
+        use std::os::windows::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        let target = temp.path().join("target");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&target).unwrap();
+        let downloads = root.join("downloads");
+        let _junction = crate::addon::TestJunction::new(&downloads, &target);
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "first.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        fs::write(target.join("memo.txt"), b"user").unwrap();
+        fs::write(target.join("model.zip.partial"), b"owned").unwrap();
+        stage_fixture(&root, "partial.ttf");
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert_eq!(
+            editing_addon::addon_status_at(&root),
+            editing_addon::AddonStatus::Missing
+        );
+        assert!(!root.join("packs/1.0").exists());
+        assert!(!target.join("staging").exists());
+        assert!(!target.join("model.zip.partial").exists());
+        assert_eq!(fs::read(target.join("memo.txt")).unwrap(), b"user");
+        assert!(target.is_dir());
+        assert_ne!(
+            fs::symlink_metadata(&downloads).unwrap().file_attributes() & 0x400,
+            0
+        );
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "second.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert_eq!(
+            fs::read(root.join("packs/1.0/fonts/second.ttf")).unwrap(),
+            b"owned"
+        );
+        assert_eq!(fs::read(target.join("memo.txt")).unwrap(), b"user");
+        assert_ne!(
+            fs::symlink_metadata(&downloads).unwrap().file_attributes() & 0x400,
+            0
+        );
+
+        // An empty linked download directory must also survive removal.
+        fs::remove_file(target.join("memo.txt")).unwrap();
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert!(target.is_dir());
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        assert_ne!(
+            fs::symlink_metadata(&downloads).unwrap().file_attributes() & 0x400,
+            0
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_removal_skips_linked_pack_and_staging_but_removes_other_owned_files() {
+        use std::os::windows::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "first.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        let outside_pack = temp.path().join("linked");
+        let outside_staging = temp.path().join("other-staging");
+        fs::create_dir_all(outside_pack.join("fonts")).unwrap();
+        fs::write(outside_pack.join("fonts/linked.ttf"), b"owned elsewhere").unwrap();
+        fs::write(outside_pack.join("INSTALL_OK"), b"1").unwrap();
+        let manifest = serde_json::json!({
+            "schema": 1, "pack_id": "editing-base", "version": "linked",
+            "files": [{ "path": "fonts/linked.ttf", "kind": "font", "sha256": "0".repeat(64) }]
+        });
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        fs::write(outside_pack.join("pack-manifest.json"), &manifest_bytes).unwrap();
+        fs::create_dir(&outside_staging).unwrap();
+        fs::write(outside_staging.join("memo.txt"), b"user").unwrap();
+        let linked_pack = root.join("packs/linked");
+        let linked_staging = root.join("downloads/staging");
+        let _pack_junction = crate::addon::TestJunction::new(&linked_pack, &outside_pack);
+        let _staging_junction = crate::addon::TestJunction::new(&linked_staging, &outside_staging);
+        let partial = root.join("downloads/model.zip.partial");
+        fs::write(&partial, b"owned").unwrap();
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert_eq!(
+            editing_addon::addon_status_at(&root),
+            editing_addon::AddonStatus::Missing
+        );
+        assert!(!root.join("packs/1.0").exists());
+        assert!(!partial.exists());
+        for link in [&linked_pack, &linked_staging] {
+            assert_ne!(
+                fs::symlink_metadata(link).unwrap().file_attributes() & 0x400,
+                0
+            );
+        }
+        assert_eq!(fs::read(outside_staging.join("memo.txt")).unwrap(), b"user");
+        assert_eq!(
+            fs::read(outside_pack.join("fonts/linked.ttf")).unwrap(),
+            b"owned elsewhere"
+        );
+        assert_eq!(fs::read(outside_pack.join("INSTALL_OK")).unwrap(), b"1");
+        assert_eq!(
+            fs::read(outside_pack.join("pack-manifest.json")).unwrap(),
+            manifest_bytes
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_removal_preserves_root_junction_and_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("link");
+        let target = temp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let _junction = crate::addon::TestJunction::new(&root, &target);
+        {
+            let _guard = editing_addon::PACK_WRITE_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let staging = stage_fixture(&root, "first.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        }
+        fs::write(root.join("packs/1.0/fonts/user.ttf"), b"user").unwrap();
+        editing_addon::remove_installed_files(&root).unwrap();
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(
+            fs::symlink_metadata(&root).unwrap().file_attributes() & 0x400,
+            0
+        );
+        assert!(target.join("packs/1.0/fonts/user.ttf").is_file());
+        assert!(!target.join("packs/1.0/fonts/first.ttf").exists());
+    }
+
     #[test]
     fn editing_certificate_failure_stops_without_retry() {
         let server = crate::https_client::tests::UntrustedServer::new();
@@ -938,7 +1258,6 @@ mod tests {
         assert!(!dir.path().join("test.partial").exists());
     }
 
-    use super::*;
     use crate::editing_addon::{FileKind, PackFile};
 
     fn mk_file(path: &str, kind: FileKind) -> PackFile {

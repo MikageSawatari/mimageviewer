@@ -19359,7 +19359,7 @@ pub struct App {
     pub(crate) book_manager_new_name: String,
     pub(crate) book_manager_rename_name: String,
     pub(crate) book_manager_rename_inputs: std::collections::BTreeMap<String, String>,
-    pub(crate) book_manager_delete_confirm: Option<String>,
+    pub(crate) book_manager_delete_confirm: Option<crate::ui_main::BookManagerDeleteConfirm>,
     pub(crate) book_shelf: Box<book_shelf::BookShelfOwner>,
     saved_group_open_sequence: u64,
     saved_group_open: Option<Box<saved_group_actions::SavedGroupOpenTransition>>,
@@ -59574,7 +59574,7 @@ impl App {
                 "[delete] first failed = {}",
                 first.unwrap_or_default()
             ));
-            self.show_feedback_warning(format!("{} 件の削除に失敗しました", failed_count));
+            self.show_delete_failure_warning(failed_count);
         }
 
         if succeeded.is_empty() {
@@ -62833,6 +62833,17 @@ impl App {
     }
 
     pub(crate) fn start_book_delete(&mut self, ctx: &egui::Context, name: String) {
+        self.start_book_delete_with(ctx, name, crate::delete_worker::recycle_book_tree);
+    }
+
+    pub(crate) fn start_book_delete_with(
+        &mut self,
+        ctx: &egui::Context,
+        name: String,
+        recycle: impl FnMut(isize, &[PathBuf]) -> crate::delete_worker::DeleteChunkOutcome
+        + Send
+        + 'static,
+    ) {
         if !self.admit_existing_book_name(&name) {
             return;
         }
@@ -62841,11 +62852,12 @@ impl App {
         }
         let root = self.book_root_path();
         let path = crate::books::book_folder(&root, &name);
+        let hwnd = self.main_hwnd;
         self.start_book_op(
             ctx,
             "book-delete",
             crate::books::BookOpIntent::Delete { path },
-            move || crate::books::delete_book(&root, &name),
+            move || crate::books::delete_book(&root, &name, hwnd, recycle),
         );
     }
 
@@ -63677,18 +63689,29 @@ impl App {
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本名を変更しました: {old_name} → {new_name}"));
             }
+            Ok(crate::books::BookOpResult::DeleteFailed) => {
+                self.show_delete_failure_warning(1);
+            }
             Ok(crate::books::BookOpResult::Deleted {
                 name,
                 path,
                 video_paths,
-                leftover,
+                purge_deferred,
+                purged_pdf_password_paths,
                 metadata,
             }) => {
                 self.discard_undo_paths(std::slice::from_ref(&path));
                 self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
                 self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
                 self.adopt_book_store_summary(metadata);
-                self.purge_shared_metadata_for_removed_paths(std::slice::from_ref(&path), &[]);
+                if purge_deferred {
+                    self.delete_purge_retry_needed = true;
+                    self.delete_purge_retry_after = None;
+                }
+                self.purge_shared_metadata_for_removed_paths(
+                    std::slice::from_ref(&path),
+                    &purged_pdf_password_paths,
+                );
                 self.with_owner_viewer_context(self.viewer_context_main(), |app| {
                     if !app.is_snapshot_active() && app.current_folder.is_some() {
                         app.purge_current_context_metadata_for_removed_paths(std::slice::from_ref(
@@ -63726,12 +63749,6 @@ impl App {
                 }
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本を削除しました: {name}"));
-                if let Some((path, reason)) = leftover {
-                    self.show_feedback_warning(format!(
-                        "本は削除しましたが、ファイルが残っています: {}: {reason}",
-                        path.display()
-                    ));
-                }
             }
             Ok(crate::books::BookOpResult::Reordered {
                 folder,
@@ -106658,6 +106675,10 @@ impl App {
         if let Some(notice) = crate::ai::gpu_pressure::take_pressure_notice() {
             self.show_feedback_warning(notice.to_owned());
         }
+    }
+
+    fn show_delete_failure_warning(&mut self, failed_count: usize) {
+        self.show_feedback_warning(format!("{failed_count} 件の削除に失敗しました"));
     }
 
     pub(crate) fn show_feedback_warning(&mut self, text: String) {

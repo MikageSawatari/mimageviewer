@@ -390,12 +390,18 @@ mod depth_tests {
         let dir = tempfile::tempdir().unwrap();
         let depth = dir.path().join("addons").join("depth");
         let vlm = dir.path().join("addons").join("vlm");
-        fs::create_dir_all(depth.join("downloads")).unwrap();
-        fs::write(depth.join("downloads").join("partial"), b"unfinished").unwrap();
+        let (index, _) = fixture();
+        let downloads = depth.join("downloads").join(&index.model_id);
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(
+            downloads.join(format!("{}.partial", index.files[0].name)),
+            b"unfinished",
+        )
+        .unwrap();
         fs::create_dir_all(&vlm).unwrap();
         fs::write(vlm.join("active.json"), b"sibling").unwrap();
         fs::write(dir.path().join("settings.db"), b"user data").unwrap();
-        remove(&depth).unwrap();
+        remove_for_kind(AddonKind::Depth, &depth).unwrap();
         assert!(!depth.exists());
         assert_eq!(fs::read(vlm.join("active.json")).unwrap(), b"sibling");
         assert_eq!(
@@ -1340,6 +1346,15 @@ impl TestJunction {
 #[cfg(all(test, windows))]
 impl Drop for TestJunction {
     fn drop(&mut self) {
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(
+            fs::symlink_metadata(&self.0)
+                .expect("test junction must remain")
+                .file_attributes()
+                & 0x400,
+            0,
+            "test junction must remain a reparse point"
+        );
         fs::remove_dir(&self.0).expect("unlink test junction before recursive cleanup");
     }
 }
@@ -1358,7 +1373,7 @@ pub(crate) fn reject_links_for_kind(
     root: &Path,
     path: &Path,
 ) -> Result<(), String> {
-    reject_pack_links(kind, root, path).map_err(PackScanError::message)
+    reject_pack_links(kind.label(), root, path).map_err(PackScanError::message)
 }
 
 /// Startup must distinguish unreadable data from evidence of a missing/invalid pack.
@@ -1391,8 +1406,11 @@ impl From<String> for PackScanError {
     }
 }
 
-fn reject_pack_links(kind: AddonKind, root: &Path, path: &Path) -> Result<(), PackScanError> {
-    let label = kind.label();
+pub(crate) fn reject_pack_links(
+    label: &str,
+    root: &Path,
+    path: &Path,
+) -> Result<(), PackScanError> {
     let relative = path
         .strip_prefix(root)
         .map_err(|_| format!("{label} path is outside its addon root: {}", path.display()))?;
@@ -1472,7 +1490,7 @@ pub(crate) fn read_bounded_for_kind(
 
 fn read_pack_manifest(kind: AddonKind, root: &Path, path: &Path) -> Result<Vec<u8>, PackScanError> {
     let label = kind.label();
-    reject_pack_links(kind, root, path)?;
+    reject_pack_links(kind.label(), root, path)?;
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| PackScanError::io(format!("Open {}", path.display()), e))?
@@ -1552,11 +1570,11 @@ pub(crate) fn scan_pack_for_startup(
     verification: PackVerification,
 ) -> Result<Option<(ModelIndex, PathBuf)>, PackScanError> {
     let label = kind.label();
-    reject_pack_links(kind, root, root)?;
+    reject_pack_links(kind.label(), root, root)?;
     // Downloads are part of the same owned tree even for a read-only scan.
-    reject_pack_links(kind, root, &root.join("downloads"))?;
+    reject_pack_links(kind.label(), root, &root.join("downloads"))?;
     let pointer_path = root.join("active.json");
-    reject_pack_links(kind, root, &pointer_path)?;
+    reject_pack_links(kind.label(), root, &pointer_path)?;
     if !pointer_path
         .try_exists()
         .map_err(|e| PackScanError::io(format!("Read active {label}"), e))?
@@ -1574,7 +1592,7 @@ pub(crate) fn scan_pack_for_startup(
     validate_name_for_kind(kind, &pointer.model_id)?;
     let pack = root.join("packs").join(&pointer.model_id);
     let sentinel = pack.join("INSTALL_OK");
-    reject_pack_links(kind, root, &sentinel)?;
+    reject_pack_links(kind.label(), root, &sentinel)?;
     if !sentinel
         .try_exists()
         .map_err(|e| PackScanError::io(format!("Read {label} sentinel"), e))?
@@ -1595,7 +1613,7 @@ pub(crate) fn scan_pack_for_startup(
     }
     for file in &index.files {
         let path = pack.join(&file.name);
-        reject_pack_links(kind, root, &path)?;
+        reject_pack_links(kind.label(), root, &path)?;
         let metadata = fs::metadata(&path)
             .map_err(|e| PackScanError::io(format!("{label} file missing"), e))?;
         if !metadata.is_file()
@@ -1615,22 +1633,28 @@ pub(crate) fn scan_pack_for_startup(
 
 /// Finish reserved removal without recursing into unknown files in the root.
 pub(crate) fn remove_empty_root(kind: AddonKind, root: &Path) {
-    let label = kind.label();
-    let result =
-        reject_links_for_kind(kind, root, root).and_then(|()| match fs::remove_dir(root) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
-        });
-    if let Err(error) = result {
-        crate::logger::log(format!(
-            "[{label} addon] Keeping root {} after removal: {error}",
-            root.display()
-        ));
-    }
+    crate::owned_files::remove_empty_root(kind.label(), root);
 }
 
-pub(crate) fn remove_tree(kind: AddonKind, root: &Path, path: &Path) -> Result<(), String> {
+/// Inspect the dedicated staging tree before any installed files are removed.
+fn check_staging_tree(kind: AddonKind, root: &Path, path: &Path) -> Result<(), String> {
+    reject_links_for_kind(kind, root, path)?;
+    for entry in fs::read_dir(path).map_err(|e| format!("Read {} directory: {e}", kind.label()))? {
+        let entry = entry.map_err(|e| format!("Read {} entry: {e}", kind.label()))?;
+        reject_links_for_kind(kind, root, &entry.path())?;
+        if entry
+            .file_type()
+            .map_err(|e| format!("Read {} type: {e}", kind.label()))?
+            .is_dir()
+        {
+            check_staging_tree(kind, root, &entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete only the dedicated staging directory (or a remnant within it).
+fn remove_tree(kind: AddonKind, root: &Path, path: &Path) -> Result<(), String> {
     let label = kind.label();
     reject_links_for_kind(kind, root, path)?;
     if !path
@@ -1658,17 +1682,167 @@ pub(crate) fn remove_tree(kind: AddonKind, root: &Path, path: &Path) -> Result<(
     fs::remove_dir(path).map_err(|e| format!("Remove {label} directory: {e}"))
 }
 
-fn remove_for_kind(kind: AddonKind, root: &Path) -> Result<(), String> {
-    let label = kind.label();
-    reject_links_for_kind(kind, root, root)?;
-    let active = root.join("active.json");
-    reject_links_for_kind(kind, root, &active)?;
-    match fs::remove_file(active) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("Remove {label} pointer: {error}")),
+/// Collect the files belonging to one installed or retired pack.
+fn listed_pack_files(kind: AddonKind, pack: &Path) -> Result<Option<Vec<PathBuf>>, String> {
+    let path = pack.join(kind.index_name());
+    reject_links_for_kind(kind, pack, &path)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Check {} index: {e}", kind.label())),
     }
-    remove_tree(kind, root, root)
+    let mut files = vec![PathBuf::from("INSTALL_OK")];
+    let bytes = match read_pack_manifest(kind, pack, &path) {
+        Ok(bytes) => Some(bytes),
+        Err(PackScanError::Invalid(_)) => None,
+        Err(PackScanError::Unreadable(message)) => return Err(message),
+    };
+    let index = bytes
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<ModelIndex>(bytes).ok());
+    // Even a malformed list may still identify another version.
+    let identity = bytes
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok());
+    let model_id = index
+        .as_ref()
+        .map(|index| index.model_id.as_str())
+        .or_else(|| {
+            identity
+                .as_ref()
+                .and_then(|value| value.get("model_id"))
+                .and_then(serde_json::Value::as_str)
+        });
+    if let Some(model_id) = model_id {
+        if !crate::owned_files::matches_pack_version(pack, model_id) {
+            crate::logger::log(format!(
+                "[{} addon] Keeping pack with mismatched model ID: {}",
+                kind.label(),
+                pack.display()
+            ));
+            return Ok(None);
+        }
+    }
+    if let Some(index) = index.filter(|index| {
+        validate_name_for_kind(kind, &index.model_id).is_ok()
+            && index.files.iter().all(|file| {
+                validate_name_for_kind(kind, &file.name).is_ok()
+                    && file
+                        .parts
+                        .iter()
+                        .all(|part| validate_name_for_kind(kind, &part.name).is_ok())
+            })
+    }) {
+        files.extend(
+            index
+                .files
+                .into_iter()
+                .filter(|file| {
+                    !file.name.eq_ignore_ascii_case(kind.index_name())
+                        && !file.name.eq_ignore_ascii_case("INSTALL_OK")
+                })
+                .map(|file| PathBuf::from(file.name)),
+        );
+    } else {
+        crate::logger::log(format!(
+            "[{} addon] Keeping unlisted files in {}",
+            kind.label(),
+            pack.display()
+        ));
+    }
+    files.push(PathBuf::from(kind.index_name()));
+    Ok(Some(files))
+}
+
+/// Collect every deletion target before removing the active pointer.
+pub(crate) fn remove_installed_files(kind: AddonKind, root: &Path) -> Result<(), String> {
+    let label = kind.label();
+    let mut files = vec![
+        PathBuf::from("active.json"),
+        PathBuf::from("active.json.tmp"),
+    ];
+    let mut installed = Vec::new();
+    let mut partials = Vec::new();
+    let mut dirs = vec![PathBuf::from("packs"), PathBuf::from("downloads")];
+    let mut staging = Vec::new();
+    for parent in ["packs", "downloads"] {
+        let directory = root.join(parent);
+        reject_links_for_kind(kind, root, &directory)?;
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Read {label} directory: {e}")),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Read {label} entry: {e}"))?;
+            if parent == "downloads"
+                && !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| validate_name_for_kind(kind, name).is_ok())
+            {
+                continue;
+            }
+            let path = entry.path();
+            reject_links_for_kind(kind, root, &path)?;
+            if !entry
+                .file_type()
+                .map_err(|e| format!("Read {label} type: {e}"))?
+                .is_dir()
+            {
+                continue;
+            }
+            let relative = Path::new(parent).join(entry.file_name());
+            if parent == "packs" {
+                if let Some(listed) = listed_pack_files(kind, &path)? {
+                    let (sentinel, listed) =
+                        listed.split_first().expect("listed pack includes sentinel");
+                    files.push(relative.join(sentinel));
+                    installed.extend(listed.iter().map(|file| relative.join(file)));
+                    dirs.push(relative);
+                }
+            } else {
+                for child in
+                    fs::read_dir(&path).map_err(|e| format!("Read {label} directory: {e}"))?
+                {
+                    let child = child.map_err(|e| format!("Read {label} entry: {e}"))?;
+                    let name = child.file_name();
+                    if name == "staging" {
+                        reject_links_for_kind(kind, root, &child.path())?;
+                        if child
+                            .file_type()
+                            .map_err(|e| format!("Read {label} type: {e}"))?
+                            .is_dir()
+                        {
+                            check_staging_tree(kind, root, &child.path())?;
+                            staging.push(child.path());
+                        }
+                    } else if name
+                        .to_str()
+                        .and_then(|name| name.strip_suffix(".partial"))
+                        .is_some_and(|name| validate_name_for_kind(kind, name).is_ok())
+                    {
+                        partials.push(relative.join(name));
+                    }
+                }
+                dirs.push(relative);
+            }
+        }
+    }
+    files.extend(installed);
+    files.extend(partials);
+    crate::owned_files::remove_listed(label, root, &files, &[])?;
+    for path in staging {
+        remove_tree(kind, root, &path)?;
+    }
+    crate::owned_files::remove_listed(label, root, &[], &dirs)
+}
+
+fn remove_for_kind(kind: AddonKind, root: &Path) -> Result<(), String> {
+    remove_installed_files(kind, root)?;
+    remove_empty_root(kind, root);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1846,9 +2020,9 @@ fn install_with_publish_hold(
     // Commit boundary: once replacing the destination starts, finish publishing
     // rather than allowing cancellation to leave the old pointer without a pack.
     let result = (|| {
-        remove_tree(kind, root, &destination)?;
+        reject_links_for_kind(kind, root, &destination)?;
         report_progress(InstallStage::Installing, bytes_total);
-        fs::rename(&staging, &destination).map_err(|e| format!("Publish {label} model: {e}"))?;
+        let backup = crate::owned_files::replace_dir(label, &staging, &destination)?;
         fs::write(destination.join("INSTALL_OK"), b"1\n")
             .map_err(|e| format!("Write {label} sentinel: {e}"))?;
         let pointer = serde_json::to_vec(&ActivePointer {
@@ -1862,6 +2036,18 @@ fn install_with_publish_hold(
         fs::write(&temporary, pointer).map_err(|e| format!("Write {label} pointer: {e}"))?;
         fs::rename(temporary, root.join("active.json"))
             .map_err(|e| format!("Publish {label} pointer: {e}"))?;
+        if let Some(backup) = backup {
+            let cleanup = listed_pack_files(kind, &backup).and_then(|files| {
+                crate::owned_files::remove_listed(label, &backup, &files.unwrap_or_default(), &[])
+            });
+            match cleanup {
+                Ok(()) => crate::owned_files::remove_empty_root(label, &backup),
+                Err(error) => crate::logger::log(format!(
+                    "[{label} addon] Keeping backup {}: {error}",
+                    backup.display()
+                )),
+            }
+        }
         Ok(index.model_id)
     })();
     if let (Some(hold), Some(kind)) = (hold, idle_kind_for_addon(kind)) {
@@ -1927,11 +2113,6 @@ fn concatenate_for_kind(
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-fn remove(root: &Path) -> Result<(), String> {
-    remove_for_kind(AddonKind::Vlm, root)
 }
 
 #[cfg(test)]
@@ -2063,6 +2244,13 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap(), index.model_id);
                 assert!(!pack.join("old-pack-sentinel").exists());
+                assert!(
+                    fs::read_dir(root.join("packs")).unwrap().any(|entry| entry
+                        .unwrap()
+                        .path()
+                        .join("old-pack-sentinel")
+                        .is_file())
+                );
                 assert!(
                     app.idle_prepare
                         .owner
@@ -2698,6 +2886,233 @@ mod tests {
         assert!(owner.start_install().is_err());
         assert!(matches!(wait(&mut owner), AddonEvent::Cancelled));
         assert_eq!(owner.operation(), AddonOperation::None);
+    }
+
+    fn install_fixture(kind: AddonKind, root: &Path, index: &ModelIndex, bodies: &[Vec<u8>]) {
+        let mut responses = vec![ok(&serde_json::to_vec(index).unwrap())];
+        responses.extend(bodies.iter().map(|body| ok(body)));
+        let (base, _, server) = server(responses);
+        install_with_progress_for_kind(kind, root, &base, &AtomicBool::new(false), &|_| {})
+            .unwrap();
+        server.join().unwrap();
+        assert!(matches!(
+            scan_for_kind(kind, root, &AtomicBool::new(false)),
+            AddonStatus::Valid { .. }
+        ));
+    }
+
+    #[test]
+    fn removal_and_reinstall_retain_unknown_files_for_shared_addons() {
+        for (kind, (index, bodies)) in [
+            (AddonKind::Vlm, fixture()),
+            (AddonKind::Depth, crate::depth_addon::tests::fixture()),
+            (AddonKind::Asr, crate::asr_addon::tests::fixture()),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("addon");
+            install_fixture(kind, &root, &index, &bodies);
+            let pack = root.join("packs").join(&index.model_id);
+            let downloads = root.join("downloads").join(&index.model_id);
+            fs::create_dir_all(&downloads).unwrap();
+            let partial = downloads.join(format!("{}.partial", index.files[0].name));
+            fs::write(&partial, b"owned").unwrap();
+            fs::write(root.join("downloads/partial"), b"user").unwrap();
+            for dir in [
+                &root,
+                &root.join("packs"),
+                &pack,
+                &root.join("downloads"),
+                &downloads,
+            ] {
+                fs::write(dir.join("memo.txt"), b"user").unwrap();
+            }
+            let old = root.join("packs/previous-version");
+            let retired = root.join("packs/previous-version.old-20261231T000000Z");
+            let mut old_index = index.clone();
+            old_index.model_id = "previous-version".into();
+            for dir in [&old, &retired] {
+                fs::create_dir(dir).unwrap();
+                fs::write(
+                    dir.join(kind.index_name()),
+                    serde_json::to_vec(&old_index).unwrap(),
+                )
+                .unwrap();
+                fs::write(dir.join(&old_index.files[0].name), b"old").unwrap();
+                fs::write(dir.join("INSTALL_OK"), b"1").unwrap();
+            }
+            remove_for_kind(kind, &root).unwrap();
+            assert_eq!(
+                scan_for_kind(kind, &root, &AtomicBool::new(false)),
+                AddonStatus::Missing
+            );
+            for dir in [
+                &root,
+                &root.join("packs"),
+                &pack,
+                &root.join("downloads"),
+                &downloads,
+            ] {
+                assert_eq!(fs::read(dir.join("memo.txt")).unwrap(), b"user");
+            }
+            assert!(!partial.exists());
+            assert_eq!(fs::read(root.join("downloads/partial")).unwrap(), b"user");
+            assert!(!pack.join(kind.index_name()).exists());
+            assert!(!pack.join(&index.files[0].name).exists());
+            assert!(!old.exists());
+            assert!(!retired.exists());
+            fs::write(pack.join(&index.files[0].name), b"user same name").unwrap();
+            let unknown_pack = root.join("packs/unlisted");
+            fs::create_dir(&unknown_pack).unwrap();
+            install_fixture(kind, &root, &index, &bodies);
+            let backup = fs::read_dir(root.join("packs"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.join("memo.txt").is_file())
+                .unwrap();
+            assert!(
+                backup
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(".old-")
+            );
+            assert_eq!(
+                fs::read(backup.join(&index.files[0].name)).unwrap(),
+                b"user same name"
+            );
+            install_fixture(kind, &root, &index, &bodies);
+            let retired: Vec<_> = fs::read_dir(root.join("packs"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .contains(".old-")
+                })
+                .collect();
+            assert_eq!(retired, vec![backup.clone()]);
+            remove_for_kind(kind, &root).unwrap();
+            assert_eq!(fs::read(backup.join("memo.txt")).unwrap(), b"user");
+            assert!(unknown_pack.is_dir());
+            let clean_root = temp.path().join("clean");
+            install_fixture(kind, &clean_root, &index, &bodies);
+            remove_for_kind(kind, &clean_root).unwrap();
+            assert!(!clean_root.exists());
+        }
+    }
+
+    #[test]
+    fn tagger_removal_preserves_unknown_files_at_every_level() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("tagger");
+        let kind = AddonKind::Tagger;
+        let (mut index, _) = fixture();
+        index.model_id = crate::tagger_addon::MODEL_ID.into();
+        index.files[0].name = crate::tagger_addon::MODEL_FILENAME.into();
+        index.files[1].name = crate::tagger_addon::METADATA_FILENAME.into();
+        let pack = root.join("packs").join(&index.model_id);
+        let downloads = root.join("downloads").join(&index.model_id);
+        fs::create_dir_all(&pack).unwrap();
+        fs::create_dir_all(downloads.join("staging")).unwrap();
+        for file in &index.files {
+            fs::write(pack.join(&file.name), b"owned").unwrap();
+        }
+        fs::write(
+            pack.join(kind.index_name()),
+            serde_json::to_vec(&index).unwrap(),
+        )
+        .unwrap();
+        fs::write(pack.join("INSTALL_OK"), b"1").unwrap();
+        fs::write(root.join("active.json"), b"owned").unwrap();
+        fs::write(
+            downloads.join(format!("{}.partial", index.files[0].name)),
+            b"owned",
+        )
+        .unwrap();
+        fs::write(downloads.join("staging/remnant"), b"owned").unwrap();
+        for dir in [
+            &root,
+            &root.join("packs"),
+            &pack,
+            &root.join("downloads"),
+            &downloads,
+        ] {
+            fs::write(dir.join("memo.txt"), b"user").unwrap();
+        }
+        remove_for_kind(kind, &root).unwrap();
+        assert_eq!(
+            scan_for_kind(kind, &root, &AtomicBool::new(false)),
+            AddonStatus::Missing
+        );
+        for dir in [
+            &root,
+            &root.join("packs"),
+            &pack,
+            &root.join("downloads"),
+            &downloads,
+        ] {
+            assert_eq!(fs::read(dir.join("memo.txt")).unwrap(), b"user");
+        }
+        assert_eq!(fs::read_dir(&pack).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&downloads).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn tagger_and_invalid_old_indexes_remove_only_owned_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("tagger");
+        let kind = AddonKind::Tagger;
+        for (version, invalid) in [
+            ("old-valid", 0),
+            ("broken", 1),
+            ("mismatched", 2),
+            ("unsafe", 3),
+        ] {
+            let pack = root.join("packs").join(version);
+            fs::create_dir_all(&pack).unwrap();
+            let (mut index, _) = fixture();
+            index.model_id = version.into();
+            index.files.truncate(1);
+            index.files[0].name = crate::tagger_addon::MODEL_FILENAME.into();
+            fs::write(pack.join(&index.files[0].name), b"owned if listed").unwrap();
+            fs::write(pack.join("INSTALL_OK"), b"1").unwrap();
+            fs::write(pack.join("memo.txt"), b"user").unwrap();
+            if invalid == 2 {
+                index.model_id = "different".into();
+            }
+            if invalid == 3 {
+                let mut unsafe_file = index.files[0].clone();
+                unsafe_file.name = "../outside".into();
+                index.files.push(unsafe_file);
+            }
+            let bytes = if invalid == 1 {
+                b"broken".to_vec()
+            } else {
+                serde_json::to_vec(&index).unwrap()
+            };
+            fs::write(pack.join(kind.index_name()), bytes).unwrap();
+        }
+        fs::write(root.join("active.json"), b"owned").unwrap();
+        remove_for_kind(kind, &root).unwrap();
+        assert_eq!(
+            scan_for_kind(kind, &root, &AtomicBool::new(false)),
+            AddonStatus::Missing
+        );
+        for version in ["old-valid", "broken", "mismatched", "unsafe"] {
+            let pack = root.join("packs").join(version);
+            assert_eq!(pack.join("INSTALL_OK").exists(), version == "mismatched");
+            assert_eq!(
+                pack.join(kind.index_name()).exists(),
+                version == "mismatched"
+            );
+            assert_eq!(fs::read(pack.join("memo.txt")).unwrap(), b"user");
+            assert_eq!(
+                pack.join(crate::tagger_addon::MODEL_FILENAME).exists(),
+                version != "old-valid"
+            );
+        }
     }
 
     #[test]

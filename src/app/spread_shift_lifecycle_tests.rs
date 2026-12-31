@@ -110,7 +110,14 @@ fn book_manager_delete_worker_purges_same_name_and_adoption_preserves_sibling() 
     }
     assert_eq!(read(&service, &root), Some(anchor.clone()));
     app.spread_shift_service = Some(service.clone());
-    let completed = crate::books::delete_book_at(&data, &books, "Deleted").unwrap();
+    let completed = crate::books::delete_book_at(
+        &data,
+        &books,
+        "Deleted",
+        None,
+        crate::delete_worker::recycle_tree_for_test,
+    )
+    .unwrap();
     // The filesystem worker owns the purge. Releasing its maintenance lease
     // has already refreshed the service snapshot before UI adoption starts.
     assert_eq!(read(&service, &root), None);

@@ -7,11 +7,7 @@ use windows::{
         Graphics::Gdi::{COLOR_WINDOW, CreateFontIndirectW, DeleteObject, HBRUSH, HFONT},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            HiDpi::{
-                AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
-                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
-                SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
-            },
+            HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, SystemParametersInfoForDpi},
             WindowsAndMessaging::*,
         },
     },
@@ -121,15 +117,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
 
 impl ProgressWindow {
     pub(super) fn create(progress: Arc<Progress>) -> Result<Self, String> {
-        // Establish the process default before the first HWND. Match winit
-        // 0.30.13's PMv2 -> PMv1 order and ignore already-configured failures.
-        // Ordinary startups that never create this window leave setup to winit.
-        if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
-            .is_err()
-        {
-            let _ =
-                unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) };
-        }
+        crate::monitor::establish_process_dpi_awareness();
         let module = unsafe { GetModuleHandleW(None) }.map_err(|error| error.to_string())?;
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,

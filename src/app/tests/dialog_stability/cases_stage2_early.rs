@@ -879,7 +879,10 @@ fn extra_cases() -> Vec<Case> {
             app.settings.book_root = Some(crate::data_dir::get().join("books"));
             app.book_shelf.snapshot = Some(Default::default());
             app.show_book_manager = true;
-            app.book_manager_delete_confirm = Some("fixture".into());
+            app.book_manager_delete_confirm = Some(crate::ui_main::BookManagerDeleteConfirm::new(
+                &app.book_root_path(),
+                "fixture".into(),
+            ));
         },
     ));
     // favorites_editor.rs:1228: held refresh receiver, no scan/delete/index worker.
