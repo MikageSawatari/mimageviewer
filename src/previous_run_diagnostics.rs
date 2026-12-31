@@ -68,6 +68,8 @@ struct Shared {
     session_ending_utc_ms: AtomicU64,
     #[cfg(test)]
     writer_idle: AtomicBool,
+    #[cfg(test)]
+    session_ending_saved: AtomicBool,
     writer: OnceLock<std::thread::Thread>,
     report: OnceLock<PreviousRunReport>,
     report_taken: AtomicBool,
@@ -90,6 +92,8 @@ impl Shared {
             session_ending_utc_ms: AtomicU64::new(0),
             #[cfg(test)]
             writer_idle: AtomicBool::new(false),
+            #[cfg(test)]
+            session_ending_saved: AtomicBool::new(false),
             writer: OnceLock::new(),
             report: OnceLock::new(),
             report_taken: AtomicBool::new(false),
@@ -527,7 +531,7 @@ fn previous_report_with_native(
         log::warn!("panic evidence unavailable: {error}");
         Vec::new()
     });
-    let devices =
+    let mut devices =
         device_loss::read_observations(&private, record.identity).unwrap_or_else(|error| {
             log::warn!("device evidence unavailable: {error}");
             Vec::new()
@@ -546,6 +550,7 @@ fn previous_report_with_native(
     if let RunState::SessionEnding { utc_ms } = record.state {
         panic.retain(|event| event.stamp.utc_ms >= utc_ms);
         native.retain(|event| event.utc_ms >= utc_ms);
+        devices.retain(|event| event.stamp.utc_ms >= utc_ms);
         if panic.is_empty() && native.is_empty() {
             return None;
         }
@@ -1181,6 +1186,8 @@ fn save_session_ending(path: &Path, record: &mut Record, shared: &Shared) -> io:
         record.state = RunState::SessionEnding { utc_ms };
         record.last_recorded_utc_ms = now_ms();
         replace(path, record)?;
+        #[cfg(test)]
+        shared.session_ending_saved.store(true, Ordering::Release);
     }
     Ok(())
 }
@@ -1647,16 +1654,16 @@ mod tests {
             std::thread::yield_now();
         }
         handle.mark();
-        // Idle writer has no scheduled sampling; the mark must wake it.
-        loop {
-            if test_support::record(directory.path())
-                .is_some_and(|record| matches!(record.state, RunState::SessionEnding { .. }))
-            {
-                break;
-            }
+        // Idle writer has no scheduled sampling; the mark must wake it. Do not
+        // open the record until it is saved: Windows cannot replace an open file.
+        while !handle.0.session_ending_saved.load(Ordering::Acquire) {
             assert!(Instant::now() < deadline, "session mark was not published");
             std::thread::yield_now();
         }
+        assert!(matches!(
+            test_support::record(directory.path()).unwrap().state,
+            RunState::SessionEnding { .. }
+        ));
         let Owner::Admitted { shared, .. } = &owner.owner else {
             panic!("missing fixture")
         };

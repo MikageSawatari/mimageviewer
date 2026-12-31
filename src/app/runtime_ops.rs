@@ -592,6 +592,16 @@ impl App {
         #[cfg(windows)]
         self.save_detached_video_resume_positions_for_exit();
         self.persist_window_state_and_flush(crate::app::PersistScope::ProcessIsStopping);
+        // Metadata cancellation has harvested its committed batch and the last normal
+        // resume has been enqueued. Only the outer process owner joins the shift FIFO.
+        self.transfer_spread_shift_exit_ownership();
+        // Normal frames only enqueue latest-value journal snapshots. Exit is the one boundary
+        // that waits for the writer so the next startup can recover every unfinished rename.
+        if let Err(error) = self.flush_rename_migration_journal() {
+            crate::logger::log(format!(
+                "[RENAME-MIG] exit journal flush remained unsaved: {error}"
+            ));
+        }
         // Preserve settings and pending edits even if the plugin host is slow.
         // Bridge teardown still belongs to Drop; only wait and snapshot here.
         #[cfg(windows)]
@@ -611,16 +621,6 @@ impl App {
                     "DSP exit quiescence timed out; retaining previously saved plugin states",
                 );
             }
-        }
-        // Metadata cancellation has harvested its committed batch and the last normal
-        // resume has been enqueued. Only the outer process owner joins the shift FIFO.
-        self.transfer_spread_shift_exit_ownership();
-        // Normal frames only enqueue latest-value journal snapshots. Exit is the one boundary
-        // that waits for the writer so the next startup can recover every unfinished rename.
-        if let Err(error) = self.flush_rename_migration_journal() {
-            crate::logger::log(format!(
-                "[RENAME-MIG] exit journal flush remained unsaved: {error}"
-            ));
         }
     }
 }
@@ -731,7 +731,7 @@ mod session_end_tests {
             .split_once("fn on_exit_inner_with_dsp_wait(")
             .unwrap()
             .1
-            .split_once("self.transfer_spread_shift_exit_ownership()")
+            .split_once("mod session_end_tests")
             .unwrap()
             .0;
         let stop = body
@@ -739,8 +739,9 @@ mod session_end_tests {
             .unwrap();
         let resume = body.find("self.save_all_video_resume_positions()").unwrap();
         let persist = body.find("self.persist_window_state_and_flush(").unwrap();
+        let journal = body.find("self.flush_rename_migration_journal()").unwrap();
         let wait = body.find("wait_for_dsp(self, dsp_deadline)").unwrap();
-        assert!(stop < resume && resume < persist && persist < wait);
+        assert!(stop < resume && resume < persist && persist < journal && journal < wait);
         assert!(body[..stop].contains("std::time::Duration::from_secs(2)"));
     }
 }
