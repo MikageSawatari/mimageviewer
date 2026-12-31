@@ -7,7 +7,7 @@ use crate::comic_db::{ComicDb, DOC_VERSION};
 use crate::conceal_db::ConcealDb;
 use crate::mask_db::{MaskDb, Shape, ShapeOp, compress_mask, shapes_to_json};
 
-fn fixture(ctx: &egui::Context) -> AppTestEnv {
+pub(super) fn fixture(ctx: &egui::Context) -> AppTestEnv {
     let mut env = setup_app();
     let folder = env.tmp.path().join("unreadable-edit-1330");
     std::fs::create_dir_all(&folder).unwrap();
@@ -48,7 +48,7 @@ fn fixture(ctx: &egui::Context) -> AppTestEnv {
     env
 }
 
-fn objects() -> Vec<comic_core::AnnotationObject> {
+pub(super) fn objects() -> Vec<comic_core::AnnotationObject> {
     vec![comic_core::AnnotationObject::new_text(
         1,
         (1.0, 2.0),
@@ -59,7 +59,7 @@ fn objects() -> Vec<comic_core::AnnotationObject> {
     )]
 }
 
-fn shapes() -> Vec<Shape> {
+pub(super) fn shapes() -> Vec<Shape> {
     vec![Shape::Rect {
         op: ShapeOp::Add,
         center: (2.0, 3.0),
@@ -180,9 +180,9 @@ fn unreadable_edit_record_1330_text_missing_working_key_does_not_delete_row() {
 
 // Read raw SQL columns because ConcealRawEntry's fields are private to conceal_db,
 // and MaskDb has no get_raw. Compare bytes, dimensions and JSON without decoding.
-type MaskRow = (Vec<u8>, i64, i64, Option<String>);
+pub(super) type MaskRow = (Vec<u8>, i64, i64, Option<String>);
 
-fn mask_row(env: &AppTestEnv, conceal: bool, key: &str) -> Option<MaskRow> {
+pub(super) fn mask_row(env: &AppTestEnv, conceal: bool, key: &str) -> Option<MaskRow> {
     use rusqlite::OptionalExtension as _;
     let (file, query) = if conceal {
         (
@@ -253,7 +253,7 @@ fn unreadable_edit_record_1330_erase_corrupt_shapes_json() {
 
 // Execute the real worker synchronously, then deliver its result through the real
 // pending/poll route. No timing dependency, UI loop or background worker is needed.
-fn materialize_conceal_and_poll(env: &mut AppTestEnv, ctx: &egui::Context) -> bool {
+pub(super) fn materialize_conceal_and_poll(env: &mut AppTestEnv, ctx: &egui::Context) -> bool {
     let request = EditMaterializeRequest {
         items_generation: env.items_generation,
         input_seq: env.input_seq,

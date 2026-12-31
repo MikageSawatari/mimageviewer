@@ -583,8 +583,12 @@ fn load_page_edit_bundle(
             .get_full(key, source_size[0], source_size[1])
             .map(|(pixels, shapes)| snapshot_mask(pixels, shapes)),
         conceal: conceal_db
-            .get_full(key, source_size[0], source_size[1])
-            .map(|(pixels, shapes)| snapshot_mask(pixels, shapes)),
+            .get_full_checked(key)?
+            .map(|(pixels, shapes, size)| EditMaskSnapshot {
+                pixels,
+                shapes,
+                size,
+            }),
         local_adjust_layers: match local_adjust_override {
             Some(layers) => Some(layers),
             None => local_adjust_db
@@ -653,6 +657,43 @@ mod tests {
         assert_eq!(loaded.adjust, Some(adjust));
         assert_eq!(loaded.mask.unwrap().pixels, vec![true, false, false, true]);
         assert!(loaded.conceal.is_none());
+    }
+
+    #[test]
+    fn section1453_copy_and_multi_target_paste_preserve_original_conceal_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = EditBundleDbPaths::in_dir(dir.path());
+        let _ = crate::adjustment_db::AdjustmentDb::open_at(&paths.adjustment).unwrap();
+        let _ = crate::mask_db::MaskDb::open_at(&paths.mask).unwrap();
+        let db = crate::conceal_db::ConcealDb::open_at(&paths.conceal).unwrap();
+        let _ = crate::local_adjust_db::LocalAdjustDb::open_at(&paths.local_adjust).unwrap();
+        let _ = crate::export_crop::CropDb::open_at(&paths.export_crop).unwrap();
+        let _ = crate::comic_db::ComicDb::open_at(&paths.comic).unwrap();
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        let shape = crate::mask_db::Shape::Rect {
+            op: crate::mask_db::ShapeOp::Add,
+            center: (5.0, 3.0),
+            half_w: 1.0,
+            half_h: 1.0,
+            rotation_rad: 0.25,
+        };
+        db.set("source", &bitmap, &[shape], 7, 5).unwrap();
+        let copied =
+            load_page_edit_bundle(&paths, "source", [3, 2], None, None, None, None).unwrap();
+        for (key, size) in [("small", [2, 1]), ("large", [15, 12])] {
+            copied
+                .transformed_to(size)
+                .unwrap()
+                .prepare()
+                .unwrap()
+                .apply_atomic(&paths, key)
+                .unwrap();
+            assert_eq!(
+                db.get_full_checked(key).unwrap(),
+                Some((bitmap.clone(), vec![shape], [7, 5]))
+            );
+        }
     }
 
     #[test]

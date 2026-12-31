@@ -125,18 +125,15 @@ impl App {
         self.request_main_window_close(ctx);
     }
 
-    /// 設定状態に応じてタスクトレイコントローラの起動 / 停止を同期する。
-    /// - 設定 ON + tray_controller=None + HWND 取得済み → 起動
-    /// - 設定 OFF + tray_controller=Some → 停止 (アイコンが消える)
-    /// - 既に合致している → no-op
+    /// 最初の ON で controller を作り、以後はアイコンの表示希望だけを同期する。
     ///
     /// HWND がまだ取得できていない (= 最初のフレーム前) 場合は起動を延期する。
     /// `ctx` はトレイスレッドに渡す clone 用。
     pub(crate) fn sync_tray_with_settings(&mut self, ctx: &egui::Context) {
         let should_be_on = self.settings.minimize_to_tray_on_close;
         self.startup_registration.sync_tray_setting(should_be_on);
-        match (should_be_on, self.tray_controller.is_some()) {
-            (true, false) => {
+        match (should_be_on, self.tray_controller.as_ref()) {
+            (true, None) => {
                 // HWND がまだなければ起動を延期 (最初のフレームで取得される)。
                 let Some(hwnd_raw) = self.main_hwnd else {
                     return;
@@ -168,18 +165,29 @@ impl App {
                         // (activity_gate.is_paused() はウィンドウ表示中は常に false で、
                         // ダイアログのチェックボックスとズレるため)。
                         self.sync_tray_pause_check();
-                        self.update_tray_tooltip();
+                        self.sync_tray_activity();
+                        self.tray_controller.as_ref().unwrap().set_icon_wanted(true);
                     }
                 }
             }
-            (false, true) => {
+            (false, Some(controller)) if controller.wants_icon() => {
                 self.restore_main_when_tray_unavailable(ctx, "tray_disabled");
-                // 停止: Drop 実装がスレッド shutdown を処理する。
-                self.tray_controller = None;
+                self.tray_controller
+                    .as_ref()
+                    .unwrap()
+                    .set_icon_wanted(false);
                 if let Some(mgr) = self.indexer_init.as_ref() {
                     mgr.set_io_throttled(false);
                 }
-                self.activity_gate.set_paused(false);
+                self.sync_tray_activity();
+            }
+            (true, Some(controller)) if !controller.wants_icon() => {
+                self.sync_tray_pause_check();
+                self.sync_tray_activity();
+                controller.set_icon_wanted(true);
+                if !controller.is_available() {
+                    self.show_feedback_warning("タスクトレイに登録できませんでした".to_owned());
+                }
             }
             _ => {}
         }
@@ -395,10 +403,7 @@ impl App {
             mgr.set_io_throttled(true);
         }
 
-        // ユーザー明示の pause フラグ (既定 OFF)
-        if self.settings.pause_indexer_while_minimized {
-            self.activity_gate.set_paused(true);
-        }
+        self.sync_tray_activity();
 
         if hide_window {
             // GPU リソース解放 (best-effort)
@@ -415,8 +420,6 @@ impl App {
             // 止まる (補正マスクを含むフォルダでは秒単位)。
             self.persist_window_state_and_flush(crate::app::PersistScope::ProcessKeepsRunning);
         }
-        // トレイの表示を更新
-        self.update_tray_tooltip();
         if hide_window {
             crate::log!(
                 "tray: window hidden to tray (Win32 SW_HIDE, placement saved); \
@@ -471,9 +474,8 @@ impl App {
         if let Some(mgr) = self.indexer_init.as_ref() {
             mgr.set_io_throttled(false);
         }
-        self.activity_gate.set_paused(false);
+        self.sync_tray_activity();
         self.apply_smart_folder_editor_deferred_commit_after_restore();
-        self.update_tray_tooltip();
         // 外部 (ComfyUI 等) がトレイ常駐中に current_folder へファイルを追加していたら
         // 自動で反映する。stat 1 回の軽量チェックで、変化が無ければ no-op。
         self.check_external_folder_changes(ctx, crate::app::ExternalChangeCheck::Resumed);
@@ -642,17 +644,24 @@ impl App {
         // 入らず破棄されるだけ (= 少量の無駄 CPU だが整合性は保てる)。
     }
 
-    /// トレイのツールチップを現在の状態で更新する。
-    fn update_tray_tooltip(&self) {
+    /// 設定・窓の状態から索引の pause とツールチップを毎回導出する。
+    /// 遅れて届くクリック通知や、通知が無い場合にも同じ状態へ収束する。
+    fn sync_tray_activity(&self) {
+        let paused = self.settings.minimize_to_tray_on_close
+            && !self.window_visible
+            && self.settings.pause_indexer_while_minimized;
+        if self.activity_gate.is_paused() != paused {
+            self.activity_gate.set_paused(paused);
+        }
         let Some(tc) = &self.tray_controller else {
             return;
         };
-        let tooltip = if self.activity_gate.is_paused() {
-            "mImageViewer — インデックス一時停止中".to_string()
+        let tooltip = if paused {
+            "mImageViewer — インデックス一時停止中"
         } else if !self.window_visible {
-            "mImageViewer — タスクトレイ常駐中".to_string()
+            "mImageViewer — タスクトレイ常駐中"
         } else {
-            "mImageViewer".to_string()
+            "mImageViewer"
         };
         tc.set_tooltip(tooltip);
     }
@@ -665,23 +674,21 @@ impl App {
         }
     }
 
-    /// トレイ pause checkmark の atomic 状態を読み、設定値と differ なら設定を更新する。
+    /// 常駐 ON の間は pause の atomic を読み、設定値と differ なら設定を更新する。
     /// `TogglePauseRequested` イベントが bounded channel overflow で drop されたケースの
     /// safety net (Codex P3)。events drain 後に必ず呼ぶ。
     fn reconcile_pause_state(&mut self) {
         let Some(tc) = &self.tray_controller else {
             return;
         };
-        let atomic = tc.pause_checked_snapshot();
-        if atomic != self.settings.pause_indexer_while_minimized {
-            self.settings.pause_indexer_while_minimized = atomic;
-            self.settings.save();
-            if self.window_visible {
-                // ウィンドウ表示中は「実行状態は止めない」の不変を保つ。設定は次回 minimize で効く。
-                self.activity_gate.set_paused(false);
+        if self.settings.minimize_to_tray_on_close && tc.is_available() {
+            let atomic = tc.pause_checked_snapshot();
+            if atomic != self.settings.pause_indexer_while_minimized {
+                self.settings.pause_indexer_while_minimized = atomic;
+                self.settings.save();
             }
-            self.update_tray_tooltip();
         }
+        self.sync_tray_activity();
     }
 
     /// 「タスクトレイに常駐」にチェックを入れた瞬間に表示する案内ダイアログ。
@@ -745,7 +752,9 @@ impl App {
         for ev in events {
             match ev {
                 TrayEvent::RegistrationFailed => {
-                    self.show_feedback_warning("タスクトレイに登録できませんでした".to_owned());
+                    if self.settings.minimize_to_tray_on_close {
+                        self.show_feedback_warning("タスクトレイに登録できませんでした".to_owned());
+                    }
                 }
                 TrayEvent::OpenRequested => {
                     self.sync_after_restore(ctx);
@@ -763,13 +772,13 @@ impl App {
                 }
             }
         }
-        if self
-            .tray_controller
-            .as_ref()
-            .is_some_and(|controller| !controller.is_available())
+        if self.settings.minimize_to_tray_on_close
+            && self
+                .tray_controller
+                .as_ref()
+                .is_some_and(|controller| !controller.is_available())
         {
             self.restore_main_when_tray_unavailable(ctx, "tray_registration_failed");
-            return;
         }
         // イベント drop を考慮し、必ず atomic から最新状態を reconcile する (Codex P3)。
         self.reconcile_pause_state();

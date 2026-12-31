@@ -159,7 +159,11 @@ impl App {
                 )
             }) {
                 if crate::test_script::release_checks::take_quit_after_finish() {
-                    if let Some(tray) = self.tray_controller.as_ref() {
+                    if let Some(tray) = self
+                        .tray_controller
+                        .as_ref()
+                        .filter(|_| self.tray_residency_available())
+                    {
                         if let Err(error) = tray.quit_for_smoke() {
                             crate::log!(
                                 "[release-checks] environment: normal tray Quit failed: {error}"
@@ -245,12 +249,18 @@ impl App {
             if crate::test_script::take_smoke_action(
                 crate::test_script::UiSmokeAction::RestoreFromTray,
             ) {
-                if let Some(controller) = self.tray_controller.as_ref() {
+                if let Some(controller) = self
+                    .tray_controller
+                    .as_ref()
+                    .filter(|_| self.tray_residency_available())
+                {
                     if let Err(error) = controller.open_for_smoke() {
                         crate::log!("[test-script] {error}");
                     }
                 } else {
-                    crate::log!("[test-script] tray restore requested without a tray controller");
+                    crate::log!(
+                        "[test-script] tray restore requested without available tray residency",
+                    );
                 }
             }
             if crate::test_script::take_smoke_action(

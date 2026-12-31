@@ -64,7 +64,7 @@ LoopAnimExport は書き出し結果の反映・applied 配送を先に行い、
 通知は本のフォルダと一時ファイル最大3件、失敗した処理最大2件に限定し、残りは件数で示す。内部理由とジョブIDはログだけに残す。
 filesystem_committed とその他の残存行は従来どおり保持してログだけに記録し、繰り返し通知しない。失敗後のファイル操作や再試行は追加しない。
 コピーの元の本の確定順序は維持し、通常追加のファイルコピーは一時名へ書き終えてから最終名へ公開する。
-本の削除は本棚内の専用一時名へのフォルダ改名を確定点とし、記録整理と物理削除を続ける。消し残しの自動復旧は追加しない。専用退避名に厳密に一致する名前は、場所を問わず既存の内部名述語で除く。
+本の削除は `BookStructuralOp` の worker 上で一覧と同じ `delete_worker` の本体へ元の本フォルダを `DeleteSourceScope::Tree` 1 件として渡す。Shell の削除成功後に記録を整理し、記録整理の持ち越しと削除した PDF パスワードのパスも App へ渡す。成功時に本棚の順序・追加先・ピン留めを更新する。削除失敗時は一覧と同じ警告を出す。v6.9.0 までの版の専用退避名に厳密に一致する名前は、場所を問わず既存の内部名述語で除く。
 成功の UI 完了処理は、名前の変わった動画の旧パスの窓を既存経路で閉じてから、メモリの再生位置・見終わった印・音声トラックを
 全件まとめて付け替える。コピー先・削除・追加の取り消しも動画の窓の終了保存の後に記録を消す。削除時の画像窓と、追加取消の従来の受付処理は維持する。新しい窓の状態や待機は追加しない。
 変更動画のパス鍵の保存キャッシュは成功した worker が旧・新パス分を破棄する。UI 完了処理には SQLite を追加しない。
@@ -756,6 +756,11 @@ commit 後は既存の索引通知・表示 cache 全消去、失敗はログと
 段Cでは、このworkerが前回identityに相関するnative例外をrotationより先に確保し、今回のpanic/native sinkを事前openする。panic hookの前段は固定buffer・単発raw書込み・再入skip・上限付きの別sinkで固定分類だけを残す。既存詳細ログには元本文を保持する。root device生成直後のcallbackは、そのdevice専用の理由atomicへ最初の異常をCASするだけであり、I/O・clock・wake・lock・wgpu再入を行わない。workerが活動中の採取時、既存root maintenanceからの起床時、終端時にlatchを読み、worker観測時刻を付けて別の上限付きファイルへ一度だけ保存する。即死して読む前なら記録できず、常駐監視や回復処理は追加しない。first-chance/捕捉panicも観測されるため、clean記録を覆したり終了原因と断定したりしない。
 
 panic sinkの公開前に、今回のRunningとcurrent参照を保存する。公開後から初期化完了までのpanicも次回の参照から読める。checkpointとpanicは同じ初期QPC ticks/frequencyを保持し、準備時の時計対応付けや採取間の遅延加算を行わない。新しい同期I/O・gate待機・再試行をUIへ追加しない（初期化gateは限定libtest子processだけ）。
+
+§1.1448 では Windows の終了を受けた印を `SessionEndingHandle` で共有し、writer を起こす。
+実行中の状態判定は従来どおり `RUNNING` とし、writer は印を `SessionEnding` として直ちに保存する。
+`ABANDONED` でも未保存の印を書いてから終わり、main の `ReturnedOk` / `ReturnedError` が通常どおり終端を上書きする。
+次回起動で `SessionEnding` のままなら、同じ実行の panic または native 例外が、印の時刻以降に記録されている場合に前回終了の通知を出す。
 
 段Dは既存final AIの結果採用境界だけに通知を追加する。enqueue時のDisplay/Prefetch用途と寸法をpendingが保持し、remove/Dropより前にjob ID・取消・現在のページ/世代/item/keyを確認する。有効なDisplay Failedの失敗key初回登録だけが所有contextのError feedbackを出す。retained orphan/先読み/別contextへの配送・既存の失敗key寿命・cancel/再試行方針は維持する。自由文は詳細ログのみに保持し、固定分類/既知の数値statusから作った本文をhoverと明示コピーへ渡す。actionに不変context IDを付けて別contextでの描画/コピーを防ぎ、新しいmodal、I/O、worker待ちや終了印への書込みは追加しない。
 
@@ -1641,10 +1646,12 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | サムネイル (通常) | `std::thread` + mpsc | `parallelism - 重I/O` | Image / ZipImage / PdfPage の軽いデコード + PdfFile のフォルダ代表画 (PDFium pool への IPC 待ちなのでメインプロセス内 CPU は消費しない。起動時に設定された PDFium pool の並列度を活かすためここに置く) |
 | サムネイル (重 I/O) | `std::thread` + mpsc | 1〜2 (総数 ≤4 なら 1) | Folder / ZipFile の全体走査 (本物の同期 I/O。`fs::read_dir` 再帰探索 / ZIP セントラルディレクトリ読み込みなどメインプロセス内ブロッキング) |
 | 製本並べ替えサムネイル | `std::thread` + mpsc | 最大 4 in-flight | 本の並べ替え専用ビューの焼き込み済みページを小サムネとして先行 decode。通常グリッドのキャッシュ/drag-out 経路とは分離し、UI 側は結果 backlog から `load_texture` を 1 フレーム 1 枚だけ実行する |
+| 削除確認の容量計測 | `std::thread` (`delete-measure`) + mpsc + `AtomicBool` | 確認段階ごとに 1 本。取り消し済み worker は停止まで残り得る | `DeleteConfirmStage::Measuring` が受信と取り消しを所有し、複数対象にフォルダを含む通常確認か 101 件以上の通常確認の承認後（確認省略設定では 101 件以上なら最初から）に全対象を順に普通の親か判定し、実物の大きさをドライブの根ごとに集計する。親の判定は worker だけで行い、親フォルダごとにキャッシュする。リンク・recall/offline・読めない物は数えられない。走査は削除 worker と共通で、項目数の打ち切りは区切り側だけに使う。取り消しは結果より優先し、キャンセルボタンは押した時点で中止し、閉じる時に token を立てる。容量内か 100 件以下で数えられなかった場合は削除を始め、超過か 101 件以上で数えられなかった場合は同じ画面で改めて承認を求める。警告の初回描画では承認キーを消費し、削除ボタンを無効にする。詳細は [削除設計 §1.1451](book-delete-recycle-1446-plan.md)。 |
 | 本の構造操作 | 既存の短命製本 worker + mpsc、App の `BookStructuralOp` | process 内の構造操作は受理から採用まで最大 1 | FS 前に受理済み producer の完了を UI frame で静止させる。FS 確定後の STORES 移行・preview ファイル配置・削除 purge まで同じ worker が所有し、完了採用は記憶内の失効と既存 service FIFO への移行要求を行う。専用 retry/journal/常駐 worker は追加しない。詳細・検証結果・保留事項は [本のキー移行計画](book-key-migration-plan.md) §8 |
 | フルスクリーンロード | `std::thread` (使い捨て) | 1 枚ごとに spawn | フルサイズ画像デコード + アニメ展開 |
 | RAW 現像 | App 共有 `RawDevelopExecutor` | 設定 1〜10、既定 3 | High / Normal / Background の優先度付き LibRaw Full / half 現像。RAW fullscreen worker は ZIP/verified bytes を fs scheduler permit 内で解決し、permit を返してから Full の結果 channel を待つ。fs ticket の cancel flag は permit 解放後も executor job と共有し、executor ticket は context-owned `fs_pending` が保持して prefetch → displayed の High 昇格と cancel を行う。UI drop は queued job を取消し、実行中 native call は join しない |
 | 通常／perf log | `std::thread` (`log-writer`) | processごとに一つ | 全ファイルI/O・通常batch即flush・perf250ms flush、有界非blocking受付、drop summary、barrier／snapshot、終了合計2秒 |
+| Windows の終了通知 (§1.1448) | `std::thread` (`mimv-session-end`) + 非表示トップレベル窓 (`mImageViewer.SessionEnd`) | 通常 GUI の最初の process に 1 本 | `WM_QUERYENDSESSION` は即座に許可。確定した `WM_ENDSESSION` で終了の印、単一起動 shutdown event の合図、最初の受信から最大 4.5 秒の待機を行う。取消ではログのみ。通常終了時に join しない |
 | log排出確認 | `std::thread` (`log-delivery-control`) | perf有効processごとに一つ | current-user DACLとremote拒否の専用named pipe。完了ACKだけを返し、UIやRemote operationへ配送しない |
 | 診断ZIP | `std::thread` (`diagnostics-export`) | Appに一要求 | Desktop解決・barrier待ち・snapshot読取り・圧縮・ZIP flushをworkerで実施。App終了は要求をretireしjoinしない |
 | PDF ワーカー | **別プロセス** (`--pdf-worker`) + 各プロセス専用のディスパッチャースレッド | 設定 3〜10、既定 5 (うち 1 を Critical 予約) | PDFium は非スレッドセーフ → マルチプロセスで並列化。設定は App 起動時に static snapshot へ固定し、遅延初期化時には読み直さない。要求は JobQueue に enqueue。同時 open は 3 件 (背景は 2 件) に別途制限する (下表 `pdf_pool.queue` 参照) |
@@ -1740,7 +1747,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | タグ書き込みワーカー | `std::thread` (常駐) | 1 | UI の Toggle / Add / Remove / Clear / SetTags を serial に処理し、**`tags.db` だけ**を更新する。メディア本体 / XMP / Tantivy には書かない (`docs/tag-catalog-redesign-plan.md` D13)。サイドカー `mimageviewer.dat` へのミラーは結果を受けた UI スレッド側が行う |
 | 補正レイヤー書き込みワーカー | `std::thread` (常駐、最初の保存で遅延起動) | 1 | 補正レイヤー文書の直列化 (q8 量子化 → deflate → base64) + `local_adjust.db` 書き込み。24MP で 70.6ms、かつマスク系スライダーのドラッグ中は毎フレーム走っていた。**同じ page key は最新 generation だけ書く** (要求 1 件が原寸マスクを抱えるので、合体しないとキューにメモリが積み上がる)。サイドカー `mimageviewer.dat` へのミラーは、結果 (`EditStoreOutcome`) が `Committed` のときだけ UI スレッド側が行う (R-26、§5.7) |
 | 編集内容の一括貼り付け / リセット | `std::thread` (`edit-bundle-bulk`) + bounded mpsc + `Arc<AtomicBool>` | 一括 job ごとに 1 本。回転だけのリセットは worker 0 本 | UI は在メモリ状態だけで対象と種類別件数を確定する。開始前に補正レイヤー producer と保存 worker の非同期 fence を待ち、後着の保存が一括 transaction を上書きしないようにする。worker は対象順に、未取得の通常画像 / ZIP 内画像 / raster PDF の寸法解決、貼り付け bundle の変換、リセット時に残す 6 DB 項目の strict 読み込み、対象 1 件ごとの attached transaction を行い、結果を 1 件ずつ返す。UI は成功結果だけ runtime / cache / sidecar へ反映し、必要なら同じ対象の回転を解除する。キャンセルは次の対象へ進む前に確認し、適用済み項目は保持する。プロセス終了時は次 item を止め、進行中 item の outcome を受信・反映してから join し、既存の sidecar flush へ渡す |
-| タスクトレイ (v0.9) | `std::thread` (常駐) | 1 (設定 ON 時のみ) | `mimv-tray` スレッド。`tray-icon` クレートで隠し HWND を作成 → `PeekMessageW` ポンプ (50ms 周期) + `TrayIconEvent` / `MenuEvent` の try_recv → `TrayEvent::Open / TogglePause / Quit` を UI に送信。`ActivityGate::set_paused` + `GlobalIoSemaphore::set_throttled` はメインスレッドで適用 |
+| タスクトレイ (§1.1442) | `std::thread` (常駐) | 0 or 1 (最初の設定 ON で起動、登録失敗またはプロセス終了まで) | `mimv-tray` スレッドで Menu・イベント handler を 1 度作り、`PeekMessageW` ポンプ (50ms 周期) で最新の表示希望・tooltip・pause を読み取る。ON/OFF は TrayIcon (隠し HWND) の生成・破棄のみ。`TrayIconEvent` / `MenuEvent` の handler から Win32 操作・pause / throttle の即時反映と `TrayEvent` の try_send。UI は毎回 pause を現在の状態へ合わせる |
 
 音楽解析の進行中結果と spectrum PCM は `MusicAnalysisSource` (所有 viewer context、fs index、player、load sequence、path、`applied` stream index) に属する。所有 context が mount されたときだけ受信し、player または source が変わった結果は破棄する。live fork で同じ player / path / `applied` stream が ParkedLive に移る場合は source と進行中 worker の所有 context だけを移し、解析結果と PCM を保持する。旧 context の終了は移管済みの解析を消さない。トラック選択の確定前は旧 `applied` の表示を保ち、確定時に解析・PCM・row raster・spectrum を作り直す。波形の session / holdover は viewer bundle と一緒に移動し、worker 内 raster LRU と永続 chunk も `applied` stream index で分離する。永続 chunk は `video_wave_chunks_track` に新規保存し、既定トラックだけ旧 `video_wave_chunks` を互換読みする。
 
@@ -1946,7 +1953,9 @@ UI thread の待機は追加しない。編集の commit 後、プレビュー�
 | `VideoDynamicState.present_path` | `Arc<AtomicU8>` | native-video-presenter (= `record_present`) | UI (右パネル overlay 描画) | per-frame のプレゼン経路 (Pending / GPU / CPU)。`d3d11_shared` なら GPU、`cpu_upload` なら CPU を store。デインターレース ON で CPU 経路に落ちた場合の右パネル「フレーム表示」表示根拠 |
 | `VideoDynamicState.deinterlace_status` | `Arc<AtomicU8>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | bwdif フィルタの動的状態 (Pending / Inactive / Active / Failed)。フィルタ初期化成功 → Active、失敗 → Failed、Auto モードで素材プログレッシブ判定 → Inactive、seek 直後 → Pending。Settings = Off は decode 開始時に Inactive |
 | `VideoDynamicState.interlace_detected` | `Arc<AtomicBool>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | `stream_interlaced || frame_interlaced` の latched 検出。一度 true になったら同 source 再生中は維持 (= 微小な interlaced フレーム混入でも表示安定)。`VideoPlayer::open` ごとに新 Arc 生成で false 初期化 |
-| `ActivityGate.paused` (v0.9) | `AtomicBool` | UI (トレイメニュー「一時停止」 / ウィンドウ hide) | `wait_until_idle` を呼ぶ全ワーカー (walker / ingest / name_bulk_indexer) | true の間 wait ループが解除 or cancel まで抜けない。cancel は貫通 (終了時の固まり防止)。Ctrl+G 検索中は paused ではなく `bump()` を継続して、検索完了後に通常の quiet threshold で自然再開させる |
+| `ActivityGate.paused` (v0.9) | `AtomicBool` | UI / tray thread | `wait_until_idle` を呼ぶ全ワーカー (walker / ingest / name_bulk_indexer) | true の間 wait ループが解除 or cancel まで抜けない。cancel は貫通 (終了時の固まり防止)。tray thread はクリック時に即時反映し、UI は常駐 ON・窓非表示・pause 設定 ON の積へ毎回合わせる。Ctrl+G 検索中は paused ではなく `bump()` を継続して、検索完了後に通常の quiet threshold で自然再開させる |
+| `TrayController.display_request` (§1.1442) | `Arc<Mutex<TrayDisplayRequest>>` | UI | tray thread | アイコン表示希望と最新 tooltip。短いコピーの間だけ lock を持ち、Win32 / 部品操作は lock の外で行う |
+| `TrayController.pause_checked` (§1.1442) | `Arc<AtomicBool>` | UI / tray thread | UI / tray thread | 一時停止の印の正本。UI の設定同期は store、クリックは fetch_xor。checkmark は tray thread がこの値へ合わせ、UI は ON の間だけ設定へ書き戻す |
 | `resident_media_wake_enabled` / `resident_media_wake_pending` | `Arc<AtomicBool>` | App / tray thread | tray thread / App | enabled は既存 media owner の再生継続 projection。pending は posted `WM_PAINT` 1 件の claim で、tray thread は false→true を取れた場合だけ投函し、`App::update` 入口が false に戻す。可視化・enabled=false・投函失敗でも reset し、未消化 wake を高々 1 件に保つ |
 | `GlobalIoSemaphore.throttled` (v0.9) | `Mutex` ガード | UI (ウィンドウ hide/show) | 全インデクサ worker | true の間、実効 permit=1 (in_use ≥ 1 なら新規 acquire 不可)。解除で `notify_all` |
 
@@ -3026,8 +3035,10 @@ bump + idx ベース状態の破棄を忘れずに行う。忘れると、進行
   呼ぶ。`remove_items_batch` は降順 idx 配列を受け取り、items/thumbnails/image_metas の
   物理 shift + `items_generation` bump + `adjustment_page_params` / `mask_pages` /
   `search_filter` の O(K log K) idx shift + `invalidate_idx_state_and_queues` を行う。
-  ゴミ箱移動は `delete_worker` が Windows Shell `IFileOperation` へ最大 100 件ずつ
-  `DeleteItem` を予約し、チャンクごとに `PerformOperations` を 1 回だけ呼ぶ。チャンク完了の
+  ゴミ箱移動は `delete_worker` が Windows Shell `IFileOperation` へ最大 100 件の
+  `DeleteItem` を予約する。通常確認と `CapacityUnknown` は件数だけ (`ByCount`)、
+  `OverCapacity`・`MayPermanent` は既知の容量上限の半分でも区切る (`BySize`)。後者では大きな対象・数えられない対象を単独で渡す。
+  チャンクごとに `PerformOperations` を 1 回だけ呼ぶ。チャンク完了の
   `DeleteMsg::Batch` は recycle 進捗として即時通知する一方、Shell 成功 path と PDF candidate は
   worker 内へ蓄積し、全チャンク完了後 (途中 cancel なら recycle 済み成功分まで) に
   `rename_key_migration::STORES` の全 path-keyed SQLite 行を **1 回だけ** hard purge する。
@@ -3356,6 +3367,12 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 タスクトレイへ格納し、notify-rs を継続走行させる。
 
 - **エントリポイント**: `src/tray.rs` (常駐スレッド) + `src/tray_integration.rs` (App メソッド)
+- **スレッドとアイコンの寿命 (§1.1442)**: `sync_tray_with_settings` は最初の ON に controller を作り、
+  OFF/ON 後も同じ controller・Menu・イベント handler を使う。UI が置く最新値を 50ms pump で読み、
+  アイコンの作成・破棄と表示の差分だけを適用する。試験用の Open/Quit だけを bounded channel の
+  `try_send` で渡し、プロセス終了時は shutdown flag と join で終える。登録失敗は worker の終端とし、
+  ON の間は警告と窓の復帰を行う。失敗後の再 ON では警告を出し、再登録にはプロセス再起動が必要。
+  詳細は [§1.1442 の設計](tray-once-1442-plan.md)。
 - **単一インスタンス保証**: `src/single_instance.rs` の `Global\mImageViewerInstance_v1`。
   `installer/launcher_swap.iss` の `SignalAppShutdown` は shutdown event があれば立て、
   mutex が消えるまで最大 5 秒待つ。
@@ -3368,6 +3385,15 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
   `App::on_exit` の最初で stop event を立て、待ち受けは stop を最優先 (次に activate、shutdown)
   として activate / shutdown event を閉じる。join と stop handle の解放は従来どおり App の破棄時、
   mutex の解放は main の最後。詳細は [終了中の再起動計画](exit-relaunch-1425-plan.md)。
+- **Windows の終了 (§1.1448)**: `gui_diagnostics_admitted` の条件を満たす GUI 起動だけで
+  `SetProcessShutdownParameters(0x300, 0)` を呼び、専用窓を始める。確定した終了通知は
+  診断 writer に印を渡してから `process_names().shutdown_event` を新しいハンドルで開き、
+  `SetEvent` 後に閉じる。既存の `shutdown_requested` → `WM_CLOSE` の道で終了する (K1・K5)。
+  通常ログの初期化前に生じた通知・起動失敗は起動診断ログへ記録する。
+  `on_exit_inner` は従来の書き込み元の締め、mIV Sound の窓の位置の取り込み、Remote 配信停止、
+  DSP の新規受付停止を行い、再生位置・設定・編集・sidecar を保存する。その後 DSP の停止開始から
+  2 秒の期限で既存処理の終了を待ち、静止した場合に mIV Sound の最終取得と VST3 の状態・窓位置取得、
+  変更時の設定再保存、mIV Sound の最終取得の待機を行う。詳細は [終了の設計](session-end-1448-plan.md)。
 - **ウィンドウ hide/show**: `App::maybe_intercept_close` が `viewport().close_requested()`
   を検出して `ViewportCommand::CancelClose` に差し替え、Win32 `ShowWindow(SW_HIDE)`
   で隠す。`ViewportCommand::Visible(false)` は eframe/winit の `App::update` を止め、
@@ -3377,9 +3403,11 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 - **インデクサ throttle**: `hide_to_tray` から `IndexerManager::set_io_throttled(true)`。
   `GlobalIoSemaphore` の実効 permit を 1 に絞るため、ユーザーが選んだ速度プロファイル
   (Low/Medium/High) に関係なく常駐中は 1 permit 相当になる。`show_from_tray` で解除。
-- **インデクサ pause (オプトイン)**: 設定 `pause_indexer_while_minimized = true` のときだけ、
-  `hide_to_tray` から `ActivityGate::set_paused(true)`。既存の `wait_until_idle` は
-  paused 中ループブロックし、`show_from_tray` で解除されると通常動作に戻る。
+- **インデクサ pause (オプトイン)**: `sync_tray_activity` が常駐 ON・窓非表示・
+  `pause_indexer_while_minimized = true` のときだけ `ActivityGate` を pause にし、tooltip も合わせる。
+  トレイメニューのクリック時は即座に反映し、`poll_tray_events` は通知の有無によらず毎回、
+  最新の設定・窓の状態へ合わせる。常駐 OFF の間も通知は drain し、一時停止の設定は書き戻さない。
+  既存の `wait_until_idle` は paused 中ループブロックし、解除されると通常動作に戻る。
   **cancel は paused を貫通** させる (アプリ終了時に supervisor スレッドが固まらないため)。
 - **media / viewport hide**: `hide_to_tray` は transport を変更せず、mounted `fs_cache`、active detached
   bundle、全 ParkedLive bundle、source-swap pending の native output へ FIFO の

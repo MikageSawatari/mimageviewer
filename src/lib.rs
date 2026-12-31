@@ -54,6 +54,8 @@ mod gpu_startup_diagnostics;
 mod previous_run_diagnostics;
 mod render_failure_diagnostics;
 mod run_native_failure;
+#[cfg(windows)]
+mod session_end;
 #[cfg(all(test, windows))]
 mod startup_scale_parity_tests;
 mod ui_previous_run_notice;
@@ -145,6 +147,7 @@ pub(crate) mod file_list_places;
 pub(crate) mod file_list_scan;
 pub(crate) mod file_list_supervisor;
 pub(crate) mod idle_prepare;
+mod owned_files;
 pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;
@@ -1958,6 +1961,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         skip_single_instance,
     ) {
         session.diagnostics.admit(&data_dir::get());
+        #[cfg(windows)]
+        session_end::start(session.diagnostics.session_ending_handle());
     }
 
     let gpu_args: Vec<String> = std::env::args_os()

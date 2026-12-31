@@ -205,13 +205,8 @@ fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError>
             ),
         );
     }
-    for name in ["active.json", "active.json.tmp"] {
-        remove_file(root, &root.join(name)).map_err(crate::addon::StartupError::Removal)?;
-    }
-    for name in ["packs", "downloads"] {
-        crate::addon::remove_tree(KIND, root, &root.join(name))
-            .map_err(crate::addon::StartupError::Removal)?;
-    }
+    crate::addon::remove_installed_files(KIND, root)
+        .map_err(crate::addon::StartupError::Removal)?;
     remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
     crate::addon::remove_empty_root(KIND, root);
     Ok(InstallationState::Missing)
@@ -751,10 +746,16 @@ mod tests {
     fn light_v6_startup_reserved_removal_removes_installed_root() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("addons/light-v6-colorize");
-        write_pack(&root);
+        let (index, _) = write_pack(&root);
         std::fs::write(root.join("active.json.tmp"), b"temporary").unwrap();
-        std::fs::create_dir(root.join("downloads")).unwrap();
-        std::fs::write(root.join("downloads/partial"), b"partial").unwrap();
+        let downloads = root.join("downloads").join(&index.model_id);
+        let file = &index.files[0];
+        let asset = file
+            .parts
+            .first()
+            .map_or(file.name.as_str(), |part| part.name.as_str());
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(downloads.join(format!("{asset}.partial")), b"partial").unwrap();
         reserve_removal(&root).unwrap();
         assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
         assert!(!root.exists());
@@ -778,12 +779,30 @@ mod tests {
         let root = temp.path().join("addons/light-v6-colorize");
         write_pack(&root);
         std::fs::write(root.join("unknown"), b"keep").unwrap();
+        let pack = std::fs::read_dir(root.join("packs"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(pack.join("memo.txt"), b"user").unwrap();
+        std::fs::create_dir_all(root.join("downloads")).unwrap();
+        std::fs::write(root.join("downloads/partial"), b"user").unwrap();
         reserve_removal(&root).unwrap();
         assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
         assert!(root.is_dir());
         assert_eq!(std::fs::read(root.join("unknown")).unwrap(), b"keep");
         assert!(!root.join(REMOVE_PENDING).exists());
-        assert!(!root.join("packs").exists());
+        assert_eq!(std::fs::read(pack.join("memo.txt")).unwrap(), b"user");
+        let names: Vec<_> = std::fs::read_dir(&pack)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("memo.txt")]);
+        assert_eq!(
+            std::fs::read(root.join("downloads/partial")).unwrap(),
+            b"user"
+        );
         assert!(!root.join("active.json").exists());
     }
 

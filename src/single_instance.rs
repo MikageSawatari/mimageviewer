@@ -406,6 +406,32 @@ pub fn signal_activate_existing() -> bool {
     }
 }
 
+/// Request the same orderly exit as the installer, in the current data-dir namespace.
+/// Open a fresh handle: the listener can already have closed its original handle.
+#[cfg(windows)]
+pub(crate) fn signal_shutdown() -> bool {
+    signal_named_shutdown_event(&process_names().shutdown_event)
+}
+
+#[cfg(windows)]
+fn signal_named_shutdown_event(name: &str) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    unsafe {
+        match OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) {
+            Ok(handle) => {
+                let result = SetEvent(handle);
+                let _ = CloseHandle(handle);
+                result.is_ok()
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 #[cfg(windows)]
 const OPEN_PATH_MAX_U16: usize = 32_767;
 #[cfg(windows)]
@@ -995,6 +1021,20 @@ mod tests {
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, ResetEvent, SetEvent,
     };
     use windows::core::PCWSTR;
+
+    #[test]
+    fn session_end_1448_named_shutdown_event_present_and_gone() {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let (_, _, name) = section1425_test_names();
+        assert!(!signal_named_shutdown_event(&name));
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let event = unsafe { CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) }.unwrap();
+        assert!(signal_named_shutdown_event(&name));
+        assert_eq!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+        unsafe { CloseHandle(event) }.unwrap();
+        assert!(!signal_named_shutdown_event(&name));
+    }
 
     fn section1425_test_names() -> (String, String, String) {
         use std::sync::atomic::{AtomicUsize, Ordering};

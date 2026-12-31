@@ -19,9 +19,15 @@ mod image_combine_eligibility_tests;
 #[cfg(test)]
 #[path = "context_menu/plane_copy_tests.rs"]
 mod plane_copy_tests;
+use crate::delete_worker::{
+    DeleteBatching, DeleteSize, FILE_OPERATION_CHUNK_SIZE, measure_delete_size,
+};
 #[cfg(test)]
 pub(crate) use plane_copy_tests::intercept_capture_clipboard_work_for_test;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use crate::app::is_synthetic_view_path;
 use crate::app::{ContextMenuAnchor, DisplayMirrorSource};
@@ -202,22 +208,25 @@ impl DeleteTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeleteConfirmKind {
     RecycleBin,
+    CapacityUnknown,
+    OverCapacity,
     MayPermanent,
 }
 
 impl DeleteConfirmKind {
-    fn aggregate(kinds: impl IntoIterator<Item = Self>) -> Self {
-        if kinds.into_iter().any(|kind| kind == Self::MayPermanent) {
-            Self::MayPermanent
-        } else {
-            Self::RecycleBin
+    fn batching(self) -> DeleteBatching {
+        match self {
+            Self::RecycleBin | Self::CapacityUnknown => DeleteBatching::ByCount,
+            Self::OverCapacity | Self::MayPermanent => DeleteBatching::BySize,
         }
     }
 
     fn initial_selection(self) -> DeleteConfirmSelection {
         match self {
             Self::RecycleBin => DeleteConfirmSelection::Delete,
-            Self::MayPermanent => DeleteConfirmSelection::Cancel,
+            Self::MayPermanent | Self::OverCapacity | Self::CapacityUnknown => {
+                DeleteConfirmSelection::Cancel
+            }
         }
     }
 }
@@ -237,15 +246,64 @@ enum DeleteConfirmAction {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct DeleteConfirmModalResponse {
+    drawn: bool,
     delete_clicked: bool,
     cancel_clicked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DeleteConfirmContent {
+pub(crate) struct DeleteConfirmContent {
     label: String,
     kind: DeleteConfirmKind,
     folder_count: usize,
+    first_frame: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum DeleteConfirmStage {
+    Ask(DeleteConfirmContent),
+    Measuring(DeleteMeasurePending),
+}
+
+#[cfg(test)]
+impl DeleteConfirmStage {
+    pub(crate) fn ask_with_label_for_test(label: String) -> Self {
+        Self::Ask(DeleteConfirmContent {
+            label,
+            kind: DeleteConfirmKind::RecycleBin,
+            folder_count: 0,
+            first_frame: true,
+        })
+    }
+
+    /// A measurement which never finishes and runs no worker.
+    pub(crate) fn measuring_for_test() -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::mem::forget(tx);
+        Self::Measuring(DeleteMeasurePending {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub(crate) fn label(&self) -> Option<&str> {
+        match self {
+            Self::Ask(content) => Some(&content.label),
+            Self::Measuring(_) => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct DeleteMeasurePending {
+    rx: mpsc::Receiver<DeleteConfirmKind>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for DeleteMeasurePending {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +323,8 @@ fn show_delete_confirm_modal(
     ctx: &egui::Context,
     label: &str,
     selection: DeleteConfirmSelection,
+    reset_scroll: bool,
+    block_approval: bool,
 ) -> DeleteConfirmModalResponse {
     let mut response = DeleteConfirmModalResponse::default();
     let content_rect = ctx.content_rect();
@@ -272,6 +332,8 @@ fn show_delete_confirm_modal(
     let target_list_height = (content_rect.height() - 180.0).clamp(100.0, 320.0);
     let has_target_list = label.contains("\n\n対象:");
     steady_modal(ctx, egui::Id::unique("delete_confirm_modal")).show(ctx, |ui| {
+        // A new Area can run an invisible sizing pass before drawing the warning.
+        response.drawn = ui.is_visible() && !ui.is_sizing_pass();
         ui.set_min_width(dialog_width.min(320.0));
         ui.set_max_width(dialog_width);
         ui.heading("削除の確認");
@@ -280,29 +342,46 @@ fn show_delete_confirm_modal(
             ui.scope(|ui| {
                 ui.spacing_mut().scroll =
                     super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
-                egui::ScrollArea::vertical()
+                let mut scroll = egui::ScrollArea::vertical()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Always,
                         ..Default::default()
                     })
                     .id_salt("delete_confirm_targets")
                     .max_height(target_list_height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add(egui::Label::new(label).wrap());
-                    });
+                    .auto_shrink([false, true]);
+                if reset_scroll {
+                    let id = ui.make_persistent_id(egui::IdSalt::new("delete_confirm_targets"));
+                    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), id) {
+                        state.stop_vertical_scroll_motion();
+                        state.store(ui.ctx(), id);
+                    }
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(delete_confirm_body_label(ui, label));
+                });
             });
         } else {
-            ui.add(egui::Label::new(label).wrap());
+            ui.add(delete_confirm_body_label(ui, label));
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let delete_response = ui.button("削除[Y]");
-            if selection == DeleteConfirmSelection::Delete {
+            // Give the disabled button its own ID: a press hit-tested against an
+            // earlier enabled button must not complete after this frame.
+            let delete_response = ui
+                .push_id(block_approval, |ui| {
+                    ui.add_enabled(!block_approval, egui::Button::new("削除[Y]"))
+                })
+                .inner;
+            if !block_approval && selection == DeleteConfirmSelection::Delete {
                 delete_response.request_focus();
             }
-            if delete_response.clicked() {
+            if delete_response.clicked()
+                && !delete_response.double_clicked()
+                && !delete_response.triple_clicked()
+            {
                 response.delete_clicked = true;
             }
             let cancel_response = ui.button("キャンセル[N]");
@@ -315,6 +394,21 @@ fn show_delete_confirm_modal(
         });
     });
     response
+}
+
+fn show_delete_measuring_modal(ctx: &egui::Context) -> egui::Response {
+    let dialog_width = (ctx.content_rect().width() - 32.0).clamp(240.0, 520.0);
+    steady_modal(ctx, egui::Id::unique("delete_confirm_modal"))
+        .show(ctx, |ui| {
+            ui.set_min_width(dialog_width.min(320.0));
+            ui.set_max_width(dialog_width);
+            ui.heading("削除の確認");
+            ui.add_space(8.0);
+            ui.label("大きさを確認しています…");
+            ui.add_space(8.0);
+            ui.button("キャンセル[N]")
+        })
+        .inner
 }
 
 fn resolve_delete_confirm_action(
@@ -368,8 +462,16 @@ fn consume_delete_confirm_action(
     escape_pressed: bool,
     enter_pressed: bool,
 ) -> DeleteConfirmKeyResponse {
-    let (y_pressed, n_pressed, toward_delete, toward_cancel) = ctx.input_mut(|input| {
-        let y_pressed = input.consume_key(egui::Modifiers::NONE, egui::Key::Y);
+    let (y_pressed, n_pressed, toward_delete, toward_cancel, fresh_enter) = ctx.input_mut(|input| {
+        let fresh_press = |key, modifiers| input.events.iter().any(|event| matches!(event,
+            egui::Event::Key { key: event_key, modifiers: event_modifiers, pressed: true, repeat: false, .. }
+                if *event_key == key && event_modifiers.matches_logically(modifiers)
+        ));
+        let y_pressed = fresh_press(egui::Key::Y, egui::Modifiers::NONE);
+        let fresh_enter = input.events.iter().any(|event| matches!(event,
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. }
+        ));
+        let _ = input.consume_key(egui::Modifiers::NONE, egui::Key::Y);
         let n_pressed = input.consume_key(egui::Modifiers::NONE, egui::Key::N);
         let modifiers = input.modifiers;
         let toward_delete = input.consume_key(modifiers, egui::Key::ArrowLeft)
@@ -378,7 +480,7 @@ fn consume_delete_confirm_action(
             | input.consume_key(modifiers, egui::Key::ArrowDown);
         let _ = input.consume_key(modifiers, egui::Key::Escape);
         let _ = input.consume_key(modifiers, egui::Key::Enter);
-        (y_pressed, n_pressed, toward_delete, toward_cancel)
+        (y_pressed, n_pressed, toward_delete, toward_cancel, fresh_enter)
     });
     let selection = move_delete_confirm_selection(selection, toward_delete, toward_cancel);
     let action = resolve_delete_confirm_action(
@@ -386,7 +488,7 @@ fn consume_delete_confirm_action(
         y_pressed,
         n_pressed,
         escape_pressed,
-        enter_pressed,
+        enter_pressed && fresh_enter,
         ime_active,
     );
     DeleteConfirmKeyResponse { selection, action }
@@ -397,20 +499,20 @@ fn apply_delete_confirm_action(
     action: DeleteConfirmAction,
     show_delete_confirm: &mut bool,
     delete_targets: &mut Vec<DeleteTarget>,
-    delete_confirm_label: &mut Option<String>,
+    delete_confirm_stage: &mut Option<DeleteConfirmStage>,
 ) -> Option<Vec<DeleteTarget>> {
     match action {
         DeleteConfirmAction::None => None,
         DeleteConfirmAction::Delete => {
             let targets = std::mem::take(delete_targets);
             *show_delete_confirm = false;
-            *delete_confirm_label = None;
+            *delete_confirm_stage = None;
             Some(targets)
         }
         DeleteConfirmAction::Cancel => {
             *show_delete_confirm = false;
             delete_targets.clear();
-            *delete_confirm_label = None;
+            *delete_confirm_stage = None;
             None
         }
     }
@@ -728,9 +830,54 @@ fn render_egui_menu_nodes(ui: &mut egui::Ui, nodes: &[MenuNode]) -> Option<MenuC
 
 const DELETE_FOLDER_OMITTED_FILES_WARNING: &str =
     "フォルダの中には一覧に表示していないファイルも含まれます";
+const DELETE_MAY_PERMANENT_WARNING: &str = "完全に削除される場合があります。";
+
+pub(crate) fn delete_confirm_body_label(ui: &egui::Ui, label: &str) -> egui::Label {
+    // Keep the ordinary Label's font, alignment and fallback text color (including
+    // override_text_color). Change only the format of the warning sentence.
+    let mut job = std::sync::Arc::unwrap_or_clone(egui::WidgetText::from(label).into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        ui.text_valign(),
+    ));
+    if let Some((start, warning)) = label
+        .match_indices(DELETE_MAY_PERMANENT_WARNING)
+        .find(|(start, _)| label[..*start].ends_with('\n'))
+    {
+        let end = start + warning.len();
+        let normal = job.sections[0].format.clone();
+        let mut error = normal.clone();
+        error.color = ui.visuals().error_fg_color;
+        job.sections[0].byte_range.end = start.into();
+        job.sections.push(egui::text::LayoutSection::new(
+            start.into()..end.into(),
+            error,
+        ));
+        job.sections.push(egui::text::LayoutSection::new(
+            end.into()..label.len().into(),
+            normal,
+        ));
+    }
+    egui::Label::new(job).wrap()
+}
 
 fn delete_confirm_label_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmContent {
     let kind = delete_confirm_kind_for_targets(targets);
+    delete_confirm_content_for_kind(targets, kind)
+}
+
+pub(crate) fn book_delete_confirm_label(path: &Path) -> String {
+    let target = DeleteTarget {
+        path: path.to_owned(),
+        is_folder: true,
+    };
+    delete_confirm_label_for_targets(&[target]).label
+}
+
+fn delete_confirm_content_for_kind(
+    targets: &[DeleteTarget],
+    kind: DeleteConfirmKind,
+) -> DeleteConfirmContent {
     let count = targets.len();
     let single_name = (count == 1).then(|| {
         targets[0]
@@ -762,6 +909,7 @@ fn delete_confirm_label_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmCo
         label,
         kind,
         folder_count,
+        first_frame: true,
     }
 }
 
@@ -772,6 +920,11 @@ fn should_skip_delete_confirmation(
     skip_recycle_bin_delete_confirmation
         && content.kind == DeleteConfirmKind::RecycleBin
         && content.folder_count == 0
+}
+
+fn needs_delete_measurement(content: &DeleteConfirmContent, count: usize) -> bool {
+    content.kind == DeleteConfirmKind::RecycleBin
+        && ((count > 1 && content.folder_count > 0) || count > FILE_OPERATION_CHUNK_SIZE)
 }
 
 fn build_delete_confirm_label(
@@ -787,13 +940,19 @@ fn build_delete_confirm_label(
         (DeleteConfirmKind::RecycleBin, _, _) => {
             format!("{count} 件の項目をゴミ箱に移動しますか？")
         }
+        (DeleteConfirmKind::OverCapacity, _, _) => format!(
+            "{count} 件の合計が、ゴミ箱に入る大きさを超えています。\n{DELETE_MAY_PERMANENT_WARNING}削除しますか？"
+        ),
+        (DeleteConfirmKind::CapacityUnknown, _, _) => format!(
+            "{count} 件の合計がゴミ箱に入る大きさか、確かめられませんでした。\n{DELETE_MAY_PERMANENT_WARNING}削除しますか？"
+        ),
         (DeleteConfirmKind::MayPermanent, 1, Some(name)) => format!(
             "「{name}」はゴミ箱に移動できない場所にある可能性があります。\n\
-             完全に削除される場合があります。削除しますか？"
+             {DELETE_MAY_PERMANENT_WARNING}削除しますか？"
         ),
         (DeleteConfirmKind::MayPermanent, _, _) => format!(
             "{count} 件のうち、ゴミ箱に移動できない場所の項目があります。\n\
-             完全に削除される場合があります。削除しますか？"
+             {DELETE_MAY_PERMANENT_WARNING}削除しますか？"
         ),
     };
     if count > 1 && folder_count > 0 {
@@ -854,41 +1013,244 @@ fn context_item_path_text(item: &GridItem) -> String {
     }
 }
 
-#[cfg(windows)]
 fn delete_confirm_kind_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmKind {
-    let mut checked_roots: std::collections::HashMap<String, Option<u64>> =
-        std::collections::HashMap::new();
-    DeleteConfirmKind::aggregate(targets.iter().map(|target| {
-        let path = &target.path;
-        let Some(root) = windows_path_root_for_file_operation(path) else {
+    #[cfg(windows)]
+    {
+        let mut roots = HashMap::new();
+        delete_confirm_kind_for_targets_with(
+            targets,
+            |path| delete_volume_for_path(path, &mut roots),
+            |path| {
+                // Single-target confirmation retains the published metadata check.
+                let metadata = if targets.len() == 1 {
+                    std::fs::metadata(path)
+                } else {
+                    std::fs::symlink_metadata(path)
+                };
+                match metadata {
+                    Ok(meta) => (
+                        meta.is_file().then(|| meta.len()),
+                        !crate::delete_worker::delete_metadata_unavailable(&meta)
+                            && (meta.is_file() || meta.is_dir()),
+                    ),
+                    Err(_) => (None, false),
+                }
+            },
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = targets;
+        DeleteConfirmKind::RecycleBin
+    }
+}
+
+fn unknown_delete_confirmation(count: usize) -> DeleteConfirmKind {
+    crate::log!("[delete] confirmation size unknown");
+    if count > FILE_OPERATION_CHUNK_SIZE {
+        DeleteConfirmKind::CapacityUnknown
+    } else {
+        DeleteConfirmKind::RecycleBin
+    }
+}
+
+fn delete_confirm_kind_for_targets_with(
+    targets: &[DeleteTarget],
+    mut volume_for_path: impl FnMut(&Path) -> Option<(String, Option<u64>)>,
+    mut file_size: impl FnMut(&Path) -> (Option<u64>, bool),
+) -> DeleteConfirmKind {
+    let mut totals = HashMap::<String, u64>::new();
+    let mut unknown = false;
+    let mut over_capacity = false;
+    for target in targets {
+        let Some((root, capacity)) = volume_for_path(&target.path) else {
             return DeleteConfirmKind::MayPermanent;
         };
-        let max_capacity_bytes = match checked_roots.entry(root.clone()) {
-            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                if windows_root_may_permanently_delete(&root) {
-                    return DeleteConfirmKind::MayPermanent;
-                }
-                *entry.insert(windows_recycle_bin_max_capacity_bytes(&root))
-            }
+        let Some(capacity) = capacity else {
+            unknown = true;
+            continue;
         };
-        if max_capacity_bytes
-            .is_some_and(|capacity| windows_file_exceeds_recycle_bin_capacity(path, capacity))
-        {
-            DeleteConfirmKind::MayPermanent
-        } else {
-            DeleteConfirmKind::RecycleBin
+        let (size, countable) = file_size(&target.path);
+        if size.is_some_and(|size| size > capacity) {
+            return DeleteConfirmKind::MayPermanent;
         }
-    }))
+        if !countable {
+            unknown = true;
+        } else if let Some(size) = size {
+            let total = totals.entry(root).or_default();
+            *total = total.saturating_add(size);
+            over_capacity |= *total > capacity;
+        }
+    }
+    if targets.len() <= 1 {
+        return DeleteConfirmKind::RecycleBin;
+    }
+    if over_capacity {
+        DeleteConfirmKind::OverCapacity
+    } else if unknown {
+        unknown_delete_confirmation(targets.len())
+    } else {
+        DeleteConfirmKind::RecycleBin
+    }
+}
+
+#[cfg(windows)]
+fn delete_volume_for_path(
+    path: &Path,
+    roots: &mut HashMap<String, Option<Option<u64>>>,
+) -> Option<(String, Option<u64>)> {
+    let root = windows_path_root_for_file_operation(path)?;
+    let capacity = *roots.entry(root.clone()).or_insert_with(|| {
+        if windows_root_may_permanently_delete(&root) {
+            None
+        } else {
+            Some(windows_recycle_bin_max_capacity_bytes(&root))
+        }
+    });
+    Some((root, capacity?))
+}
+
+fn cached_ordinary_delete_parent(
+    path: &Path,
+    root: &str,
+    cache: &mut HashMap<PathBuf, bool>,
+    check: &mut impl FnMut(&Path, &str) -> bool,
+) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    *cache
+        .entry(parent.to_owned())
+        .or_insert_with(|| check(parent, root))
+}
+
+fn ordinary_delete_parent_with(
+    parent: &Path,
+    root: &str,
+    canonicalize: impl FnOnce(&Path) -> Option<PathBuf>,
+    volume_path: impl FnOnce(&Path) -> Option<PathBuf>,
+) -> bool {
+    use crate::path_key::physical_path_spelling;
+    let Some(spelling) = physical_path_spelling(parent) else {
+        return false;
+    };
+    if canonicalize(parent)
+        .as_deref()
+        .and_then(physical_path_spelling)
+        .as_deref()
+        != Some(spelling.as_str())
+    {
+        return false;
+    }
+    let Some(root) = physical_path_spelling(Path::new(root)) else {
+        return false;
+    };
+    volume_path(parent)
+        .as_deref()
+        .and_then(physical_path_spelling)
+        .as_deref()
+        == Some(root.as_str())
+}
+
+#[cfg(windows)]
+fn ordinary_delete_parent(parent: &Path, root: &str) -> bool {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    use windows::core::PCWSTR;
+    ordinary_delete_parent_with(
+        parent,
+        root,
+        |path| std::fs::canonicalize(path).ok(),
+        |path| {
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .map(|ch| if ch == b'/' as u16 { b'\\' as u16 } else { ch })
+                .chain(std::iter::once(0))
+                .collect();
+            let mut mount = vec![0u16; 32768];
+            unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut mount) }.ok()?;
+            let end = mount.iter().position(|&ch| ch == 0)?;
+            Some(PathBuf::from(std::ffi::OsString::from_wide(&mount[..end])))
+        },
+    )
 }
 
 #[cfg(not(windows))]
-fn delete_confirm_kind_for_targets(_targets: &[DeleteTarget]) -> DeleteConfirmKind {
-    DeleteConfirmKind::RecycleBin
+fn ordinary_delete_parent(_parent: &Path, _root: &str) -> bool {
+    false
+}
+
+fn measure_delete_confirmation_with(
+    targets: &[DeleteTarget],
+    cancel: &AtomicBool,
+    mut volume_for_path: impl FnMut(&Path) -> Option<(String, Option<u64>)>,
+    mut ordinary_parent: impl FnMut(&Path, &str) -> bool,
+    mut measure: impl FnMut(&Path, u64, Option<usize>, &AtomicBool) -> DeleteSize,
+) -> Option<DeleteConfirmKind> {
+    let mut totals = HashMap::<String, u64>::new();
+    let mut parents = HashMap::new();
+    for target in targets {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Some((root, Some(capacity))) = volume_for_path(&target.path) else {
+            return Some(unknown_delete_confirmation(targets.len()));
+        };
+        if !cached_ordinary_delete_parent(&target.path, &root, &mut parents, &mut ordinary_parent) {
+            return Some(unknown_delete_confirmation(targets.len()));
+        }
+        let total = totals.entry(root).or_default();
+        match measure(&target.path, capacity - *total, None, cancel) {
+            DeleteSize::Complete(size) => {
+                *total = total.saturating_add(size);
+                if *total > capacity {
+                    return Some(DeleteConfirmKind::OverCapacity);
+                }
+            }
+            DeleteSize::OverBytes => return Some(DeleteConfirmKind::OverCapacity),
+            DeleteSize::Unknown => return Some(unknown_delete_confirmation(targets.len())),
+            DeleteSize::Canceled => return None,
+        }
+    }
+    (!cancel.load(Ordering::Relaxed)).then_some(DeleteConfirmKind::RecycleBin)
+}
+
+fn spawn_delete_measure(targets: Vec<DeleteTarget>) -> std::io::Result<DeleteMeasurePending> {
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    std::thread::Builder::new()
+        .name("delete-measure".into())
+        .spawn(move || {
+            #[cfg(windows)]
+            let mut roots = HashMap::new();
+            let result = measure_delete_confirmation_with(
+                &targets,
+                &worker_cancel,
+                |path| {
+                    #[cfg(windows)]
+                    {
+                        delete_volume_for_path(path, &mut roots)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = path;
+                        None
+                    }
+                },
+                ordinary_delete_parent,
+                measure_delete_size,
+            );
+            if let Some(kind) = result {
+                let _ = tx.send(kind);
+            }
+        })?;
+    Ok(DeleteMeasurePending { rx, cancel })
 }
 
 #[cfg(windows)]
-fn windows_root_may_permanently_delete(root: &str) -> bool {
+pub(crate) fn windows_root_may_permanently_delete(root: &str) -> bool {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows::core::PCWSTR;
 
@@ -928,19 +1290,17 @@ fn windows_recycle_bin_nuke_on_delete(root: &str) -> Option<bool> {
 }
 
 #[cfg(windows)]
-fn windows_recycle_bin_max_capacity_bytes(root: &str) -> Option<u64> {
+pub(crate) fn windows_recycle_bin_max_capacity_bytes(root: &str) -> Option<u64> {
     windows_recycle_bin_dword(root, "MaxCapacity")
         .map(|mb| u64::from(mb).saturating_mul(1024 * 1024))
 }
 
-#[cfg(windows)]
-fn windows_file_exceeds_recycle_bin_capacity(path: &Path, max_capacity_bytes: u64) -> bool {
-    std::fs::metadata(path)
-        .map(|meta| meta.is_file() && meta.len() > max_capacity_bytes)
-        .unwrap_or(false)
+#[cfg(all(windows, test))]
+fn windows_recycle_bin_dword(_root: &str, _value_name: &str) -> Option<u32> {
+    None
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn windows_recycle_bin_dword(root: &str, value_name: &str) -> Option<u32> {
     let volume_guid = windows_volume_guid_for_root(root)?;
     let subkey = format!(
@@ -949,7 +1309,7 @@ fn windows_recycle_bin_dword(root: &str, value_name: &str) -> Option<u32> {
     windows_registry_dword(&subkey, value_name)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn windows_volume_guid_for_root(root: &str) -> Option<String> {
     use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
     use windows::core::PCWSTR;
@@ -967,7 +1327,7 @@ fn windows_volume_guid_for_root(root: &str) -> Option<String> {
     Some(volume_name[start..end].to_owned())
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn windows_registry_dword(subkey: &str, value_name: &str) -> Option<u32> {
     use std::ffi::c_void;
     use windows::Win32::System::Registry::{
@@ -998,7 +1358,7 @@ fn windows_registry_dword(subkey: &str, value_name: &str) -> Option<u32> {
 }
 
 #[cfg(windows)]
-fn windows_path_root_for_file_operation(path: &Path) -> Option<String> {
+pub(crate) fn windows_path_root_for_file_operation(path: &Path) -> Option<String> {
     use std::path::{Component, Prefix};
 
     match path.components().next()? {
@@ -3092,90 +3452,180 @@ impl crate::app::App {
             return;
         }
         self.delete_targets = targets;
-        self.delete_confirm_label = None;
+        self.delete_confirm_stage = None;
         self.show_delete_confirm = true;
     }
 
     /// 削除確認ダイアログを表示する。
     pub(crate) fn show_delete_confirm_dialog(&mut self, ctx: &egui::Context) {
+        self.show_delete_confirm_dialog_with(
+            ctx,
+            Self::start_delete_files,
+            spawn_delete_measure,
+            delete_confirm_label_for_targets,
+        );
+    }
+
+    fn show_delete_confirm_dialog_with(
+        &mut self,
+        ctx: &egui::Context,
+        mut start_delete: impl FnMut(&mut Self, &egui::Context, Vec<DeleteTarget>, DeleteBatching),
+        mut start_measure: impl FnMut(Vec<DeleteTarget>) -> std::io::Result<DeleteMeasurePending>,
+        classify: impl FnOnce(&[DeleteTarget]) -> DeleteConfirmContent,
+    ) {
         if !self.show_delete_confirm {
+            self.delete_confirm_stage = None;
             return;
         }
-
         if self.delete_targets.is_empty() {
             self.show_delete_confirm = false;
-            self.delete_confirm_label = None;
+            self.delete_confirm_stage = None;
             return;
         }
 
-        if self.delete_confirm_label.is_none() {
-            let content = delete_confirm_label_for_targets(&self.delete_targets);
-            if should_skip_delete_confirmation(
+        let skip_confirmation = if self.delete_confirm_stage.is_none() {
+            let content = classify(&self.delete_targets);
+            let skip = should_skip_delete_confirmation(
                 self.settings.skip_recycle_bin_delete_confirmation,
                 &content,
-            ) {
-                if let Some(targets) = apply_delete_confirm_action(
-                    DeleteConfirmAction::Delete,
-                    &mut self.show_delete_confirm,
-                    &mut self.delete_targets,
-                    &mut self.delete_confirm_label,
-                ) {
-                    // Shell の最終判断は worker 側に委ねる。FOF_WANTNUKEWARNING は維持する。
-                    self.start_delete_files(ctx, targets);
-                }
-                return;
-            }
-            ctx.data_mut(|data| {
-                data.insert_temp(
-                    egui::Id::unique(DELETE_CONFIRM_SELECTION_ID),
-                    content.kind.initial_selection(),
-                );
-            });
-            self.delete_confirm_label = Some(content.label);
-        }
-        let label = self.delete_confirm_label.clone().unwrap_or_default();
-        let selection = ctx
-            .data(|data| data.get_temp(egui::Id::unique(DELETE_CONFIRM_SELECTION_ID)))
-            .unwrap_or(DeleteConfirmSelection::Cancel);
-
-        // CLAUDE.md の IME 定型どおり Modal closure の前で capture する。
+            );
+            self.delete_confirm_stage = Some(DeleteConfirmStage::Ask(content));
+            skip
+        } else {
+            false
+        };
+        let selection_id = egui::Id::unique(DELETE_CONFIRM_SELECTION_ID);
+        // IME-safe capture must precede the Modal closure and key consumption.
         let ime_active = self.ime_input_active(ctx);
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let enter_pressed = self.dialog_enter_pressed(ctx);
-        let key_response = consume_delete_confirm_action(
-            ctx,
-            selection,
-            ime_active,
-            escape_pressed,
-            enter_pressed,
-        );
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::unique(DELETE_CONFIRM_SELECTION_ID),
-                key_response.selection,
-            );
-        });
-        let modal_response = show_delete_confirm_modal(ctx, &label, key_response.selection);
-
-        let action = if modal_response.cancel_clicked
-            || key_response.action == DeleteConfirmAction::Cancel
-        {
-            DeleteConfirmAction::Cancel
-        } else if modal_response.delete_clicked
-            || key_response.action == DeleteConfirmAction::Delete
-        {
-            DeleteConfirmAction::Delete
-        } else {
-            DeleteConfirmAction::None
+        let mut needs_measure = false;
+        let batching;
+        let action = match self.delete_confirm_stage.as_mut().unwrap() {
+            DeleteConfirmStage::Ask(content) => {
+                batching = content.kind.batching();
+                needs_measure = needs_delete_measurement(content, self.delete_targets.len());
+                if skip_confirmation {
+                    DeleteConfirmAction::Delete
+                } else {
+                    let first_frame = content.first_frame;
+                    let block_approval =
+                        first_frame && content.kind != DeleteConfirmKind::RecycleBin;
+                    if block_approval {
+                        ctx.request_repaint();
+                    }
+                    let selection = if first_frame {
+                        content.kind.initial_selection()
+                    } else {
+                        ctx.data(|data| data.get_temp(selection_id))
+                            .unwrap_or(DeleteConfirmSelection::Cancel)
+                    };
+                    let key_response = consume_delete_confirm_action(
+                        ctx,
+                        selection,
+                        ime_active,
+                        escape_pressed,
+                        enter_pressed,
+                    );
+                    let modal_response = show_delete_confirm_modal(
+                        ctx,
+                        &content.label,
+                        key_response.selection,
+                        first_frame,
+                        block_approval,
+                    );
+                    if !block_approval || modal_response.drawn {
+                        content.first_frame = false;
+                        ctx.data_mut(|data| data.insert_temp(selection_id, key_response.selection));
+                    }
+                    if modal_response.cancel_clicked
+                        || key_response.action == DeleteConfirmAction::Cancel
+                    {
+                        DeleteConfirmAction::Cancel
+                    } else if !block_approval
+                        && (modal_response.delete_clicked
+                            || key_response.action == DeleteConfirmAction::Delete)
+                    {
+                        DeleteConfirmAction::Delete
+                    } else {
+                        DeleteConfirmAction::None
+                    }
+                }
+            }
+            DeleteConfirmStage::Measuring(pending) => {
+                batching = DeleteConfirmKind::RecycleBin.batching();
+                ctx.request_repaint();
+                // Consume all confirmation keys while measuring. Enter/Y and
+                // arrows cannot approve the next stage, even on the result frame.
+                let keys = consume_delete_confirm_action(
+                    ctx,
+                    DeleteConfirmSelection::Cancel,
+                    ime_active,
+                    escape_pressed,
+                    false,
+                );
+                let cancel_button = show_delete_measuring_modal(ctx);
+                // Use the press edge itself: a long hold, or movement within the same
+                // frame, makes egui forget both the click and the held button.
+                let cancel_pressed = ctx.pointer_button_targets().iter().any(
+                    |&(_, button, pressed, id, eligible)| {
+                        button == egui::PointerButton::Primary
+                            && pressed
+                            && eligible
+                            && id == Some(cancel_button.id)
+                    },
+                );
+                if cancel_button.clicked()
+                    || cancel_pressed
+                    || keys.action == DeleteConfirmAction::Cancel
+                {
+                    DeleteConfirmAction::Cancel
+                } else {
+                    match pending.rx.try_recv() {
+                        Ok(DeleteConfirmKind::RecycleBin) => DeleteConfirmAction::Delete,
+                        Ok(kind) => {
+                            self.delete_confirm_stage = Some(DeleteConfirmStage::Ask(
+                                delete_confirm_content_for_kind(&self.delete_targets, kind),
+                            ));
+                            DeleteConfirmAction::None
+                        }
+                        Err(mpsc::TryRecvError::Empty) => DeleteConfirmAction::None,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            crate::log!("[delete] size measurement worker ended without result",);
+                            self.show_feedback_error("大きさの確認に失敗しました。".into());
+                            DeleteConfirmAction::Cancel
+                        }
+                    }
+                }
+            }
         };
+        if action == DeleteConfirmAction::Delete && needs_measure {
+            match start_measure(self.delete_targets.clone()) {
+                Ok(pending) => {
+                    self.delete_confirm_stage = Some(DeleteConfirmStage::Measuring(pending));
+                    ctx.request_repaint();
+                    return;
+                }
+                Err(error) => {
+                    crate::log!("[delete] cannot start size measurement: {error}");
+                    self.show_feedback_error("大きさの確認を開始できませんでした。".into());
+                    let _ = apply_delete_confirm_action(
+                        DeleteConfirmAction::Cancel,
+                        &mut self.show_delete_confirm,
+                        &mut self.delete_targets,
+                        &mut self.delete_confirm_stage,
+                    );
+                    return;
+                }
+            }
+        }
         if let Some(targets) = apply_delete_confirm_action(
             action,
             &mut self.show_delete_confirm,
             &mut self.delete_targets,
-            &mut self.delete_confirm_label,
+            &mut self.delete_confirm_stage,
         ) {
-            // 確定済みのパスと種類を worker 受付へ渡す (完了時の表示反映はパスで再解決)。
-            self.start_delete_files(ctx, targets);
+            start_delete(self, ctx, targets, batching);
         }
     }
 
@@ -5818,7 +6268,7 @@ mod delete_confirm_tests {
         app.handle_delete_key(ctx);
         ctx.end_pass().drop_without_applying_deltas();
         assert!(app.show_delete_confirm);
-        assert!(app.delete_confirm_label.is_none());
+        assert!(app.delete_confirm_stage.is_none());
     }
 
     fn replace_list_and_assert_folder_confirmation(
@@ -5855,8 +6305,8 @@ mod delete_confirm_tests {
         let content = delete_confirm_label_for_targets(&saved_targets);
         assert_eq!(content.folder_count, folder_count);
         assert!(!should_skip_delete_confirmation(true, &content));
-        let label = app.delete_confirm_label.as_ref().unwrap();
-        assert_eq!(label, &content.label);
+        let label = app.delete_confirm_stage.as_ref().unwrap().label().unwrap();
+        assert_eq!(label, content.label);
         assert!(label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING));
         assert!(!label.contains("replacement-"));
         for target in &saved_targets {
@@ -5870,7 +6320,7 @@ mod delete_confirm_tests {
             DeleteConfirmAction::Delete,
             &mut app.show_delete_confirm,
             &mut app.delete_targets,
-            &mut app.delete_confirm_label,
+            &mut app.delete_confirm_stage,
         )
         .unwrap();
         assert_eq!(approved, saved_targets);
@@ -6821,8 +7271,9 @@ mod delete_confirm_tests {
             "skip ON must still show the folder confirmation"
         );
         assert!(
-            app.delete_confirm_label
+            app.delete_confirm_stage
                 .as_ref()
+                .and_then(DeleteConfirmStage::label)
                 .unwrap()
                 .contains(DELETE_FOLDER_OMITTED_FILES_WARNING)
         );
@@ -7664,6 +8115,7 @@ mod delete_confirm_tests {
             label: String::new(),
             kind,
             folder_count: 0,
+            first_frame: true,
         }
     }
 
@@ -7684,20 +8136,6 @@ mod delete_confirm_tests {
             content.kind.initial_selection(),
             DeleteConfirmSelection::Cancel
         );
-    }
-
-    #[test]
-    fn mixed_selection_uses_may_permanent_kind_and_does_not_skip() {
-        let kind = DeleteConfirmKind::aggregate([
-            DeleteConfirmKind::RecycleBin,
-            DeleteConfirmKind::MayPermanent,
-            DeleteConfirmKind::RecycleBin,
-        ]);
-        let content = delete_content(kind);
-
-        assert_eq!(kind, DeleteConfirmKind::MayPermanent);
-        assert!(!should_skip_delete_confirmation(true, &content));
-        assert_eq!(kind.initial_selection(), DeleteConfirmSelection::Cancel);
     }
 
     #[test]
@@ -7809,6 +8247,449 @@ mod delete_confirm_tests {
     }
 
     #[test]
+    fn section1446_book_delete_confirmation_matches_folder_confirmation() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("旅行");
+        std::fs::create_dir(&folder).unwrap();
+        for path in [folder, PathBuf::from("旅行")] {
+            let target = DeleteTarget::from_grid_item(&GridItem::Folder(path.clone())).unwrap();
+            assert_eq!(
+                book_delete_confirm_label(&path),
+                delete_confirm_label_for_targets(&[target]).label
+            );
+        }
+        // Both location classifications use the same folder wording, independently of the runner's drive.
+        let target =
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+        for kind in [
+            DeleteConfirmKind::RecycleBin,
+            DeleteConfirmKind::MayPermanent,
+        ] {
+            let label = delete_confirm_content_for_kind(std::slice::from_ref(&target), kind).label;
+            assert_eq!(label, build_delete_confirm_label(1, Some("旅行"), kind, 1));
+            assert!(label.contains("旅行"));
+            assert!(label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING));
+            assert_eq!(
+                label.contains("完全に削除される場合があります"),
+                kind == DeleteConfirmKind::MayPermanent
+            );
+        }
+    }
+
+    fn assert_delete_confirm_warning_format(
+        ui: &mut egui::Ui,
+        label: &str,
+        kind: DeleteConfirmKind,
+    ) {
+        let plain = egui::WidgetText::from(label).into_layout_job(
+            ui.style(),
+            egui::FontSelection::Default,
+            ui.text_valign(),
+        );
+        let normal = plain.sections[0].format.clone();
+        let expected = match kind {
+            DeleteConfirmKind::RecycleBin => vec![(0..label.len(), normal)],
+            DeleteConfirmKind::MayPermanent
+            | DeleteConfirmKind::OverCapacity
+            | DeleteConfirmKind::CapacityUnknown => {
+                let start = label.find('\n').unwrap() + 1;
+                let end = start + DELETE_MAY_PERMANENT_WARNING.len();
+                assert_eq!(&label[start..end], DELETE_MAY_PERMANENT_WARNING);
+                let mut error = normal.clone();
+                error.color = ui.visuals().error_fg_color;
+                vec![
+                    (0..start, normal.clone()),
+                    (start..end, error),
+                    (end..label.len(), normal),
+                ]
+            }
+        };
+        let (_, galley, _) = delete_confirm_body_label(ui, label).layout_in_ui(ui);
+        assert_eq!(galley.text(), label);
+        let sections = galley
+            .job
+            .sections
+            .iter()
+            .map(|section| {
+                (
+                    section.byte_range.start.0..section.byte_range.end.0,
+                    section.format.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sections, expected);
+    }
+
+    #[test]
+    fn section1446_delete_confirm_colors_only_permanent_warning() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+
+        let file = delete_file_target("sample.jpg");
+        let folder =
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+        let targets = [
+            vec![file.clone()],
+            vec![folder.clone()],
+            vec![file.clone(), delete_file_target("other.jpg")],
+            vec![file, folder],
+        ];
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let targets = targets.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                    })
+                    .build_ui(move |ui| {
+                        for targets in &targets {
+                            for kind in [
+                                DeleteConfirmKind::RecycleBin,
+                                DeleteConfirmKind::MayPermanent,
+                            ] {
+                                let label = delete_confirm_content_for_kind(targets, kind).label;
+                                assert_delete_confirm_warning_format(ui, &label, kind);
+                                ui.scope(|ui| {
+                                    let weak = ui.visuals().weak_text_color();
+                                    ui.visuals_mut().override_text_color = Some(weak);
+                                    ui.disable();
+                                    assert_delete_confirm_warning_format(ui, &label, kind);
+                                });
+                            }
+                        }
+                    });
+                harness.run();
+            }
+        }
+    }
+
+    #[test]
+    fn section1446_delete_confirm_warning_inside_file_name_is_not_red() {
+        let file = delete_file_target(format!("{DELETE_MAY_PERMANENT_WARNING}sample.jpg"));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                for targets in [
+                    vec![file.clone()],
+                    vec![delete_file_target("other.jpg"), file.clone()],
+                ] {
+                    for kind in [
+                        DeleteConfirmKind::RecycleBin,
+                        DeleteConfirmKind::MayPermanent,
+                    ] {
+                        let label = delete_confirm_content_for_kind(&targets, kind).label;
+                        assert_eq!(
+                            label.matches(DELETE_MAY_PERMANENT_WARNING).count(),
+                            if kind == DeleteConfirmKind::MayPermanent {
+                                2
+                            } else {
+                                1
+                            }
+                        );
+                        assert_delete_confirm_warning_format(ui, &label, kind);
+                    }
+                }
+            });
+        harness.run();
+    }
+
+    #[test]
+    fn section1446_delete_confirm_colored_label_preserves_galley_layout() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+
+        let long_name = format!("{}.jpg", "長い名前のファイル".repeat(8));
+        let targets = [
+            delete_file_target(long_name),
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap(),
+        ];
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let targets = targets.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(720.0, 480.0))
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                    })
+                    .build_ui(move |ui| {
+                        for targets in [&targets[..1], &targets[..]] {
+                            for kind in [
+                                DeleteConfirmKind::RecycleBin,
+                                DeleteConfirmKind::MayPermanent,
+                            ] {
+                                let label = delete_confirm_content_for_kind(targets, kind).label;
+                                for width in [180.0, 320.0, 420.0, 520.0] {
+                                    let plain = ui
+                                        .scope(|ui| {
+                                            ui.set_width(width);
+                                            egui::Label::new(&label).wrap().layout_in_ui(ui).1
+                                        })
+                                        .inner;
+                                    let colored = ui
+                                        .scope(|ui| {
+                                            ui.set_width(width);
+                                            delete_confirm_body_label(ui, &label).layout_in_ui(ui).1
+                                        })
+                                        .inner;
+                                    assert_eq!(plain.job.wrap.max_width, width);
+                                    assert_eq!(
+                                        plain.job.wrap.max_width,
+                                        colored.job.wrap.max_width
+                                    );
+                                    assert!(
+                                        plain.rows.len() > label.lines().count(),
+                                        "fixture must wrap"
+                                    );
+                                    assert_eq!(
+                                        plain.size(),
+                                        colored.size(),
+                                        "width={width} {kind:?}"
+                                    );
+                                    assert_eq!(plain.rows.len(), colored.rows.len());
+                                    for (before, after) in plain.rows.iter().zip(&colored.rows) {
+                                        assert_eq!(before.text(), after.text());
+                                    }
+                                }
+                            }
+                        }
+                    });
+                harness.run();
+            }
+        }
+    }
+
+    #[test]
+    fn section1446_delete_confirm_keeps_one_accessible_label() {
+        use egui_kittest::kittest::Queryable;
+
+        let folder =
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+        for kind in [
+            DeleteConfirmKind::RecycleBin,
+            DeleteConfirmKind::MayPermanent,
+        ] {
+            for book in [false, true] {
+                let targets = if book {
+                    vec![folder.clone()]
+                } else {
+                    vec![folder.clone(), delete_file_target("photo.jpg")]
+                };
+                let label = delete_confirm_content_for_kind(&targets, kind).label;
+                let displayed = label.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(720.0, 480.0))
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui(move |ui| {
+                        if book {
+                            steady_modal(
+                                ui.ctx(),
+                                egui::Id::unique("book_manager_delete_confirm_modal"),
+                            )
+                            .show(ui.ctx(), |ui| {
+                                crate::ui_main::draw_book_delete_confirm_contents(ui, &label, true)
+                            });
+                        } else {
+                            show_delete_confirm_modal(
+                                ui.ctx(),
+                                &label,
+                                kind.initial_selection(),
+                                false,
+                                false,
+                            );
+                        }
+                    });
+                harness.run();
+                assert_eq!(harness.get_all_by_label(&displayed).count(), 1);
+                assert!(
+                    harness
+                        .query_by_role_and_label(egui::accesskit::Role::Label, &displayed)
+                        .is_some()
+                );
+            }
+        }
+    }
+
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        #[ignore = "review image generation"]
+        fn section1451_delete_capacity_confirmation_review_images() {
+            use egui_kittest::kittest::Queryable;
+            let dir = Path::new("target/review-images/1451");
+            std::fs::create_dir_all(dir).unwrap();
+            for (theme, egui_theme, theme_name) in [
+                (
+                    crate::os_theme::ResolvedTheme::Light,
+                    egui::Theme::Light,
+                    "light",
+                ),
+                (
+                    crate::os_theme::ResolvedTheme::Dark,
+                    egui::Theme::Dark,
+                    "dark",
+                ),
+            ] {
+                for (name, label) in [
+                    (
+                        "over_capacity_files",
+                        Some(
+                            delete_confirm_content_for_kind(
+                                &[
+                                    delete_file_target("旅行.jpg"),
+                                    delete_file_target("風景.jpg"),
+                                ],
+                                DeleteConfirmKind::OverCapacity,
+                            )
+                            .label,
+                        ),
+                    ),
+                    (
+                        "over_capacity_folders",
+                        Some(
+                            delete_confirm_content_for_kind(
+                                &[section1451_folder("旅行"), delete_file_target("風景.jpg")],
+                                DeleteConfirmKind::OverCapacity,
+                            )
+                            .label,
+                        ),
+                    ),
+                    ("measuring", None),
+                ] {
+                    let displayed = label.clone();
+                    let mut harness = crate::test_ui::builder()
+                        .with_size(egui::vec2(720.0, 480.0))
+                        .with_theme(egui_theme)
+                        .with_context_setup(move |ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            crate::os_theme::apply_resolved(ctx, theme);
+                        })
+                        .build_ui(move |ui| {
+                            if let Some(label) = &label {
+                                show_delete_confirm_modal(
+                                    ui.ctx(),
+                                    label,
+                                    DeleteConfirmSelection::Cancel,
+                                    false,
+                                    false,
+                                );
+                            } else {
+                                show_delete_measuring_modal(ui.ctx());
+                            }
+                        });
+                    harness.run();
+                    let viewport = harness.ctx.content_rect();
+                    let mut controls = vec!["削除の確認", "キャンセル[N]"];
+                    if let Some(label) = &displayed {
+                        controls.push(label.as_str());
+                        controls.push("削除[Y]");
+                    } else {
+                        controls.push("大きさを確認しています…");
+                    }
+                    for text in controls {
+                        assert!(
+                            viewport.contains_rect(harness.get_by_label(text).rect()),
+                            "clipped {text}"
+                        );
+                    }
+                    harness
+                        .render()
+                        .unwrap()
+                        .save(dir.join(format!("{name}_{theme_name}.png")))
+                        .unwrap();
+                }
+            }
+        }
+
+        #[test]
+        #[ignore = "review image generation"]
+        fn section1446_book_delete_confirmation_review_images() {
+            use egui_kittest::kittest::Queryable;
+
+            let target =
+                DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+            let dir = Path::new("target/review-images/1446");
+            std::fs::create_dir_all(dir).unwrap();
+            for (kind, kind_name) in [
+                (DeleteConfirmKind::RecycleBin, "recycle"),
+                (DeleteConfirmKind::MayPermanent, "permanent"),
+            ] {
+                let label =
+                    delete_confirm_content_for_kind(std::slice::from_ref(&target), kind).label;
+                for (theme, egui_theme, theme_name) in [
+                    (
+                        crate::os_theme::ResolvedTheme::Light,
+                        egui::Theme::Light,
+                        "light",
+                    ),
+                    (
+                        crate::os_theme::ResolvedTheme::Dark,
+                        egui::Theme::Dark,
+                        "dark",
+                    ),
+                ] {
+                    for (book, prefix, controls) in [
+                        (true, "book", ["本を削除", "削除", "キャンセル"]),
+                        (false, "list", ["削除の確認", "削除[Y]", "キャンセル[N]"]),
+                    ] {
+                        let label = label.clone();
+                        let displayed = label.clone();
+                        let mut harness = crate::test_ui::builder()
+                            .with_size(egui::vec2(720.0, 480.0))
+                            .with_theme(egui_theme)
+                            .with_context_setup(move |ctx| {
+                                crate::ui_fonts::configure_fonts(ctx);
+                                crate::os_theme::apply_resolved(ctx, theme);
+                            })
+                            .build_ui(move |ui| {
+                                if book {
+                                    steady_modal(
+                                        ui.ctx(),
+                                        egui::Id::unique("book_manager_delete_confirm_modal"),
+                                    )
+                                    .show(ui.ctx(), |ui| {
+                                        crate::ui_main::draw_book_delete_confirm_contents(
+                                            ui, &label, true,
+                                        )
+                                    });
+                                } else {
+                                    show_delete_confirm_modal(
+                                        ui.ctx(),
+                                        &label,
+                                        kind.initial_selection(),
+                                        false,
+                                        false,
+                                    );
+                                }
+                            });
+                        harness.run();
+                        let viewport = harness.ctx.content_rect();
+                        for text in std::iter::once(displayed.as_str()).chain(controls) {
+                            let node = harness.get_by_label(text);
+                            assert!(viewport.contains_rect(node.rect()), "clipped {text}");
+                        }
+                        harness
+                            .render()
+                            .unwrap()
+                            .save(dir.join(format!("{prefix}_delete_{kind_name}_{theme_name}.png")))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn delete_target_kind_is_derived_from_the_existing_grid_item_without_io() {
         let folder = PathBuf::from(r"C:\pictures\album");
         let targets =
@@ -7912,6 +8793,1266 @@ mod delete_confirm_tests {
         assert_eq!(
             DeleteConfirmKind::MayPermanent.initial_selection(),
             DeleteConfirmSelection::Cancel
+        );
+    }
+
+    fn section1451_volume(root: &str, capacity: Option<u64>) -> Option<(String, Option<u64>)> {
+        Some((root.into(), capacity))
+    }
+
+    #[test]
+    fn section1451_file_confirmation_totals_by_root_and_warning_strength() {
+        for (second_root, bytes, expected) in [
+            ("C:/", 30, DeleteConfirmKind::OverCapacity),
+            ("C:/", 25, DeleteConfirmKind::RecycleBin),
+            ("D:/", 30, DeleteConfirmKind::RecycleBin),
+            ("C:/", 51, DeleteConfirmKind::MayPermanent),
+        ] {
+            let targets = vec![
+                delete_file_target("C:/one.jpg"),
+                delete_file_target(format!("{second_root}two.jpg")),
+            ];
+            let mut metadata_reads = 0;
+            let kind = delete_confirm_kind_for_targets_with(
+                &targets,
+                |path| {
+                    section1451_volume(
+                        if path == targets[0].path() {
+                            "C:/"
+                        } else {
+                            second_root
+                        },
+                        Some(50),
+                    )
+                },
+                |_| {
+                    metadata_reads += 1;
+                    (Some(bytes), true)
+                },
+            );
+            assert_eq!(kind, expected);
+            if bytes <= 50 {
+                assert_eq!(metadata_reads, targets.len());
+            }
+            assert_eq!(
+                should_skip_delete_confirmation(
+                    true,
+                    &delete_confirm_content_for_kind(&targets, kind)
+                ),
+                kind == DeleteConfirmKind::RecycleBin,
+            );
+        }
+        let targets = [
+            delete_file_target("C:/one.jpg"),
+            delete_file_target("D:/two.jpg"),
+        ];
+        assert_eq!(
+            delete_confirm_kind_for_targets_with(
+                &targets,
+                |path| if path == targets[0].path() {
+                    section1451_volume("C:/", Some(50))
+                } else {
+                    None
+                },
+                |_| (Some(1), true),
+            ),
+            DeleteConfirmKind::MayPermanent
+        );
+        for count in [100, 101] {
+            let mut targets = vec![
+                delete_file_target("C:/one.jpg"),
+                delete_file_target("C:/two.jpg"),
+            ];
+            targets.extend((2..count).map(|i| delete_file_target(format!("D:/{i}.jpg"))));
+            for unknown_volume in [false, true] {
+                assert_eq!(
+                    delete_confirm_kind_for_targets_with(
+                        &targets,
+                        |path| if path == targets[0].path() || path == targets[1].path() {
+                            section1451_volume("C:/", Some(50))
+                        } else {
+                            section1451_volume("D:/", if unknown_volume { None } else { Some(50) })
+                        },
+                        |path| (
+                            Some(30),
+                            path == targets[0].path() || path == targets[1].path()
+                        ),
+                    ),
+                    DeleteConfirmKind::OverCapacity,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1451_confirmation_fast_path_and_parent_cache() {
+        for count in [100, 101] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/album/{i}.jpg")))
+                .collect::<Vec<_>>();
+            let mut checks = 0;
+            assert_eq!(
+                measure_delete_confirmation_with(
+                    &targets,
+                    &AtomicBool::new(false),
+                    |_| section1451_volume("C:/", Some(101)),
+                    |_, _| {
+                        checks += 1;
+                        true
+                    },
+                    |_, _, _, _| DeleteSize::Complete(1),
+                ),
+                Some(DeleteConfirmKind::RecycleBin)
+            );
+            assert_eq!(checks, 1);
+        }
+    }
+
+    #[test]
+    fn section1451_uncountable_targets_warn_only_above_chunk_count() {
+        // Missing capacity, unavailable metadata, or a nonordinary parent.
+        for count in [100, 101] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/album/{i}.jpg")))
+                .collect::<Vec<_>>();
+            let expected = if count == 100 {
+                DeleteConfirmKind::RecycleBin
+            } else {
+                DeleteConfirmKind::CapacityUnknown
+            };
+            for reason in 0..3 {
+                let volume = |_: &Path| section1451_volume("C:/", (reason != 0).then_some(1000));
+                assert_eq!(
+                    delete_confirm_kind_for_targets_with(&targets, volume, |_| (
+                        Some(1),
+                        reason != 1
+                    ),),
+                    if reason == 2 {
+                        DeleteConfirmKind::RecycleBin
+                    } else {
+                        expected
+                    },
+                );
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        volume,
+                        |_, _| reason != 2,
+                        |_, _, _, _| if reason == 1 {
+                            DeleteSize::Unknown
+                        } else {
+                            DeleteSize::Complete(1)
+                        },
+                    ),
+                    Some(expected),
+                );
+            }
+            // A mixture of known and unknown limits still uses the item count alone.
+            let mut targets = targets;
+            targets[0] = delete_file_target("D:/known.jpg");
+            assert_eq!(
+                delete_confirm_kind_for_targets_with(
+                    &targets,
+                    |path| if path == targets[0].path() {
+                        section1451_volume("D:/", Some(1000))
+                    } else {
+                        section1451_volume("C:/", None)
+                    },
+                    |_| (Some(1), true),
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn section1451_cloud_attributes_control_confirmation_countability() {
+        use crate::delete_worker::delete_attributes_unavailable;
+        for count in [100, 101] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/cloud/{i}.jpg")))
+                .collect::<Vec<_>>();
+            for attrs in [0x400, 0x80400, 0x1400, 0x40400, 0x400400] {
+                let countable = !delete_attributes_unavailable(attrs);
+                let expected = if countable {
+                    DeleteConfirmKind::OverCapacity
+                } else if count == 101 {
+                    DeleteConfirmKind::CapacityUnknown
+                } else {
+                    DeleteConfirmKind::RecycleBin
+                };
+                assert_eq!(
+                    delete_confirm_kind_for_targets_with(
+                        &targets,
+                        |_| section1451_volume("C:/", Some(50)),
+                        |_| (Some(1), countable),
+                    ),
+                    expected,
+                    "attrs={attrs:#x}, count={count}"
+                );
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        |_| section1451_volume("C:/", Some(50)),
+                        |_, _| true,
+                        |_, _, _, _| if countable {
+                            DeleteSize::Complete(1)
+                        } else {
+                            DeleteSize::Unknown
+                        },
+                    ),
+                    Some(expected),
+                    "attrs={attrs:#x}, count={count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1451_single_target_checks_only_published_warning() {
+        let targets = [delete_file_target("C:/one.jpg")];
+        for (size, countable, expected) in [
+            (Some(51), true, DeleteConfirmKind::MayPermanent),
+            (None, false, DeleteConfirmKind::RecycleBin),
+        ] {
+            assert_eq!(
+                delete_confirm_kind_for_targets_with(
+                    &targets,
+                    |_| section1451_volume("C:/", Some(50)),
+                    |_| (size, countable),
+                ),
+                expected
+            );
+        }
+    }
+
+    fn section1451_folder(path: &str) -> DeleteTarget {
+        DeleteTarget {
+            path: PathBuf::from(path),
+            is_folder: true,
+        }
+    }
+
+    #[test]
+    fn section1451_measurement_counts_parent_and_child_in_both_orders() {
+        let parent = section1451_folder("C:/Album");
+        let child = section1451_folder("c:/album/Child");
+        for targets in [
+            [parent.clone(), child.clone()],
+            [child.clone(), parent.clone()],
+        ] {
+            for parent_size in [30, 60] {
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        |_| section1451_volume("C:/", Some(50)),
+                        |_, _| true,
+                        |path, stop, items, _| {
+                            assert_eq!(items, None);
+                            let size = if path == parent.path() {
+                                parent_size
+                            } else {
+                                25
+                            };
+                            if size > stop {
+                                DeleteSize::OverBytes
+                            } else {
+                                DeleteSize::Complete(size)
+                            }
+                        },
+                    ),
+                    Some(DeleteConfirmKind::OverCapacity)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1451_measurement_counts_actual_folder_recorded_as_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut targets = Vec::new();
+        for i in 0..FILE_OPERATION_CHUNK_SIZE {
+            let path = temp.path().join(format!("{i}.jpg"));
+            std::fs::write(&path, b"").unwrap();
+            targets.push(delete_file_target(path));
+        }
+        let folder = temp.path().join("changed.jpg");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("page.jpg"), [0u8; 51]).unwrap();
+        targets.push(delete_file_target(folder));
+        assert!(targets.iter().all(|target| !target.is_folder));
+        assert_eq!(
+            measure_delete_confirmation_with(
+                &targets,
+                &AtomicBool::new(false),
+                |_| section1451_volume("C:/", Some(50)),
+                |_, _| true,
+                measure_delete_size,
+            ),
+            Some(DeleteConfirmKind::OverCapacity)
+        );
+    }
+
+    #[test]
+    fn section1451_oversized_folder_and_small_target_warn() {
+        let targets = [
+            section1451_folder("C:/big"),
+            delete_file_target("C:/small.jpg"),
+        ];
+        assert_eq!(
+            measure_delete_confirmation_with(
+                &targets,
+                &AtomicBool::new(false),
+                |_| section1451_volume("C:/", Some(50)),
+                |_, _| true,
+                |path, _, _, _| if path == targets[0].path() {
+                    DeleteSize::OverBytes
+                } else {
+                    DeleteSize::Complete(1)
+                }
+            ),
+            Some(DeleteConfirmKind::OverCapacity)
+        );
+        assert_eq!(
+            measure_delete_confirmation_with(
+                &targets,
+                &AtomicBool::new(true),
+                |_| panic!("canceled"),
+                |_, _| panic!("canceled"),
+                |_, _, _, _| panic!("canceled")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn section1451_ordinary_parent_checks_spelling_and_mount() {
+        let parent = Path::new(r"C:\album");
+        for (canonical, mount, expected) in [
+            (Some(r"\\?\C:\album"), Some(r"C:\"), true),
+            (Some(r"\\?\D:\album"), Some(r"C:\"), false),
+            (Some(r"\\?\C:\elsewhere"), Some(r"C:\"), false),
+            (Some(r"\\?\C:\album"), Some(r"C:\album\"), false),
+            (None, Some(r"C:\"), false),
+            (Some(r"\\?\C:\album"), None, false),
+        ] {
+            assert_eq!(
+                ordinary_delete_parent_with(
+                    parent,
+                    r"C:\",
+                    |_| canonical.map(PathBuf::from),
+                    |_| mount.map(PathBuf::from),
+                ),
+                expected
+            );
+        }
+        assert!(!cached_ordinary_delete_parent(
+            Path::new("/"),
+            r"C:\",
+            &mut HashMap::new(),
+            &mut |_, _| panic!("root has no parent"),
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1451_parent_junction_is_not_ordinary() {
+        let temp = tempfile::tempdir().unwrap();
+        let ordinary = temp.path().join("ordinary");
+        std::fs::create_dir(&ordinary).unwrap();
+        let container = temp.path().join("container");
+        std::fs::create_dir(&container).unwrap();
+        let link = container.join("link");
+        let _junction = crate::addon::TestJunction::new(&link, &ordinary);
+        let root = windows_path_root_for_file_operation(&ordinary).unwrap();
+        assert!(!ordinary_delete_parent_with(
+            &link,
+            &root,
+            |path| std::fs::canonicalize(path).ok(),
+            |_| panic!("different spelling already identifies the junction"),
+        ));
+
+        // The same real junction, as a selected item or inside a folder, and
+        // a missing item must terminate counting with the same warning policy.
+        let small = ordinary.join("small.jpg");
+        std::fs::write(&small, [0u8; 1]).unwrap();
+        let missing = container.join("missing.jpg");
+        for count in [100, 101] {
+            let expected = if count == 100 {
+                DeleteConfirmKind::RecycleBin
+            } else {
+                DeleteConfirmKind::CapacityUnknown
+            };
+            for (path, is_folder) in [(&link, true), (&container, true), (&missing, false)] {
+                let mut targets = vec![DeleteTarget {
+                    path: path.clone(),
+                    is_folder,
+                }];
+                targets.extend((1..count).map(|_| delete_file_target(small.clone())));
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        |_| section1451_volume(&root, Some(1000)),
+                        |_, _| true,
+                        measure_delete_size,
+                    ),
+                    Some(expected),
+                    "{path:?}, count={count}"
+                );
+            }
+            // A normal file reached through the junction has an unusual parent.
+            let mut targets = vec![delete_file_target(link.join("small.jpg"))];
+            targets.extend((1..count).map(|_| delete_file_target(small.clone())));
+            assert_eq!(
+                measure_delete_confirmation_with(
+                    &targets,
+                    &AtomicBool::new(false),
+                    |_| section1451_volume(&root, Some(1000)),
+                    |parent, root| ordinary_delete_parent_with(
+                        parent,
+                        root,
+                        |path| std::fs::canonicalize(path).ok(),
+                        |_| Some(PathBuf::from(root)),
+                    ),
+                    |_, _, _, _| panic!("ordinary parent check must stop first"),
+                ),
+                Some(expected),
+            );
+        }
+    }
+
+    #[test]
+    fn section1451_capacity_warnings_color_only_permanent_sentence() {
+        let targets = vec![
+            section1451_folder("C:/album"),
+            delete_file_target("C:/other.jpg"),
+        ];
+        for (kind, first_line) in [
+            (
+                DeleteConfirmKind::OverCapacity,
+                "2 件の合計が、ゴミ箱に入る大きさを超えています。（うちフォルダ 1 個）",
+            ),
+            (
+                DeleteConfirmKind::CapacityUnknown,
+                "2 件の合計がゴミ箱に入る大きさか、確かめられませんでした。（うちフォルダ 1 個）",
+            ),
+        ] {
+            let content = delete_confirm_content_for_kind(&targets, kind);
+            assert_eq!(content.label.lines().next(), Some(first_line));
+            assert!(content.label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING));
+            assert!(content.label.contains("\n・album\n・other.jpg"));
+            assert_eq!(kind.initial_selection(), DeleteConfirmSelection::Cancel);
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                let label = content.label.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(theme)
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui(move |ui| assert_delete_confirm_warning_format(ui, &label, kind));
+                harness.run();
+            }
+        }
+    }
+
+    struct Section1451DialogFixture {
+        app: crate::app::AppTestEnvForTest,
+        kind: DeleteConfirmKind,
+        targets: Vec<DeleteTarget>,
+        measure_tx: Option<mpsc::Sender<DeleteConfirmKind>>,
+        measure_rx: Option<mpsc::Receiver<DeleteConfirmKind>>,
+        cancel: Arc<AtomicBool>,
+        measured: Vec<Vec<DeleteTarget>>,
+        started: Vec<Vec<DeleteTarget>>,
+        batchings: Vec<DeleteBatching>,
+        multiple_click_seen: bool,
+    }
+
+    impl Section1451DialogFixture {
+        fn new(kind: DeleteConfirmKind, targets: Vec<DeleteTarget>) -> Self {
+            let mut app = crate::app::setup_app_for_test();
+            app.request_delete_confirm(targets.clone());
+            let (tx, rx) = mpsc::channel();
+            Self {
+                app,
+                kind,
+                targets,
+                measure_tx: Some(tx),
+                measure_rx: Some(rx),
+                cancel: Arc::new(AtomicBool::new(false)),
+                measured: vec![],
+                started: vec![],
+                batchings: vec![],
+                multiple_click_seen: false,
+            }
+        }
+
+        fn show(&mut self, ctx: &egui::Context) {
+            self.multiple_click_seen |= ctx.input(|input| {
+                input
+                    .pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+                    || input
+                        .pointer
+                        .button_triple_clicked(egui::PointerButton::Primary)
+            });
+            let kind = self.kind;
+            self.app.show_delete_confirm_dialog_with(
+                ctx,
+                |_, _, targets, batching| {
+                    self.started.push(targets);
+                    self.batchings.push(batching);
+                },
+                |targets| {
+                    self.measured.push(targets);
+                    let rx = self
+                        .measure_rx
+                        .take()
+                        .ok_or_else(|| std::io::Error::other("fake measurement start failure"))?;
+                    Ok(DeleteMeasurePending {
+                        rx,
+                        cancel: Arc::clone(&self.cancel),
+                    })
+                },
+                |targets| delete_confirm_content_for_kind(targets, kind),
+            );
+        }
+
+        fn frame(&mut self, ctx: &egui::Context, events: Vec<egui::Event>) {
+            ctx.run_pass(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| self.show(ctx),
+            )
+            .drop_without_applying_deltas();
+        }
+
+        fn key(&mut self, ctx: &egui::Context, key: egui::Key, pressed: bool) {
+            self.frame(
+                ctx,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            if pressed {
+                assert!(
+                    !ctx.input(|input| input.key_pressed(key)),
+                    "confirmation key escaped to the background: {key:?}"
+                );
+            }
+        }
+
+        fn result(&self, kind: DeleteConfirmKind) {
+            self.measure_tx.as_ref().unwrap().send(kind).unwrap();
+        }
+
+        fn assert_measuring(&self) {
+            assert!(matches!(
+                &self.app.delete_confirm_stage,
+                Some(DeleteConfirmStage::Measuring(_))
+            ));
+            assert_eq!(self.measured, vec![self.targets.clone()]);
+            assert_eq!(self.app.delete_targets, self.targets);
+            assert!(self.started.is_empty());
+            assert!(self.app.delete_pending.is_none());
+        }
+
+        fn assert_warning(&self) {
+            assert!(
+                matches!(&self.app.delete_confirm_stage, Some(DeleteConfirmStage::Ask(content)) if content.kind == DeleteConfirmKind::OverCapacity)
+            );
+            assert!(self.started.is_empty());
+        }
+    }
+
+    fn section1451_mixed_targets() -> Vec<DeleteTarget> {
+        vec![
+            section1451_folder("C:/album"),
+            delete_file_target("C:/other.jpg"),
+        ]
+    }
+
+    #[test]
+    fn section1451_dialog_measurement_result_requires_second_approval_only_if_over_capacity() {
+        for over_capacity in [true, false] {
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            f.key(&ctx, egui::Key::Y, true);
+            f.assert_measuring();
+            f.result(if over_capacity {
+                DeleteConfirmKind::OverCapacity
+            } else {
+                DeleteConfirmKind::RecycleBin
+            });
+            f.key(&ctx, egui::Key::Y, false);
+            if over_capacity {
+                f.assert_warning();
+                assert!(f.app.show_delete_confirm);
+                f.frame(&ctx, vec![]);
+                assert_eq!(
+                    ctx.data(
+                        |data| data.get_temp::<DeleteConfirmSelection>(egui::Id::unique(
+                            DELETE_CONFIRM_SELECTION_ID
+                        ))
+                    ),
+                    Some(DeleteConfirmSelection::Cancel)
+                );
+                f.key(&ctx, egui::Key::Y, true);
+            }
+            assert_eq!(f.started, vec![f.targets.clone()]);
+            assert_eq!(
+                f.batchings,
+                vec![if over_capacity {
+                    DeleteBatching::BySize
+                } else {
+                    DeleteBatching::ByCount
+                }]
+            );
+            assert!(!f.app.show_delete_confirm);
+            assert!(f.app.delete_confirm_stage.is_none());
+            assert!(f.cancel.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_file_count_above_chunk_size_measures_after_approval() {
+        for count in [100, 101] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/album/{i}.jpg")))
+                .collect();
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(DeleteConfirmKind::RecycleBin, targets);
+            f.app.settings.skip_recycle_bin_delete_confirmation = false;
+            f.key(&ctx, egui::Key::Y, true);
+            if count > FILE_OPERATION_CHUNK_SIZE {
+                f.assert_measuring();
+                f.result(DeleteConfirmKind::RecycleBin);
+                f.key(&ctx, egui::Key::Y, false);
+            } else {
+                assert!(f.measured.is_empty());
+            }
+            assert_eq!(f.started, vec![f.targets.clone()]);
+            assert_eq!(f.batchings, vec![DeleteBatching::ByCount]);
+            assert!(!f.app.show_delete_confirm);
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_skip_confirmation_measures_large_file_selection() {
+        for (count, result) in [
+            (100, DeleteConfirmKind::RecycleBin),
+            (101, DeleteConfirmKind::RecycleBin),
+            (101, DeleteConfirmKind::CapacityUnknown),
+            (101, DeleteConfirmKind::OverCapacity),
+        ] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/album/{i}.jpg")))
+                .collect();
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(DeleteConfirmKind::RecycleBin, targets);
+            f.app.settings.skip_recycle_bin_delete_confirmation = true;
+            f.frame(&ctx, vec![]);
+            if count > FILE_OPERATION_CHUNK_SIZE {
+                f.assert_measuring();
+                f.result(result);
+                f.frame(&ctx, vec![]);
+                if result != DeleteConfirmKind::RecycleBin {
+                    assert!(matches!(
+                        &f.app.delete_confirm_stage,
+                        Some(DeleteConfirmStage::Ask(content)) if content.kind == result
+                    ));
+                    assert!(f.started.is_empty());
+                    f.frame(&ctx, vec![]);
+                    f.frame(&ctx, vec![]);
+                    f.key(&ctx, egui::Key::Y, true);
+                }
+            } else {
+                assert!(f.measured.is_empty());
+            }
+            assert_eq!(f.started, vec![f.targets.clone()]);
+            assert_eq!(f.batchings, vec![result.batching()]);
+            assert!(!f.app.show_delete_confirm);
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_skip_confirmation_measurement_start_failure_cancels() {
+        let targets = (0..101)
+            .map(|i| delete_file_target(format!("C:/album/{i}.jpg")))
+            .collect();
+        let ctx = egui::Context::default();
+        let mut f = Section1451DialogFixture::new(DeleteConfirmKind::RecycleBin, targets);
+        f.app.settings.skip_recycle_bin_delete_confirmation = true;
+        f.measure_rx = None;
+        f.frame(&ctx, vec![]);
+        assert_eq!(f.measured, vec![f.targets.clone()]);
+        assert!(f.started.is_empty());
+        assert!(f.app.delete_confirm_stage.is_none());
+        assert!(f.app.delete_targets.is_empty());
+        assert!(!f.app.show_delete_confirm);
+    }
+
+    #[test]
+    fn section1451_dialog_unknown_measurement_requires_count_batched_approval() {
+        let ctx = egui::Context::default();
+        let mut targets = section1451_mixed_targets();
+        targets.extend((2..101).map(|i| delete_file_target(format!("C:/album/{i}.jpg"))));
+        let mut f = Section1451DialogFixture::new(DeleteConfirmKind::RecycleBin, targets);
+        f.key(&ctx, egui::Key::Y, true);
+        f.assert_measuring();
+        f.result(DeleteConfirmKind::CapacityUnknown);
+        f.key(&ctx, egui::Key::Y, false);
+        assert!(matches!(
+            &f.app.delete_confirm_stage,
+            Some(DeleteConfirmStage::Ask(content)) if content.kind == DeleteConfirmKind::CapacityUnknown
+        ));
+        f.key(&ctx, egui::Key::Y, true);
+        assert!(f.started.is_empty());
+        f.key(&ctx, egui::Key::Y, false);
+        f.key(&ctx, egui::Key::Y, true);
+        assert_eq!(f.started, vec![f.targets.clone()]);
+        assert_eq!(f.batchings, vec![DeleteBatching::ByCount]);
+    }
+
+    #[test]
+    fn section1451_dialog_red_or_single_target_never_measures_and_warning_cannot_be_skipped() {
+        for (kind, targets) in [
+            (
+                DeleteConfirmKind::RecycleBin,
+                vec![section1451_folder("C:/album")],
+            ),
+            (DeleteConfirmKind::MayPermanent, section1451_mixed_targets()),
+            (
+                DeleteConfirmKind::OverCapacity,
+                vec![
+                    delete_file_target("C:/a.jpg"),
+                    delete_file_target("C:/b.jpg"),
+                ],
+            ),
+            (
+                DeleteConfirmKind::CapacityUnknown,
+                section1451_mixed_targets(),
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(kind, targets);
+            f.app.settings.skip_recycle_bin_delete_confirmation = true;
+            f.frame(&ctx, vec![]);
+            f.frame(&ctx, vec![]);
+            assert!(f.app.show_delete_confirm);
+            assert!(f.started.is_empty());
+            f.key(&ctx, egui::Key::Y, true);
+            assert!(f.measured.is_empty());
+            assert_eq!(f.started, vec![f.targets.clone()]);
+            assert_eq!(
+                f.batchings,
+                vec![match kind {
+                    DeleteConfirmKind::MayPermanent | DeleteConfirmKind::OverCapacity =>
+                        DeleteBatching::BySize,
+                    DeleteConfirmKind::RecycleBin | DeleteConfirmKind::CapacityUnknown =>
+                        DeleteBatching::ByCount,
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_cancel_during_measurement_wins_over_result_and_preserves_state() {
+        for key in [egui::Key::Escape, egui::Key::N] {
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            let root = f.app.tmp.path().join("books");
+            let folder = root.join("Current");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut builder = crate::book_append_undo::AppendReceiptBuilder::begin(
+                &root,
+                &folder,
+                "Current".into(),
+            )
+            .unwrap();
+            let page = folder.join("0001_page.jpg");
+            std::fs::write(&page, b"page").unwrap();
+            builder.record(&page).unwrap();
+            let revision = f.app.book_append_undo_revision;
+            f.app.book_append_undo_receipt = Some(crate::book_append_undo::BookAppendUndoReceipt {
+                files: builder.finish().unwrap(),
+                operation_id: 1,
+                source_context: f.app.virtual_list_context_id(),
+                accepted_revision: revision,
+            });
+            let search_cancel = Arc::new(AtomicBool::new(false));
+            let (_search_tx, search_rx) = crossbeam_channel::unbounded();
+            f.app.global_search.pending = Some(crate::global_search_ui::SearchProducer::Metadata(
+                crate::indexer_manager::SearchHandle {
+                    cancel: Arc::clone(&search_cancel),
+                    rx: search_rx,
+                },
+            ));
+            f.app.items = vec![GridItem::Image(f.targets[1].path.clone())];
+            f.app.fullscreen_idx = Some(0);
+            f.key(&ctx, egui::Key::Y, true);
+            f.assert_measuring();
+            f.result(DeleteConfirmKind::RecycleBin);
+            f.key(&ctx, key, true);
+            assert!(f.started.is_empty());
+            assert!(!f.app.show_delete_confirm);
+            assert!(f.cancel.load(Ordering::Relaxed));
+            assert!(f.app.book_append_undo_receipt.is_some());
+            assert_eq!(f.app.book_append_undo_revision, revision);
+            assert_eq!(f.app.fullscreen_idx, Some(0));
+            assert!(f.app.global_search.pending.is_some());
+            assert!(!search_cancel.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_second_warning_can_be_canceled_and_worker_errors_do_not_delete() {
+        for failure in [0, 1, 2] {
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            if failure == 2 {
+                f.measure_rx = None;
+            }
+            f.key(&ctx, egui::Key::Y, true);
+            if failure != 2 {
+                f.assert_measuring();
+                if failure == 0 {
+                    f.result(DeleteConfirmKind::OverCapacity);
+                    f.key(&ctx, egui::Key::Y, false);
+                    f.assert_warning();
+                    f.key(&ctx, egui::Key::N, true);
+                } else {
+                    f.measure_tx = None;
+                    f.frame(&ctx, vec![]);
+                }
+                assert!(f.cancel.load(Ordering::Relaxed));
+            }
+            assert!(f.started.is_empty());
+            assert!(!f.app.show_delete_confirm);
+            assert!(f.app.delete_targets.is_empty());
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_repeated_keys_and_transition_frame_cannot_approve() {
+        for key in [egui::Key::Y, egui::Key::Enter] {
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            f.key(&ctx, key, true);
+            f.assert_measuring();
+            f.result(DeleteConfirmKind::OverCapacity);
+            // egui marks the second pressed event as repeat because no release occurred.
+            f.key(&ctx, key, true);
+            f.assert_warning();
+            f.key(&ctx, key, true);
+            f.assert_warning();
+            f.key(&ctx, key, false);
+            f.key(&ctx, egui::Key::Y, true);
+            assert_eq!(f.started, vec![f.targets.clone()]);
+        }
+        // Fresh Y on the result frame is also consumed, even without a held key.
+        let ctx = egui::Context::default();
+        let mut f = Section1451DialogFixture::new(
+            DeleteConfirmKind::RecycleBin,
+            section1451_mixed_targets(),
+        );
+        f.key(&ctx, egui::Key::Y, true);
+        f.key(&ctx, egui::Key::Y, false);
+        f.result(DeleteConfirmKind::OverCapacity);
+        f.key(&ctx, egui::Key::Y, true);
+        f.assert_warning();
+        f.key(&ctx, egui::Key::Y, false);
+        f.key(&ctx, egui::Key::Y, true);
+        assert_eq!(f.started, vec![f.targets.clone()]);
+    }
+
+    #[test]
+    fn section1451_dialog_first_warning_frame_consumes_fresh_approval() {
+        for key in [egui::Key::Y, egui::Key::Enter] {
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            f.key(&ctx, egui::Key::Y, true);
+            f.key(&ctx, egui::Key::Y, false);
+            f.result(DeleteConfirmKind::OverCapacity);
+            f.key(&ctx, key, true);
+            f.assert_warning();
+            // Release and press again in the first frame showing the red text.
+            // Select Delete in that same frame so Enter is an approval.
+            let event = |key, pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            f.frame(
+                &ctx,
+                vec![
+                    event(key, false),
+                    event(egui::Key::ArrowLeft, true),
+                    event(key, true),
+                ],
+            );
+            f.assert_warning();
+            assert!(
+                ctx.has_requested_repaint(),
+                "first warning frame must request another frame"
+            );
+            f.frame(&ctx, vec![event(key, false), event(key, true)]);
+            assert_eq!(f.started, vec![f.targets.clone()]);
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_initial_red_waits_for_first_visible_frame() {
+        let ctx = egui::Context::default();
+        let mut f = Section1451DialogFixture::new(
+            DeleteConfirmKind::OverCapacity,
+            section1451_mixed_targets(),
+        );
+        // The new Modal initially performs an invisible sizing pass.
+        f.frame(&ctx, vec![]);
+        assert!(matches!(
+            &f.app.delete_confirm_stage,
+            Some(DeleteConfirmStage::Ask(content)) if content.first_frame
+        ));
+        f.key(&ctx, egui::Key::Y, true);
+        f.assert_warning();
+        assert!(matches!(
+            &f.app.delete_confirm_stage,
+            Some(DeleteConfirmStage::Ask(content)) if !content.first_frame
+        ));
+        f.key(&ctx, egui::Key::Y, false);
+        f.key(&ctx, egui::Key::Y, true);
+        assert_eq!(f.started, vec![f.targets.clone()]);
+    }
+
+    #[test]
+    fn section1451_dialog_fresh_enter_after_selecting_delete_confirms_second_warning() {
+        let ctx = egui::Context::default();
+        let mut f = Section1451DialogFixture::new(
+            DeleteConfirmKind::RecycleBin,
+            section1451_mixed_targets(),
+        );
+        f.key(&ctx, egui::Key::Enter, true);
+        f.assert_measuring();
+        f.result(DeleteConfirmKind::OverCapacity);
+        f.key(&ctx, egui::Key::Enter, false);
+        f.assert_warning();
+        f.key(&ctx, egui::Key::ArrowLeft, true);
+        f.key(&ctx, egui::Key::ArrowLeft, false);
+        f.key(&ctx, egui::Key::Enter, true);
+        assert_eq!(f.started, vec![f.targets.clone()]);
+    }
+
+    #[test]
+    fn section1451_dialog_dropping_measurement_cancels_and_rejects_late_result() {
+        let ctx = egui::Context::default();
+        let mut f = Section1451DialogFixture::new(
+            DeleteConfirmKind::RecycleBin,
+            section1451_mixed_targets(),
+        );
+        f.key(&ctx, egui::Key::Y, true);
+        f.assert_measuring();
+        f.app
+            .request_delete_confirm(vec![section1451_folder("C:/new")]);
+        assert!(f.cancel.load(Ordering::Relaxed));
+        assert!(
+            f.measure_tx
+                .as_ref()
+                .unwrap()
+                .send(DeleteConfirmKind::RecycleBin)
+                .is_err()
+        );
+        assert!(f.started.is_empty());
+        f.key(&ctx, egui::Key::Y, false);
+        assert!(matches!(
+            &f.app.delete_confirm_stage,
+            Some(DeleteConfirmStage::Ask(_))
+        ));
+        assert!(f.started.is_empty());
+    }
+
+    fn section1451_pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_cancel_press_wins_over_result_and_release_does_not_reach_grid() {
+        use egui_kittest::kittest::Queryable;
+        for (release_inside, moves_in_press_frame) in [(true, false), (false, false), (true, true)]
+        {
+            let mut f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            f.app.items = vec![
+                GridItem::Folder(f.app.tmp.path().join("background")),
+                GridItem::Image(f.app.tmp.path().join("selected.jpg")),
+            ];
+            f.app.selected = Some(1);
+            f.app.checked.insert(1);
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(720.0, 480.0))
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    |ui, f: &mut Section1451DialogFixture| {
+                        f.show(ui.ctx());
+                        // Production order: the modal is drawn before the grid.
+                        let rect = ui.max_rect();
+                        assert!(
+                            f.app
+                                .snapshot_grid_cell_input_for_test(ui, 0, rect)
+                                .is_none()
+                        );
+                        assert_eq!(f.app.selected, Some(1));
+                        assert_eq!(f.app.checked.len(), 1);
+                        assert!(f.app.checked.contains(&1));
+                        assert!(f.app.grid_click_pairing.primary_press_target().is_none());
+                        assert!(!f.app.native_drag_just_finished);
+                    },
+                    f,
+                );
+            harness.run_steps(4);
+            let delete = harness.get_by_label("削除[Y]").rect().center();
+            harness.event(egui::Event::PointerMoved(delete));
+            harness.event(section1451_pointer_button(delete, true));
+            harness.run_steps(1);
+            harness.event(section1451_pointer_button(delete, false));
+            harness.run_steps(4);
+            harness.state().assert_measuring();
+            let cancel = harness.get_by_label("キャンセル[N]").rect().center();
+            harness.event(egui::Event::PointerMoved(cancel));
+            harness.run_steps(1);
+            harness.state().result(DeleteConfirmKind::RecycleBin);
+            if moves_in_press_frame {
+                // Both events in one frame: beyond the click distance, still on the button.
+                harness.input_mut().events.extend([
+                    section1451_pointer_button(cancel, true),
+                    egui::Event::PointerMoved(cancel + egui::vec2(8.0, 0.0)),
+                ]);
+            } else {
+                harness.event(section1451_pointer_button(cancel, true));
+            }
+            harness.run_steps(1);
+            assert!(!harness.state().app.show_delete_confirm);
+            assert!(harness.state().started.is_empty());
+            assert!(harness.state().cancel.load(Ordering::Relaxed));
+            let release = if release_inside {
+                cancel
+            } else {
+                egui::pos2(5.0, 5.0)
+            };
+            harness.event(egui::Event::PointerMoved(release));
+            harness.run_steps(1);
+            harness.event(section1451_pointer_button(release, false));
+            harness.run_steps(1);
+            assert!(!harness.state().app.show_delete_confirm);
+            assert!(harness.state().started.is_empty());
+            assert!(harness.state().app.delete_targets.is_empty());
+            assert!(harness.state().app.delete_pending.is_none());
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_double_click_across_measurement_does_not_approve_warning() {
+        use egui_kittest::kittest::Queryable;
+        type Harness = egui_kittest::Harness<'static, Section1451DialogFixture>;
+        fn click(harness: &mut Harness, pos: egui::Pos2) {
+            harness.event(egui::Event::PointerMoved(pos));
+            harness.event(section1451_pointer_button(pos, true));
+            harness.event(section1451_pointer_button(pos, false));
+            harness.run_steps(1);
+        }
+        fn open_measuring() -> Harness {
+            let f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(720.0, 480.0))
+                // The harness spends one frame per event; stay within a double click.
+                .with_step_dt(0.005)
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+            harness.run_steps(4);
+            let delete = harness.get_by_label("削除[Y]").rect().center();
+            click(&mut harness, delete);
+            harness.state().assert_measuring();
+            harness
+        }
+        // The warning grows from the measuring dialog for a few frames.
+        fn settle_warning(harness: &mut Harness) -> egui::Rect {
+            harness.state().result(DeleteConfirmKind::OverCapacity);
+            harness.run_steps(2);
+            harness.state().assert_warning();
+            let mut rects = vec![harness.get_by_label("削除[Y]").rect()];
+            for _ in 0..30 {
+                harness.run_steps(1);
+                rects.push(harness.get_by_label("削除[Y]").rect());
+                if rects[rects.len() - 2] == rects[rects.len() - 1] {
+                    return *rects.last().unwrap();
+                }
+            }
+            panic!("delete button did not settle: {rects:?}");
+        }
+
+        let pos = settle_warning(&mut open_measuring()).center();
+        for click_count in [2, 3] {
+            let mut harness = open_measuring();
+            // The first click lands where the warning is about to put its button.
+            click(&mut harness, pos);
+            harness.state().assert_measuring();
+            let delete = settle_warning(&mut harness);
+            assert!(delete.contains(pos), "clicked {pos:?}, button {delete:?}");
+            for _ in 1..click_count {
+                harness.state_mut().multiple_click_seen = false;
+                click(&mut harness, pos);
+                assert!(harness.state().multiple_click_seen);
+                harness.state().assert_warning();
+            }
+            // A new click after the multiple-click interval remains effective.
+            harness.run_steps(100);
+            click(&mut harness, pos);
+            assert_eq!(
+                harness.state().started,
+                vec![harness.state().targets.clone()]
+            );
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_result_frame_pointer_approval_is_consumed() {
+        use egui_kittest::kittest::Queryable;
+        let f = Section1451DialogFixture::new(
+            DeleteConfirmKind::RecycleBin,
+            section1451_mixed_targets(),
+        );
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(720.0, 480.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+        harness.run_steps(4);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(30);
+        harness.state().assert_measuring();
+        harness.state().result(DeleteConfirmKind::OverCapacity);
+        // This is a new click at the original Delete position on the result frame.
+        harness.event(section1451_pointer_button(delete, true));
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        harness.state().assert_warning();
+        harness.run_steps(30);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        assert_eq!(
+            harness.state().started,
+            vec![harness.state().targets.clone()]
+        );
+    }
+
+    #[test]
+    fn section1451_dialog_first_red_frame_consumes_click() {
+        use egui_kittest::kittest::Queryable;
+        let f = Section1451DialogFixture::new(
+            DeleteConfirmKind::OverCapacity,
+            section1451_mixed_targets(),
+        );
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(720.0, 480.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+        harness.run_steps(4);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        // A new request draws its first red frame under the already pressed button.
+        let targets = harness.state().targets.clone();
+        harness.state_mut().app.request_delete_confirm(targets);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        harness.state().assert_warning();
+        harness.run_steps(30);
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        assert_eq!(
+            harness.state().started,
+            vec![harness.state().targets.clone()]
+        );
+    }
+
+    #[test]
+    fn section1451_dialog_first_red_frame_press_cannot_approve_on_release() {
+        use egui_kittest::kittest::Queryable;
+        let f = Section1451DialogFixture::new(
+            DeleteConfirmKind::OverCapacity,
+            section1451_mixed_targets(),
+        );
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(720.0, 480.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+        harness.run_steps(4);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.run_steps(1);
+        let targets = harness.state().targets.clone();
+        harness.state_mut().app.request_delete_confirm(targets);
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.state().assert_warning();
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        harness.state().assert_warning();
+        harness.run_steps(30);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        assert_eq!(
+            harness.state().started,
+            vec![harness.state().targets.clone()]
         );
     }
 
@@ -8055,6 +10196,8 @@ mod delete_confirm_tests {
                         ctx,
                         "sample.jpg をゴミ箱に移動しますか？",
                         DeleteConfirmSelection::Delete,
+                        false,
+                        false,
                     );
                 });
             });
@@ -8072,7 +10215,9 @@ mod delete_confirm_tests {
     fn delete_confirm_state_transition_returns_delete_worker_seam_or_cancels() {
         let mut shown = true;
         let mut targets = vec![delete_file_target("a.jpg"), delete_file_target("b.jpg")];
-        let mut label = Some("confirm".to_owned());
+        let mut label = Some(DeleteConfirmStage::ask_with_label_for_test(
+            "confirm".to_owned(),
+        ));
         let paths = apply_delete_confirm_action(
             DeleteConfirmAction::Delete,
             &mut shown,
@@ -8091,7 +10236,9 @@ mod delete_confirm_tests {
         for action in [DeleteConfirmAction::Cancel, DeleteConfirmAction::None] {
             let mut shown = true;
             let mut targets = vec![delete_file_target("keep.jpg")];
-            let mut label = Some("confirm".to_owned());
+            let mut label = Some(DeleteConfirmStage::ask_with_label_for_test(
+                "confirm".to_owned(),
+            ));
             let paths = apply_delete_confirm_action(action, &mut shown, &mut targets, &mut label);
             assert!(paths.is_none());
             if action == DeleteConfirmAction::Cancel {

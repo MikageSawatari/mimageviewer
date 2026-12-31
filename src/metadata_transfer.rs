@@ -7064,11 +7064,46 @@ fn cleanup_bundle_generations(bundle_dir: &Path, keep: &str) {
         let removable = fs::symlink_metadata(&path)
             .ok()
             .is_some_and(|metadata| metadata.is_dir() && !metadata_is_reparse(&metadata));
-        if removable && let Err(error) = fs::remove_dir_all(&path) {
-            crate::log!(
-                "metadata export: unpublished generation cleanup failed {}: {error}",
-                path.display()
-            );
+        if removable {
+            let cleanup = (|| -> Result<(), String> {
+                let shards = path.join(SHARDS_DIRNAME);
+                crate::addon::reject_pack_links("metadata export", &path, &shards)
+                    .map_err(crate::addon::PackScanError::message)?;
+                let mut files = Vec::new();
+                match fs::read_dir(&shards) {
+                    Ok(entries) => {
+                        for entry in entries {
+                            let name = entry.map_err(|e| e.to_string())?.file_name();
+                            if name
+                                .to_str()
+                                .and_then(|name| name.strip_suffix(".jsonl"))
+                                .is_some_and(|name| {
+                                    name.len() == 64
+                                        && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                                })
+                            {
+                                files.push(Path::new(SHARDS_DIRNAME).join(name));
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+                crate::owned_files::remove_listed(
+                    "metadata export",
+                    &path,
+                    &files,
+                    &[SHARDS_DIRNAME.into()],
+                )?;
+                crate::owned_files::remove_empty_root("metadata export", &path);
+                Ok(())
+            })();
+            if let Err(error) = cleanup {
+                crate::log!(
+                    "metadata export: unpublished generation cleanup failed {}: {error}",
+                    path.display()
+                );
+            }
         }
     }
 }
@@ -13684,7 +13719,11 @@ mod tests {
         let stale = uuid::Uuid::new_v4().simple().to_string();
         let stale_dir = bundle_generation_dir(&bundle, &stale);
         fs::create_dir_all(stale_dir.join(SHARDS_DIRNAME)).unwrap();
-        fs::write(stale_dir.join("orphan.bin"), vec![1_u8; 1024]).unwrap();
+        fs::write(
+            stale_dir.join(SHARDS_DIRNAME).join(shard_filename("old")),
+            vec![1_u8; 1024],
+        )
+        .unwrap();
 
         export_at(&data, &root, false, &cancel, no_progress).unwrap();
         assert!(!stale_dir.exists());
@@ -13694,6 +13733,23 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert_eq!(generations, vec![active]);
+    }
+
+    #[test]
+    fn old_generation_cleanup_preserves_unknown_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let stale = uuid::Uuid::new_v4().simple().to_string();
+        let keep = uuid::Uuid::new_v4().simple().to_string();
+        let generation = bundle_generation_dir(temp.path(), &stale);
+        let shards = generation.join(SHARDS_DIRNAME);
+        fs::create_dir_all(&shards).unwrap();
+        fs::write(generation.join("orphan.bin"), b"user").unwrap();
+        fs::write(shards.join("memo.txt"), b"user").unwrap();
+        fs::write(shards.join(shard_filename("old")), b"owned").unwrap();
+        cleanup_bundle_generations(temp.path(), &keep);
+        assert!(generation.join("orphan.bin").is_file());
+        assert!(shards.join("memo.txt").is_file());
+        assert!(!shards.join(shard_filename("old")).exists());
     }
 
     #[test]

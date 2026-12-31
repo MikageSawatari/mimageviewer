@@ -269,11 +269,22 @@ fn auto_tag_review_checks_versions_rotation_and_signatures_without_source_io() {
     );
     assert_eq!(f.backend.source_reads, reads);
     drop(rotations);
-    std::fs::write(f.dir.path().join("tags.db"), b"fictional invalid sqlite").unwrap();
-    assert!(matches!(
-        f.backend.check_rows(&rows, &snapshot),
-        Err(Failure::Work(_))
-    ));
+    // Use a fresh folder: a write-ahead log left beside the store above can still
+    // serve its old rows after the main file is overwritten.
+    let unreadable = tempfile::tempdir().unwrap();
+    std::fs::write(
+        unreadable.path().join("tags.db"),
+        b"fictional invalid sqlite",
+    )
+    .unwrap();
+    f.backend.data = unreadable.path().to_owned();
+    match f.backend.check_rows(&rows, &snapshot) {
+        Err(Failure::Work(_)) => {}
+        Err(error) => panic!("expected a work failure, got {error:?}"),
+        Ok(Read::Ready(done)) => panic!("read an unreadable store: {done:?}"),
+        Ok(Read::Bad) => panic!("expected a work failure, got Bad"),
+        Ok(Read::Cancelled) => panic!("expected a work failure, got Cancelled"),
+    }
 }
 
 #[test]

@@ -294,13 +294,8 @@ pub(crate) fn require_usable(state: TrtEngineState) -> Result<TrtEngineState, St
 pub(crate) fn startup(root: &Path) -> TrtEngineState {
     let result: Result<TrtEngineState, crate::addon::StartupError> = (|| {
         if pending(root).map_err(crate::addon::StartupError::Check)? {
-            for name in ["active.json", "active.json.tmp"] {
-                remove_file(root, &root.join(name)).map_err(crate::addon::StartupError::Removal)?;
-            }
-            for name in ["packs", "downloads"] {
-                crate::addon::remove_tree(AddonKind::MangaJaNaiTrt, root, &root.join(name))
-                    .map_err(crate::addon::StartupError::Removal)?;
-            }
+            crate::addon::remove_installed_files(AddonKind::MangaJaNaiTrt, root)
+                .map_err(crate::addon::StartupError::Removal)?;
             let pending = marker(root).map_err(crate::addon::StartupError::Removal)?;
             remove_file(root, &pending).map_err(crate::addon::StartupError::Removal)?;
             crate::addon::remove_empty_root(AddonKind::MangaJaNaiTrt, root);

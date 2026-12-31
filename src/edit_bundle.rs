@@ -186,7 +186,7 @@ impl PageEditBundle {
             source_size: target_size,
             adjust: self.adjust.clone(),
             mask: self.mask.as_ref().map(transform_mask),
-            conceal: self.conceal.as_ref().map(transform_mask),
+            conceal: self.conceal.clone(),
             local_adjust_layers,
             export_crop,
             comic: self
@@ -701,6 +701,27 @@ mod tests {
                 thickness: 2.0,
             }],
             size: [2, 2],
+        }
+    }
+
+    #[test]
+    fn section1453_paste_keeps_conceal_dimensions_while_erase_resizes() {
+        let saved = sample_mask();
+        let bundle = PageEditBundle {
+            source_size: [12, 16],
+            mask: Some(saved.clone()),
+            conceal: Some(saved.clone()),
+            ..Default::default()
+        };
+        for target in [[1, 1], [7, 9], [30, 12]] {
+            let transformed = bundle.transformed_to(target).unwrap();
+            let conceal = transformed.conceal.as_ref().unwrap();
+            assert_eq!(conceal.size, saved.size);
+            assert_eq!(conceal.pixels, saved.pixels);
+            assert_eq!(conceal.shapes, saved.shapes);
+            assert_eq!(transformed.mask.as_ref().unwrap().size, target);
+            let prepared = transformed.prepare().unwrap();
+            assert_eq!(prepared.conceal.unwrap().size, saved.size);
         }
     }
 

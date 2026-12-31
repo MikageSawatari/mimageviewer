@@ -1995,6 +1995,9 @@ mod tests {
                 app.erase_selected_shape = Some(0);
             } else if mode == 1 {
                 app.conceal_mode = true;
+                // Entering the tool always fixes both sizes; nudges scale by their ratio.
+                app.conceal_mask_size = [80, 120];
+                app.conceal_entry_image_size = [80, 120];
                 app.conceal_shapes.push(shape);
                 app.conceal_selected_shape = Some(0);
             } else {

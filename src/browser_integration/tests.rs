@@ -422,13 +422,64 @@ fn browser818_registration_cleanup_does_not_follow_junctions() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
+    fs::write(old.join("memo.txt"), b"user").unwrap();
+    fs::write(old.join("config.json"), b"owned").unwrap();
     let cleaned = backend::cleanup(&env, None, &mut NativeFiles);
-    if alias.exists() {
+    use std::os::windows::fs::MetadataExt;
+    let retained_alias =
+        fs::symlink_metadata(&alias).is_ok_and(|metadata| metadata.file_attributes() & 0x400 != 0);
+    if retained_alias {
         fs::remove_dir(&alias).unwrap();
     }
     cleaned.unwrap();
-    assert!(!old.exists());
+    assert!(retained_alias);
+    assert_eq!(fs::read(old.join("memo.txt")).unwrap(), b"user");
+    assert!(!old.join("config.json").exists());
+    assert!(!old.join(HOST_EXE).exists());
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"image");
+}
+
+#[cfg(windows)]
+#[test]
+fn browser818_registration_and_unregistration_keep_linked_old_config() {
+    use std::os::windows::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let env = environment(root.path());
+    let mut registry = MemoryRegistry::default();
+    let mut files = TestFiles::default();
+    backend::register(&env, &env.default_output, &mut registry, &mut files).unwrap();
+    let old = generation(&env);
+    let outside = root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"user").unwrap();
+    let config = old.join("config.json");
+    fs::remove_file(&config).unwrap();
+    let _junction = crate::addon::TestJunction::new(&config, &outside);
+    let stale = env.managed().join("generation-disposable");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("config.json"), b"owned").unwrap();
+    backend::register(
+        &env,
+        &root.path().join("another-output"),
+        &mut registry,
+        &mut files,
+    )
+    .unwrap();
+    assert_ne!(generation(&env), old);
+    assert!(!stale.exists());
+    assert!(!old.join(HOST_EXE).exists());
+    assert_ne!(
+        fs::symlink_metadata(&config).unwrap().file_attributes() & 0x400,
+        0
+    );
+    backend::unregister(&env, &mut registry, &mut files).unwrap();
+    assert!(registry.values.is_empty());
+    assert!(!env.manifest().exists());
+    assert_ne!(
+        fs::symlink_metadata(&config).unwrap().file_attributes() & 0x400,
+        0
+    );
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"user");
 }
 
 #[test]
@@ -779,8 +830,25 @@ fn browser818_registration_uninstaller_owns_only_matching_manifest_and_does_not_
         assert!(script.contains(key));
     }
     assert!(script.contains("CompareText(Value, Manifest) = 0"));
+    let cleanup = script
+        .split("procedure RemoveBrowserHostTree")
+        .nth(1)
+        .unwrap()
+        .split("procedure RemoveBrowserRegistration")
+        .next()
+        .unwrap();
+    assert!(cleanup.contains("FindFirst(Dir + '\\generation-*', FindRec)"));
+    assert!(cleanup.contains("((FindRec.Attributes and $400) = 0)"));
+    assert!(cleanup.contains("RemoveBrowserHostFile(Child + '\\mimageviewer-browser-host.exe')"));
+    assert!(cleanup.contains("RemoveBrowserHostFile(Child + '\\config.json')"));
+    assert!(cleanup.contains("RemoveBrowserHostFile(Dir + '\\to.mikage.mimageviewer.json')"));
+    assert!(!cleanup.contains("RemoveBrowserHostTree("));
+    assert!(!cleanup.contains("DeleteFile(Child)"));
+    assert!(!cleanup.contains("DelTree("));
+    assert!(cleanup.contains("RemoveDir(Child)"));
+    assert!(cleanup.contains("RemoveDir(Dir)"));
     assert!(
-        script.contains("if (FindRec.Attributes and $400) = 0 then RemoveBrowserHostTree(Child)")
+        script.contains("((FindRec.Attributes and $400) = 0) then RemoveBrowserHostTree(Root)")
     );
     let post = script
         .split("if CurUninstallStep = usPostUninstall then")

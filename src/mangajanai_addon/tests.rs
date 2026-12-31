@@ -627,7 +627,7 @@ fn mangajanai_scan_requested_once_during_startup_settles_by_polling_only() {
 fn mangajanai_startup_removal_failure_preserves_marker_and_siblings() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("addons/mangajanai");
-    installed_fixture(&root);
+    let (index, _) = installed_fixture(&root);
     fs::write(root.join("active.json"), b"unreadable json").unwrap();
     assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
     let depth = temp.path().join("addons/depth");
@@ -635,15 +635,26 @@ fn mangajanai_startup_removal_failure_preserves_marker_and_siblings() {
     fs::write(depth.join("active.json"), b"sibling").unwrap();
     fs::write(temp.path().join("settings.db"), b"user data").unwrap();
     reserve_removal(&root).unwrap();
-    // Force deletion failure without links or OS-specific file locks.
-    fs::remove_file(root.join("active.json")).unwrap();
-    fs::create_dir(root.join("active.json")).unwrap();
+    // A directory named like an owned file is kept, not an error, so hold a
+    // listed file open without sharing to make its deletion fail.
+    let model = root.join("packs").join(MODEL_ID).join(&index.files[0].name);
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&model)
+            .unwrap()
+    };
     let (state, event) = run_task(Task::Startup, &root, &AtomicBool::new(false), &|_| {});
     assert_eq!(state, InstallationState::RemovalPending);
     assert!(matches!(event, AddonEvent::Error { .. }));
     assert!(root.join(REMOVE_PENDING).exists());
-    fs::remove_dir(root.join("active.json")).unwrap();
+    assert!(model.exists());
+    drop(held);
     assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
+    assert!(!model.exists());
+    assert!(!root.join(REMOVE_PENDING).exists());
     assert_eq!(fs::read(depth.join("active.json")).unwrap(), b"sibling");
     assert_eq!(
         fs::read(temp.path().join("settings.db")).unwrap(),
@@ -655,10 +666,16 @@ fn mangajanai_startup_removal_failure_preserves_marker_and_siblings() {
 fn startup_reserved_removal_removes_installed_root() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("addons/mangajanai");
-    installed_fixture(&root);
+    let (index, _) = installed_fixture(&root);
     fs::write(root.join("active.json.tmp"), b"temporary").unwrap();
-    fs::create_dir(root.join("downloads")).unwrap();
-    fs::write(root.join("downloads/partial"), b"partial").unwrap();
+    let downloads = root.join("downloads").join(&index.model_id);
+    let file = &index.files[0];
+    let asset = file
+        .parts
+        .first()
+        .map_or(file.name.as_str(), |part| part.name.as_str());
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(downloads.join(format!("{asset}.partial")), b"partial").unwrap();
     reserve_removal(&root).unwrap();
     assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
     assert!(!root.exists());
@@ -682,12 +699,30 @@ fn startup_reserved_removal_keeps_unknown_root_files() {
     let root = temp.path().join("addons/mangajanai");
     installed_fixture(&root);
     fs::write(root.join("unknown"), b"keep").unwrap();
+    let pack = std::fs::read_dir(root.join("packs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(pack.join("memo.txt"), b"user").unwrap();
+    std::fs::create_dir_all(root.join("downloads")).unwrap();
+    std::fs::write(root.join("downloads/partial"), b"user").unwrap();
     reserve_removal(&root).unwrap();
     assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
     assert!(root.is_dir());
     assert_eq!(fs::read(root.join("unknown")).unwrap(), b"keep");
     assert!(!root.join(REMOVE_PENDING).exists());
-    assert!(!root.join("packs").exists());
+    assert_eq!(std::fs::read(pack.join("memo.txt")).unwrap(), b"user");
+    let names: Vec<_> = std::fs::read_dir(&pack)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("memo.txt")]);
+    assert_eq!(
+        std::fs::read(root.join("downloads/partial")).unwrap(),
+        b"user"
+    );
     assert!(!root.join("active.json").exists());
 }
 

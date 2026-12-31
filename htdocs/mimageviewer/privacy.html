@@ -164,9 +164,9 @@
       保存後に記録や mIV への受け渡しが失敗しても、保存した画像は残ります。ネットワーク共有や同期フォルダを保存先に選んだ場合は、その保存先や同期ソフトの動作に従います。</p>
     <p>「連携を解除」では、上のキーのうち mIV 自身の案内ファイルを指すものと、案内ファイル・中継プログラム・その設定を削除します。
       使用中で削除できない中継プログラムと設定は残す場合があります。保存した画像とブラウザ拡張は削除しません。
-      インストーラ版のアンインストールでも、実行した Windows アカウントの登録と <code>browser-host</code> を削除します。
+      インストーラ版のアンインストールでも、実行した Windows アカウントの登録と <code>browser-host</code> 内の連携用ファイルを削除します。保存データをすべて削除する確認で「いいえ」を選ぶと、自分で置いたファイルと、それが入ったフォルダは残ります。
       別の管理者アカウントで実行すると、使っていたアカウントの登録は残るため、<strong>アンインストールの前に mIV の環境設定で連携を解除してください</strong>。
-      保存先を <code>%APPDATA%\mimageviewer</code> の中に変更し、アンインストール時に設定とキャッシュの削除を選んだ場合は、その中の画像も削除対象になります。
+      保存先を <code>%APPDATA%\mimageviewer</code> の中に変更し、アンインストール時に保存したデータの削除を選んだ場合は、その中の画像も削除対象になります。
       <a href="manual/browser-integration.html">登録・解除と拡張機能の入れ方</a>もご覧ください。</p>
     <p>音楽ビデオエディタは、利用者が選んだ保存先にプロジェクト（<code>.mivmv.json</code>）、MP4、LRC、連番 PNG を保存します。
       プロジェクトには編集内容と音声・画像の保存場所を記録し、素材そのものは埋め込みません。
@@ -231,7 +231,7 @@
     <div class="info-box">
       mImageViewer 自身のデータの保存先は <code>%APPDATA%\mimageviewer</code>（インストーラ版・単体exe版）、
       またはポータブル版では実行ファイルと同じ場所の <code>data</code> フォルダです。
-      アンインストール時に削除できます。
+      インストーラ版のアンインストールで「はい」を選ぶと、このフォルダに保存したデータがすべて削除されます。「いいえ」を選ぶとデータは残ります。
       リモート閲覧用サービスの動作記録等は、通常版では別の <code>%APPDATA%\mimageviewer-remote\</code> に保存され、
       アンインストール後も残ります。ポータブル版は <code>data</code> と同じ場所の <code>data-remote</code> を使います。
       不要になった場合は、アプリを終了してから手動で削除できます。
@@ -541,9 +541,9 @@
       An image that has been saved remains even if writing this information or handing it to mIV subsequently fails. Network shares and synchronized destinations follow the behavior of that destination or synchronization software.</p>
     <p>Unregistering removes the registry entries above only when they point to mIV's own manifest, along with the manifest, handoff program, and its settings.
       A program and its settings may remain if they are in use and cannot be deleted. Saved images and the browser extension are not removed.
-      The installer uninstaller also removes registration and <code>browser-host</code> for the Windows account running it.
+      The installer uninstaller also removes registration and integration files in <code>browser-host</code> for the Windows account running it. If you choose No when asked whether to delete all saved data, files you placed there and the folders containing them are kept.
       If you uninstall using a different administrator account, the original account's registration remains. <strong>Unregister browser integration in mIV Preferences before uninstalling.</strong>
-      If you changed the image destination to a folder inside <code>%APPDATA%\mimageviewer</code> and choose to delete settings and cache during uninstall, those images are also included in that deletion.
+      If you changed the image destination to a folder inside <code>%APPDATA%\mimageviewer</code> and choose to delete all saved data during uninstall, those images are also included in that deletion.
       See the <a href="manual/browser-integration.html">manual for registration, removal, and installing the extension</a>.</p>
     <p>Everything filename search sends your query to Everything running on the same PC and receives file locations locally.
       mImageViewer does not save the result list. If search input history is enabled, queries are saved in that history on your PC, but not in diagnostic logs.
@@ -599,8 +599,8 @@
     </ul>
     <div class="info-box">
       mImageViewer's own data is stored in <code>%APPDATA%\mimageviewer</code> (installer / single-exe editions),
-      or in a <code>data</code> folder next to the executable (portable edition). It can be
-      removed when you uninstall the App.
+      or in a <code>data</code> folder next to the executable (portable edition).
+      When you uninstall the installer edition and choose Yes to delete saved data, the entire data folder is deleted. Choosing No keeps the data for reinstallation.
       In the installer and single-exe editions, the remote-viewing service stores operation records and related data separately in
       <code>%APPDATA%\mimageviewer-remote\</code>. This folder remains after uninstalling. The portable edition
       uses a <code>data-remote</code> folder alongside <code>data</code>.

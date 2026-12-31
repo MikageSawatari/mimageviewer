@@ -97,6 +97,8 @@ impl App {
         self.book_shelf.snapshot = None;
         self.book_shelf.phase = Phase::Idle;
         self.book_manager_rename_inputs.clear();
+        // The confirmation describes a folder on the previous shelf.
+        self.book_manager_delete_confirm = None;
     }
 
     pub(crate) fn book_list_refresh_pending(&self) -> bool {

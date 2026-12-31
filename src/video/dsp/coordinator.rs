@@ -247,14 +247,20 @@ impl DspProcessingCoordinator {
         }
     }
 
-    /// Exit may wait for one bounded period. A timeout forbids querying either shared bridge.
-    pub fn quiesce_for_exit(&self, deadline: Instant) -> bool {
+    /// Close admission immediately, before exit-time resume and settings capture.
+    pub fn begin_exit_quiescence(&self) {
         let mut state = self.state.lock().unwrap();
         state.exiting = true;
         state.next_request = state.next_request.saturating_add(1);
         state.desired = None;
         state.granted = None;
         self.changed.notify_all();
+    }
+
+    /// Wait for existing owners using the deadline from the start of quiescence.
+    /// A timeout forbids querying either shared bridge.
+    pub fn wait_for_exit_quiescence(&self, deadline: Instant) -> bool {
+        let mut state = self.state.lock().unwrap();
         while state.in_flight > 0 || state.resetting.is_some() || state.remote_owner.is_some() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -606,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_quiescence_times_out_while_remote_worker_owns_bridge() {
+    fn session_end_1448_exit_quiescence_times_out_while_remote_worker_owns_bridge() {
         let coordinator = Arc::new(DspProcessingCoordinator::default());
         let cancel = AtomicBool::new(false);
         let remote = coordinator
@@ -621,10 +627,11 @@ mod tests {
                 .unwrap()
                 .grant()
         );
-        assert!(!coordinator.quiesce_for_exit(Instant::now() + Duration::from_millis(1)));
+        coordinator.begin_exit_quiescence();
+        assert!(!coordinator.wait_for_exit_quiescence(Instant::now()));
         assert!(!coordinator.local_dry_resume_allowed());
         assert!(coordinator.permit(remote).is_none());
         coordinator.cancel(remote);
-        assert!(coordinator.quiesce_for_exit(Instant::now() + Duration::from_secs(1)));
+        assert!(coordinator.wait_for_exit_quiescence(Instant::now()));
     }
 }

@@ -9,6 +9,7 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [addon-removal-1445-plan.md](addon-removal-1445-plan.md) | §1.1445 追加モデル・編集用パック・TensorRT 部品・動画の途中データ等の削除と再導入。把握しているファイルだけを削除する共通処理、退避、リンク、予約削除の順序 |
 | [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) | §1.1212 キー・マウス・ジェスチャ・リング・パッドX+方向の全10画面共通化。候補と実行、3タブの設定、矢印優先、右クリックとの共通操作、互換性と更新履歴案。画面の対応は [ui-parity.md](input-assignment-1212/ui-parity.md)、修正記録は [stage5-fixes.md](input-assignment-1212/stage5-fixes.md)・[stage7-fixes.md](input-assignment-1212/stage7-fixes.md) |
 | [row-stars-1403-1404.md](row-stars-1403-1404.md) | §1.1403・§1.1404 削除・名前の変更の後に、ほかの行の★と回転を保つ。行の番号で持つ値の持ち主、当たった行だけの読み直し、読み取りに失敗した時、残る制限 |
 | [seekbar-wheel-1263-plan.md](seekbar-wheel-1263-plan.md) | §1.1263 動画・音楽のシークバーの上のホイールで、カーソルを左右に動かす。受ける順番、端での止め方、窓のスレッドへの渡し方、設定 |
@@ -150,7 +151,9 @@
 | [video-gpu-idle-release-1311-plan.md](video-gpu-idle-release-1311-plan.md) | **設計 / 未実装** (§1.1311)。動画を閉じて 5 分、またはトレイに入れた時に、使い回し用の面を手放して `Flush` を呼び、GPU メモリを返す |
 | [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
 | [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 段 T・実装済み (ブランチだけ、未出荷、実機未確認)**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
+| [session-end-1448-plan.md](session-end-1448-plan.md) | **§1.1448 実装済み・テスト未実施**。Windows のサインアウト・シャットダウンを、普通の終了と同じ道につなぐ |
 | [tray-autostart-1417-plan.md](tray-autostart-1417-plan.md) | **§1.1417 段 A 実装・検証待ち**。Windows の起動時に窓を見せずトレイで始める設定。最初の表示の決定、起動時の一覧を開く時点、登録の正本、試作で測る項目 |
+| [tray-once-1442-plan.md](tray-once-1442-plan.md) | **§1.1442・§1.1447 実装済み、実機の確認待ち**。タスクトレイの常駐をオフ → オンにしても右クリックメニューが効くように、スレッド・メニュー・登録を 1 回だけ作る |
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
 | [pdf-page-count-cache-plan.md](pdf-page-count-cache-plan.md) | PDF ページ数キャッシュ、worker 境界、失敗時の扱いを触るとき |
 | [preset-and-adjustment.md](preset-and-adjustment.md) | 補正・プリセット・AI キャッシュを触るとき。**無効化ルールの早見表** |
@@ -260,6 +263,7 @@
 | [music-lab-validation-checklist.md](music-lab-validation-checklist.md) | `tools/music_lab` / `crates/music-core` の実機検証チェックリスト。長尺ロード、自動再生、timeline 部分描画、spectrum analyzer、音切れ計測、本体統合時の置き換え境界を整理 |
 | [compile-book-plan.md](compile-book-plan.md) | **v1.7.0 初期実装済み / 操作感調整前**。「製本」機能 = 複数の本/フォルダからページだけを集めて任意順に並べた束を作る。NeeView の参照型プレイリストと違いコピー型スナップショット (元削除に強い)。確定事項: 束=番号付き画像だけの純フォルダ (マーカー/サイドカー無し)・ページ順はゼロ埋め4桁連番ファイル名が正本 (Explorer/zip で順序自明)、1冊上限9999ページ、編集中はメモリ順序・専用モード退出時に遅延リネームフラッシュ (1000ページ最悪0.6秒実測)、置き場所は全ビルド `Pictures\mimageviewer\books` 既定・設定可 (portable も Pictures、capture既定は不変)、本の識別=場所ベース (ルート直下フォルダ)、**本フォルダは索引対象外+お気に入り登録対象外+ソート番号順固定** (大量リネーム時の索引チャーン回避、中はCtrl+F/ツールバーでin-memory絞り込み)、**本ページは焼き込み済み画像を正本にしつつ mIV 内部DBのタグ/★/補正/消しゴム/補正レイヤー/隠蔽/注釈/切り取りは後段で許可** (外部サイドカー無し、グローバル/お気に入り補正は継承しない、回転は抑制)、**並べ替えは専用モード** (小サムネ+ホバー拡大、shell ドラッグアウト回避)。複製は無加工コピー最優先 (グリッド追加では無補正なら通常画像/ZIP 内画像を再エンコードしない。PDF/動画/焼き込みのみエンコード)。追加トリガはグリッド(カーソル/選択)・画像・動画フレーム・クリップボード画像を追加先の本へ。既存 export/capture/コピー/グリッド流用。**追補 (2026-06-19, §11, 設計のみ): クイック追加=本のピン留め (`show_shortcut` 流用)・重複 skip+トースト（未実装の旧案。現行は再追加） / 登録済みバッジ (`book_membership_db`, パスベース provenance) / ツールバー本棚の折りたたみ・プルダウン表示。** |
 | [book-page-origin-plan.md](book-page-origin-plan.md) | **記録は実装済み (独立レビュー前)、移動は未実装 (§1.1345)**。本へ追加したページの元の場所を mIV のデータ側へ記録し、本の一覧から元のファイルや ZIP・PDF の中のページへ移動する。入口ごとに何を記録するか、本の並べ替え・移動・削除での扱い、コレクションの「元の場所へ移動」との揃え方 |
+| [book-delete-recycle-1446-plan.md](book-delete-recycle-1446-plan.md) | §1.1446「製本の管理」の本の削除を、一覧の削除と同じ経路でごみ箱へ入れる。改名の段を外した理由、確認の文、失敗の扱い |
 | [book-video-pages-1200-plan.md](book-video-pages-1200-plan.md) | **段階 1 実装済み (実機未確認)、段階 3 はこれから**。§1.1200 本棚の本に動画も置けるようにする。動画を画像と同じ番号付きのページにする案、「ページ = 画像」を前提にした所の一覧、前の版との互換、段階の分け方 |
 | [toolbar-customization-plan.md](toolbar-customization-plan.md) | **実装済み (v2.0.0)**。ツールバーのセクション統一モデル + カスタマイズ refactor。全セクション (お気に入り/タグ/本棚/列/比率/ソート…) を 1 コンポーネントに揃え、**項目 左クリック=副作用なし (開く/ビュー) / 右クリック=副作用あり (追加/付与)**、表示形式 (展開/折りたたみ/プルダウン) を一般化、セクションの表示ON/OFF・順序 (ドラッグ並べ替え)・設定を**右クリック/⚙ に集約**して環境設定のツールバーページを撤去。順序はデータ駆動 (`ToolbarSectionId` の永続 Vec、`details_column_order` と同型)。詳細ヘッダー右クリックの idiom 流用。**①②整理機能より先行**。一度に完成形を目指す |
 | [version-highlights-plan.md](version-highlights-plan.md) | 更新後の「重要な変更点」をオフラインの埋め込みデータから累積表示する仕組み。§1.232では `whats_new_acknowledged_version` から未読を選び、利用者が閉じたときだけ保存する。起動時に欠落項目を移行・保存。3モードのビューア表示中は、初回設定・マウス移行案内・ネットワーク通知とともに描画とモーダル判定を保留する。ヘルプ再表示は現行版以下の最新 entry。選択純関数・状態遷移・実DB・snapshot・`--whatsnew-from` で検証。無効化設定なし |
@@ -305,6 +309,7 @@
 | [screenshot-howto.md](screenshot-howto.md) | 製品ページ用スクリーンショット手順 |
 | [e2e-smoke-test.md](e2e-smoke-test.md) | E2E スモークテストのチェックリスト |
 | [release-operations.md](release-operations.md) | **リリース運用メモ**。[release-checklist.md](release-checklist.md)「リリース手順チェックリスト」の補助。過去リリースで踏んだ落とし穴・判断基準・復旧手順 (stale core cache / 署名セッション切れ / タグ再打ち直し / FFmpeg LGPL ソース同一性 / ポータブル AV 誤検知 / 通常設定を使わない隔離 UI 検証 / 配布チャネル別の注意) を集約。別セッション / Codex への引き継ぎ用 |
+| [store-certification-notes.md](store-certification-notes.md) | **Microsoft Store の「認定の注意事項」の文**。版番号を書かない形で、申請のたびにそのまま貼る。 |
 | [development-build-and-test.md](development-build-and-test.md) | 開発中の `cargo check` / 絞り込みテスト / 軽量 core ビルドと、リリース前の全体テストゲートの使い分け |
 | [test-video-generation.md](test-video-generation.md) | `testimage/movie/test_*fps_*p_sync.mp4` (FFmpeg testsrc2 + sine ビープ) の再生成手順 |
 | [ui-snapshot-policy.md](ui-snapshot-policy.md) | egui_kittest によるスナップショットテストの運用方針 |

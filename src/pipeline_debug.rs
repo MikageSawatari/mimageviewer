@@ -782,23 +782,25 @@ impl App {
         idx: usize,
         source_size: Option<[usize; 2]>,
     ) -> Option<DebugMask> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
         if self.conceal_mode && self.fullscreen_idx == Some(idx) {
-            let mut mask = self.composite_conceal_mask()?;
-            let mut size = self.conceal_mask_size;
-            if let Some(target) = source_size
-                && target != size
-            {
-                mask = crate::mask_db::rescale_mask(&mask, size[0], size[1], target[0], target[1]);
-                size = target;
-            }
+            let size = source_size.unwrap_or(self.conceal_mask_size);
+            let mask = crate::conceal_db::composite_for_image(
+                self.conceal_mask.as_ref()?,
+                &self.conceal_shapes,
+                self.conceal_mask_size,
+                size,
+                &cancel,
+            )?;
             return Some(DebugMask { size, mask });
         }
         let size =
             source_size.or_else(|| self.best_pre_adjustment_source(idx).map(|p| p.resolution()))?;
         let key = self.page_path_key(idx)?;
         let db = self.conceal_db.as_ref()?;
-        let (mut mask, shapes) = db.get_full(&key, size[0], size[1])?;
-        crate::mask_db::rasterize_shapes_into(&mut mask, &shapes, size[0], size[1]);
+        let (bitmap, shapes, saved_size) = db.get_full_checked(&key).ok().flatten()?;
+        let mask =
+            crate::conceal_db::composite_for_image(&bitmap, &shapes, saved_size, size, &cancel)?;
         Some(DebugMask { size, mask })
     }
 }
@@ -1125,6 +1127,29 @@ fn unix_ms_now() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section1453_debug_db_and_draft_preserve_identical_covered_pixels() {
+        let mut env = crate::app::setup_app_for_test();
+        let page = env.tmp.path().join("debug-mask.png");
+        let app = &mut env.app;
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        app.fullscreen_idx = Some(0);
+        let key = app.page_path_key(0).unwrap();
+        let db =
+            crate::conceal_db::ConcealDb::open_at(&env.tmp.path().join("debug-mask.db")).unwrap();
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        db.set(&key, &bitmap, &[], 7, 5).unwrap();
+        app.conceal_db = Some(db);
+        let stored = app.debug_conceal_mask_for_idx(0, Some([3, 2])).unwrap();
+        app.conceal_mode = true;
+        app.conceal_mask = Some(bitmap);
+        app.conceal_mask_size = [7, 5];
+        let draft = app.debug_conceal_mask_for_idx(0, Some([3, 2])).unwrap();
+        assert_eq!(stored.mask, vec![false, false, false, false, false, true]);
+        assert_eq!(draft.mask, stored.mask);
+    }
 
     #[test]
     fn ai_colorize_debug_recomposition_does_not_apply_lut_for_ai_method() {

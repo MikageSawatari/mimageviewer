@@ -47568,7 +47568,9 @@ mod favorite_adjustment_defaults_tests {
         assert_eq!(delete_calls, 0);
         assert!(app.delete_pending.is_none());
         app.start_book_rename(&ctx, "Before".into(), "After".into());
-        app.start_book_delete(&ctx, "Before".into());
+        app.start_book_delete_with(&ctx, "Before".into(), |_, _| {
+            panic!("rejected book delete reached recycler")
+        });
         assert!(app.book_op_pending.is_none());
         assert!(app.book_structural_op.is_none());
         let book_folder = app.tmp.path().to_path_buf();
@@ -48405,7 +48407,14 @@ mod favorite_adjustment_defaults_tests {
             false,
         );
         app.rename_migration_queue.push_back(job);
-        let result = crate::books::delete_book_at(&data_dir, &actual_root, "Book").unwrap();
+        let result = crate::books::delete_book_at(
+            &data_dir,
+            &actual_root,
+            "Book",
+            None,
+            crate::delete_worker::recycle_tree_for_test,
+        )
+        .unwrap();
         app.settings.book_root = Some(app.tmp.path().join("changed-books-setting"));
         let (tx, rx) = std::sync::mpsc::channel();
         app.book_structural_op = Some(
@@ -57886,7 +57895,11 @@ mod favorite_adjustment_defaults_tests {
         app.show_delete_confirm = true;
         app.delete_targets =
             vec![DeleteTarget::from_grid_item(&GridItem::Image("C:/pics/old.jpg".into())).unwrap()];
-        app.delete_confirm_label = Some("old label".to_owned());
+        app.delete_confirm_stage = Some(
+            crate::ui_dialogs::context_menu::DeleteConfirmStage::ask_with_label_for_test(
+                "old label".to_owned(),
+            ),
+        );
 
         app.request_delete_confirm(vec![
             DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap(),
@@ -57898,7 +57911,7 @@ mod favorite_adjustment_defaults_tests {
             vec![DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap()]
         );
         assert!(
-            app.delete_confirm_label.is_none(),
+            app.delete_confirm_stage.is_none(),
             "new delete targets must force the warning label to be recomputed"
         );
     }
@@ -70751,7 +70764,13 @@ mod native_video_rating_key_tests {
                 let ctx = egui::Context::default();
                 let recycle_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 if book_delete {
-                    app.start_book_delete(&ctx, "Book".into());
+                    let worker_calls = std::sync::Arc::clone(&recycle_calls);
+                    let expected_target = target.clone();
+                    app.start_book_delete_with(&ctx, "Book".into(), move |hwnd, paths| {
+                        worker_calls.lock().unwrap().push(paths.to_vec());
+                        assert_eq!(paths, [expected_target.clone()]);
+                        crate::delete_worker::recycle_tree_for_test(hwnd, paths)
+                    });
                     assert!(app.book_structural_op.is_some());
                 } else {
                     let delete_target = DeleteTarget::from_grid_item(&app.items[0]).unwrap();
@@ -70812,9 +70831,7 @@ mod native_video_rating_key_tests {
                     );
                     std::thread::yield_now();
                 }
-                if !book_delete {
-                    assert_eq!(*recycle_calls.lock().unwrap(), vec![vec![target.clone()]]);
-                }
+                assert_eq!(*recycle_calls.lock().unwrap(), vec![vec![target.clone()]]);
                 assert!(!target.exists());
                 assert!(!untouched_ticket.load(std::sync::atomic::Ordering::Acquire));
                 assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 0);

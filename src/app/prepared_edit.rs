@@ -293,17 +293,20 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     if let Some((path, preset)) = &input.conceal {
         let db = crate::conceal_db::ConcealDb::open_readonly(path).map_err(|e| e.to_string())?;
         let [w, h] = pixels.resolution();
-        let mask = db
-            .get_raw(&input.page_key)
-            .and_then(|raw| crate::conceal_db::ConcealDb::materialize_raw(raw, w, h, Some(cancel)));
-        let (bitmap, shapes) = mask.unwrap_or_else(|| (vec![false; w * h], Vec::new()));
+        let mask = db.get_raw(&input.page_key).and_then(|raw| {
+            crate::conceal_db::ConcealDb::decode_raw(raw, Some(cancel))
+                .ok()
+                .map(|(entry, _)| entry)
+        });
+        let (bitmap, shapes, size) =
+            mask.unwrap_or_else(|| (vec![false; w * h], Vec::new(), [w, h]));
         pixels = crate::edit_source::materialize_conceal(
             &pixels,
             crate::edit_source::ConcealMaterialize {
                 mask: crate::edit_source::MaskSnapshot {
                     bitmap,
                     shapes,
-                    size: [w, h],
+                    size,
                 },
                 preset: preset.clone(),
             },

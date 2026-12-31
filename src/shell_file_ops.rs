@@ -45,7 +45,7 @@ const COPYENGINE_PENDING: i32 = 0x0027000B;
 const COPYENGINE_NOT_HANDLED: i32 = 0x00270003;
 const COPYENGINE_MERGE: i32 = 0x00270006;
 
-fn is_cancel_hresult(hr: i32) -> bool {
+pub(crate) fn is_cancel_hresult(hr: i32) -> bool {
     matches!(hr, COPYENGINE_USER_CANCELLED | WIN32_CANCELLED)
 }
 

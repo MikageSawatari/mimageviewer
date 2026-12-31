@@ -56,6 +56,7 @@ const SITES: &[Site] = &[
     Site { file: "src/ui_dialogs/context_menu.rs", function: "show_bookmark_grid_context_menu", count: 1, cases: &[], reason: "context_menu.rs::show_bookmark_grid_context_menu: titleless fixed-position context menu, not an independent dialog or confirmation." },
     Site { file: "src/ui_dialogs/context_menu.rs", function: "show_context_menu", count: 1, cases: &[], reason: "context_menu.rs::show_context_menu: titleless fixed-position context menu, not an independent dialog or confirmation." },
     Site { file: "src/ui_dialogs/context_menu.rs", function: "show_delete_confirm_modal", count: 1, cases: &["delete_confirm", "delete_confirm_many", "delete_confirm_many_long", "delete_confirm_many_fresh"], reason: "" },
+    Site { file: "src/ui_dialogs/context_menu.rs", function: "show_delete_measuring_modal", count: 1, cases: &["delete_confirm_measuring"], reason: "" },
     Site { file: "src/ui_dialogs/context_menu.rs", function: "show_delete_progress_dialog", count: 1, cases: &["delete_pending"], reason: "" },
     Site { file: "src/ui_dialogs/context_menu.rs", function: "show_fs_context_menu", count: 1, cases: &[], reason: "context_menu.rs::show_fs_context_menu: titleless fixed-position context menu, not an independent dialog or confirmation." },
     Site { file: "src/ui_dialogs/context_shortcuts.rs", function: "show_context_shortcuts_dialog", count: 1, cases: &["context_shortcuts_help"], reason: "" },

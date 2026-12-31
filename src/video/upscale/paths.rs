@@ -56,14 +56,22 @@ pub fn cleanup_owned_work_dir(
     let owner = work_dir_ownership(work_dir, source_path);
     match &owner {
         WorkDirOwnership::NoData | WorkDirOwnership::Own => {
-            if let Err(e) = std::fs::remove_dir_all(work_dir)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(format!(
-                    "作業フォルダを削除できません: {}: {e}",
-                    work_dir.display()
-                ));
-            }
+            let mut files: Vec<_> = listed_segment_files(work_dir)?
+                .into_iter()
+                .map(|name| Path::new(SEGMENTS_DIR_NAME).join(name))
+                .collect();
+            files.extend([
+                "final.mkv.part".into(),
+                format!("{MANIFEST_FILE_NAME}.tmp").into(),
+                MANIFEST_FILE_NAME.into(),
+            ]);
+            crate::owned_files::remove_listed(
+                "VideoUpscale",
+                work_dir,
+                &files,
+                &[SEGMENTS_DIR_NAME.into()],
+            )?;
+            crate::owned_files::remove_empty_root("VideoUpscale", work_dir);
         }
         WorkDirOwnership::Other(_) | WorkDirOwnership::Unreadable => {
             crate::log!(
@@ -85,6 +93,43 @@ pub fn manifest_path_for(source_path: &Path) -> PathBuf {
 
 pub fn segments_dir_for(work_dir: &Path) -> PathBuf {
     work_dir.join(SEGMENTS_DIR_NAME)
+}
+
+fn owned_segment_name(name: &str) -> bool {
+    let Some((index, suffix)) = name.split_once(".mkv") else {
+        return false;
+    };
+    if index.len() < 6 || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    suffix.is_empty()
+        || suffix == ".part"
+        || suffix.strip_prefix(".part.").is_some_and(|tail| {
+            let parts: Vec<_> = tail.split('-').collect();
+            parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+}
+
+pub(super) fn listed_segment_files(work_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let dir = segments_dir_for(work_dir);
+    crate::addon::reject_pack_links("VideoUpscale", work_dir, &dir)
+        .map_err(crate::addon::PackScanError::message)?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(|e| e.to_string())?.file_name();
+        if name.to_str().is_some_and(owned_segment_name) {
+            files.push(PathBuf::from(name));
+        }
+    }
+    Ok(files)
 }
 
 pub fn segment_file_name(index: u32) -> String {
@@ -275,6 +320,38 @@ pub(crate) mod tests {
             WorkDirOwnership::NoData
         );
         assert!(!work.exists());
+    }
+
+    #[test]
+    fn work_cleanup_removes_owned_names_and_preserves_unknown_files() {
+        for has_manifest in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("movie.mp4");
+            let work = write_owned_work_dir(&source);
+            if !has_manifest {
+                std::fs::remove_file(work.join(MANIFEST_FILE_NAME)).unwrap();
+            }
+            let segments = segments_dir_for(&work);
+            for name in ["000007.mkv.part.12345-2-7", "000007.mkv.part", "000007.mkv"] {
+                std::fs::write(segments.join(name), b"owned").unwrap();
+            }
+            std::fs::write(segments.join("memo.txt"), b"user").unwrap();
+            std::fs::write(work.join("memo.txt"), b"user").unwrap();
+            std::fs::write(work.join("final.mkv.part"), b"owned").unwrap();
+            std::fs::write(work.join(format!("{MANIFEST_FILE_NAME}.tmp")), b"owned").unwrap();
+            assert_eq!(
+                cleanup_owned_work_dir(&work, &source).unwrap(),
+                if has_manifest {
+                    WorkDirOwnership::Own
+                } else {
+                    WorkDirOwnership::NoData
+                }
+            );
+            assert_eq!(std::fs::read_dir(&segments).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(&work).unwrap().count(), 2);
+            assert!(work.join("memo.txt").is_file());
+            assert!(segments.join("memo.txt").is_file());
+        }
     }
 
     #[test]

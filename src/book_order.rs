@@ -992,7 +992,12 @@ mod tests {
             let result = if rename {
                 crate::books::rename_book(root, "B", "C")
             } else {
-                crate::books::delete_book(root, "B")
+                crate::books::delete_book(
+                    root,
+                    "B",
+                    None,
+                    crate::delete_worker::recycle_tree_for_test,
+                )
             }
             .unwrap();
             let crate::books::BookOpResult::ShelfUpdated { shelf, .. } = result else {
@@ -1012,6 +1017,25 @@ mod tests {
             );
             write_order(root, snapshot.token().unwrap(), &BookOrderPolicy::Name).unwrap();
         }
+    }
+
+    #[test]
+    fn section1446_book_delete_failure_skips_shelf_completion() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        folders(root, &["A", "B"]);
+        save(root, &["B", "A"]);
+        let original = fs::read(root.join(ORDER_FILE_NAME)).unwrap();
+        let result = crate::books::delete_book(root, "B", None, |_, paths| {
+            assert_eq!(paths, [root.join("B")]);
+            crate::delete_worker::DeleteChunkOutcome::all_failed(paths, "injected failure".into())
+        })
+        .unwrap();
+        assert!(matches!(result, crate::books::BookOpResult::DeleteFailed));
+        assert_eq!(fs::read(root.join(ORDER_FILE_NAME)).unwrap(), original);
+        assert_eq!(names(&read_snapshot(root).unwrap().rows), ["B", "A"]);
+        assert!(root.join("B").is_dir());
     }
 
     #[test]
