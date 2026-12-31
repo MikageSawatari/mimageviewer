@@ -418,7 +418,7 @@ windows-numerics = "0.2"
 winreg = "0.52"
 
 [dependencies]
-mimageviewer-safe-log = { path = "crates/safe-log", features = ["windows", "rusqlite", "egui", "uuid", "wgpu"] }
+mimageviewer-safe-log = { path = "crates/safe-log", features = ["windows", "rusqlite", "egui", "uuid", "wgpu", "ffmpeg"] }
 help-index = { path = "crates/help-index" }
 bytemuck = "1"
 mimageviewer-capture-file = { path = "crates/capture-file" }

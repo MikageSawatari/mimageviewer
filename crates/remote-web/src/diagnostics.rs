@@ -556,9 +556,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.jsonl");
         let logger = DiagnosticsLogger::open(&path, &[], &[]).unwrap();
-        let marker = "日本語 空白🙂 2024.jpg cafe";
-        let url = format!("/api/ai/jobs/{marker}/result?private={marker}");
-        logger.log_request(RequestLog {
+        let marker = "日本語 空白🙂\u{202e}2024.jpg cafe";
+        let other = "別文字 別名🙃\u{202e}2035.jpg babe";
+        assert_eq!(marker.len(), other.len());
+        for marker in [marker, other] {
+            let url = format!("/api/ai/jobs/{marker}/result?private={marker}");
+            logger.log_request(RequestLog {
             request_id: 7,
             timestamp_unix_ms: 5,
             method: marker,
@@ -604,16 +607,36 @@ mod tests {
             })),
             sensitive_values: Vec::new(),
         });
+        }
         drop(logger);
         let written = std::fs::read_to_string(path).unwrap();
-        for fragment in ["日本語", "空白", "🙂", "2024.jpg", "cafe", "secret=private"] {
+        for fragment in [
+            "日本語",
+            "空白",
+            "🙂",
+            "\u{202e}",
+            "2024.jpg",
+            "cafe",
+            "別文字",
+            "別名",
+            "🙃",
+            "2035.jpg",
+            "babe",
+            "secret=private",
+        ] {
             assert!(!written.contains(fragment), "{fragment}");
         }
-        let row: Value = serde_json::from_str(written.trim_end()).unwrap();
+        let rows: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], rows[1]);
+        let row = &rows[0];
         let length = format!("<text n{}>", marker.chars().count());
         assert_eq!(
             row,
-            json!({
+            &json!({
                 "request_id":7,"timestamp_unix_ms":5,"kind":"request","method":"unknown",
                 "path":"/api/ai/jobs/:id/result","status":200,"duration_ms":2.0,
                 "response_bytes":4096,"response_write_ok":true,"discarded_fields":6,

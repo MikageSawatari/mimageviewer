@@ -376,6 +376,43 @@ fn worker_loop(shared: Arc<Shared>) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, query: &str) {
+    let mut db = crate::tags_db::TagsDb::open_at(&root.join("tags.db")).unwrap();
+    let key = crate::tags_db::item_key_for_path(path);
+    db.set_item_tags(&key, query.split_whitespace(), crate::tags_db::source::EDIT)
+        .unwrap();
+    drop(db);
+    let mut service = TagViewSearchService::new().unwrap();
+    let result = crate::log_privacy_tests::content_stage("tag_view", || {
+        let pending = service
+            .submit(
+                root.to_owned(),
+                query.to_owned(),
+                TagViewKindFilter::All,
+                Default::default(),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap()
+            .unwrap()
+    });
+    service.shutdown();
+    assert!(service.join_for_test());
+    assert_eq!(result.query, query);
+    assert!(
+        result
+            .rows
+            .items
+            .iter()
+            .any(|item| matches!(item, crate::grid_item::GridItem::Image(image) if crate::tags_db::item_key_for_path(image) == key))
+    );
+}
+
 fn finish_result(
     mut result: TagViewResult,
     settings: &crate::settings::Settings,

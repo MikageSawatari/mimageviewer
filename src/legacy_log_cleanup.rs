@@ -556,7 +556,10 @@ mod tests {
         }
         for name in [
             "remote-web-log.jsonl",
+            "remote-web-log.1.jsonl",
             "remote-web-log.2.jsonl",
+            "remote-web-log.3.jsonl",
+            "remote-web-log.4.jsonl",
             "remote-web-log-v2.jsonl",
             "remote-web-log-v2.1.jsonl",
             "remote-web-log.01.jsonl",
@@ -610,12 +613,29 @@ mod tests {
             );
         }
         assert!(!remote.join("remote-web-log.jsonl").exists());
-        assert!(!remote.join("remote-web-log.2.jsonl").exists());
+        for generation in 1..=4 {
+            assert!(
+                !remote
+                    .join(format!("remote-web-log.{generation}.jsonl"))
+                    .exists()
+            );
+        }
         assert!(remote.join("remote-web-log-v2.jsonl").exists());
         assert!(remote.join("remote-web-log-v2.1.jsonl").exists());
         assert!(remote.join("remote-web-log.01.jsonl").exists());
         assert!(remote.join("remote-web-log.5.jsonl").exists());
         assert!(remote.join("remote-web-log.9999.jsonl").exists());
+        // A previous-version run can write these names again after an upgrade.
+        fs::write(core.join("mimageviewer.log"), b"old version again").unwrap();
+        fs::remove_dir(core.join("browser-view.log")).unwrap();
+        fs::write(core.join("browser-view.log"), b"old worker").unwrap();
+        clean(&core, Some(&startup), Some(&remote));
+        assert!(!core.join("mimageviewer.log").exists());
+        assert!(!core.join("browser-view.log").exists());
+        assert!(!core.join("settings.log").exists());
+        assert!(!startup.join(format!("{busy}.jsonl")).exists());
+        assert!(!startup.join(format!("{busy}.lock")).exists());
+        assert!(core.join("v2/mimageviewer.log").exists());
     }
 
     #[test]
@@ -672,6 +692,23 @@ mod tests {
         );
         assert!(remains);
         assert_eq!(fs::read(&target).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn data_parent_junction_can_resolve_ordinary_log_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("disposable-data");
+        let logs = destination.join("logs");
+        fs::create_dir_all(logs.join("v2")).unwrap();
+        fs::write(logs.join("panic.log"), b"old").unwrap();
+        fs::write(logs.join("v2/panic.log"), b"new").unwrap();
+        let link = temp.path().join("data-link");
+        create_junction(&link, &destination);
+        let counts = clean(&link.join("logs"), None, None);
+        fs::remove_dir(&link).unwrap();
+        assert_eq!(counts.deleted, 1);
+        assert!(!logs.join("panic.log").exists());
+        assert_eq!(fs::read(logs.join("v2/panic.log")).unwrap(), b"new");
     }
 
     fn create_junction(junction: &Path, outside: &Path) {
@@ -830,5 +867,25 @@ mod tests {
         assert_eq!(paths.core, normal.join("logs"));
         assert_eq!(paths.startup, None);
         assert_eq!(paths.remote, Some(temp.path().join("mimageviewer-remote")));
+    }
+
+    #[test]
+    fn cleanup_entry_requires_primary_guard_and_excludes_bypass_modes() {
+        let source = include_str!("lib.rs");
+        let (before, call) = source
+            .split_once("if let Some(paths) = legacy_log_cleanup::plan(")
+            .unwrap();
+        let (gate, after) = call
+            .split_once("legacy_log_cleanup::spawn(paths);")
+            .unwrap();
+        assert!(before.contains("single_instance::acquire_for_startup"));
+        assert!(gate.contains("guard.valid_primary_mutex()"));
+        assert!(
+            gate.contains("skip_single_instance || scripted_run || play_test_config.is_some()")
+        );
+        assert!(gate.contains("data_dir::explicit_override().is_some()"));
+        assert!(gate.contains("perf_log_path.is_some()"));
+        assert!(!after.contains("legacy_log_cleanup::spawn("));
+        assert!(!before.contains("legacy_log_cleanup::spawn("));
     }
 }

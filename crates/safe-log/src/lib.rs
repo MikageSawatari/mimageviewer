@@ -240,6 +240,46 @@ impl<'a> DxgiAdapterInfo<'a> {
     }
 }
 
+/// A decoder name taken from FFmpeg's codec registry.
+#[cfg(feature = "ffmpeg")]
+#[derive(Clone, Debug)]
+pub struct FfmpegCodecName(String);
+
+#[cfg(feature = "ffmpeg")]
+impl FfmpegCodecName {
+    pub fn from_codec(codec: ffmpeg_the_third::Codec) -> Self {
+        Self::bounded(codec.name())
+    }
+
+    pub fn from_id(id: ffmpeg_the_third::codec::Id) -> Self {
+        Self::bounded(id.name())
+    }
+
+    fn bounded(name: &str) -> Self {
+        let valid = !name.is_empty()
+            && name.len() <= 96
+            && name
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-' | b'.'));
+        Self(if valid {
+            name.to_owned()
+        } else {
+            "unknown".to_owned()
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(feature = "ffmpeg")]
+impl fmt::Display for FfmpegCodecName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SafeValue(Value);
 

@@ -572,28 +572,59 @@ mod tests {
         let directory = std::env::var_os("MIV_URL_PRIVACY_DIR").unwrap();
         let _lock = crate::data_dir::test_override_lock();
         crate::data_dir::set_test_override(Some(directory.clone().into()));
-        crate::logger::init();
-        let _opener = TestOpenerGuard::install(|target| {
-            let OpenTarget::Url(url) = target else {
-                panic!("URL expected")
-            };
-            Err(format!("open failed {url}"))
+        let logs = crate::data_dir::logs_dir();
+        let writer = crate::log_writer::test_support::writer(&logs, 256, 1024 * 1024);
+        crate::log_writer::test_support::install_global(&writer);
+        let _opener = TestOpenerGuard::install(|target| match target {
+            OpenTarget::Url(url) => Err(format!("open failed {url}")),
+            OpenTarget::Player(path) => Err(format!("open failed {}", path.display())),
+            OpenTarget::AiWeb { .. } => Err("open failed".into()),
+            _ => panic!("unexpected fixture target"),
         });
-        open_url("https://example.com/日本語 空白🙂 2024.jpg cafe").unwrap();
-        let path = std::path::PathBuf::from(directory).join("logs/v2/mimageviewer.log");
+        let _clipboard = TestClipboardGuard::install(|text, _| {
+            ClipboardImageWriteResult::Failed(text.to_owned())
+        });
+        let path = logs.join("mimageviewer.log");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if std::fs::read_to_string(&path)
-                .is_ok_and(|text| text.contains("external_open url opened ok=false os=None"))
-            {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "URL result was not written"
+        let markers = [
+            "日本語 空白🙂\u{202e}2024.jpg cafe",
+            "別文字 別名🙃\u{202e}2035.jpg babe",
+        ];
+        assert_eq!(markers[0].len(), markers[1].len());
+        for (i, marker) in markers.into_iter().enumerate() {
+            // Percent-encode the fixture to pass the same HTTP validation as a real URL.
+            let url = format!(
+                "https://example.com/{}",
+                percent_encoding::utf8_percent_encode(marker, percent_encoding::NON_ALPHANUMERIC)
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            open_url(&url).unwrap();
+            spawn_open(OpenTarget::Player(logs.join(marker)), None).unwrap();
+            spawn_open(
+                OpenTarget::AiWeb {
+                    site: AiWebSite::ChatGpt,
+                    text: marker.to_owned(),
+                    clipboard_seq: EditedClipboardWriteRequest::fixture(),
+                },
+                None,
+            )
+            .unwrap();
+            loop {
+                if std::fs::read_to_string(&path).is_ok_and(|text| {
+                    text.lines()
+                        .filter(|line| line.contains("opened ok=false"))
+                        .count()
+                        == (i + 1) * 3
+                }) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "external results were not written"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
+        assert!(writer.shutdown());
     }
 
     #[test]
@@ -611,9 +642,76 @@ mod tests {
         assert!(status.success());
         let output =
             std::fs::read_to_string(directory.path().join("logs/v2/mimageviewer.log")).unwrap();
-        assert!(output.contains("external_open url opened ok=false os=None"));
-        for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe", "example.com"] {
+        for kind in ["url", "player", "ai_web"] {
+            let message = format!("external_open {kind} opened ok=false os=None");
+            assert_eq!(
+                output
+                    .lines()
+                    .filter(|line| line.ends_with(&message))
+                    .count(),
+                2
+            );
+        }
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.ends_with("external_open ai_web clipboard failed"))
+                .count(),
+            2
+        );
+        for marker in [
+            "日本語",
+            "空白",
+            "🙂",
+            "\u{202e}",
+            "2024.jpg",
+            "cafe",
+            "example.com",
+            "別文字",
+            "別名",
+            "🙃",
+            "2035.jpg",
+            "babe",
+        ] {
             assert!(!output.contains(marker));
+        }
+        let perf =
+            std::fs::read_to_string(directory.path().join("logs/v2/perf_events.jsonl")).unwrap();
+        let plain_perf = crate::log_privacy_tests::without_text_numbers(&perf);
+        for marker in [
+            "日本語",
+            "空白",
+            "🙂",
+            "\u{202e}",
+            "2024.jpg",
+            "cafe",
+            "example.com",
+            "別文字",
+            "別名",
+            "🙃",
+            "2035.jpg",
+            "babe",
+        ] {
+            assert!(!plain_perf.contains(marker));
+        }
+        for kind in ["url", "player", "ai_web"] {
+            let rows = perf
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .filter(|row| {
+                    row["cat"] == "ext" && row["kind"] == "open_end" && row["target_kind"] == kind
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 2);
+            let payload = |mut row: serde_json::Value| {
+                let fields = row.as_object_mut().unwrap();
+                for key in ["t", "tid", "ms"] {
+                    fields.remove(key);
+                }
+                row
+            };
+            assert_eq!(payload(rows[0].clone()), payload(rows[1].clone()));
+            assert_eq!(rows[0]["ok"], false);
         }
     }
 

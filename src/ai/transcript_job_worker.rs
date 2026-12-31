@@ -673,6 +673,45 @@ fn save(
 }
 
 #[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, marker: &str) {
+    tests::wav(path);
+    let config = TranscriptWorkerConfig {
+        worker_executable: None,
+        load: asr_worker::LoadRequest {
+            model_path: "unused.bin".into(),
+            device_luid: "00000000:00000001".into(),
+        },
+        model_id: "test-model".into(),
+        transcript_db_path: root.join("transcript.db"),
+    };
+    let db = TranscriptDb::open_at(&config.transcript_db_path).unwrap();
+    let signature = FileSignature::from_metadata(&std::fs::metadata(path).unwrap()).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let outcome = crate::log_privacy_tests::content_stage("transcript", || {
+        save(
+            &config,
+            &db,
+            &cancel,
+            path,
+            signature,
+            1,
+            TranscriptResult::Ok {
+                segments: vec![(0, 100, marker.to_owned())],
+                removed_counts: Default::default(),
+                duration_ms: 100,
+                audio_stream: 0,
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(outcome, TranscriptItemOutcome::Created);
+    assert_eq!(
+        db.get(&path.to_string_lossy()).unwrap().unwrap().segments,
+        vec![(0, 100, marker.to_owned())]
+    );
+}
+
+#[cfg(test)]
 #[path = "transcript_job_worker_tests.rs"]
 mod tests;
 

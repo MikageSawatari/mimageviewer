@@ -95,7 +95,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stderr.log");
         let mut input = b"mixed <s cafe>\ninvalid \xff\n".to_vec();
-        input.extend_from_slice("日本語 空白🙂 2024.jpg cafe\n".as_bytes());
+        input.extend_from_slice("日本語 空白🙂\u{202e}2024.jpg cafe\n".as_bytes());
         input.extend(std::iter::repeat_n(b'x', 1024 * 1024));
         input.push(b'\n');
         input.extend(std::iter::repeat_n(b"z\n", 62).flatten().copied());
@@ -119,6 +119,7 @@ mod tests {
             "日本語",
             "空白",
             "🙂",
+            "\u{202e}",
             "2024.jpg",
             "cafe",
             "mixed",

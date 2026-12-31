@@ -1032,13 +1032,13 @@ mod tests {
             event: "HCBT_CREATEWND",
             hwnd: crate::safe_format!("0x123"),
             thread_id: 7,
-            detail: crate::perf_fields!("creation_title": "日本語 空白🙂 2024.jpg cafe".to_owned()),
+            detail: crate::perf_fields!("creation_title": "日本語 空白🙂\u{202e}2024.jpg cafe".to_owned()),
             snapshot: Some(Snapshot {
                 sample_qpc: time,
                 valid: true,
                 top_level: true,
-                class: safe_class("日本語 空白🙂 2024.jpg cafe".to_owned(), true),
-                title: Some(crate::perf_value!("日本語 空白🙂 2024.jpg cafe".to_owned())),
+                class: safe_class("日本語 空白🙂\u{202e}2024.jpg cafe".to_owned(), true),
+                title: Some(crate::perf_value!("日本語 空白🙂\u{202e}2024.jpg cafe".to_owned())),
                 rect: Some([0, 0, 100, 100]),
                 style: 0,
                 exstyle: 0,
@@ -1100,7 +1100,7 @@ mod tests {
                 .unwrap()
                 .starts_with("<s ")
         );
-        for marker in ["日本語", "空白", "🙂", "2024.jpg"] {
+        for marker in ["日本語", "空白", "🙂", "\u{202e}", "2024.jpg"] {
             assert!(!contents.contains(marker));
         }
         let stripped = regex::Regex::new(r"<s [0-9a-f]{16} n[0-9]+(?: (?:rtl|ctrl|invis|comb|pair|broken|cp932|tail|reserved|long))*>")

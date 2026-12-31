@@ -19,6 +19,8 @@ mod search_owner;
 mod search_service;
 pub(crate) use search_owner::TagViewSearchOwner;
 pub(crate) use search_service::TagViewSearchService;
+#[cfg(test)]
+pub(crate) use search_service::privacy_fixture as privacy_search_fixture;
 
 pub const TAG_VIEW_RESULT_LIMIT: usize = 10_000;
 pub(crate) const TAG_VIEW_FILTERED_KEY_SCAN_LIMIT: usize = 50_000;

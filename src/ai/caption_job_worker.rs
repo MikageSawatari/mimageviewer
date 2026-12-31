@@ -787,11 +787,35 @@ fn stage_event(stage: &str, started: Instant, success: bool) {
 }
 
 #[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, marker: &str) {
+    let config = tests::config(root);
+    let db = CaptionDb::open_at(&config.caption_db_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = crate::log_privacy_tests::content_stage("caption", || {
+        process_item(&config, &db, None, &cancel, path, 1, &mut |_, _, _, _| {
+            let CaptionOutcome::Ok(mut result) = tests::ok_result() else {
+                unreachable!()
+            };
+            result.caption = marker.to_owned();
+            result.text = marker.to_owned();
+            result.keywords = vec![marker.to_owned()];
+            Ok(CaptionOutcome::Ok(result))
+        })
+        .unwrap()
+    });
+    assert_eq!(result, CaptionItemOutcome::Created);
+    let row = db.get(&path.to_string_lossy()).unwrap().unwrap();
+    assert_eq!(row.caption, marker);
+    assert_eq!(row.visible_text, marker);
+    assert_eq!(row.keywords, vec![marker.to_owned()]);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn config(root: &Path) -> CaptionWorkerConfig {
+    pub(super) fn config(root: &Path) -> CaptionWorkerConfig {
         CaptionWorkerConfig {
             worker_executable: None,
             book_cover_env: BookCoverEnv::default(),
@@ -851,7 +875,7 @@ mod tests {
         path
     }
 
-    fn ok_result() -> CaptionOutcome {
+    pub(super) fn ok_result() -> CaptionOutcome {
         CaptionOutcome::Ok(vlm_worker::CaptionResult {
             content: String::new(),
             finish_reason: "stop".into(),

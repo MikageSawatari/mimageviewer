@@ -537,6 +537,61 @@ fn save_with_notice(
 }
 
 #[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, marker: &str) {
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    let config = AutoTagWorkerConfig {
+        model_path: root.join("unused.onnx"),
+        metadata_path: root.join("unused.json"),
+        tags_db_path: root.join("tags.db"),
+        rotation_db_path: root.join("rotation.db"),
+        raw: crate::raw::RawDecodeContext::new(
+            Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+            Default::default(),
+        ),
+        book_cover_env: BookCoverEnv::default(),
+        input_seq: 0,
+    };
+    let mut db = crate::tags_db::TagsDb::open_at(&config.tags_db_path).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = crate::log_privacy_tests::content_stage("auto_tag", || {
+        process_target(
+            &config,
+            db.connection_mut(),
+            None,
+            &cancel,
+            &CaptionTarget::Image(path.to_owned()),
+            1,
+            false,
+            None,
+            &mut |_| {
+                Ok(TaggerOutput {
+                    ratings: [0.1, 0.2, 0.3, 0.4],
+                    tags: vec![super::tagger::TaggerTag {
+                        tag: marker.to_owned(),
+                        category: super::tagger::TaggerCategory::General,
+                        score: 0.8,
+                    }],
+                })
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(result, AutoTagOutcome::Created);
+    assert_eq!(
+        db.connection()
+            .query_row("SELECT COUNT(*) FROM auto_tag_items", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let saved: String = db
+        .connection()
+        .query_row("SELECT tag FROM auto_tag_terms", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(saved, marker);
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::tagger::{TaggerCategory, TaggerTag};
     use super::*;

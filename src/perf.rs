@@ -276,9 +276,18 @@ pub fn empty_fields() -> SafeFields {
     SafeFields::empty()
 }
 
+/// ```compile_fail
+/// mimageviewer::perf::write("test", "sample", None, 0, serde_json::json!({"name": "unredacted"}));
+/// ```
 #[track_caller]
 pub fn write(cat: &str, kind: &str, key: Option<SafeText>, seq: u64, mut fields: SafeFields) {
     if !is_enabled() {
+        return;
+    }
+    #[cfg(test)]
+    if crate::log_cost_bench::discarding() {
+        fields.event_header(0.0, 0, cat, kind, key, seq);
+        std::hint::black_box(fields.json_line());
         return;
     }
     let publication = crate::log_writer::publication(crate::log_writer::Sink::Perf);

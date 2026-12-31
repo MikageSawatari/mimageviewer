@@ -4302,6 +4302,7 @@ name = "mimageviewer-safe-log"
 version = "6.10.0"
 dependencies = [
  "emath",
+ "ffmpeg-the-third",
  "getrandom 0.3.4",
  "hmac",
  "mimageviewer-safe-log-macros",

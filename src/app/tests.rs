@@ -12228,6 +12228,68 @@ fn metadata_panel_page_star_records_undo_and_ctrl_z_restores_previous_rating() {
     assert_eq!(app.meta_undo.redo_len(), 1);
 }
 
+/// Called only by the isolated real-writer privacy test.
+pub(crate) fn privacy_app_navigation_and_tag_undo(folder: &Path, image: &Path, tag: &str) {
+    let mut app = phase_c_support::setup_app_with_fresh_data_dir();
+    app.load_folder(folder.to_owned());
+    let key = crate::tags_db::item_key_for_path(image);
+    let idx = app
+        .items
+        .iter()
+        .position(|item| matches!(item, GridItem::Image(path) if crate::tags_db::item_key_for_path(path) == key))
+        .expect("fixture image adopted by the real folder loader");
+    let target = app.tag_target_for_path(image.to_owned(), false);
+    let settle = |app: &mut App| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.poll_tag_write_results();
+            if !app.tag_writer_has_unpublished_jobs() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tag worker did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    app.request_tag_add_for_targets(tag, vec![target], ActionSurface::MainWindow);
+    settle(&mut app);
+    assert_eq!(
+        crate::tags_db::TagsDb::open()
+            .unwrap()
+            .get_item_tags(&key)
+            .len(),
+        1
+    );
+    assert_eq!(app.meta_undo.undo_len(), 1);
+    app.apply_meta_undo();
+    settle(&mut app);
+    assert!(
+        crate::tags_db::TagsDb::open()
+            .unwrap()
+            .get_item_tags(&key)
+            .is_empty()
+    );
+    assert_eq!(app.meta_undo.redo_len(), 1);
+
+    #[cfg(windows)]
+    {
+        app.fullscreen_idx = Some(idx);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
+        app.toggle_detached_viewer_mode();
+        assert!(app.settings.detached_viewer_enabled);
+        assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+    }
+    #[cfg(not(windows))]
+    let _ = idx;
+}
+
 #[test]
 fn viewer_rating_noop_does_not_record_undo() {
     let mut app = phase_c_support::setup_app();

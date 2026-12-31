@@ -3931,6 +3931,39 @@ impl crate::app::App {
 }
 
 #[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, marker: &str) {
+    let mut tool = ExternalTool::defaults_for_viewing();
+    tool.name = marker.to_owned();
+    tool.launch = ExternalToolLaunch::Executable(root.join(format!("{marker}.exe")));
+    tool.selection = SelectionPolicy::Each;
+    tool.arguments = "{files}".to_owned();
+    let plan = build_launch_operation(&tool, &[LaunchTarget::RealFile(path.to_owned())]).unwrap();
+    assert_eq!(plan.requests[0].files, [path.to_owned()]);
+    tool.arguments = "{file_list}".to_owned();
+    tool.payload = PayloadPolicy::TempOriginal;
+    let mut manager =
+        crate::materializer::Materializer::new_at_for_test(root.join("artifacts"), 517);
+    let completion = tests::run_file_list_fake_worker(
+        &manager,
+        tool,
+        vec![tests::file_list_materialize_request(path.to_owned(), false)],
+        Arc::new(AtomicBool::new(false)),
+        |request, _| {
+            let list = PathBuf::from(&request.arguments[0]);
+            assert!(
+                std::fs::read_to_string(list)
+                    .unwrap()
+                    .contains(path.to_string_lossy().as_ref())
+            );
+            Err(marker.to_owned())
+        },
+    );
+    assert_eq!(completion.succeeded_target_count, 0);
+    assert_eq!(completion.failures.len(), 1);
+    manager.shutdown();
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn mangajanai_external_tool_completion_keeps_success_and_reports_note_counts() {
@@ -4163,7 +4196,7 @@ mod tests {
         tool
     }
 
-    fn file_list_materialize_request(
+    pub(super) fn file_list_materialize_request(
         path: PathBuf,
         image_page: bool,
     ) -> crate::materializer::MaterializeRequest {
@@ -4176,7 +4209,7 @@ mod tests {
         }
     }
 
-    fn run_file_list_fake_worker(
+    pub(super) fn run_file_list_fake_worker(
         manager: &crate::materializer::Materializer,
         tool: ExternalTool,
         targets: Vec<crate::materializer::MaterializeRequest>,

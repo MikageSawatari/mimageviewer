@@ -259,6 +259,33 @@ GPU の起動に失敗した時の画面の報告文は、ログとは別に、�
 - 自分で指定した保存先では、消す処理が呼ばれない。
 - 消せない物が 1 つあっても、残りを消して終わり、起動の経路に失敗を返さない。
 
+### 試験の対応 (段 C-3、実行結果ではない)
+
+| 項目 | 試験 |
+| --- | --- |
+| 1 固定語・中身で選ばれる語 | `literal_words_and_runtime_copies`、`percent_encoding_fragments`、`content_words_are_not_passed_to_safe_logging` |
+| 2 型・書式・伏せ方 | `known_types_paths_references_and_options`、`unknown_whole_value_and_single_display`、`format_syntax_and_evaluation_order`、`only_registered_numeric_arrays_are_readable`、`read_only_sections_fail_closed`、`invalid_headers_and_writable_sections_are_rejected`、`windows_error`、`sqlite_error`、`coordinates`、`uuid_is_numbered`、`ffmpeg_codec_name_uses_registry_value` |
+| 3 番号 | `deterministic_keys_and_paths`、`stable_ids_use_process_local_numbers_without_formatting_the_integer`、`path_character_features` |
+| 4 通し (通常・性能・設定・panic) | `versioned_log_routes_write_redacted_files` (`privacy_app_navigation_and_tag_undo` を含む)、`url_diagnostic_file_has_only_result_and_os_code` |
+| 4 起動・窓・worker | `startup_privacy_written_file_contains_only_safe_arguments_and_detail`、`startup_windows_log_is_sorted_and_json_escapes_titles`、`worker_log_routes_write_redacted_files` |
+| 4 音楽ビデオ・Remote | `editor_diagnostics_hide_marker_names_in_written_file`、`p4c_panic_hook_outputs_only_editor_panic_log`、`p4c_recent_corrupt_and_unreadable_are_empty_and_logged`、`recent_write_failure_publishes_notice_and_typed_log`、`request_log_schema_controls_complete_written_lines` |
+| 5 書かない物 | `versioned_log_routes_write_redacted_files` (AI の `privacy_fixture` 3 種・`privacy_search_fixture`・生成ツール差し替え)、`url_diagnostic_file_has_only_result_and_os_code` (URL・クリップボード)、`stderr_file_contains_lengths_only_and_drains_all_lines` |
+| 6 外から来た物 | `stderr_file_contains_lengths_only_and_drains_all_lines`、`request_log_schema_controls_complete_written_lines`、`request_id_privacy_is_applied_to_the_written_checkpoint` |
+| 7 型・旧入口 | safe-log の `compile_fail`、`logger::write`・`perf::write` の `compile_fail`、`writer_submit_requires_safe_text`、`old_normal_entry_only_reports_caller_and_length`、`old_perf_entry_redacts_all_json_levels_and_runtime_words`、`legacy_call_inventory_is_exact` |
+| 8 一覧 | `registered_types_and_hidden_macro_boundary_are_fixed`、`gpu_adapter_info_constructors_are_fixed`、`ffmpeg_name_constructors_are_fixed`、`content_words_are_not_passed_to_safe_logging`、`direct_log_file_names_are_fixed` |
+| 9 大きさ | `registration_perf_and_legacy` |
+| 10 zip | `zip_real_delivery_preserves_tail_witness_checkpoint_and_snapshot_prefix`、`supplemental_names_are_allowlisted` |
+| 11 置き場所 | `versioned_log_routes_write_redacted_files`、`remote_log_dir_is_a_sibling_for_normal_portable_and_isolated_data_dirs`、`perf_rotation_override_preserves_single_file_policy`、下の自動削除試験 |
+| 12 名前を書く起動 | `distribution_never_enables_script_markers`、`names_mode_writes_only_to_names_and_refuses_export`、`names_requires_explicit_data_and_no_perf_override`、`names_validation_does_not_write_and_rejects_hard_links`、`names_rejects_a_junction_without_touching_its_target`、`portable_smoke_layout_requires_marker` |
+| 13 入口の動き | `format_syntax_and_evaluation_order`、`explicit_perf_arrays_preserve_nested_fields_and_evaluate_in_order`、`disabled_perf_macro_does_not_evaluate_arguments`、`versioned_log_routes_write_redacted_files` (再入・1 回評価)、`record_and_payload_limits_drop_new_and_preserve_adopted_fifo`、`registered_publication_prevents_premature_barrier_ack_and_busy_request` |
+| 自動削除・対象名と世代 | `exact_names_and_generations_only`、`deletes_only_old_files_and_continues_after_a_locked_file` |
+| 自動削除・残す物・使用中・途中失敗 | `deletes_only_old_files_and_continues_after_a_locked_file`、`nonempty_startup_locks_are_retained`、`startup_pair_is_retained_when_jsonl_is_busy` |
+| 自動削除・リンク・場所 | `hard_links_and_final_path_mismatch_are_refused`、`file_symlink_and_directory_junction_are_not_followed`、`portable_startup_under_logs_junction_is_not_cleaned`、`data_parent_junction_can_resolve_ordinary_log_directory` |
+| 自動削除・開始条件と指定先 | `plans_only_default_primary_paths`、`cleanup_entry_requires_primary_guard_and_excludes_bypass_modes` |
+| 費用 | `typed_log_entry_cost` (`#[ignore]`) |
+
+GPU での推論・描画、実際の外部アプリ起動、実際の Shell 操作、製品 exe による旧版との往復は通し試験の対象外 (GPU・外部 process・実環境が要るため)。通常の試験と最適化・LTO 付きの試験は実行担当が確認する。
+
 ## 7. 進め方
 
 | 段 | 内容 | 「名前は書かない」と言えるか |

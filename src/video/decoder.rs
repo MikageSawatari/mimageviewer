@@ -2775,9 +2775,8 @@ struct VideoSetup {
     dst_h: u32,
     avg_fps: f64,
     codec_name: String,
-    decoder_name: String,
-    /// `format!("{field_order:?}")` 済みの文字列 (log / perf 用。型依存を避ける)。
-    field_order_debug: String,
+    decoder_name: mimageviewer_safe_log::FfmpegCodecName,
+    field_order_code: i32,
     stream_interlaced: bool,
     hw_active_initially: bool,
     hw_probe: D3d11vaProbe,
@@ -3062,7 +3061,8 @@ fn run_decoder(
                 avg_fps: video_avg_fps,
                 codec_name: stream_codec_name,
                 decoder_name: video_decoder_name,
-                field_order_debug: format!("{video_field_order:?}"),
+                field_order_code: ffmpeg_the_third::ffi::AVFieldOrder::from(video_field_order)
+                    as i32,
                 stream_interlaced: video_stream_interlaced,
                 hw_active_initially,
                 hw_probe,
@@ -3180,7 +3180,7 @@ fn run_decoder(
             v.src_w,
             v.src_h,
             v.codec_name.clone(),
-            v.decoder_name.clone(),
+            v.decoder_name.as_str().to_owned(),
             v.hw_probe.d3d11va_supported,
             v.hw_probe.d3d11va_config.clone(),
             v.hw_active_initially,
@@ -3306,15 +3306,15 @@ fn run_decoder(
         crate::log!(
             "video decoder: timeline_origin_secs={} codec={} decoder={} hw_requested={hw_decode_requested} hw_effective={hw_decode_requested} d3d11va_supported={} hw_active_initially={} gpu_path={gpu_path_active} field_order={} stream_interlaced={} sar={}/{} d3d11va_config={}",
             timeline.origin_secs(),
-            v.codec_name,
+            mimageviewer_safe_log::FfmpegCodecName::from_id(v.codec_id),
             v.decoder_name,
             v.hw_probe.d3d11va_supported,
             v.hw_active_initially,
-            v.field_order_debug,
+            v.field_order_code,
             v.stream_interlaced,
             v.sar_num,
             v.sar_den,
-            v.hw_probe.d3d11va_config
+            v.hw_probe.d3d11va_config_log
         );
     }
 
@@ -3328,10 +3328,10 @@ fn run_decoder(
         let src_h = v.src_h;
         let dst_w = v.dst_w;
         let dst_h = v.dst_h;
-        let stream_codec_name = v.codec_id.name();
+        let stream_codec_name = mimageviewer_safe_log::FfmpegCodecName::from_id(v.codec_id);
         let video_decoder_name = v.decoder_name.clone();
         let hw_probe = &v.hw_probe;
-        let video_field_order_dbg = v.field_order_debug.clone();
+        let video_field_order_code = v.field_order_code;
         let video_stream_interlaced = v.stream_interlaced;
         let video_avg_fps = v.avg_fps;
         let pix_fmt = pixel_format_perf_value(video_decoder.format().into());
@@ -3353,7 +3353,7 @@ fn run_decoder(
             audio_ch,
             audio_input_rate,
             audio_input_ch,
-            audio_input_layout,
+            audio_input_layout_mask,
             audio_input_format,
             audio_decoder_stereo_requested,
             audio_decoder_stereo_effective,
@@ -3362,12 +3362,14 @@ fn run_decoder(
             .as_ref()
             .map(|a| {
                 (
-                    a.decoder.id().name(),
+                    crate::perf_value!(mimageviewer_safe_log::FfmpegCodecName::from_id(
+                        a.decoder.id()
+                    )),
                     a.out_rate as i64,
                     a.output_channels as i64,
                     a.input_rate as i64,
                     a.input_channels as i64,
-                    a.input_layout_desc.clone(),
+                    a.input_layout_mask,
                     a.input_format,
                     a.decoder_stereo_requested,
                     a.decoder_stereo_effective,
@@ -3376,12 +3378,12 @@ fn run_decoder(
             })
             .unwrap_or_else(|| {
                 (
-                    "none",
+                    crate::perf_value!("none"),
                     0,
                     0,
                     0,
                     0,
-                    "none".to_string(),
+                    None,
                     "none",
                     false,
                     false,
@@ -3405,8 +3407,8 @@ fn run_decoder(
                 "video_decoder": video_decoder_name,
                 "hw_decode_requested": hw_decode_requested,
                 "d3d11va_supported": hw_probe.d3d11va_supported,
-                "d3d11va_config": hw_probe.d3d11va_config.clone(),
-                "field_order": video_field_order_dbg,
+                "d3d11va_config": hw_probe.d3d11va_config_log,
+                "field_order": video_field_order_code,
                 "stream_interlaced": video_stream_interlaced,
                 "avg_fps": video_avg_fps,
                 "duration_secs": duration_secs,
@@ -3416,7 +3418,7 @@ fn run_decoder(
                 "audio_channels": audio_ch,
                 "audio_input_rate": audio_input_rate,
                 "audio_input_channels": audio_input_ch,
-                "audio_input_layout": audio_input_layout,
+                "audio_input_layout_mask": audio_input_layout_mask,
                 "audio_input_format": audio_input_format,
                 "audio_decoder_stereo_requested": audio_decoder_stereo_requested,
                 "audio_decoder_stereo_effective": audio_decoder_stereo_effective,
@@ -4962,7 +4964,7 @@ fn run_video_decode(
                                     "[video-decode] SW decoder reopened after get_format refusal: codec={} decoder={decoder_name} d3d11va_supported={} d3d11va_config={}",
                                     codec_id.name(),
                                     new_hw_probe.d3d11va_supported,
-                                    new_hw_probe.d3d11va_config
+                                    new_hw_probe.d3d11va_config_log
                                 );
                                 continue;
                             }
@@ -5030,7 +5032,7 @@ fn run_video_decode(
                                     "[video-decode] SW decoder reopened after runtime InvalidData: codec={} decoder={decoder_name} d3d11va_supported={} d3d11va_config={}",
                                     codec_id.name(),
                                     new_hw_probe.d3d11va_supported,
-                                    new_hw_probe.d3d11va_config
+                                    new_hw_probe.d3d11va_config_log
                                 );
                                 continue;
                             }
@@ -7590,27 +7592,21 @@ fn normalize_audio_input_layout(
     (fallback, true)
 }
 
-fn audio_context_layout_summary(ctx: &ffmpeg_the_third::codec::context::Context) -> (u32, String) {
+fn audio_context_layout_summary(
+    ctx: &ffmpeg_the_third::codec::context::Context,
+) -> (u32, Option<u64>) {
     unsafe {
         let avctx = ffmpeg_the_third::AsPtr::as_ptr(ctx);
         let layout = ffmpeg_the_third::ChannelLayout::from(&(*avctx).ch_layout);
-        let desc = layout.description();
-        (
-            layout.channels(),
-            if desc.is_empty() {
-                "unknown".to_string()
-            } else {
-                desc
-            },
-        )
+        (layout.channels(), layout.mask().map(|mask| mask.bits()))
     }
 }
 
 fn request_stereo_audio_decoder_output(
     ctx: &mut ffmpeg_the_third::codec::context::Context,
-    codec_name: &str,
+    codec_name: &mimageviewer_safe_log::FfmpegCodecName,
     input_channels: u32,
-    input_layout_desc: &str,
+    input_layout_mask: Option<u64>,
 ) -> bool {
     // mIV の audio output / VST chain は stereo 固定なので、multichannel decoder には
     // 可能なら最初から stereo 出力を要求する。WMA Pro 5.1ch などで、重い
@@ -7621,7 +7617,7 @@ fn request_stereo_audio_decoder_output(
     }
 
     crate::log!(
-        "audio decoder stereo request unavailable: codec={codec_name} input_layout=\"{input_layout_desc}\" input_channels={input_channels}"
+        "audio decoder stereo request unavailable: codec={codec_name} input_layout_mask={input_layout_mask:?} input_channels={input_channels}"
     );
     false
 }
@@ -7631,7 +7627,6 @@ struct DownmixEntry {
     plane: usize,
     left: f32,
     right: f32,
-    name: String,
 }
 
 #[derive(Clone, Debug)]
@@ -7673,22 +7668,14 @@ impl FastDownmixToStereo {
             entries,
         };
 
-        let map = this
-            .entries
-            .iter()
-            .map(|entry| {
-                format!(
-                    "{}:{}:{:.3}/{:.3}",
-                    entry.plane, entry.name, entry.left, entry.right
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
         crate::log!(
-            "audio fast downmix enabled: layout=\"{}\" format={} channels={} map={map}",
-            input_layout.description(),
+            "audio fast downmix enabled: layout_mask={:?} format={} channels={} map={}",
+            input_layout.mask().map(|mask| mask.bits()),
             input_format.name(),
             channels,
+            mimageviewer_safe_log::SafeValue::array(this.entries.iter().map(|entry| {
+                crate::perf_fields!("plane": entry.plane, "left": entry.left, "right": entry.right).into_safe_value()
+            })),
         );
         Some(this)
     }
@@ -7728,7 +7715,6 @@ impl FastDownmixToStereo {
                 plane,
                 left: left * HEADROOM,
                 right: right * HEADROOM,
-                name: channel.name(),
             });
         }
         entries
@@ -7899,7 +7885,7 @@ struct AudioSetup {
     out_rate: u32,
     input_rate: u32,
     input_channels: u32,
-    input_layout_desc: String,
+    input_layout_mask: Option<u64>,
     input_format: &'static str,
     output_channels: u32,
     decoder_stereo_requested: bool,
@@ -7934,13 +7920,13 @@ fn build_audio_setup(
     crate::log!("audio setup: -> Context::from_parameters (stream_idx={stream_index})");
     let mut ctx = ffmpeg::codec::context::Context::from_parameters(params)
         .map_err(|e| format!("audio codec context failed: {e}"))?;
-    let codec_name = ctx.id().name();
-    let (container_channels, container_layout_desc) = audio_context_layout_summary(&ctx);
+    let codec_name = mimageviewer_safe_log::FfmpegCodecName::from_id(ctx.id());
+    let (container_channels, container_layout_mask) = audio_context_layout_summary(&ctx);
     let stereo_requested = request_stereo_audio_decoder_output(
         &mut ctx,
-        codec_name,
+        &codec_name,
         container_channels,
-        &container_layout_desc,
+        container_layout_mask,
     );
     crate::log!("audio setup: -> ctx.decoder().audio() (codec={codec_name})");
     let mut decoder = ctx
@@ -7952,20 +7938,20 @@ fn build_audio_setup(
     let (in_layout, layout_substituted) = normalize_audio_input_layout(decoder.ch_layout());
     if layout_substituted {
         crate::log!(
-            "audio channel layout unspecified ({} ch); substituting default layout \"{}\"",
+            "audio channel layout unspecified ({} ch); substituting default layout mask={:?}",
             in_layout.channels(),
-            in_layout.description(),
+            in_layout.mask().map(|mask| mask.bits()),
         );
         decoder.set_ch_layout(in_layout.clone());
     }
     let out_rate = target_audio_sample_rate;
     let input_channels = in_layout.channels();
-    let input_layout_desc = in_layout.description();
+    let input_layout_mask = in_layout.mask().map(|mask| mask.bits());
     let input_format = in_fmt.name();
     let stereo_effective = input_channels <= 2;
     let fast_downmix = FastDownmixToStereo::new(in_fmt, &in_layout, input_rate, out_rate);
     crate::log!(
-        "audio setup: codec={codec_name} container_layout=\"{container_layout_desc}\" container_channels={container_channels} decoder_layout=\"{input_layout_desc}\" decoder_channels={input_channels} in_fmt={input_format} in_rate={input_rate} out_layout=stereo out_rate={out_rate} request_stereo={stereo_requested} request_effective={stereo_effective} fast_downmix={}",
+        "audio setup: codec={codec_name} container_layout_mask={container_layout_mask:?} container_channels={container_channels} decoder_layout_mask={input_layout_mask:?} decoder_channels={input_channels} in_fmt={input_format} in_rate={input_rate} out_layout=stereo out_rate={out_rate} request_stereo={stereo_requested} request_effective={stereo_effective} fast_downmix={}",
         fast_downmix.is_some()
     );
     crate::log!(
@@ -7990,7 +7976,7 @@ fn build_audio_setup(
         out_rate,
         input_rate,
         input_channels,
-        input_layout_desc,
+        input_layout_mask,
         input_format,
         output_channels: 2,
         decoder_stereo_requested: stereo_requested,
@@ -8000,7 +7986,7 @@ fn build_audio_setup(
         time_base_den: tb.denominator() as f64,
         decoder,
         resampler,
-        codec_name: codec_name.to_owned(),
+        codec_name: codec_name.as_str().to_owned(),
         bit_rate_bps,
     })
 }
@@ -8412,7 +8398,7 @@ struct OpenedVideoDecoder {
     decoder: ffmpeg_the_third::decoder::Video,
     hw_format_probe: Option<Arc<HwFormatProbeState>>,
     hw_device: Option<HwDevice>,
-    decoder_name: String,
+    decoder_name: mimageviewer_safe_log::FfmpegCodecName,
     hw_probe: D3d11vaProbe,
 }
 
@@ -8420,6 +8406,7 @@ struct OpenedVideoDecoder {
 struct D3d11vaProbe {
     d3d11va_supported: bool,
     d3d11va_config: String,
+    d3d11va_config_log: mimageviewer_safe_log::SafeText,
 }
 
 /// Hover seek thumbnails and similar auxiliary extraction paths need the same
@@ -8434,10 +8421,10 @@ pub(crate) struct AuxVideoDecoder {
     decoder: ffmpeg_the_third::decoder::Video,
     _hw_format_probe: Option<Arc<HwFormatProbeState>>,
     _hw_device: Option<HwDevice>,
-    decoder_name: String,
+    decoder_name: mimageviewer_safe_log::FfmpegCodecName,
     hw_decode_active: bool,
     d3d11va_supported: bool,
-    d3d11va_config: String,
+    d3d11va_config_log: mimageviewer_safe_log::SafeText,
 }
 
 impl AuxVideoDecoder {
@@ -8457,7 +8444,7 @@ impl AuxVideoDecoder {
             decoder_name,
             hw_decode_active,
             d3d11va_supported: hw_probe.d3d11va_supported,
-            d3d11va_config: hw_probe.d3d11va_config,
+            d3d11va_config_log: hw_probe.d3d11va_config_log,
         }
     }
 
@@ -8474,6 +8461,10 @@ impl AuxVideoDecoder {
     }
 
     pub(crate) fn decoder_name(&self) -> &str {
+        self.decoder_name.as_str()
+    }
+
+    pub(crate) fn decoder_log_name(&self) -> &mimageviewer_safe_log::FfmpegCodecName {
         &self.decoder_name
     }
 
@@ -8485,8 +8476,8 @@ impl AuxVideoDecoder {
         self.d3d11va_supported
     }
 
-    pub(crate) fn d3d11va_config(&self) -> &str {
-        &self.d3d11va_config
+    pub(crate) fn d3d11va_config(&self) -> &mimageviewer_safe_log::SafeText {
+        &self.d3d11va_config_log
     }
 }
 
@@ -8619,7 +8610,7 @@ pub fn run_d3d11va_decode_probe(
         mode,
         path: path.to_path_buf(),
         codec_name: codec_id.name().to_string(),
-        decoder_name: opened.decoder_name.clone(),
+        decoder_name: opened.decoder_name.as_str().to_owned(),
         width: video_params_owned.width(),
         height: video_params_owned.height(),
         field_order: format!("{field_order:?}"),
@@ -8822,7 +8813,7 @@ fn resolve_video_decoder_candidate(
         crate::log!(
             "video decoder candidate skipped: codec={} candidate={} reason={} stage=id_mismatch candidate_id={}",
             codec_id.name(),
-            codec.name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_codec(codec),
             candidate.reason,
             codec.id().name(),
         );
@@ -8871,7 +8862,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
             errors.push(format!("{label}: decoder not found"));
             continue;
         };
-        let decoder_name = codec.name().to_string();
+        let decoder_name = mimageviewer_safe_log::FfmpegCodecName::from_codec(codec);
         let hw_probe = probe_d3d11va_for_codec(codec);
         resolved_candidates.push(ResolvedVideoDecoderCandidate {
             candidate,
@@ -8903,7 +8894,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
             candidate.reason,
             allow_sw_decode,
             hw_probe.d3d11va_supported,
-            hw_probe.d3d11va_config,
+            hw_probe.d3d11va_config_log,
         );
 
         let should_try_hw = hw_decode_requested && hw_probe.d3d11va_supported;
@@ -9052,7 +9043,7 @@ pub(crate) fn open_aux_video_decoder_with_sw_threads(
                     codec_id.name(),
                     opened.decoder_name,
                     opened.hw_probe.d3d11va_supported,
-                    opened.hw_probe.d3d11va_config,
+                    opened.hw_probe.d3d11va_config_log,
                 );
                 return Ok(AuxVideoDecoder::from_opened(opened));
             }
@@ -9085,7 +9076,7 @@ pub(crate) fn open_aux_video_decoder_with_sw_threads(
         codec_id.name(),
         opened.decoder_name,
         opened.hw_probe.d3d11va_supported,
-        opened.hw_probe.d3d11va_config,
+        opened.hw_probe.d3d11va_config_log,
     );
     Ok(AuxVideoDecoder::from_opened(opened))
 }
@@ -9106,7 +9097,7 @@ fn configure_aux_sw_threads(
 struct ResolvedVideoDecoderCandidate {
     candidate: VideoDecoderCandidate,
     codec: ffmpeg_the_third::Codec,
-    decoder_name: String,
+    decoder_name: mimageviewer_safe_log::FfmpegCodecName,
     hw_probe: D3d11vaProbe,
 }
 
@@ -9118,6 +9109,7 @@ fn probe_d3d11va_for_codec(codec: ffmpeg_the_third::Codec) -> D3d11vaProbe {
 
     unsafe {
         let mut configs = Vec::new();
+        let mut log_config = crate::safe_format!("");
         let mut d3d11va_supported = false;
         for i in 0_i32.. {
             let cfg = avcodec_get_hw_config(codec.as_ptr(), i);
@@ -9132,6 +9124,14 @@ fn probe_d3d11va_for_codec(codec: ffmpeg_the_third::Codec) -> D3d11vaProbe {
                 if has_device_ctx && has_d3d11_pix_fmt {
                     d3d11va_supported = true;
                 }
+                if !log_config.is_empty() {
+                    log_config.push(&crate::safe_format!(";"));
+                }
+                log_config.push(&crate::safe_format!(
+                    "idx={i},pix_fmt={},methods=0x{:x},device_ctx={has_device_ctx}",
+                    cfg.pix_fmt as i32,
+                    cfg.methods
+                ));
                 configs.push(format!(
                     "idx={i},pix_fmt={:?},methods=0x{:x},device_ctx={has_device_ctx}",
                     cfg.pix_fmt, cfg.methods
@@ -9141,6 +9141,11 @@ fn probe_d3d11va_for_codec(codec: ffmpeg_the_third::Codec) -> D3d11vaProbe {
 
         D3d11vaProbe {
             d3d11va_supported,
+            d3d11va_config_log: if log_config.is_empty() {
+                crate::safe_format!("none")
+            } else {
+                log_config
+            },
             d3d11va_config: if configs.is_empty() {
                 "none".to_string()
             } else {
@@ -9158,7 +9163,7 @@ fn probe_d3d11va_for_codec(codec: ffmpeg_the_third::Codec) -> D3d11vaProbe {
 /// (= mIV の VideoProcessor が同じデバイスで動作可能、CreateVideoProcessorInputView
 /// の前提)。`None` の場合は FFmpeg が独自デバイスを作る (旧経路)。
 fn try_init_d3d11va_for_codec(
-    codec_name_for_log: &str,
+    codec_name_for_log: &mimageviewer_safe_log::FfmpegCodecName,
     codec: ffmpeg_the_third::Codec,
     ctx: &mut ffmpeg_the_third::codec::context::Context,
     #[cfg(windows)] gpu_video_device: Option<

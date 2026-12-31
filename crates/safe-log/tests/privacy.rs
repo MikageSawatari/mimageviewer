@@ -796,3 +796,18 @@ fn arrays_accept_only_sanitized_values() {
     assert!(value[1].as_str().unwrap().starts_with("<s "));
     assert_eq!(value[2]["kind"], "Text");
 }
+
+#[cfg(feature = "ffmpeg")]
+#[test]
+fn ffmpeg_codec_name_uses_registry_value() {
+    use ffmpeg_the_third::codec::{Id, decoder};
+    use mimageviewer_safe_log::FfmpegCodecName;
+    let codec = decoder::find(Id::H264).expect("H264 decoder");
+    let name = FfmpegCodecName::from_codec(codec);
+    assert_eq!(safe_format!("{name}").as_str(), codec.name());
+    assert_eq!(perf_value!(name).as_value(), codec.name());
+    assert_eq!(
+        safe_format!("{}", FfmpegCodecName::from_id(Id::H264)).as_str(),
+        "h264"
+    );
+}

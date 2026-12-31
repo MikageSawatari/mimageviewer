@@ -3797,6 +3797,14 @@ impl EditedClipboardWriteRequest {
     pub(crate) fn sequence(self) -> u64 {
         self.my_seq
     }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            my_seq: 1,
+            baseline: 0,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

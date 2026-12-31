@@ -335,6 +335,9 @@ fn gpu_adapter(info: &wgpu::AdapterInfo) -> String {
 #[cfg(feature = "wgpu")]
 sensitive!(crate::GpuAdapterInfo<'_>, value => gpu_adapter(value.0));
 
+#[cfg(feature = "ffmpeg")]
+sensitive!(crate::FfmpegCodecName, value => value.0.clone());
+
 sensitive!(str, value => redact::word(value));
 sensitive!(String, value => redact::text(value));
 sensitive!(Cow<'_, str>, value => redact::text(value));

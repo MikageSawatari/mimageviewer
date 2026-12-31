@@ -18,8 +18,16 @@
 ///
 /// mimalloc gives each thread its own arena, so the contention has nowhere to happen
 /// rather than being moved from one caller to the next.
+#[cfg(not(test))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(test)]
+mod log_cost_bench;
+
+#[cfg(test)]
+#[global_allocator]
+static GLOBAL: log_cost_bench::CountingAllocator = log_cost_bench::CountingAllocator;
 
 #[path = "../config/miv-sound.rs"]
 pub(crate) mod miv_sound_config;

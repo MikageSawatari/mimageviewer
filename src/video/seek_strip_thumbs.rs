@@ -2605,7 +2605,7 @@ impl SeekStripDecoder {
         crate::log!(
             "video-seek-strip-thumbs decoder ready: codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation={orientation:?}",
             codec_id.name(),
-            decoder.decoder_name(),
+            decoder.decoder_log_name(),
             if decoder.hw_decode_active() {
                 "hw_d3d11va"
             } else {

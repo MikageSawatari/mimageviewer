@@ -495,6 +495,8 @@ mod tests {
         let writer = crate::log_writer::test_support::writer(&logs, 32, 65536);
         let enqueue = writer.pause_dequeue();
         assert!(writer.submit_normal(crate::safe_format!("normal_before_export")));
+        let marker = tmp.path().join("日本語 空白🙂\u{202e}2024.jpg cafe");
+        assert!(writer.submit_normal(crate::safe_format!("export fixture={marker}")));
         assert!(
             writer.submit_perf(crate::perf_fields!("cat":"grid", "kind":"buffered_before_export"))
         );
@@ -603,8 +605,18 @@ mod tests {
             let mut text = String::new();
             entry.read_to_string(&mut text).unwrap();
             let text = identifiers.replace_all(&text, "");
+            let text = crate::log_privacy_tests::without_text_numbers(&text);
             assert!(!absolute.is_match(&text), "{}", entry.name());
-            for marker in ["private", "2024.jpg", "cafe"] {
+            for marker in [
+                "private",
+                "日本語",
+                "空白",
+                "🙂",
+                "\u{202e}",
+                "2024.jpg",
+                "cafe",
+            ] {
+                assert!(!entry.name().contains(marker));
                 assert!(!text.contains(marker), "{}", entry.name());
             }
         }

@@ -472,7 +472,7 @@ pub(crate) fn allow_live_log_reading(opts: &mut std::fs::OpenOptions) {
 
 pub fn is_enabled() -> bool {
     #[cfg(test)]
-    if CAPTURED_LINES.with_borrow(|lines| lines.is_some()) {
+    if crate::log_cost_bench::discarding() || CAPTURED_LINES.with_borrow(|lines| lines.is_some()) {
         return true;
     }
     crate::log_writer::is_enabled(crate::log_writer::Sink::Normal)
@@ -495,8 +495,16 @@ pub fn log(msg: impl AsRef<str>) {
     }
 }
 
+/// ```compile_fail
+/// mimageviewer::logger::write(String::from("unredacted"));
+/// ```
 #[track_caller]
 pub fn write(msg: SafeText) {
+    #[cfg(test)]
+    if crate::log_cost_bench::discarding() {
+        std::hint::black_box(msg);
+        return;
+    }
     #[cfg(test)]
     CAPTURED_LINES.with_borrow_mut(|lines| {
         if let Some(lines) = lines {

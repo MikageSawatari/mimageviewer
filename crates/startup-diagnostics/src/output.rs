@@ -911,7 +911,7 @@ mod tests {
         let logs = directory.path().join("startup/v2");
         std::fs::create_dir_all(&logs).unwrap();
         let path = logs.join("0000000000000001-core-1.jsonl");
-        let marker = "日本語 空白🙂 2024.jpg cafe".to_owned();
+        let marker = "日本語 空白🙂\u{202e}2024.jpg cafe".to_owned();
         let args = super::super::bounded_args(&[
             marker.clone(),
             "--data-dir".to_owned(),
@@ -936,7 +936,7 @@ mod tests {
         assert_eq!(header["args"][1], "--data-dir");
         assert!(header["args"][2].as_str().unwrap().starts_with("<s "));
         assert_eq!(header["args"][3], "--start-in-tray");
-        for marker in ["日本語", "空白", "🙂", "2024.jpg"] {
+        for marker in ["日本語", "空白", "🙂", "\u{202e}", "2024.jpg"] {
             assert!(!output.contains(marker));
         }
         // Token numbers are 16 random hex digits and may contain "cafe" by chance.

@@ -28,6 +28,7 @@ tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9,K:10);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9,K:10,L:11);
 sensitive!(crate::GpuAdapterInfo<'_>, value => gpu_adapter(value.0));
+sensitive!(crate::FfmpegCodecName, value => value.0.clone());
 sensitive!(str, value => redact::word(value));
 sensitive!(String, value => redact::text(value));
 sensitive!(Cow<'_, str>, value => redact::text(value));

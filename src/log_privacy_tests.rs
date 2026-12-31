@@ -227,6 +227,39 @@ fn gpu_adapter_info_constructors_are_fixed() {
 }
 
 #[test]
+fn ffmpeg_name_constructors_are_fixed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut counts = BTreeMap::new();
+    for path in source_files() {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if relative.starts_with("crates/safe-log/") {
+            continue;
+        }
+        let source = std::fs::read_to_string(path).unwrap();
+        let tokens = source_tokens::tokens(&source);
+        let codec = tokens
+            .windows(3)
+            .filter(|w| *w == ["FfmpegCodecName", "::", "from_codec"])
+            .count();
+        let id = tokens
+            .windows(3)
+            .filter(|w| *w == ["FfmpegCodecName", "::", "from_id"])
+            .count();
+        if codec + id > 0 {
+            counts.insert(relative, (codec, id));
+        }
+    }
+    assert_eq!(
+        counts,
+        BTreeMap::from([("src/video/decoder.rs".to_owned(), (2, 4))])
+    );
+}
+
+#[test]
 fn extensions_match_product_lists() {
     let mut expected: BTreeSet<&str> = crate::folder_tree::SUPPORTED_EXTENSIONS
         .iter()
@@ -421,6 +454,7 @@ fn writer_submit_requires_safe_text() {
         &'static std::panic::Location<'static>,
     ) -> bool = crate::log_writer::Publication::submit;
     let _: fn(SafeText) = egui_wgpu::atlas_diag::log_line;
+    let _: fn(&str, &str, Option<SafeText>, u64, SafeFields) = crate::perf::write;
 }
 
 #[test]
@@ -1162,6 +1196,71 @@ fn versioned_log_routes_write_redacted_files() {
     );
 }
 
+pub(crate) fn without_text_numbers(text: &str) -> String {
+    let tokens = regex::Regex::new(r"<(?:s [0-9a-f]{16} n[0-9]+|p [0-9a-f]{16}/[0-9a-f]{16}\.[a-z0-9]+ d[0-9]+ n[0-9]+ f[0-9]+)(?: [a-z0-9]+)*>").unwrap();
+    let text = tokens.replace_all(text, "");
+    let hashes = regex::Regex::new(r"\bh[0-9a-f]{16}\b").unwrap();
+    let text = hashes.replace_all(&text, "");
+    let guids =
+        regex::Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+            .unwrap();
+    guids.replace_all(&text, "").into_owned()
+}
+
+#[test]
+fn worker_log_routes_write_redacted_files() {
+    for kind in ["trt-worker", "browser-view", "miv-sound-migration-probe"] {
+        let directory = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "log_privacy_tests::worker_log_route_child",
+                "--ignored",
+            ])
+            .env("MIV_PRIVACY_WORKER_KIND", kind)
+            .env("MIV_PRIVACY_WORKER_ROOT", directory.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let text =
+            std::fs::read_to_string(directory.path().join("logs/v2").join(format!("{kind}.log")))
+                .unwrap();
+        assert!(text.contains("worker fixture path=<p "));
+        let plain = without_text_numbers(&text);
+        for marker in ["日本語", "空白", "🙂", "\u{202e}", "2024.jpg", "cafe"] {
+            assert!(!plain.contains(marker));
+        }
+        assert!(!directory.path().join("logs/v2/mimageviewer.log").exists());
+    }
+}
+
+#[test]
+#[ignore = "isolated worker log route, launched by the parent test"]
+fn worker_log_route_child() {
+    let kind = std::env::var("MIV_PRIVACY_WORKER_KIND").unwrap();
+    assert!(matches!(
+        kind.as_str(),
+        "trt-worker" | "browser-view" | "miv-sound-migration-probe"
+    ));
+    let root = std::path::PathBuf::from(std::env::var_os("MIV_PRIVACY_WORKER_ROOT").unwrap());
+    crate::data_dir::set_test_override(Some(root.clone()));
+    crate::logger::init_for_worker(&kind);
+    let path = root.join("日本語 空白🙂\u{202e}2024.jpg cafe");
+    crate::log!("worker fixture path={path}");
+    assert!(crate::log_writer::shutdown_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(10)
+    ));
+}
+
+pub(crate) fn content_stage<T>(worker: &'static str, run: impl FnOnce() -> T) -> T {
+    crate::log!("privacy content begin {worker}");
+    crate::perf_event!("privacy", "content_begin", {"worker": worker});
+    let result = run();
+    crate::perf_event!("privacy", "content_end", {"worker": worker});
+    crate::log!("privacy content end {worker}");
+    result
+}
+
 #[test]
 #[ignore = "isolated real writer and disposable image/tag fixtures"]
 fn versioned_log_routes_child() {
@@ -1171,7 +1270,7 @@ fn versioned_log_routes_child() {
     let _key = mimageviewer_safe_log::test_key::scope();
 
     let temp = tempfile::tempdir().unwrap();
-    let marker = "日本語 空白🙂 שלום 2024.jpg cafe";
+    let marker = "日本語 空白🙂\u{202e}2024.jpg cafe";
     let data = temp.path().join(marker);
     std::fs::create_dir_all(data.join("logs")).unwrap();
     crate::data_dir::set_test_override(Some(data.clone()));
@@ -1179,8 +1278,23 @@ fn versioned_log_routes_child() {
     assert_eq!(logs, data.join("logs/v2"));
     let old = data.join("logs/mimageviewer.log");
     std::fs::write(&old, marker).unwrap();
-    let writer = crate::log_writer::test_support::writer(&logs, 1024, 1024 * 1024);
+    let writer = crate::log_writer::test_support::writer(&logs, 8192, 8 * 1024 * 1024);
     crate::log_writer::test_support::install_global(&writer);
+
+    struct Reentrant<'a>(&'a std::cell::Cell<u32>);
+    impl std::fmt::Display for Reentrant<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.set(self.0.get() + 1);
+            crate::log!("privacy reentrant inner");
+            f.write_str("日本語 空白🙂\u{202e}2024.jpg cafe")
+        }
+    }
+    let displays = std::cell::Cell::new(0);
+    crate::log!("privacy reentrant outer {}", Reentrant(&displays));
+    assert_eq!(displays.get(), 1);
+    let calls = std::cell::Cell::new(0);
+    crate::perf_event!("privacy", "single_evaluation", {"count": { calls.set(calls.get() + 1); calls.get() }});
+    assert_eq!(calls.get(), 1);
 
     let png_path = data.join(format!("{marker}.png"));
     let archive_path = data.join(format!("{marker}.zip"));
@@ -1258,8 +1372,16 @@ fn versioned_log_routes_child() {
     assert!(tags.get_item_tags(&key).is_empty());
     drop(tags);
 
-    let other = "別文字 別名🙃 אבגד 2035.jpg babe";
+    crate::app::tests::privacy_app_navigation_and_tag_undo(&data, &png_path, tag);
+    // The App fixture owns its own disposable data-dir lease.
+    crate::data_dir::set_test_override(Some(data.clone()));
+    let external_source = data.join(format!("{marker}.mp4"));
+    std::fs::write(&external_source, b"fixture media; no decoding").unwrap();
+    crate::external_tool::privacy_fixture(&data, &external_source, marker);
+
+    let other = "別文字 別名🙃\u{202e}2035.jpg babe";
     assert_eq!(marker.chars().count(), other.chars().count());
+    assert_eq!(marker.len(), other.len());
     for (text, novel, tool) in [
         (marker, false, "A1111/Forge"),
         (other, false, "A1111/Forge"),
@@ -1282,6 +1404,16 @@ fn versioned_log_routes_child() {
         assert_eq!((decoded.image.width(), decoded.image.height()), (7, 5));
         crate::log!("privacy metadata end");
         crate::perf_event!("privacy", "metadata_end");
+    }
+    for (i, text) in [marker, other].into_iter().enumerate() {
+        let fixture = data.join(format!("content-fixture-{i}"));
+        std::fs::create_dir_all(&fixture).unwrap();
+        crate::ai::auto_tag_job_worker::privacy_fixture(&fixture, &png_path, text);
+        crate::ai::caption_job_worker::privacy_fixture(&fixture, &png_path, text);
+        // The transcript saver only needs the actual source signature; no ASR process is launched.
+        let audio = data.join("synthetic.wav");
+        crate::ai::transcript_job_worker::privacy_fixture(&fixture, &audio, text);
+        crate::tag_view::privacy_search_fixture(&fixture, &png_path, text);
     }
     // Verify the typed writer produces a real path token too.
     crate::log!("privacy fixture path={png_path}");
@@ -1310,27 +1442,34 @@ fn versioned_log_routes_child() {
     let settings = std::fs::read_to_string(logs.join("settings.log")).unwrap();
     let panic = std::fs::read_to_string(logs.join("panic.log")).unwrap();
     assert!(panic.contains("rust-panic"));
+    let reentrant: Vec<_> = normal
+        .lines()
+        .filter(|line| line.contains("privacy reentrant "))
+        .collect();
+    assert_eq!(reentrant.len(), 2);
+    assert!(reentrant[0].ends_with("privacy reentrant inner"));
+    assert!(reentrant[1].contains("privacy reentrant outer <v n"));
+    let evaluations = perf
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["cat"] == "privacy" && row["kind"] == "single_evaluation")
+        .collect::<Vec<_>>();
+    assert_eq!(evaluations.len(), 1);
+    assert_eq!(evaluations[0]["count"], 1);
     let tokens = regex::Regex::new(r"<(?:s [0-9a-f]{16} n[0-9]+|p [0-9a-f]{16}/[0-9a-f]{16}\.[a-z0-9]+ d[0-9]+ n[0-9]+ f[0-9]+)(?: [a-z0-9]+)*>").unwrap();
     assert!(tokens.is_match(&normal) && tokens.is_match(&settings));
-    let symbol_hashes = regex::Regex::new(r"\bh[0-9a-f]{16}\b").unwrap();
-    let guids =
-        regex::Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
-            .unwrap();
     for content in [&normal, &perf, &settings, &panic] {
-        let without_numbers = tokens.replace_all(content, "");
-        let without_numbers = symbol_hashes.replace_all(&without_numbers, "");
-        let without_numbers = guids.replace_all(&without_numbers, "");
+        let without_numbers = without_text_numbers(content);
         for fragment in [
             "日本語",
             "空白",
             "🙂",
-            "שלום",
+            "\u{202e}",
             "2024.jpg",
             "cafe",
             "別文字",
             "別名",
             "🙃",
-            "אבגד",
             "2035.jpg",
             "babe",
         ] {
@@ -1379,4 +1518,47 @@ fn versioned_log_routes_child() {
     assert_eq!(perf_sections.len(), 3);
     assert_eq!(perf_sections[0], perf_sections[1]);
     assert_eq!(perf_sections[1], perf_sections[2]);
+
+    for worker in ["auto_tag", "caption", "transcript", "tag_view"] {
+        let mut sections = Vec::new();
+        let mut current = None;
+        for line in perf.lines() {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["cat"] == "privacy" && row["worker"] == worker {
+                if row["kind"] == "content_begin" {
+                    current = Some(Vec::new());
+                }
+                if row["kind"] == "content_end" {
+                    sections.push(current.take().unwrap());
+                }
+            } else if let Some(rows) = current.as_mut() {
+                row.as_object_mut().unwrap().retain(|name, _| {
+                    name != "t" && name != "tid" && name != "ms" && !name.ends_with("_ms")
+                });
+                rows.push(row);
+            }
+        }
+        assert_eq!(sections.len(), 2, "{worker}");
+        assert!(
+            sections[0].iter().any(|row| row["cat"] == worker),
+            "{worker} did not emit performance records"
+        );
+        assert_eq!(sections[0], sections[1], "{worker}");
+        let begin = format!("privacy content begin {worker}");
+        let end = format!("privacy content end {worker}");
+        let mut sections = Vec::new();
+        let mut current = None;
+        for line in normal.lines() {
+            let message = line.split_once("] ").map_or(line, |(_, message)| message);
+            if message == begin {
+                current = Some(Vec::new());
+            } else if message == end {
+                sections.push(current.take().unwrap());
+            } else if let Some(rows) = current.as_mut() {
+                rows.push(message);
+            }
+        }
+        assert_eq!(sections.len(), 2, "{worker}");
+        assert_eq!(sections[0], sections[1], "{worker}");
+    }
 }

@@ -3,6 +3,27 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::addon::{PackScanError, reject_pack_links};
 
+fn log_label(label: &str) -> &'static str {
+    match label {
+        "browser registration" => "browser_registration",
+        "editing pack" => "editing_pack",
+        "metadata export" => "metadata_export",
+        "user upscale model" => "user_upscale_model",
+        "MangaJaNai TensorRT" => "MangaJaNai_TensorRT",
+        "Sana Colorize" => "Sana_Colorize",
+        "Light V6 Colorize" => "Light_V6_Colorize",
+        "HQ models" => "HQ_models",
+        "VLM" => "VLM",
+        "Depth" => "Depth",
+        "ASR" => "ASR",
+        "MangaJaNai" => "MangaJaNai",
+        "Tagger" => "Tagger",
+        "TensorRT" => "TensorRT",
+        "VideoUpscale" => "VideoUpscale",
+        _ => "owned_files",
+    }
+}
+
 pub(crate) fn is_safe_relative(relative: &Path) -> bool {
     !(relative.as_os_str().is_empty()
         || relative
@@ -83,7 +104,11 @@ pub(crate) fn remove_listed(
         let path = root.join(relative);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {
-                crate::log!("[{label}] Keeping directory {}", path.display());
+                crate::log!(
+                    "[{}] Keeping directory {}",
+                    log_label(label),
+                    path.display()
+                );
                 parents.retain(|parent| parent != relative);
                 continue;
             }
@@ -105,18 +130,28 @@ pub(crate) fn remove_listed(
 
 /// Remove the root only if it is an empty, ordinary directory.
 pub(crate) fn remove_empty_root(label: &str, root: &Path) {
-    let result = reject_pack_links(label, root, root)
-        .map_err(PackScanError::message)
-        .and_then(|()| match fs::remove_dir(root) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.to_string()),
-        });
-    if let Err(error) = result {
+    if let Err(error) = reject_pack_links(label, root, root) {
         crate::log!(
-            "[{label} addon] Keeping root {} after removal: {error}",
-            root.display()
+            "[{} addon] Keeping root {} after removal: stage=check_links kind={}",
+            log_label(label),
+            root.display(),
+            match error {
+                PackScanError::Invalid(_) => "invalid",
+                PackScanError::Unreadable(_) => "unreadable",
+            }
         );
+        return;
+    }
+    if let Err(error) = fs::remove_dir(root) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            crate::log!(
+                "[{} addon] Keeping root {} after removal: stage=remove_dir kind={:?} os={:?}",
+                log_label(label),
+                root.display(),
+                error.kind(),
+                error.raw_os_error()
+            );
+        }
     }
 }
 
@@ -222,6 +257,25 @@ fn is_leap(y: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_log_keeps_fixed_label_and_os_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("日本語 空白🙂\u{202e}2024.jpg cafe");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("keep"), b"fixture").unwrap();
+        let error = fs::remove_dir(&root).unwrap_err();
+        let (_, lines) =
+            crate::logger::capture_for_test(|| remove_empty_root("editing pack", &root));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("[editing_pack addon] Keeping root <p "));
+        assert!(lines[0].contains(&format!(
+            "stage=remove_dir kind={:?} os={:?}",
+            error.kind(),
+            error.raw_os_error()
+        )));
+        assert!(root.join("keep").is_file());
+    }
 
     #[test]
     fn listed_removal_retains_unknown_files_and_directories() {

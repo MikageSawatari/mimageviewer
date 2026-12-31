@@ -14,23 +14,63 @@ fn recent(service: &Persistence) -> Vec<PathBuf> {
 
 #[test]
 fn p4c_recent_corrupt_and_unreadable_are_empty_and_logged() {
-    for unreadable in [false, true] {
+    for kind in ["file", "json", "relative"] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("musicvideo/recent-projects.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if unreadable {
-            fs::create_dir(&path).unwrap();
-        } else {
-            fs::write(&path, b"{broken").unwrap();
+        let marker = "日本語 空白🙂\u{202e}2024.jpg cafe";
+        match kind {
+            "file" => fs::create_dir(&path).unwrap(),
+            "json" => fs::write(&path, format!("{{\"{marker}\"")).unwrap(),
+            "relative" => fs::write(&path, serde_json::to_vec(&[marker]).unwrap()).unwrap(),
+            _ => unreachable!(),
         }
         let (service, guard) = Persistence::start(Some(temp.path().into())).unwrap();
         assert!(recent(&service).is_empty());
         drop(guard);
-        assert!(
-            fs::read_to_string(temp.path().join("logs/v2/musicvideo.log"))
-                .unwrap()
-                .contains("最近使ったプロジェクト")
-        );
+        let text = fs::read_to_string(temp.path().join("logs/v2/musicvideo.log")).unwrap();
+        let expected = match kind {
+            "file" => "最近使ったプロジェクト read failed: file io::",
+            "json" => "最近使ったプロジェクト read failed: invalid JSON line=1 column=",
+            "relative" => "最近使ったプロジェクト read failed: entry is not absolute",
+            _ => unreachable!(),
+        };
+        assert!(text.contains(expected), "{kind}: {text}");
+        if kind == "file" {
+            assert!(text.contains(" os="));
+        }
+        let text = without_text_numbers(&text);
+        for fragment in ["日本語", "空白", "🙂", "\u{202e}", "2024.jpg", "cafe"] {
+            assert!(!text.contains(fragment));
+        }
+    }
+}
+
+#[test]
+fn recent_write_failure_publishes_notice_and_typed_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("musicvideo/recent-projects.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (service, guard) = Persistence::start(Some(temp.path().into())).unwrap();
+    assert!(recent(&service).is_empty());
+    // The destination is an existing directory, so atomic publication fails.
+    fs::create_dir(&path).unwrap();
+    let project = temp
+        .path()
+        .join("日本語 空白🙂\u{202e}2024.jpg cafe.mivproject");
+    service.tx.send(Command::Add(project.clone())).unwrap();
+    assert_eq!(recent(&service), vec![project]);
+    assert!(
+        matches!(event(&service), Event::Notice(message) if message.contains("最近使ったプロジェクトを保存できません"))
+    );
+    drop(guard);
+    assert!(path.is_dir());
+    let text = fs::read_to_string(temp.path().join("logs/v2/musicvideo.log")).unwrap();
+    assert!(text.contains("最近使ったプロジェクト write failed: file io::"));
+    assert!(text.contains(" os="));
+    let text = without_text_numbers(&text);
+    for marker in ["日本語", "空白", "🙂", "\u{202e}", "2024.jpg", "cafe"] {
+        assert!(!text.contains(marker));
     }
 }
 
