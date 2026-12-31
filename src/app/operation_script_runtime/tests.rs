@@ -403,24 +403,25 @@ fn video_media_modals_reject_even_empty_and_runtime_error_scripts_before_evaluat
             ("s.api / 0", true),
         ] {
             let mut app = video_app(body, music);
-            app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+            app.playback_preparation = Some(prep::PlaybackPreparation {
                 owner_context_id: app.projected_viewer_context_id(),
                 fs_idx: 0,
-                stream_index: 1,
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                progress: Arc::new(
-                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                ),
-                rx: std::sync::mpsc::channel().1,
-                was_playing: false,
                 file_path: app.items[0].file_operation_path().unwrap().to_path_buf(),
-                target_lufs_milli: -14_000,
-                provisional_applied: false,
-                provisional_result: None,
-                _join: std::thread::spawn(|| {}),
+                stream_index: 1,
+                resume_owed: false,
+                step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    progress: Arc::new(
+                        crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                    ),
+                    rx: std::sync::mpsc::channel().1,
+                    target_lufs_milli: -14_000,
+                    provisional_result: None,
+                    _join: Some(std::thread::spawn(|| {})),
+                }),
             });
             let ctx = egui::Context::default();
-            assert!(app.normalize_scan_is_modal_for_current_player(0));
+            assert!(app.preparation_blocks_input(0));
             assert_eq!(
                 app.operation_script_eligibility(
                     &ctx,
@@ -441,7 +442,11 @@ fn video_media_modals_reject_even_empty_and_runtime_error_scripts_before_evaluat
                 ),
                 ScriptEligibility::Available(ScriptContext::Grid)
             );
-            app.normalize_state.as_mut().unwrap().provisional_applied = true;
+            app.playback_preparation
+                .as_mut()
+                .unwrap()
+                .normalize_mut()
+                .provisional_result = (true).then(prep::test_provisional_result);
             assert_eq!(
                 app.operation_script_eligibility(
                     &ctx,
@@ -2020,3 +2025,6 @@ fn section1463_script_validation_requires_close_as_the_final_operation() {
         assert_eq!(app.fullscreen_idx, Some(0));
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

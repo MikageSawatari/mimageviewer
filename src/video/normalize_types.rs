@@ -4,7 +4,7 @@
 //! `NormalizeUiState` 等を `src/app/normalize.rs` に置くと、native_presenter から
 //! 参照する際に video → app の依存逆転が発生する。共有 POD 型は video 層に置き、
 //! app 層 (`src/app/normalize.rs`) には worker handle や mpsc rx 等の制御専用構造体
-//! (`NormalizeScanState`) のみを置く。
+//! (`PlaybackPreparation / NormalizeScan`) のみを置く。
 //!
 //! ## 設計方針
 //! - 全て `Clone + Copy + Debug + PartialEq + Send + Sync + 'static` の軽量 POD

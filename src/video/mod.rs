@@ -1932,7 +1932,7 @@ enum NativeVideoOutputCommand {
     /// native overlay の再描画だけを要求する。
     RequestOverlayRender,
     /// 音量ノーマライズの UI 状態 + 進捗 snapshot を native overlay に配信する。
-    /// App 側 `update` で normalize_ui_states と normalize_state.progress を読んで
+    /// App 側 `update` で normalize_ui_states と PlaybackPreparation.progress を読んで
     /// `NormalizeOverlayState` を作り、毎フレーム送る。overlay 側はボタン色 +
     /// (Scanning 中) 進捗パネルの描画に使う。
     SetNormalizeOverlayState {

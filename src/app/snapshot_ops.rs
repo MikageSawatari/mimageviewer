@@ -675,6 +675,17 @@ impl App {
                 .is_some_and(|opened| crate::folder_tree::path_eq(opened, path))
         };
 
+        let projected_context = self.projected_viewer_context_id();
+        if let Some(preparation) = self.playback_preparation.as_mut()
+            && preparation.owner_context_id == projected_context
+        {
+            match remap(preparation.fs_idx) {
+                Some(idx) => preparation.fs_idx = idx,
+                None => self.finish_preparation(
+                    crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+                ),
+            }
+        }
         if swap.current_owns_global_media_indices {
             if self
                 .video_continuous_last_eof
@@ -683,12 +694,6 @@ impl App {
                 self.video_continuous_last_eof = self
                     .video_continuous_last_eof
                     .and_then(|(idx, serial)| remap(idx).map(|new_idx| (new_idx, serial)));
-            }
-            if let Some(state) = self.normalize_state.as_mut()
-                && state.fs_idx == swap.old_fullscreen_idx
-                && opened_path_matches(&state.file_path)
-            {
-                state.fs_idx = swap.new_fullscreen_idx;
             }
             if let Some(cache) = self.fullscreen_video_marker_cache.as_mut()
                 && cache.fs_idx == swap.old_fullscreen_idx
@@ -7980,7 +7985,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn snapshot_rejected_archive_keeps_scan_and_accepted_leaf_cancels_it() {
-        use crate::app::normalize::NormalizeScanState;
+        use crate::app::playback_preparation::PlaybackPreparation;
         use crate::archive_converter::ArchiveFormat;
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8011,21 +8016,22 @@ mod tests {
             },
         );
         let cancelled = std::sync::Arc::new(AtomicBool::new(false));
-        app.normalize_state = Some(NormalizeScanState {
+        app.playback_preparation = Some(PlaybackPreparation {
             owner_context_id: app.projected_viewer_context_id(),
             fs_idx: 0,
-            stream_index: 1,
-            cancel: cancelled.clone(),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: false,
             file_path: old_path,
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: false,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: cancelled.clone(),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
 
         assert!(!app.snapshot_navigate(
@@ -8037,7 +8043,7 @@ mod tests {
         ));
         app.finish_snapshot_entry_scan_for_test();
         assert!(
-            app.normalize_state.is_some(),
+            app.playback_preparation.is_some(),
             "開けない項目では scan を続ける"
         );
         assert!(!cancelled.load(Ordering::Acquire));
@@ -8053,7 +8059,7 @@ mod tests {
         ));
         app.finish_snapshot_entry_scan_for_test();
         assert!(cancelled.load(Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         assert_eq!(app.fullscreen_idx, Some(2));
     }
 
@@ -8259,3 +8265,6 @@ mod tests {
         assert_eq!(app.spread_mode, SpreadMode::Single);
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

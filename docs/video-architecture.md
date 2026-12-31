@@ -4807,7 +4807,7 @@ lookup の完了通知は開始元の `ViewerContextId` に振り分け、所有
 一致する幅だけを使い、幅の無い再測定・測定値消去・ファイル変更時の無効化では幅の行も消す。
 旧 DB の読み取り専用接続でこの表が無ければ幅なしとして扱う。仮ゲインに幅は付かない。
 
-幅なしの確定ゲインを補う `range_fill` は App 全体で 1 件の仕事で、`NormalizeScanState` と独立。
+幅なしの確定ゲインを補う `range_fill` は App 全体で 1 件の仕事で、`PlaybackPreparation` と独立。
 通常の測定を優先し、poll における開始条件が満たされた時だけ worker が自身の DB 接続で
 幅を取得・条件付き保存する。基礎行が変わっていれば保存しない。結果は開始元の context が
 現在の曲・トラック・表の世代・`scanned_at` を照合してトラック表に添える。
@@ -4848,12 +4848,12 @@ open / source swap、fullscreen 終了、または全体 OFF で解除する。
 
 未測定かつ open/source-swap 時点で autoplay する動画は、worker lookup の結果を
 受け取った時に既存の deferred-play scan 経路へ渡す。scan の suspension を立ててから
-その stream を `Gain(1.0)` に解決する。この経路では `NormalizeScanState.was_playing=true`
+その stream を `Gain(1.0)` に解決する。この経路では `PlaybackPreparation.resume_owed=true`
 を保持する。長尺動画では scanner が
 `PROVISIONAL_SCAN_AFTER_SECS` (= 10 分) に到達した時点で `Provisional` を返し、App は
 仮 gain を DB 保存せず現在 player へ適用して再生 intent と `audio_preroll_suspended` を
 復帰する。scanner はそのまま継続し、最終 `Done` のみ `audio_normalize.db` に保存して
-`OnApplied` へ遷移する。`ProvisionalApplied` 後も `NormalizeScanState` は残るが、
+`OnApplied` へ遷移する。`ProvisionalApplied` 後も `PlaybackPreparation` は残るが、
 この段階は確定値待ちのバックグラウンド scan として扱い、キー入力 / seek / deferred-play
 経路でモーダル blocker や `audio_preroll_suspended` を再度立てない。確定 gain への差分は
 audio-pump の 4 秒 ramp で追従する。
@@ -4878,12 +4878,12 @@ raw→processed 先読みを一時停止し、旧 gain の `processed` を作ら
 同フラグ中は silence を返して buffer を drain しない。scan 完了 / cancel / error 後に
 再生 intent を復帰してから解除し、その時点の Norm gain で preroll を再開する。
 source-swap / `fs_cache` evict で旧 `VideoPlayer` を drop するときは、同じ fs_idx の
-`NormalizeScanState` も cancel + cleanup する。これを怠ると次動画の deferred scan が
-`normalize_state.is_some()` で開始できず、`audio_preroll_suspended` が解除されないまま
+`PlaybackPreparation` も cancel + cleanup する。これを怠ると次動画の deferred scan が
+古い準備に阻まれ、`audio_preroll_suspended` が解除されないまま
 Buffering に残る。既に同じ動画の仮 gain 適用前 scan が進行中に再生 intent が来た場合は、
-`NormalizeScanState.was_playing=true` に更新して playback / preroll を抑止したまま
+`PlaybackPreparation.resume_owed=true` に更新して playback / preroll を抑止したまま
 scan 完了または仮 gain 適用後に再開する。仮 gain 適用後のバックグラウンド scan は再生 intent
-を再度横取りしない。仮 gain で実際に再生を戻した時点で `was_playing` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
+を再度横取りしない。仮 gain で実際に再生を戻した時点で `resume_owed` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
 cancel して旧対象の再生と preroll を復帰してから、現在動画の scan を開始する。同じ context 内の切り替え、
 または旧対象が適用中の stream と異なる場合は UI state を `OnUnmeasured` に戻し、自動 scan の抑止は行わない。別 context への譲渡では、
 旧対象が適用中の stream と一致する場合に仮 gain 適用済みの `ProvisionalApplied` を維持し (K2)、
@@ -4891,6 +4891,15 @@ cancel して旧対象の再生と preroll を復帰してから、現在動画�
 auto-scan 抑止などで deferred scan を開始できない場合だけ、保険として再生 intent と
 preroll suspension を復帰し、未補正でも再生不能にしない。
 全体 OFF も in-flight scan を cancel して同じ復帰処理を行う。
+
+§1.1406 段階 1c-1 では `src/app/playback_preparation.rs` の `PlaybackPreparation` が
+再生準備を所有し、`finish_preparation` が終了理由による結果の適用、抑止、再生と先読みの解除を
+一元的に処理する。準備の持ち主の窓・ファイル・トラックを照合し、進捗板の表示値を導く。
+一覧の再配置で番号が移る時は所有窓だけ追随する。仮の値が届いた後は、測定を続けながら
+再生を戻す権利を使い切る。停止の要求があった際も権利を消す。終了後に残る player の
+先読み停止は権利の有無にかかわらず解除する。Remote 開始では測定を終了し、先読みを
+解除して再生を戻さない。割り当ての Norm 切り替え操作では進捗板を表示中でも OFF を許可する (K1)。
+ON と操作スクリプトは従来のモーダル規則に従う。
 
 修正前の旧仕様 (= Norm でも `clear_audio_output_buffer` を呼んでいた頃) は、
 `raw_pending` 5 秒分を捨てて audio audible PTS が clock から 5 秒先行し、

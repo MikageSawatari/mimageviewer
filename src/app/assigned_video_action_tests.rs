@@ -303,23 +303,24 @@ fn assigned_native_normalize_and_music_vst_admission_matches_key_owner() {
                         phase: crate::app::MusicVstShellPhase::Active,
                     });
                 } else {
-                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                    app.playback_preparation = Some(prep::PlaybackPreparation {
                         owner_context_id: app.projected_viewer_context_id(),
                         fs_idx: 0,
-                        stream_index: 1,
-                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                        progress: std::sync::Arc::new(
-                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                        ),
-                        rx: std::sync::mpsc::channel().1,
-                        was_playing: false,
                         file_path: app.items[0].file_operation_path().unwrap().to_path_buf(),
-                        target_lufs_milli: -14_000,
-                        provisional_applied: false,
-                        provisional_result: None,
-                        _join: std::thread::spawn(|| {}),
+                        stream_index: 1,
+                        resume_owed: false,
+                        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            progress: std::sync::Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: std::sync::mpsc::channel().1,
+                            target_lufs_milli: -14_000,
+                            provisional_result: None,
+                            _join: Some(std::thread::spawn(|| {})),
+                        }),
                     });
-                    if !app.normalize_scan_is_modal_for_current_player(0) {
+                    if !app.preparation_blocks_input(0) {
                         failures.push(format!(
                             "{action:?}: native/resolved normalize fixture is not modal"
                         ));
@@ -1273,48 +1274,53 @@ fn normalize_toggle_1377_native_public_entries_and_shell_admission() {
 }
 
 #[test]
-fn normalize_toggle_1377_native_modal_rejects_key_and_assignment() {
+fn normalize_toggle_1377_native_modal_allows_off_key_and_assignment() {
     let _serial = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
-    let mut app = ready(KeyAction::VideoNormalizeToggle);
-    let key = app.normalize_key_for_player(0).unwrap();
-    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
-        owner_context_id: app.projected_viewer_context_id(),
-        fs_idx: 0,
-        stream_index: key.stream_index,
-        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        progress: std::sync::Arc::new(
-            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-        ),
-        rx: std::sync::mpsc::channel().1,
-        was_playing: false,
-        file_path: key.file_path,
-        target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
-        provisional_applied: false,
-        provisional_result: None,
-        _join: std::thread::spawn(|| {}),
-    });
-    assert!(app.normalize_scan_is_modal_for_current_player(0));
-    let probe = match app.fs_cache.get_mut(&0).unwrap() {
-        FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
-        _ => unreachable!(),
-    };
-    let before = app.feedback_toasts_for_test.len();
-    assert!(matches!(
-        app.dispatch_native_video_key_event(&ctx, 0, native_key(false)),
-        NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal)
-    ));
-    assert!(matches!(
-        app.run_assigned_native_video_action(
-            &ctx,
-            press(KeyAction::VideoNormalizeToggle, false),
-            RingScriptPhase::BeforeRender,
-        ),
-        AssignedOutcome::Rejected(_)
-    ));
-    assert!(app.settings.audio_normalize_enabled);
-    assert_eq!(app.feedback_toasts_for_test.len(), before);
-    assert!(probe.drain_toasts().is_empty());
+    for assigned in [false, true] {
+        let mut app = ready(KeyAction::VideoNormalizeToggle);
+        let key = app.normalize_key_for_player(0).unwrap();
+        app.playback_preparation = Some(prep::PlaybackPreparation {
+            owner_context_id: app.projected_viewer_context_id(),
+            fs_idx: 0,
+            file_path: key.file_path,
+            stream_index: key.stream_index,
+            resume_owed: false,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
+        });
+        assert!(app.preparation_blocks_input(0));
+        let probe = match app.fs_cache.get_mut(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        if assigned {
+            assert!(matches!(
+                app.run_assigned_native_video_action(
+                    &ctx,
+                    press(KeyAction::VideoNormalizeToggle, false),
+                    RingScriptPhase::BeforeRender
+                ),
+                AssignedOutcome::Executed { .. }
+            ));
+        } else {
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, 0, native_key(false)),
+                NativeVideoKeyOutcome::Action(KeyAction::VideoNormalizeToggle)
+            );
+        }
+        assert!(!app.settings.audio_normalize_enabled);
+        assert!(app.playback_preparation.is_none());
+        assert_eq!(probe.drain_toasts().len(), 1);
+    }
 }
 
 #[test]
@@ -1345,7 +1351,7 @@ fn normalize_toggle_1377_native_key_twice_and_repeat() {
     for (repeat, expected) in [(false, true), (true, true), (false, false)] {
         app.dispatch_native_video_key_event(&ctx, 0, native_key(repeat));
         assert_eq!(app.settings.audio_normalize_enabled, expected);
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
     }
 }
 
@@ -1802,3 +1808,6 @@ fn timeline_range_all_native_peers_and_untrapped_order() {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

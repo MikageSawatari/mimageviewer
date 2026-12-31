@@ -141,21 +141,22 @@ fn reset_view_1391_native_normalize_modal_blocks_until_provisional_gain() {
     let player = app.fs_video_player(0).unwrap();
     let path = player.path().clone();
     let stream_index = player.applied_audio_stream_index().unwrap();
-    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+    app.playback_preparation = Some(prep::PlaybackPreparation {
         owner_context_id: app.projected_viewer_context_id_for_test(),
         fs_idx: 0,
-        stream_index,
-        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        progress: std::sync::Arc::new(
-            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-        ),
-        rx: std::sync::mpsc::channel().1,
-        was_playing: false,
         file_path: path,
-        target_lufs_milli: -14_000,
-        provisional_applied: false,
-        provisional_result: None,
-        _join: std::thread::spawn(|| {}),
+        stream_index,
+        resume_owed: false,
+        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress: std::sync::Arc::new(
+                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+            ),
+            rx: std::sync::mpsc::channel().1,
+            target_lufs_milli: -14_000,
+            provisional_result: None,
+            _join: Some(std::thread::spawn(|| {})),
+        }),
     });
     let source = VideoZoomSourceGeometry::new(
         1920,
@@ -168,11 +169,12 @@ fn reset_view_1391_native_normalize_modal_blocks_until_provisional_gain() {
     assert!(zoom.apply_wheel(480., [160., 100.], [640., 480.], source));
     assert_ne!(zoom, VideoZoomState::default());
     for provisional_applied in [false, true] {
-        app.normalize_state.as_mut().unwrap().provisional_applied = provisional_applied;
-        assert_eq!(
-            app.normalize_scan_is_modal_for_current_player(0),
-            !provisional_applied
-        );
+        app.playback_preparation
+            .as_mut()
+            .unwrap()
+            .normalize_mut()
+            .provisional_result = (provisional_applied).then(prep::test_provisional_result);
+        assert_eq!(app.preparation_blocks_input(0), !provisional_applied);
         let expected = Some(if provisional_applied {
             VideoZoomState::default()
         } else {
@@ -407,3 +409,6 @@ fn reset_view_1391_native_middle_ring_and_gesture_release_reset() {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

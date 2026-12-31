@@ -1985,6 +1985,8 @@ impl App {
         if let Some(url) = open_external_url {
             // 動画 native 右パネルの OpenExternalUrl と同じく、外部ブラウザへ移る前に
             // 音声を一時停止する。音声ファイル／動画→音声モードはいずれも同じ player 経路。
+            #[cfg(windows)]
+            self.relinquish_preparation_resume(fs_idx);
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                 player.set_playing(false);
             }
@@ -2737,7 +2739,7 @@ impl App {
     pub(crate) fn music_normalize_modal_active(&self, fs_idx: usize) -> bool {
         #[cfg(windows)]
         {
-            self.normalize_scan_is_modal_for_current_player(fs_idx)
+            self.preparation_blocks_input(fs_idx)
         }
         #[cfg(not(windows))]
         {
@@ -2760,21 +2762,9 @@ impl App {
         navigation_rects: [egui::Rect; 2],
         content_rect: egui::Rect,
     ) {
-        use crate::video::normalize_types::NormalizeProgressSnapshot;
-        use std::sync::atomic::Ordering;
-        if !self.normalize_scan_is_modal_for_current_player(fs_idx) {
+        let Some(progress) = self.preparation_progress(fs_idx) else {
             return;
-        }
-        let progress = self
-            .normalize_state
-            .as_ref()
-            .filter(|s| s.fs_idx == fs_idx)
-            .map(|s| NormalizeProgressSnapshot {
-                pts_processed_ms: s.progress.pts_processed_ms.load(Ordering::Acquire),
-                duration_ms: s.progress.duration_ms.load(Ordering::Acquire),
-                indeterminate: s.progress.indeterminate.load(Ordering::Acquire),
-            })
-            .unwrap_or_default();
+        };
 
         if draw_music_normalize_progress(
             ui,

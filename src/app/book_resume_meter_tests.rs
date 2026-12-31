@@ -691,28 +691,33 @@ fn saved_position_clear_music_normalize_modal_blocks_both_commands_like_native()
                     load_seq: 0,
                 },
             );
-            app.normalize_state = Some(super::normalize::NormalizeScanState {
+            app.playback_preparation = Some(prep::PlaybackPreparation {
                 owner_context_id: app.projected_viewer_context_id(),
                 fs_idx: 0,
-                stream_index: 1,
-                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                progress: std::sync::Arc::new(
-                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                ),
-                rx: std::sync::mpsc::channel().1,
-                was_playing: false,
                 file_path: path,
-                target_lufs_milli: -14_000,
-                provisional_applied: false,
-                provisional_result: None,
-                _join: std::thread::spawn(|| {}),
+                stream_index: 1,
+                resume_owed: false,
+                step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                    cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    progress: std::sync::Arc::new(
+                        crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                    ),
+                    rx: std::sync::mpsc::channel().1,
+                    target_lufs_milli: -14_000,
+                    provisional_result: None,
+                    _join: Some(std::thread::spawn(|| {})),
+                }),
             });
             app.keymap =
                 crate::keymap::Keymap::from_ini_str(&format!("[Global]\n{action} = F16\n"));
             assert!(app.music_normalize_modal_active(0));
             let before = serde_json::to_value(&app.settings).unwrap();
             for provisional in [false, true] {
-                app.normalize_state.as_mut().unwrap().provisional_applied = provisional;
+                app.playback_preparation
+                    .as_mut()
+                    .unwrap()
+                    .normalize_mut()
+                    .provisional_result = (provisional).then(prep::test_provisional_result);
                 let ctx = egui::Context::default();
                 ctx.begin_pass(egui::RawInput {
                     focused: true,
@@ -3006,3 +3011,6 @@ fn book_resume_meter_native_subsequent_proof_hides_even_when_first_path_equals_c
     );
     assert_eq!(app.thumbnail_book_resume_meter(0), meter(1, 2));
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

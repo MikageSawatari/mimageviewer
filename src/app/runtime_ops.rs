@@ -541,6 +541,9 @@ impl App {
     /// メソッドに移して trait impl 側から委譲する。
     pub(super) fn on_exit_inner(&mut self) {
         self.range_fill.take();
+        self.finish_preparation(
+            crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+        );
         self.sana_colorize.shutdown();
         self.finish_ring_picker_before_persistence();
         // Normal root-close admission already waited through registration and

@@ -769,15 +769,17 @@ impl App {
                 )
                 || (action != KeyAction::HelpShowContextShortcuts
                     && self.fs_context_menu_idx.is_some())
-                || self.normalize_scan_is_modal_for_current_player(idx))
+                || (self.preparation_blocks_input(idx)
+                    && !self.preparation_allows_norm_off(action)))
         {
             return AssignedOutcome::Rejected("music VST shell");
         }
         let vst_exit =
             self.video_audio_vst_active_for(idx) && action == KeyAction::VideoToggleAudioMode;
-        if self.normalize_scan_is_modal_for_current_player(idx)
+        if self.preparation_blocks_input(idx)
             && !vst_exit
             && !Self::native_video_normalize_allows_action(action)
+            && !self.preparation_allows_norm_off(action)
         {
             return AssignedOutcome::Rejected("normalize modal");
         }

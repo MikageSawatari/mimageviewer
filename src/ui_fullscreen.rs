@@ -36609,7 +36609,7 @@ impl App {
             // close_fs = true になり、cancel + close が同フレームで走ってしまうので、
             // この呼び出し前後でスキャン状態の変化 (= ESC で cancel された) を検出して
             // close 判定をスキップする。
-            let normalize_active_before = self.normalize_state.is_some();
+            let normalize_active_before = self.preparation_belongs_to_current_context(fs_idx);
             if !self.sidecar_restore_blocks_projected_context()
                 && let Some(nav) = self.handle_favorite_picker_keys(ctx)
             {
@@ -36623,7 +36623,7 @@ impl App {
                 }
             }
             let normalize_cancelled_this_frame =
-                normalize_active_before && self.normalize_state.is_none();
+                normalize_active_before && !self.preparation_belongs_to_current_context(fs_idx);
             let close_requested = !self.sidecar_restore_blocks_projected_context()
                 && ctx.input(|i| i.viewport().close_requested());
             let escape_pressed = !self.sidecar_restore_blocks_projected_context()
@@ -40084,7 +40084,7 @@ impl App {
             #[cfg(windows)]
             {
                 if self.fs_context_menu_idx.is_some()
-                    || self.normalize_scan_is_modal_for_current_player(fs_idx)
+                    || self.preparation_blocks_input(fs_idx)
                     || (key_action == KeyAction::VideoLoop
                         && (self.video_continuous_mode.is_enabled()
                             || !self.player_ab_repeat(fs_idx).is_off()))
@@ -40989,6 +40989,19 @@ impl App {
                 VideoKeyActionSurface::EguiMusic,
             );
             return action;
+        }
+        #[cfg(windows)]
+        if self.music_normalize_off_allowed(ctx, fs_idx, KeyAction::VideoNormalizeToggle)
+            && self
+                .keymap
+                .consume_action_no_repeat(ctx, KeyAction::VideoNormalizeToggle)
+        {
+            return self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoNormalizeToggle,
+                VideoKeyActionSurface::EguiMusic,
+            );
         }
         if fs_music_view_active && self.music_fullscreen_editor_or_modal_blocks_input(ctx, fs_idx) {
             #[cfg(windows)]
@@ -43427,7 +43440,7 @@ impl App {
         let reset_view_allowed = self.fs_reset_view_input_allowed(ctx, fs_idx);
         #[cfg(windows)]
         let reset_view_allowed = reset_view_allowed
-            && (!current_item_is_video || !self.normalize_scan_is_modal_for_current_player(fs_idx));
+            && (!current_item_is_video || !self.preparation_blocks_input(fs_idx));
         if reset_view_allowed
             && self
                 .keymap
@@ -69042,7 +69055,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::VideoToggleAudioMode)
@@ -69055,7 +69068,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::VideoNextAudioTrack)
@@ -69074,7 +69087,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
         {
             if let Some(slot_idx) = VIDEO_ADJUST_SLOT_ACTIONS
@@ -69096,7 +69109,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
             && let Some(action) = [
                 KeyAction::VideoRotateCw,
@@ -69137,7 +69150,7 @@ impl App {
                     .keymap
                     .consume_action_no_repeat(ctx, KeyAction::FsToggleWindowMode)
             {
-                if !self.normalize_scan_is_modal_for_current_player(fs_idx) {
+                if !self.preparation_blocks_input(fs_idx) {
                     self.toggle_video_window_mode_for_input(ctx);
                 }
                 return key_action;
@@ -69151,7 +69164,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::FsPanorama)
@@ -71332,9 +71345,11 @@ mod music_full_width_hud_tests {
                     for pressed in [true, false] {
                         frame(&mut app, &ctx, size, button(cancel, pressed, false));
                     }
-                    assert!(app.normalize_state.is_none());
+                    assert!(app.playback_preparation.is_none());
                 } else {
-                    app.normalize_state = None;
+                    app.finish_preparation(
+                        crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+                    );
                 }
                 for _ in 0..4 {
                     frame(&mut app, &ctx, size, vec![]);
@@ -71370,7 +71385,9 @@ mod music_full_width_hud_tests {
                 }));
                 scan(&mut app);
                 app.close_music_playback_controls();
-                app.normalize_state = None;
+                app.finish_preparation(
+                    crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+                );
                 assert_eq!(app.visible_music_playback_popup(), PlaybackPopup::Closed);
             }
         }
@@ -71905,7 +71922,9 @@ mod music_full_width_hud_tests {
         assert_eq!(draw(&mut app), before);
         assert_eq!(app.input_seq, seq);
         assert!(app.music_normalize_modal_active(0));
-        app.normalize_state = None;
+        app.finish_preparation(
+            crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+        );
         assert_eq!(draw(&mut app), before);
     }
 
@@ -71914,21 +71933,22 @@ mod music_full_width_hud_tests {
         if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
             player.set_opened_audio_stream_for_test(1, 0);
         }
-        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        app.playback_preparation = Some(prep::PlaybackPreparation {
             owner_context_id: crate::app::ViewerContextId::for_test(0),
             fs_idx: 0,
-            stream_index: 1,
-            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: false,
             file_path: path,
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: false,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
         assert!(app.music_normalize_modal_active(0));
     }
@@ -72076,7 +72096,13 @@ mod music_full_width_hud_tests {
             );
             assert!(app.music_normalize_modal_active(0));
         }
-        let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        let cancel = app
+            .playback_preparation
+            .as_ref()
+            .unwrap()
+            .normalize()
+            .cancel
+            .clone();
         frame(
             &mut app,
             &ctx,
@@ -72090,7 +72116,7 @@ mod music_full_width_hud_tests {
             }],
         );
         assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         assert_eq!(
             app.fullscreen_idx,
             Some(0),
@@ -92938,26 +92964,25 @@ mod tests {
                 for provisional_applied in [false, true] {
                     let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
                     let path = media_wheel_seek_player(&app).path().clone();
-                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                    app.playback_preparation = Some(prep::PlaybackPreparation {
                         owner_context_id: app.projected_viewer_context_id_for_test(),
                         fs_idx: 0,
-                        stream_index: 1,
-                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                        progress: std::sync::Arc::new(
-                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                        ),
-                        rx: std::sync::mpsc::channel().1,
-                        was_playing: false,
                         file_path: path,
-                        target_lufs_milli: -14_000,
-                        provisional_applied,
-                        provisional_result: None,
-                        _join: std::thread::spawn(|| {}),
+                        stream_index: 1,
+                        resume_owed: false,
+                        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            progress: std::sync::Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: std::sync::mpsc::channel().1,
+                            target_lufs_milli: -14_000,
+                            provisional_result: (provisional_applied)
+                                .then(prep::test_provisional_result),
+                            _join: Some(std::thread::spawn(|| {})),
+                        }),
                     });
-                    assert_eq!(
-                        app.normalize_scan_is_modal_for_current_player(0),
-                        !provisional_applied
-                    );
+                    assert_eq!(app.preparation_blocks_input(0), !provisional_applied);
                     assert_eq!(
                         run_normal_wheel_handler_test(
                             &mut app,
@@ -100805,21 +100830,22 @@ mod tests {
                 load_seq: 0,
             },
         );
-        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        app.playback_preparation = Some(prep::PlaybackPreparation {
             owner_context_id: crate::app::ViewerContextId::for_test(0),
             fs_idx: 0,
-            stream_index: 1,
-            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: true,
             file_path: path,
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: true,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
         assert!(app.music_normalize_modal_active(0));
         let ctx = egui::Context::default();
@@ -120584,21 +120610,22 @@ mod music_overflow_tests {
                 assert_eq!(app.music_analysis_source.as_ref().unwrap().path, path);
                 assert_eq!(app.fs_music_source_for_idx(0), Some(path.clone()));
                 if scanning {
-                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                    app.playback_preparation = Some(prep::PlaybackPreparation {
                         owner_context_id: crate::app::ViewerContextId::for_test(0),
                         fs_idx: 0,
-                        stream_index: 1,
-                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                        progress: std::sync::Arc::new(
-                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                        ),
-                        rx: std::sync::mpsc::channel().1,
-                        was_playing: false,
                         file_path: path,
-                        target_lufs_milli: -14_000,
-                        provisional_applied: false,
-                        provisional_result: None,
-                        _join: std::thread::spawn(|| {}),
+                        stream_index: 1,
+                        resume_owed: false,
+                        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            progress: std::sync::Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: std::sync::mpsc::channel().1,
+                            target_lufs_milli: -14_000,
+                            provisional_result: None,
+                            _join: Some(std::thread::spawn(|| {})),
+                        }),
                     });
                     assert!(
                         app.music_normalize_modal_active(0),
@@ -122803,3 +122830,6 @@ fn seekbar_wheel_music_player_error_disables_hidden_seek_row() {
         assert_eq!(remaining, usize::from(error));
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

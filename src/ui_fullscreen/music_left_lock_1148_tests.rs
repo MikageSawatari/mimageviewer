@@ -577,14 +577,21 @@ fn left_panel_lock_music_normalize_actual_view_uses_content_center() {
         player.set_opened_audio_stream_for_test(1, 0);
         player.path().to_path_buf()
     } else { panic!("fixture player"); };
-    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
-        owner_context_id: crate::app::ViewerContextId::for_test(0), fs_idx: 0, stream_index: 1,
-        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        progress: std::sync::Arc::new(crate::video::normalize_scanner::NormalizeScanProgress::default()),
-        rx: std::sync::mpsc::channel().1, was_playing: false, file_path: path,
-        target_lufs_milli: -14_000, provisional_applied: false, provisional_result: None,
-        _join: std::thread::spawn(|| {}),
-    });
+    app.playback_preparation = Some(prep::PlaybackPreparation {
+owner_context_id: crate::app::ViewerContextId::for_test(0),
+fs_idx: 0,
+file_path: path,
+stream_index: 1,
+resume_owed: false,
+step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+progress: std::sync::Arc::new(crate::video::normalize_scanner::NormalizeScanProgress::default()),
+rx: std::sync::mpsc::channel().1,
+target_lufs_milli: -14_000,
+provisional_result: None,
+_join: Some(std::thread::spawn(|| {})),
+}),
+});
     assert!(app.music_normalize_modal_active(0));
     let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(807.0, 840.0));
     for pass in 0..3 {
@@ -604,3 +611,6 @@ fn left_panel_lock_music_normalize_actual_view_uses_content_center() {
         crate::egui_output::discard_headless_output(output);
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

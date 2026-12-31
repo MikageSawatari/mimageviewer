@@ -118,6 +118,22 @@ impl App {
             && matches!(key, KeyAction::VideoPrevFile | KeyAction::VideoNextFile)
     }
 
+    #[cfg(windows)]
+    pub(super) fn music_normalize_off_allowed(
+        &self,
+        ctx: &egui::Context,
+        idx: usize,
+        key: KeyAction,
+    ) -> bool {
+        self.fs_music_view_active(idx)
+            && self.music_normalize_modal_active(idx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.ime_input_active(ctx)
+            && !self.music_bookmark_modal_open()
+            && self.fs_context_menu_idx.is_none()
+            && self.preparation_allows_norm_off(key)
+    }
+
     pub(super) fn egui_video_only_key(key: KeyAction) -> bool {
         use KeyAction::*;
         matches!(
@@ -205,9 +221,12 @@ impl App {
             return if remote_target {
                 self.music_normalize_modal_active(idx)
                     && !self.music_bookmark_modal_open()
-                    && matches!(key, VideoPrevFile | VideoNextFile)
+                    && (matches!(key, VideoPrevFile | VideoNextFile)
+                        || (self.fs_context_menu_idx.is_none()
+                            && self.preparation_allows_norm_off(key)))
             } else {
                 self.music_normalize_file_nav_allowed(ctx, idx, key)
+                    || self.music_normalize_off_allowed(ctx, idx, key)
             };
         }
         if music && Self::egui_video_only_key(key) {
@@ -239,7 +258,7 @@ impl App {
                 | FsResetView
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
-            if self.normalize_scan_is_modal_for_current_player(idx)
+            if self.preparation_blocks_input(idx)
                 || (!remote_target && ctx.egui_wants_keyboard_input())
             {
                 return false;

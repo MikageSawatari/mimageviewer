@@ -611,7 +611,7 @@ impl App {
         if surface == ScriptInputSurface::Viewer
             && let Some(idx) = self.fullscreen_idx
         {
-            return self.normalize_scan_is_modal_for_current_player(idx)
+            return self.preparation_blocks_input(idx)
                 || (self.fs_music_view_active(idx) && self.music_bookmark_modal_open())
                 || self
                     .music_vst_shell

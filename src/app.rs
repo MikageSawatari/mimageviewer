@@ -828,6 +828,8 @@ mod image_folder_zip_operation;
 pub(crate) use book_composition_editor::CompositionEditorCloseReason;
 pub(crate) mod canvas_gesture;
 pub(crate) mod normalize;
+pub(crate) mod playback_preparation;
+use playback_preparation::PreparationFinishReason;
 pub(crate) mod page_edit_admission;
 #[cfg(test)]
 #[path = "app/page_edit_grid_tests.rs"]
@@ -17551,7 +17553,7 @@ fn apply_viewer_context_media_resume_updates(
     removed
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 fn viewer_context_teardown_paths_contain(paths: &[PathBuf], candidate: &std::path::Path) -> bool {
     paths
         .iter()
@@ -19797,7 +19799,7 @@ pub struct App {
     /// グローバル ON 時に動画 open 時の自動適用 + Norm ボタン押下時の即適用に使う。
     pub(crate) audio_normalize_db: Option<crate::audio_normalize_db::AudioNormalizeDb>,
     /// 進行中スキャン (= App 全体で同時 1 つのみ。新規スキャンは前のを cancel + take してから)。
-    pub(crate) normalize_state: Option<crate::app::normalize::NormalizeScanState>,
+    pub(crate) playback_preparation: Option<crate::app::playback_preparation::PlaybackPreparation>,
     /// 全 viewer 共通の幅だけの測定。通常測定・再生状態とは独立。
     pub(crate) range_fill: Option<crate::app::normalize::RangeFillState>,
     pub(crate) normalize_boost_level: crate::video::normalize_gain::NormalizeBoostLevel,
@@ -22180,6 +22182,7 @@ pub struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.range_fill.take();
+        self.finish_preparation(PreparationFinishReason::DiscardPlayer);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
 
         self.ref_board_service.retire();
@@ -23691,7 +23694,7 @@ impl App {
             page_dims_cache: crate::page_dims::PageDimsCache::default(),
             spread_display_units_cache: crate::ui_fullscreen::SpreadDisplayUnitsCache::default(),
             audio_normalize_db,
-            normalize_state: None,
+            playback_preparation: None,
             range_fill: None,
             normalize_boost_level,
             normalize_ui_states: std::collections::HashMap::new(),
@@ -55814,19 +55817,15 @@ impl App {
         // 完了結果が stale 扱いになり、再生再開 / preroll 解除 / gain 反映が落ちる)。
         // 対象自体が削除されたら worker を cancel して畳む (player も fs_cache から
         // 消えるので preroll suspend の解除は不要)。
-        // normalize_state も App-global だが、active promoted / ParkedLive の poll 中は bundle の
+        // playback_preparation も App-global だが、active promoted / ParkedLive の poll 中は bundle の
         // fs_idx を保持する。path 所有は teardown 側で照合するため main 削除では触らない。
-        if !detached_media_owns_global_indices {
-            if let Some(mut st) = self.normalize_state.take() {
-                match shift(st.fs_idx) {
-                    Some(ni) => {
-                        st.fs_idx = ni;
-                        self.normalize_state = Some(st);
-                    }
-                    None => {
-                        st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
+        let projected_context = self.projected_viewer_context_id();
+        if let Some(preparation) = self.playback_preparation.as_mut()
+            && preparation.owner_context_id == projected_context
+        {
+            match shift(preparation.fs_idx) {
+                Some(idx) => preparation.fs_idx = idx,
+                None => self.finish_preparation(PreparationFinishReason::DiscardPlayer),
             }
         }
         // 音声 VST シェル (プレーン音声の presenter 流用): 対象が残存すれば fs_idx を追随、
@@ -56186,16 +56185,14 @@ impl App {
             self.range_fill.take();
         }
         if self
-            .normalize_state
+            .playback_preparation
             .as_ref()
             .is_some_and(|st| matches_key(&crate::adjustment_db::normalize_path(&st.file_path)))
         {
-            if let Some(st) = self.normalize_state.take() {
-                crate::logger::log(format!(
-                    "[removed-path] cancel normalize scan reason={reason}"
-                ));
-                st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
+            crate::logger::log(format!(
+                "[removed-path] cancel playback preparation reason={reason}"
+            ));
+            self.finish_preparation(PreparationFinishReason::DiscardPlayer);
         }
 
         // 音楽解析ワーカーは bundle 所有ではなく App-global で、対象ファイルを FFmpeg decode
@@ -75186,6 +75183,7 @@ impl App {
     #[cfg(windows)]
     fn viewer_context_bundle_music_window_info(
         &self,
+        context_id: ViewerContextId,
         context: ContextRef<'_>,
     ) -> Option<ParkedLiveMusicWindowInfo> {
         let idx = context.fullscreen_idx()?;
@@ -75242,7 +75240,15 @@ impl App {
             },
             continuous_mode: self.video_continuous_mode,
             row_secs: self.settings.music_timeline_row_secs(),
-            normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
+            normalize_ui_state: self.preparation_normalize_ui_state(
+                context_id,
+                idx,
+                match context.fs_cache().get(&idx) {
+                    Some(FsCacheEntry::Video { player, .. }) => Some(player.as_ref()),
+                    _ => None,
+                },
+                context.normalize_ui_state(idx).unwrap_or_default(),
+            ),
             // Parked music chrome is passive; it still needs the global setting for its tooltip.
             norm_popup: crate::video::normalize_types::NormPopupState {
                 enabled: self.settings.audio_normalize_enabled,
@@ -75289,7 +75295,7 @@ impl App {
     ) -> Option<ParkedLiveMusicWindowInfo> {
         self.locate_window_context(window_id).and_then(|(id, _)| {
             self.with_viewer_context_ref(id, |context| {
-                self.viewer_context_bundle_music_window_info(context)
+                self.viewer_context_bundle_music_window_info(id, context)
             })
             .flatten()
         })
@@ -75357,7 +75363,7 @@ impl App {
     pub(crate) fn detached_music_window_exists(&self) -> bool {
         self.active_viewer_context_id().is_some_and(|id| {
             self.with_viewer_context_ref(id, |context| {
-                self.viewer_context_bundle_music_window_info(context)
+                self.viewer_context_bundle_music_window_info(id, context)
                     .is_some()
             })
             .unwrap_or(false)
@@ -75367,7 +75373,7 @@ impl App {
                     .locate_window_context(window.id)
                     .is_some_and(|(id, _)| {
                         self.with_viewer_context_ref(id, |context| {
-                            self.viewer_context_bundle_music_window_info(context)
+                            self.viewer_context_bundle_music_window_info(id, context)
                                 .is_some()
                         })
                         .unwrap_or(false)
@@ -75720,6 +75726,7 @@ impl App {
     }
 
     pub(crate) fn pause_local_progress_for_remote_session(&mut self) -> (bool, bool, usize, bool) {
+        self.finish_preparation(PreparationFinishReason::RemoteStarted);
         let mut media_paused_count = usize::from(pause_current_media_player_for_remote_session(
             self.fullscreen_idx,
             &self.fs_cache,
@@ -75893,24 +75900,16 @@ impl App {
     fn cancel_viewer_context_teardown_normalize(
         &mut self,
         plans: &[ViewerContextMediaTeardownPlan],
-        reason: &'static str,
+        _reason: &'static str,
     ) {
         self.cancel_orphaned_range_fill(None);
-        let matches = self.normalize_state.as_ref().is_some_and(|state| {
-            plans.iter().any(|plan| {
-                plan.owner_context_id == state.owner_context_id
-                    && viewer_context_teardown_paths_contain(&plan.media_paths, &state.file_path)
-            })
+        let matches = self.playback_preparation.as_ref().is_some_and(|state| {
+            plans
+                .iter()
+                .any(|plan| plan.owner_context_id == state.owner_context_id)
         });
         if matches {
-            self.cancel_matching_viewer_context_normalize(reason);
-        }
-    }
-
-    #[cfg(windows)]
-    fn cancel_matching_viewer_context_normalize(&mut self, _reason: &'static str) {
-        if let Some(state) = self.normalize_state.take() {
-            state.cancel();
+            self.finish_preparation(PreparationFinishReason::DiscardPlayer);
         }
     }
 
@@ -93986,6 +93985,15 @@ impl App {
         {
             self.video_presentation_transition
                 .sync_stable(closing_presentation);
+            if self
+                .playback_preparation
+                .as_ref()
+                .is_some_and(|preparation| {
+                    preparation.owner_context_id == self.projected_viewer_context_id()
+                })
+            {
+                self.finish_preparation(PreparationFinishReason::DiscardPlayer);
+            }
             let fs_idxs: Vec<usize> = self
                 .normalize_ui_states
                 .keys()

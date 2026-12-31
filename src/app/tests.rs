@@ -71898,22 +71898,23 @@ mod still_window_mode_key_tests {
     fn normalize_scan_state_for_test(
         fs_idx: usize,
         file_path: PathBuf,
-    ) -> crate::app::normalize::NormalizeScanState {
-        crate::app::normalize::NormalizeScanState {
+    ) -> prep::PlaybackPreparation {
+        prep::PlaybackPreparation {
             owner_context_id: ViewerContextId::for_test(0),
             fs_idx,
-            stream_index: 1,
-            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: true,
             file_path,
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: true,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         }
     }
 
@@ -71954,13 +71955,13 @@ mod still_window_mode_key_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut scan = normalize_scan_state_for_test(old_idx, old_path.clone());
         scan.owner_context_id = app.projected_viewer_context_id();
-        scan.was_playing = false;
-        scan.rx = rx;
-        let cancel = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        scan.resume_owed = false;
+        scan.normalize_mut().rx = rx;
+        let cancel = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
         app.normalize_ui_states.insert(
             crate::app::normalize::NormalizeTargetKey::new(old_idx, old_path.clone(), 1),
-            NormalizeUiState::Scanning,
+            NormalizeUiState::OnUnmeasured,
         );
         // Model a worker whose Done was queued before navigation but not yet polled.
         tx.send(crate::app::normalize::NormalizeMessage::Done(
@@ -72002,7 +72003,7 @@ mod still_window_mode_key_tests {
             },
         );
         assert!(
-            app.normalize_state.is_some(),
+            app.playback_preparation.is_some(),
             "no-target keys keep scanning"
         );
         assert!(!cancel.load(Ordering::Acquire));
@@ -72019,7 +72020,7 @@ mod still_window_mode_key_tests {
         );
         assert!(!cancel.load(Ordering::Acquire));
         assert!(
-            app.normalize_state.is_some(),
+            app.playback_preparation.is_some(),
             "scan stays active while navigation resolves"
         );
         // A queued result may finish while navigation resolves; the target still owns no part
@@ -72047,7 +72048,7 @@ mod still_window_mode_key_tests {
         poll_media_navigation_until_done_for_test(&mut app, &ctx);
         assert_eq!(app.fullscreen_idx, Some(next_idx));
         assert!(cancel.load(Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         app.poll_normalize_scan(&ctx);
         assert!(
             app.audio_normalize_db
@@ -72084,8 +72085,8 @@ mod still_window_mode_key_tests {
         app.fullscreen_idx = Some(old_idx);
         let mut scan = normalize_scan_state_for_test(old_idx, old_path);
         scan.owner_context_id = app.projected_viewer_context_id();
-        let cancel = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let cancel = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
 
         app.start_manual_media_navigation(
             &ctx,
@@ -72099,7 +72100,7 @@ mod still_window_mode_key_tests {
         poll_media_navigation_until_done_for_test(&mut app, &ctx);
 
         assert_eq!(app.fullscreen_idx, Some(old_idx));
-        assert!(app.normalize_state.is_some());
+        assert!(app.playback_preparation.is_some());
         assert!(!cancel.load(Ordering::Acquire));
     }
 
@@ -72131,15 +72132,14 @@ mod still_window_mode_key_tests {
         app.fullscreen_idx = Some(old_idx);
         let mut scan = normalize_scan_state_for_test(old_idx, old_path.clone());
         scan.owner_context_id = app.projected_viewer_context_id();
-        scan.provisional_applied = true;
-        scan.provisional_result = Some(NormalizeResult {
+        scan.normalize_mut().provisional_result = Some(NormalizeResult {
             gain_db: -6.0,
             integrated_lufs: -20.0,
             true_peak_db: -5.0,
             target_lufs_milli: -14_000,
         });
-        let cancel = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let cancel = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
 
         let (request_rx, result_tx) = install_held_media_navigation_resolver(&mut app);
         app.start_manual_media_navigation(
@@ -72173,7 +72173,7 @@ mod still_window_mode_key_tests {
         poll_media_navigation_until_done_for_test(&mut app, &ctx);
         assert_eq!(app.fullscreen_idx, Some(next_idx));
         assert!(cancel.load(Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
     }
 
     #[test]
@@ -72198,7 +72198,7 @@ mod still_window_mode_key_tests {
         app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoNextFile = F11\n");
         let mut scan = normalize_scan_state_for_test(idx, path);
         scan.owner_context_id = app.projected_viewer_context_id();
-        app.normalize_state = Some(scan);
+        app.playback_preparation = Some(scan);
         assert!(!app.video_presentation_transition.is_transitioning());
 
         app.handle_native_video_key_event(
@@ -72216,7 +72216,7 @@ mod still_window_mode_key_tests {
             },
         );
 
-        assert!(app.normalize_state.is_some());
+        assert!(app.playback_preparation.is_some());
         assert!(
             !app.video_presentation_transition.is_transitioning(),
             "F11 resolves to the earlier window-mode action, which the modal scan blocks"
@@ -72257,14 +72257,14 @@ mod still_window_mode_key_tests {
             }
             let mut scan = normalize_scan_state_for_test(idx, path);
             scan.owner_context_id = app.projected_viewer_context_id();
-            let cancel = scan.cancel.clone();
-            app.normalize_state = Some(scan);
+            let cancel = scan.normalize().cancel.clone();
+            app.playback_preparation = Some(scan);
 
             app.handle_native_video_key_event(&ctx, idx, super::video_audio_native_z(false));
 
             assert!(!app.video_audio_vst_active_for(idx));
             assert_eq!(app.video_audio_mode, Some(idx));
-            assert!(app.normalize_state.is_some());
+            assert!(app.playback_preparation.is_some());
             assert!(!cancel.load(Ordering::Acquire));
             assert_eq!(app.fullscreen_idx, Some(idx));
             assert!(app.media_navigation_pending.is_none());
@@ -72293,7 +72293,7 @@ mod still_window_mode_key_tests {
         app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoCloseFullscreen = Esc\n");
         let mut scan = normalize_scan_state_for_test(idx, path);
         scan.owner_context_id = app.projected_viewer_context_id();
-        app.normalize_state = Some(scan);
+        app.playback_preparation = Some(scan);
 
         app.handle_native_video_key_event(
             &ctx,
@@ -72342,10 +72342,10 @@ mod still_window_mode_key_tests {
         let (scan_tx, scan_rx) = std::sync::mpsc::channel();
         let mut scan = normalize_scan_state_for_test(old_idx, old_path.clone());
         scan.owner_context_id = app.projected_viewer_context_id();
-        scan.was_playing = false;
-        scan.rx = scan_rx;
-        let cancel = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        scan.resume_owed = false;
+        scan.normalize_mut().rx = scan_rx;
+        let cancel = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
         let (request_rx, result_tx) = install_held_media_navigation_resolver(&mut app);
         let display_order = [old_idx, next_idx];
         for source in ["test_first_manual", "test_superseding_manual"] {
@@ -72359,7 +72359,7 @@ mod still_window_mode_key_tests {
                 ManualMediaNavigationLanding::NativeVideo,
             );
             assert_eq!(app.fullscreen_idx, Some(old_idx));
-            assert!(app.normalize_state.is_some());
+            assert!(app.playback_preparation.is_some());
             assert!(
                 !cancel.load(Ordering::Acquire),
                 "superseded navigation requests must leave the old scan running"
@@ -72383,7 +72383,7 @@ mod still_window_mode_key_tests {
             .unwrap();
         app.poll_media_navigation_pending(&ctx);
         assert_eq!(app.fullscreen_idx, Some(old_idx));
-        assert!(app.normalize_state.is_some());
+        assert!(app.playback_preparation.is_some());
         assert!(!cancel.load(Ordering::Acquire));
         assert_eq!(
             app.media_navigation_pending.as_ref().unwrap().request_id,
@@ -72403,7 +72403,7 @@ mod still_window_mode_key_tests {
             ))
             .unwrap();
         app.poll_normalize_scan(&ctx);
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         assert!(
             app.audio_normalize_db
                 .as_ref()
@@ -72435,6 +72435,128 @@ mod still_window_mode_key_tests {
 
     #[test]
     #[cfg(windows)]
+    fn prep_1406_nonowner_same_path_same_index_remap_remove_and_close() {
+        use std::sync::atomic::Ordering;
+        let mut app = setup_app();
+        let path = app.tmp.path().join("prep-same-source.mp4");
+        app.settings.audio_normalize_enabled = true;
+        push_image(&mut app, r"C:\pics\first.jpg");
+        let key = normalize_1431_install_unmeasured(&mut app, path.clone(), false);
+        let mut preparation = normalize_scan_state_for_test(key.fs_idx, path.clone());
+        preparation.owner_context_id = app.projected_viewer_context_id();
+        let cancel = preparation.normalize().cancel.clone();
+        app.playback_preparation = Some(preparation);
+        let owner = app.stash_mounted_and_start_fresh("prep_1406_same_source");
+        push_image(&mut app, r"C:\pics\first.jpg");
+        let sibling = normalize_1431_install_unmeasured(&mut app, path, false);
+        assert_eq!(sibling.fs_idx, key.fs_idx);
+        assert!(!app.preparation_blocks_input(sibling.fs_idx));
+
+        app.remove_items_batch(&[0]);
+        assert_eq!(
+            app.playback_preparation.as_ref().unwrap().fs_idx,
+            key.fs_idx
+        );
+        assert!(!cancel.load(Ordering::Acquire));
+        app.close_fullscreen();
+        assert!(!cancel.load(Ordering::Acquire));
+        app.remove_items_batch(&[0]);
+        assert_eq!(
+            app.playback_preparation.as_ref().unwrap().owner_context_id,
+            owner
+        );
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_eq!(
+            app.playback_preparation.as_ref().unwrap().fs_idx,
+            key.fs_idx
+        );
+        app.retire_context(owner, "prep_1406_retire_owner", |_| ())
+            .unwrap();
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(app.playback_preparation.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn prep_1406_remote_start_and_app_exit_cancel_preparation() {
+        use crate::video::normalize_types::NormalizeUiState;
+        use std::sync::atomic::Ordering;
+        for route in ["remote", "exit", "drop"] {
+            let mut app = setup_app();
+            app.settings.audio_normalize_enabled = true;
+            let path = app.tmp.path().join("prep-exit.mp4");
+            let key = normalize_1431_install_unmeasured(&mut app, path.clone(), false);
+            let mut preparation = normalize_scan_state_for_test(key.fs_idx, path);
+            preparation.owner_context_id = app.projected_viewer_context_id();
+            let cancel = preparation.normalize().cancel.clone();
+            app.fs_video_player(key.fs_idx)
+                .unwrap()
+                .set_audio_preroll_suspended(true);
+            app.fs_video_player(key.fs_idx)
+                .unwrap()
+                .set_normalize_gain_for_stream(2, 0.75);
+            app.playback_preparation = Some(preparation);
+            if route == "drop" {
+                drop(app);
+                assert!(cancel.load(Ordering::Acquire));
+                continue;
+            }
+            if route == "remote" {
+                app.pause_local_progress_for_remote_session();
+                let player = app.fs_video_player(key.fs_idx).unwrap();
+                assert!(!player.intent_playing());
+                assert!(!player.audio_preroll_suspended());
+                assert_eq!(player.normalize_gain_for_stream(2), Some(0.75));
+                assert_eq!(
+                    app.normalize_ui_state_for_player(key.fs_idx),
+                    NormalizeUiState::OnUnmeasured
+                );
+            } else {
+                app.on_exit_inner();
+            }
+            assert!(cancel.load(Ordering::Acquire), "{route}");
+            assert!(app.playback_preparation.is_none(), "{route}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn prep_1406_tray_continuous_preparation_completion_resumes_parked_owner() {
+        use crate::app::normalize::NormalizeMessage;
+        use crate::video::normalize_types::NormalizeMeasurement;
+        let mut app = setup_app();
+        app.settings.audio_normalize_enabled = true;
+        let path = app.tmp.path().join("prep-tray-continuous.mp4");
+        let key = normalize_1431_install_unmeasured(&mut app, path.clone(), false);
+        let mut preparation = normalize_scan_state_for_test(key.fs_idx, path);
+        preparation.owner_context_id = app.projected_viewer_context_id();
+        let (tx, rx) = mpsc::channel();
+        preparation.normalize_mut().rx = rx;
+        app.fs_video_player(key.fs_idx)
+            .unwrap()
+            .set_audio_preroll_suspended(true);
+        app.playback_preparation = Some(preparation);
+        let owner = app.stash_mounted_and_start_fresh("prep_1406_tray");
+        app.window_visible = false;
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous;
+        tx.send(NormalizeMessage::Done(NormalizeMeasurement::without_range(
+            prep::test_provisional_result(),
+        )))
+        .unwrap();
+        app.poll_normalize_scan(&egui::Context::default());
+        assert!(app.playback_preparation.is_some());
+        app.with_viewer_context(owner, |owner| {
+            owner.poll_video(&egui::Context::default());
+            assert!(owner.playback_preparation.is_none());
+            let player = owner.fs_video_player(key.fs_idx).unwrap();
+            assert!(player.intent_playing());
+            assert!(!player.audio_preroll_suspended());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn normalize_owner_cleanup_keeps_another_viewer_context_scan() {
         use std::sync::atomic::Ordering;
 
@@ -72455,12 +72577,12 @@ mod still_window_mode_key_tests {
         app.fullscreen_idx = Some(idx);
         let mut scan = normalize_scan_state_for_test(idx, path);
         scan.owner_context_id = ViewerContextId::for_test(999);
-        let cancel = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let cancel = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
 
         app.cleanup_normalize_state_for_fs_idx(idx);
         assert!(!cancel.load(Ordering::Acquire));
-        assert!(app.normalize_state.is_some());
+        assert!(app.playback_preparation.is_some());
     }
 
     #[test]
@@ -72887,7 +73009,7 @@ mod still_window_mode_key_tests {
 
     #[test]
     #[cfg(windows)]
-    fn live_media_fork_transfers_the_active_scan_owner() {
+    fn live_media_fork_transfers_the_active_scan_owner_prep_1406_ownership() {
         let mut app = setup_app();
         let path = app.tmp.path().join("forked-scan.mkv");
         app.fs_cache.insert(
@@ -72902,14 +73024,14 @@ mod still_window_mode_key_tests {
         );
         app.fullscreen_idx = Some(0);
         let scan = normalize_scan_state_for_test(0, path);
-        let cancelled = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let cancelled = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
         let old_owner = app.projected_viewer_context_id();
         app.bind_mounted_context_for_test(908);
         let new_owner = app.fork_mounted_live_media_context(908);
         assert_ne!(old_owner, new_owner);
         assert_eq!(
-            app.normalize_state.as_ref().unwrap().owner_context_id,
+            app.playback_preparation.as_ref().unwrap().owner_context_id,
             new_owner
         );
         assert!(!cancelled.load(std::sync::atomic::Ordering::Acquire));
@@ -73047,11 +73169,11 @@ mod still_window_mode_key_tests {
         assert_eq!(attached.range, TrackRange::Available(range));
         let mut scan = normalize_scan_state_for_test(key.fs_idx, path);
         scan.owner_context_id = app.projected_viewer_context_id();
-        scan.target_lufs_milli = target;
-        scan.was_playing = false;
+        scan.normalize_mut().target_lufs_milli = target;
+        scan.resume_owed = false;
         let (tx, rx) = std::sync::mpsc::channel();
-        scan.rx = rx;
-        app.normalize_state = Some(scan);
+        scan.normalize_mut().rx = rx;
+        app.playback_preparation = Some(scan);
         tx.send(NormalizeMessage::Provisional(result)).unwrap();
         app.poll_normalize_scan(&egui::Context::default());
         assert!(
@@ -73190,12 +73312,12 @@ mod still_window_mode_key_tests {
         let mut scan = normalize_scan_state_for_test(idx, key.file_path.clone());
         scan.owner_context_id = app.projected_viewer_context_id();
         scan.stream_index = key.stream_index;
-        scan.provisional_applied = true;
-        app.normalize_state = Some(scan);
+        scan.normalize_mut().provisional_result = Some(prep::test_provisional_result());
+        app.playback_preparation = Some(scan);
         assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Measuring);
         app.handle_norm_popup_action(&ctx, idx, NormPopupAction::Enable);
-        assert!(app.normalize_state.is_some());
-        app.normalize_state = None;
+        assert!(app.playback_preparation.is_some());
+        app.finish_preparation(PreparationFinishReason::DiscardPlayer);
         app.fs_video_player(idx)
             .unwrap()
             .reset_normalize_gains(true);
@@ -73270,15 +73392,25 @@ mod still_window_mode_key_tests {
                 NormTrackState::Unmeasured
             );
             app.handle_norm_popup_action(&ctx, key.fs_idx, NormPopupAction::Enable);
-            assert!(app.normalize_state.is_none());
+            assert!(app.playback_preparation.is_none());
             app.handle_norm_popup_action(&ctx, key.fs_idx, NormPopupAction::Measure);
-            assert!(app.normalize_scan_is_modal_for_current_player(key.fs_idx));
+            assert!(app.preparation_blocks_input(key.fs_idx));
             assert!(!app.normalize_auto_scan_suppressed.contains(&key));
-            let worker = app.normalize_state.as_ref().unwrap().cancel.clone();
+            let worker = app
+                .playback_preparation
+                .as_ref()
+                .unwrap()
+                .normalize()
+                .cancel
+                .clone();
             app.handle_norm_popup_action(&ctx, key.fs_idx, NormPopupAction::Measure);
             assert!(Arc::ptr_eq(
                 &worker,
-                &app.normalize_state.as_ref().unwrap().cancel
+                &app.playback_preparation
+                    .as_ref()
+                    .unwrap()
+                    .normalize()
+                    .cancel
             ));
             app.handle_cancel_normalize_scan(&ctx, key.fs_idx);
             assert_eq!(
@@ -73289,7 +73421,7 @@ mod still_window_mode_key_tests {
         let idx = app.fullscreen_idx.unwrap();
         app.set_normalize_enabled(&ctx, idx, false);
         app.handle_norm_popup_action(&ctx, idx, NormPopupAction::Measure);
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
     }
 
     #[test]
@@ -73307,7 +73439,7 @@ mod still_window_mode_key_tests {
             }
             let _sender = norm_range_1377_start_fake(&mut app);
             assert!(app.range_fill.is_some());
-            assert!(!app.normalize_scan_is_modal_for_current_player(key.fs_idx));
+            assert!(!app.preparation_blocks_input(key.fs_idx));
             let ctx = egui::Context::default();
             assert!(matches!(
                 app.execute_video_key_action(
@@ -73403,7 +73535,7 @@ mod still_window_mode_key_tests {
             norm_range_1377_assert_audible(owner, &a);
         })
         .unwrap();
-        app.normalize_state.take().unwrap().cancel();
+        app.finish_preparation(PreparationFinishReason::DiscardPlayer);
         app.with_viewer_context(owner_a, |owner| {
             let _tx = norm_range_1377_start_fake(owner);
             assert_eq!(
@@ -73597,7 +73729,11 @@ mod still_window_mode_key_tests {
         // The fake source cannot be decoded. Keep the worker's error from
         // ending this scan before the ownership transitions under test.
         let (tx, rx) = std::sync::mpsc::channel();
-        app.normalize_state.as_mut().unwrap().rx = rx;
+        app.playback_preparation
+            .as_mut()
+            .unwrap()
+            .normalize_mut()
+            .rx = rx;
         tx
     }
 
@@ -73617,9 +73753,9 @@ mod still_window_mode_key_tests {
         }))
         .unwrap();
         app.poll_normalize_scan(&egui::Context::default());
-        let scan = app.normalize_state.as_ref().unwrap();
-        assert!(!scan.was_playing);
-        assert!(scan.provisional_applied);
+        let scan = app.playback_preparation.as_ref().unwrap();
+        assert!(!scan.resume_owed);
+        assert!(scan.normalize().provisional_result.is_some());
         assert!(app.fs_video_player(scan.fs_idx).unwrap().intent_playing());
     }
 
@@ -73645,9 +73781,9 @@ mod still_window_mode_key_tests {
         } else {
             app.start_normalize_scan(first.fs_idx);
         }
-        let scan = app.normalize_state.as_ref().unwrap();
-        assert_eq!(scan.was_playing, playing);
-        let cancelled = scan.cancel.clone();
+        let scan = app.playback_preparation.as_ref().unwrap();
+        assert_eq!(scan.resume_owed, playing);
+        let cancelled = scan.normalize().cancel.clone();
         assert_eq!(
             app.fs_video_player(first.fs_idx)
                 .unwrap()
@@ -73665,7 +73801,7 @@ mod still_window_mode_key_tests {
         assert!(cancelled.load(Ordering::Acquire));
         drop(first_tx);
         assert_eq!(
-            app.normalize_state.as_ref().unwrap().owner_context_id,
+            app.playback_preparation.as_ref().unwrap().owner_context_id,
             app.projected_viewer_context_id()
         );
         (first_owner, first, second, tx)
@@ -73673,7 +73809,7 @@ mod still_window_mode_key_tests {
 
     #[test]
     #[cfg(windows)]
-    fn normalize_1431_yielded_playback_does_not_steal_scan_back_during_poll() {
+    fn normalize_1431_yielded_playback_does_not_steal_scan_back_during_poll_prep_1406_ownership() {
         use crate::video::normalize_types::NormalizeUiState;
         use std::sync::{Arc, atomic::Ordering};
 
@@ -73681,7 +73817,13 @@ mod still_window_mode_key_tests {
         let ctx = egui::Context::default();
         let (first_owner, first, second, _tx) = normalize_1431_start_pair(&mut app, true, false);
         let second_owner = app.projected_viewer_context_id();
-        let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        let cancel = app
+            .playback_preparation
+            .as_ref()
+            .unwrap()
+            .normalize()
+            .cancel
+            .clone();
         assert!(app.normalize_auto_scan_suppressed.is_empty());
         // Check ownership during each poll, with the second scan's sender still live.
         // On the old code, the first poll resumes the automatic scan and cancels this Arc.
@@ -73689,9 +73831,9 @@ mod still_window_mode_key_tests {
             app.with_viewer_context(first_owner, |owner| {
                 owner.poll_video(&ctx);
                 assert!(!cancel.load(Ordering::Acquire));
-                let scan = owner.normalize_state.as_ref().unwrap();
+                let scan = owner.playback_preparation.as_ref().unwrap();
                 assert_eq!(scan.owner_context_id, second_owner);
-                assert!(Arc::ptr_eq(&scan.cancel, &cancel));
+                assert!(Arc::ptr_eq(&scan.normalize().cancel, &cancel));
                 let player = owner.fs_video_player(first.fs_idx).unwrap();
                 assert!(player.intent_playing());
                 assert!(!player.audio_preroll_suspended());
@@ -73704,16 +73846,57 @@ mod still_window_mode_key_tests {
             })
             .unwrap();
             app.poll_video(&ctx);
-            let scan = app.normalize_state.as_ref().unwrap();
+            let scan = app.playback_preparation.as_ref().unwrap();
             assert_eq!(scan.owner_context_id, second_owner);
-            assert!(Arc::ptr_eq(&scan.cancel, &cancel));
+            assert!(Arc::ptr_eq(&scan.normalize().cancel, &cancel));
             assert!(!cancel.load(Ordering::Acquire));
             assert!(app.normalize_auto_scan_suppressed.is_empty());
             assert_eq!(
-                app.normalize_ui_states.get(&second),
-                Some(&NormalizeUiState::Scanning)
+                app.normalize_ui_state_for_player(second.fs_idx),
+                NormalizeUiState::Scanning
             );
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn prep_1406_provisional_pause_then_other_viewer_start_does_not_resume_owner() {
+        use crate::video::normalize_types::NormalizeUiState;
+        use std::sync::atomic::Ordering;
+        let mut app = setup_app();
+        app.settings.audio_normalize_enabled = true;
+        let path = app.tmp.path().join("prep-pause-before-yield.mp4");
+        let first = normalize_1431_install_unmeasured(&mut app, path, true);
+        assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
+        let tx = normalize_1431_hold_scan_open(&mut app);
+        let cancelled = app
+            .playback_preparation
+            .as_ref()
+            .unwrap()
+            .normalize()
+            .cancel
+            .clone();
+        normalize_1431_apply_provisional(&mut app, &tx);
+        app.fs_video_player(first.fs_idx)
+            .unwrap()
+            .set_playing(false);
+        let first_owner = app.stash_mounted_and_start_fresh("prep_1406_pause_then_yield");
+        let second_path = app.tmp.path().join("prep-other-after-pause.mp4");
+        let second = normalize_1431_install_unmeasured(&mut app, second_path, true);
+        assert!(app.maybe_start_normalize_scan_for_play_intent(second.fs_idx));
+        let _second_tx = normalize_1431_hold_scan_open(&mut app);
+        assert!(cancelled.load(Ordering::Acquire));
+        app.with_viewer_context(first_owner, |owner| {
+            let player = owner.fs_video_player(first.fs_idx).unwrap();
+            assert!(!player.intent_playing());
+            assert!(!player.audio_preroll_suspended());
+            assert!(!owner.normalize_auto_scan_suppressed.contains(&first));
+            assert_eq!(
+                owner.normalize_ui_state_for_player(first.fs_idx),
+                NormalizeUiState::ProvisionalApplied { gain_db: -3.0 }
+            );
+        })
+        .unwrap();
     }
 
     #[test]
@@ -73769,7 +73952,13 @@ mod still_window_mode_key_tests {
 
         assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
         let first_tx = normalize_1431_hold_scan_open(&mut app);
-        let first_cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        let first_cancel = app
+            .playback_preparation
+            .as_ref()
+            .unwrap()
+            .normalize()
+            .cancel
+            .clone();
         normalize_1431_apply_provisional(&mut app, &first_tx);
         let result = app.select_video_audio_track(first.fs_idx, 2);
         assert_eq!(
@@ -73787,10 +73976,10 @@ mod still_window_mode_key_tests {
             app.normalize_ui_states.get(&first),
             Some(&NormalizeUiState::ProvisionalApplied { gain_db: -3.0 })
         );
-        let scan = app.normalize_state.as_ref().unwrap();
+        let scan = app.playback_preparation.as_ref().unwrap();
         assert_eq!(scan.stream_index, 1);
-        assert!(scan.provisional_applied);
-        assert!(!scan.was_playing);
+        assert!(scan.normalize().provisional_result.is_some());
+        assert!(!scan.resume_owed);
         assert!(!first_cancel.load(Ordering::Acquire));
 
         let first_owner = app.stash_mounted_and_start_fresh("normalize_1431_inactive_stream");
@@ -73804,7 +73993,7 @@ mod still_window_mode_key_tests {
         assert!(first_cancel.load(Ordering::Acquire));
         drop(first_tx);
         assert_eq!(
-            app.normalize_state.as_ref().unwrap().owner_context_id,
+            app.playback_preparation.as_ref().unwrap().owner_context_id,
             app.projected_viewer_context_id()
         );
 
@@ -73836,7 +74025,13 @@ mod still_window_mode_key_tests {
 
         let mut app = setup_app();
         let (first_owner, first, _, _tx) = normalize_1431_start_pair(&mut app, false, false);
-        let second_cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        let second_cancel = app
+            .playback_preparation
+            .as_ref()
+            .unwrap()
+            .normalize()
+            .cancel
+            .clone();
         let _first_tx = app
             .with_viewer_context(first_owner, |owner| {
                 owner.poll_video(&egui::Context::default());
@@ -73857,12 +74052,16 @@ mod still_window_mode_key_tests {
                 let tx = normalize_1431_hold_scan_open(owner);
                 owner.poll_video(&egui::Context::default());
                 assert_eq!(
-                    owner.normalize_state.as_ref().unwrap().owner_context_id,
+                    owner
+                        .playback_preparation
+                        .as_ref()
+                        .unwrap()
+                        .owner_context_id,
                     first_owner
                 );
                 assert_eq!(
-                    owner.normalize_ui_states.get(&first),
-                    Some(&NormalizeUiState::Scanning)
+                    owner.normalize_ui_state_for_player(first.fs_idx),
+                    NormalizeUiState::Scanning
                 );
                 tx
             })
@@ -73948,13 +74147,17 @@ mod still_window_mode_key_tests {
                         "{route}"
                     );
                     assert_eq!(
-                        owner.normalize_state.as_ref().unwrap().owner_context_id,
+                        owner
+                            .playback_preparation
+                            .as_ref()
+                            .unwrap()
+                            .owner_context_id,
                         first_owner,
                         "{route}"
                     );
                     assert_eq!(
-                        owner.normalize_ui_states.get(&first),
-                        Some(&NormalizeUiState::Scanning),
+                        owner.normalize_ui_state_for_player(first.fs_idx),
+                        NormalizeUiState::Scanning,
                         "{route}"
                     );
                     normalize_1431_hold_scan_open(owner)
@@ -73971,7 +74174,13 @@ mod still_window_mode_key_tests {
 
         let mut app = setup_app();
         let (first_owner, first, second, _tx) = normalize_1431_start_pair(&mut app, true, false);
-        let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        let cancel = app
+            .playback_preparation
+            .as_ref()
+            .unwrap()
+            .normalize()
+            .cancel
+            .clone();
         app.with_viewer_context(first_owner, |owner| {
             assert!(owner.normalize_auto_scan_suppressed.contains(&first));
             owner.disable_normalize_globally();
@@ -73984,7 +74193,7 @@ mod still_window_mode_key_tests {
         .unwrap();
         assert!(!app.settings.audio_normalize_enabled);
         assert!(cancel.load(Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         assert!(app.normalize_auto_scan_suppressed.is_empty());
         assert_eq!(
             app.normalize_ui_state_for_player(second.fs_idx),
@@ -74022,7 +74231,13 @@ mod still_window_mode_key_tests {
                 Some(key)
             };
             assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
-            let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+            let cancel = app
+                .playback_preparation
+                .as_ref()
+                .unwrap()
+                .normalize()
+                .cancel
+                .clone();
             let first_tx = normalize_1431_hold_scan_open(&mut app);
             if provisional {
                 normalize_1431_apply_provisional(&mut app, &first_tx);
@@ -74053,8 +74268,8 @@ mod still_window_mode_key_tests {
                 Some(&NormalizeUiState::OnUnmeasured)
             );
             assert_eq!(
-                app.normalize_ui_states.get(&second),
-                Some(&NormalizeUiState::Scanning)
+                app.normalize_ui_state_for_player(second.fs_idx),
+                NormalizeUiState::Scanning
             );
             if switch_track {
                 let player = app.fs_video_player(first.fs_idx).unwrap();
@@ -74066,7 +74281,7 @@ mod still_window_mode_key_tests {
                 app.cancel_blocking_normalize_scan_for_other_track(first.fs_idx, 1);
                 assert!(app.normalize_auto_scan_target_ready(first.fs_idx));
                 assert!(app.maybe_start_normalize_scan_for_play_intent(first.fs_idx));
-                assert_eq!(app.normalize_state.as_ref().unwrap().stream_index, 1);
+                assert_eq!(app.playback_preparation.as_ref().unwrap().stream_index, 1);
             }
         }
     }
@@ -74112,13 +74327,13 @@ mod still_window_mode_key_tests {
 
     #[test]
     #[cfg(windows)]
-    fn teardown_of_same_source_in_other_viewer_keeps_scan_owner() {
+    fn teardown_of_same_source_in_other_viewer_keeps_scan_owner_prep_1406_ownership() {
         let mut app = setup_app();
         let path = app.tmp.path().join("same-source-teardown.mkv");
         let owner = app.projected_viewer_context_id();
         let scan = normalize_scan_state_for_test(0, path.clone());
-        let cancelled = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let cancelled = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
         let plan = ViewerContextMediaTeardownPlan {
             owner_context_id: ViewerContextId::for_test(owner.serial() + 1),
             resume_updates: Vec::new(),
@@ -74126,7 +74341,7 @@ mod still_window_mode_key_tests {
             music_consumer: false,
         };
         app.cancel_viewer_context_teardown_normalize(&[plan], "test_other_viewer_close");
-        assert!(app.normalize_state.is_some());
+        assert!(app.playback_preparation.is_some());
         assert!(!cancelled.load(std::sync::atomic::Ordering::Acquire));
         let own_plan = ViewerContextMediaTeardownPlan {
             owner_context_id: owner,
@@ -74135,7 +74350,7 @@ mod still_window_mode_key_tests {
             music_consumer: false,
         };
         app.cancel_viewer_context_teardown_normalize(&[own_plan], "test_owner_close");
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
     }
 
@@ -74184,8 +74399,8 @@ mod still_window_mode_key_tests {
         let parked_owner = app.stash_mounted_and_start_fresh("test_norm_global_toggle");
         let mut scan = normalize_scan_state_for_test(0, parked_path.clone());
         scan.owner_context_id = parked_owner;
-        let scan_cancelled = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let scan_cancelled = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
         let mut active = crate::video::VideoPlayer::stream_ready_disconnected_for_test(active_path);
         active.set_opened_audio_stream_for_test(1, 1);
         app.fs_cache.insert(
@@ -74760,7 +74975,7 @@ mod still_window_mode_key_tests {
             app.normalize_ui_states.get(&key),
             Some(&NormalizeUiState::OnUnmeasured)
         );
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
 
         let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
             unreachable!()
@@ -74784,10 +74999,10 @@ mod still_window_mode_key_tests {
         assert_eq!(player.normalize_gain_for_stream(1), Some(1.0));
         assert!(player.audio_preroll_suspended());
         assert!(
-            app.normalize_state.is_some(),
+            app.playback_preparation.is_some(),
             "playing lookup miss must begin scan before unity is exposed"
         );
-        app.normalize_state.take().unwrap().cancel();
+        app.finish_preparation(PreparationFinishReason::DiscardPlayer);
     }
 
     #[test]
@@ -74828,7 +75043,7 @@ mod still_window_mode_key_tests {
         };
         assert_eq!(player.normalize_gain_for_stream(1), Some(1.0));
         assert!(app.normalize_auto_scan_suppressed.contains(&key));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
     }
 
     #[test]
@@ -75056,8 +75271,8 @@ mod still_window_mode_key_tests {
             },
         );
         let scan = normalize_scan_state_for_test(0, path);
-        let cancel = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let cancel = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
         let result = app.select_video_audio_track(0, 2);
         assert_ne!(
             result.outcome,
@@ -75065,7 +75280,7 @@ mod still_window_mode_key_tests {
         );
         assert!(result.normalize_unresolved);
         assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
             unreachable!()
         };
@@ -75128,7 +75343,7 @@ mod still_window_mode_key_tests {
         );
         app.poll_video(&egui::Context::default());
         assert!(
-            app.normalize_state.is_none(),
+            app.playback_preparation.is_none(),
             "old applied track must not scan while desired differs"
         );
     }
@@ -75162,11 +75377,11 @@ mod still_window_mode_key_tests {
         );
         app.fullscreen_idx = Some(0);
         let scan = normalize_scan_state_for_test(0, path);
-        let cancelled = scan.cancel.clone();
-        app.normalize_state = Some(scan);
+        let cancelled = scan.normalize().cancel.clone();
+        app.playback_preparation = Some(scan);
         app.poll_video(&egui::Context::default());
         assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
             unreachable!()
         };
@@ -75224,10 +75439,10 @@ mod still_window_mode_key_tests {
             },
         );
         let mut scan = normalize_scan_state_for_test(0, path.clone());
-        scan.was_playing = false;
+        scan.resume_owed = false;
         let (tx, rx) = std::sync::mpsc::channel();
-        scan.rx = rx;
-        app.normalize_state = Some(scan);
+        scan.normalize_mut().rx = rx;
+        app.playback_preparation = Some(scan);
         tx.send(NormalizeMessage::Done(
             crate::video::normalize_types::NormalizeMeasurement::without_range(NormalizeResult {
                 gain_db: -6.0,
@@ -87637,21 +87852,22 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // 進行中の音量スキャン (dummy worker) と VST シェル / 保留 open も shift 対象
         // (Codex fix-review2)。
         let scan_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        app.playback_preparation = Some(prep::PlaybackPreparation {
             owner_context_id: app.projected_viewer_context_id(),
             fs_idx: video,
-            stream_index: 1,
-            cancel: std::sync::Arc::clone(&scan_cancel),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: true,
             file_path: PathBuf::from(r"C:\clips\b.mp4"),
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: true,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::clone(&scan_cancel),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
         app.music_vst_shell = Some(MusicVstShell {
             fs_idx: video,
@@ -87696,7 +87912,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         assert_eq!(app.last_loop_pos.get(&(video - 1)), Some(&(12.5, 3)));
         assert_eq!(
-            app.normalize_state.as_ref().map(|s| s.fs_idx),
+            app.playback_preparation.as_ref().map(|s| s.fs_idx),
             Some(video - 1),
             "進行中スキャンの fs_idx は残存対象に追随する"
         );
@@ -87721,7 +87937,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.video_audio_mode_runtime.is_none(),
             "deleting the owned video must retire its complete presenter runtime"
         );
-        assert!(app.normalize_state.is_none(), "対象削除でスキャンは畳む");
+        assert!(
+            app.playback_preparation.is_none(),
+            "対象削除でスキャンは畳む"
+        );
         assert!(
             scan_cancel.load(std::sync::atomic::Ordering::Relaxed),
             "対象削除で worker に cancel が伝わる"
@@ -89245,21 +89464,22 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             rx,
         });
         let scan_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        app.playback_preparation = Some(prep::PlaybackPreparation {
             owner_context_id: app.projected_viewer_context_id(),
             fs_idx: 0,
-            stream_index: 1,
-            cancel: std::sync::Arc::clone(&scan_cancel),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: false,
             file_path: deleting.clone(),
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: false,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::clone(&scan_cancel),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
         app.release_viewer_surfaces_for_removed_paths(
             &ctx,
@@ -89276,7 +89496,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "ワーカーの cancel が立つ (decode/解析の handle 解放)"
         );
         assert!(
-            app.normalize_state.is_none(),
+            app.playback_preparation.is_none(),
             "削除対象のラウドネス測定は畳まれる"
         );
         assert!(
@@ -90194,21 +90414,22 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         ));
         let scan_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let parked_owner = app.locate_window_context(97).unwrap().0;
-        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        app.playback_preparation = Some(prep::PlaybackPreparation {
             owner_context_id: parked_owner,
             fs_idx: audio,
-            stream_index: 1,
-            cancel: std::sync::Arc::clone(&scan_cancel),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: false,
             file_path: path,
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: false,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::clone(&scan_cancel),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
 
         app.close_detached_image_windows_by_ids(&ctx, &[97], "test_close", None);
@@ -90216,7 +90437,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(app.detached_image_windows.is_empty());
         assert!(app.music_analysis_source.is_none());
         assert!(app.music_pcm.is_none());
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         assert!(scan_cancel.load(std::sync::atomic::Ordering::Relaxed));
     }
 
@@ -98874,7 +99095,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let open_owner = app.projected_viewer_context_id();
         install_all_native_pending_for_test(&mut app, from, target, None, open_owner);
         app.video_continuous_last_eof = Some((target, 17));
-        app.normalize_state = Some(normalize_scan_state_for_test(
+        app.playback_preparation = Some(normalize_scan_state_for_test(
             target,
             PathBuf::from(r"C:\clips\c.mp4"),
         ));
@@ -98898,7 +99119,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(1)
         );
         assert_eq!(app.video_continuous_last_eof, Some((1, 17)));
-        assert_eq!(app.normalize_state.as_ref().map(|s| s.fs_idx), Some(1));
+        assert_eq!(app.playback_preparation.as_ref().map(|s| s.fs_idx), Some(1));
         assert!(matches!(app.items.get(1), Some(GridItem::Video(path)) if path.ends_with("c.mp4")));
     }
 
@@ -98940,14 +99161,14 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
-    fn remove_items_batch_preserves_promoted_active_media_global_indices() {
+    fn remove_items_batch_preserves_promoted_active_media_global_indices_prep_1406_ownership() {
         // review-v2.3.0 追補6 R2-P2-1: owner=None でも promoted active 所有なら bundle idx。
         let mut app = setup_app();
         push_image(&mut app, r"C:\pics\a.jpg");
         let from = push_video(&mut app, r"C:\clips\b.mp4");
         let target = push_video(&mut app, r"C:\clips\c.mp4");
         app.video_continuous_last_eof = Some((target, 23));
-        app.normalize_state = Some(normalize_scan_state_for_test(
+        app.playback_preparation = Some(normalize_scan_state_for_test(
             target,
             PathBuf::from(r"C:\clips\c.mp4"),
         ));
@@ -98957,6 +99178,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 bundle.items = items;
                 bundle.fullscreen_idx = Some(from);
             });
+        app.playback_preparation.as_mut().unwrap().owner_context_id = open_owner;
         install_all_native_pending_for_test(&mut app, from, target, None, open_owner);
 
         app.remove_items_batch(&[0]);
@@ -98979,14 +99201,14 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         assert_eq!(app.video_continuous_last_eof, Some((target, 23)));
         assert_eq!(
-            app.normalize_state.as_ref().map(|state| state.fs_idx),
+            app.playback_preparation.as_ref().map(|state| state.fs_idx),
             Some(target)
         );
     }
 
     #[test]
     #[cfg(windows)]
-    fn remove_items_batch_preserves_parked_media_normalize_and_eof_indices() {
+    fn remove_items_batch_preserves_parked_media_normalize_and_eof_indices_prep_1406_ownership() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         push_image(&mut app, r"C:\pics\a.jpg");
@@ -98998,16 +99220,18 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
         app.transition_detached_window_state(107, DetachedWindowState::ParkedLive, "test_setup");
         app.video_continuous_last_eof = Some((target, 29));
-        app.normalize_state = Some(normalize_scan_state_for_test(
+        app.playback_preparation = Some(normalize_scan_state_for_test(
             target,
             PathBuf::from(r"C:\clips\parked.mp4"),
         ));
 
+        let parked_owner = app.viewer_context_window_binding_probe(107).unwrap().0;
+        app.playback_preparation.as_mut().unwrap().owner_context_id = parked_owner;
         app.remove_items_batch(&[0]);
 
         assert_eq!(app.video_continuous_last_eof, Some((target, 29)));
         assert_eq!(
-            app.normalize_state.as_ref().map(|state| state.fs_idx),
+            app.playback_preparation.as_ref().map(|state| state.fs_idx),
             Some(target)
         );
     }
@@ -99200,7 +99424,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     }
 
     #[test]
-    fn snapshot_media_session_indices_follow_exact_item_together() {
+    fn snapshot_media_session_indices_follow_exact_item_together_prep_1406_reorder() {
         let mut app = setup_app();
         app.current_folder = Some(PathBuf::from(r"C:\session"));
         let before = push_image(&mut app, r"C:\session\before.jpg");
@@ -99238,8 +99462,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let scan_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut normalize =
             normalize_scan_state_for_test(video, PathBuf::from(r"C:\session\playing.mp4"));
-        normalize.cancel = std::sync::Arc::clone(&scan_cancel);
-        app.normalize_state = Some(normalize);
+        normalize.normalize_mut().cancel = std::sync::Arc::clone(&scan_cancel);
+        app.playback_preparation = Some(normalize);
         app.fullscreen_video_marker_cache = Some(FullscreenVideoMarkerCache {
             fs_idx: video,
             path: PathBuf::from(r"C:\session\playing.mp4"),
@@ -99306,7 +99530,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .contains(&normalize_key_for_test(new_idx, r"C:\session\playing.mp4"))
         );
         assert_eq!(
-            app.normalize_state.as_ref().map(|s| s.fs_idx),
+            app.playback_preparation.as_ref().map(|s| s.fs_idx),
             Some(new_idx)
         );
         assert!(!scan_cancel.load(std::sync::atomic::Ordering::Relaxed));
@@ -99598,7 +99822,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .unwrap()
             .parked_live_window_id = Some(parked_window_id);
         app.video_continuous_last_eof = Some((target, 55));
-        app.normalize_state = Some(normalize_scan_state_for_test(
+        app.playback_preparation = Some(normalize_scan_state_for_test(
             target,
             PathBuf::from(r"C:\owner-main\target.mp4"),
         ));
@@ -99630,7 +99854,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some((Some(parked_window_id), target))
         );
         assert_eq!(app.video_continuous_last_eof, Some((target, 55)));
-        assert_eq!(app.normalize_state.as_ref().map(|s| s.fs_idx), Some(target));
+        assert_eq!(
+            app.playback_preparation.as_ref().map(|s| s.fs_idx),
+            Some(target)
+        );
     }
 
     #[test]
@@ -120244,7 +120471,7 @@ fn poll_video_schedules_resume_save_deadline() {
 
 #[test]
 #[cfg(windows)]
-fn normalize_worker_message_wakes_root_viewport() {
+fn normalize_worker_message_wakes_root_viewport_prep_1406_tray_wake() {
     let mut app = phase_c_support::setup_app();
     let idx = install_native_deadline_player(
         &mut app,
@@ -125592,3 +125819,5 @@ fn pending_rating_rebuild_restarts_after_global_shuffle_seed_changes() {
         app.rating_view_sort.order_request(23)
     );
 }
+
+use crate::app::playback_preparation as prep;

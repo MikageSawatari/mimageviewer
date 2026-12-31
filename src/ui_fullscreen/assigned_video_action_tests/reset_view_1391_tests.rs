@@ -118,30 +118,32 @@ fn reset_view_1391_egui_video_normalize_modal_blocks_until_provisional_gain() {
     let player = app.fs_video_player(1).unwrap();
     let path = player.path().clone();
     let stream_index = player.applied_audio_stream_index().unwrap();
-    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+    app.playback_preparation = Some(prep::PlaybackPreparation {
         owner_context_id: app.projected_viewer_context_id_for_test(),
         fs_idx: 1,
-        stream_index,
-        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        progress: std::sync::Arc::new(
-            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-        ),
-        rx: std::sync::mpsc::channel().1,
-        was_playing: false,
         file_path: path,
-        target_lufs_milli: -14_000,
-        provisional_applied: false,
-        provisional_result: None,
-        _join: std::thread::spawn(|| {}),
+        stream_index,
+        resume_owed: false,
+        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress: std::sync::Arc::new(
+                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+            ),
+            rx: std::sync::mpsc::channel().1,
+            target_lufs_milli: -14_000,
+            provisional_result: None,
+            _join: Some(std::thread::spawn(|| {})),
+        }),
     });
     let before = (2., egui::vec2(30., 20.));
     let reset = (1., egui::Vec2::ZERO);
     for provisional_applied in [false, true] {
-        app.normalize_state.as_mut().unwrap().provisional_applied = provisional_applied;
-        assert_eq!(
-            app.normalize_scan_is_modal_for_current_player(1),
-            !provisional_applied
-        );
+        app.playback_preparation
+            .as_mut()
+            .unwrap()
+            .normalize_mut()
+            .provisional_result = (provisional_applied).then(prep::test_provisional_result);
+        assert_eq!(app.preparation_blocks_input(1), !provisional_applied);
 
         (app.fs_zoom, app.fs_pan) = before;
         let mut release = key_event(false);
@@ -555,3 +557,6 @@ fn reset_view_1391_yields_to_every_egui_video_key() {
         assert!(accepted.contains(required.ini_name()), "{required:?}");
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

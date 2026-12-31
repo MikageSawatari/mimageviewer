@@ -7176,11 +7176,13 @@ impl App {
         self.normalize_lookup_pending.remove(&abandoned);
         self.cancel_orphaned_range_fill(Some(abandoned));
         if self
-            .normalize_state
+            .playback_preparation
             .as_ref()
             .is_some_and(|state| state.owner_context_id == abandoned)
         {
-            self.normalize_state.take().unwrap().cancel();
+            self.finish_preparation(
+                super::playback_preparation::PreparationFinishReason::DiscardPlayer,
+            );
         }
         let session = self.active_detached_session;
         let binding = session.and_then(|value| {
@@ -7259,7 +7261,7 @@ impl App {
                 .expect("materialized fork target must remain installed during publication");
         }
         let source = self.projected_viewer_context_id();
-        let scan_candidate = self.normalize_state.as_ref().and_then(|state| {
+        let scan_candidate = self.playback_preparation.as_ref().and_then(|state| {
             (state.owner_context_id == source).then(|| (state.fs_idx, state.file_path.clone()))
         });
         let music_candidate = self
@@ -7331,7 +7333,7 @@ impl App {
                 })
                 .expect("freshly forked viewer context must mount for Norm transfer");
             if scan_moved {
-                self.normalize_state.as_mut().unwrap().owner_context_id = id;
+                self.playback_preparation.as_mut().unwrap().owner_context_id = id;
             }
         }
         self.cancel_orphaned_range_fill(None);
@@ -7479,11 +7481,13 @@ impl App {
             self.clear_music_view_state();
         }
         if self
-            .normalize_state
+            .playback_preparation
             .as_ref()
             .is_some_and(|state| state.owner_context_id == id)
         {
-            self.normalize_state.take().unwrap().cancel();
+            self.finish_preparation(
+                super::playback_preparation::PreparationFinishReason::DiscardPlayer,
+            );
         }
         Ok(value)
     }
