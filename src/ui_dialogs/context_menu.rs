@@ -19,10 +19,12 @@ mod image_combine_eligibility_tests;
 #[cfg(test)]
 #[path = "context_menu/plane_copy_tests.rs"]
 mod plane_copy_tests;
-use crate::delete_worker::{DeleteSize, FILE_OPERATION_CHUNK_SIZE, measure_delete_size};
+use crate::delete_worker::{
+    DeleteBatching, DeleteSize, FILE_OPERATION_CHUNK_SIZE, measure_delete_size,
+};
 #[cfg(test)]
 pub(crate) use plane_copy_tests::intercept_capture_clipboard_work_for_test;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -203,7 +205,7 @@ impl DeleteTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeleteConfirmKind {
     RecycleBin,
     CapacityUnknown,
@@ -212,8 +214,11 @@ enum DeleteConfirmKind {
 }
 
 impl DeleteConfirmKind {
-    fn aggregate(kinds: impl IntoIterator<Item = Self>) -> Self {
-        kinds.into_iter().max().unwrap_or(Self::RecycleBin)
+    fn batching(self) -> DeleteBatching {
+        match self {
+            Self::RecycleBin | Self::CapacityUnknown => DeleteBatching::ByCount,
+            Self::OverCapacity | Self::MayPermanent => DeleteBatching::BySize,
+        }
     }
 
     fn initial_selection(self) -> DeleteConfirmSelection {
@@ -241,6 +246,7 @@ enum DeleteConfirmAction {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct DeleteConfirmModalResponse {
+    drawn: bool,
     delete_clicked: bool,
     cancel_clicked: bool,
 }
@@ -250,7 +256,7 @@ pub(crate) struct DeleteConfirmContent {
     label: String,
     kind: DeleteConfirmKind,
     folder_count: usize,
-    reset_scroll: bool,
+    first_frame: bool,
 }
 
 #[derive(Debug)]
@@ -266,7 +272,7 @@ impl DeleteConfirmStage {
             label,
             kind: DeleteConfirmKind::RecycleBin,
             folder_count: 0,
-            reset_scroll: true,
+            first_frame: true,
         })
     }
 
@@ -315,6 +321,8 @@ fn show_delete_confirm_modal(
     let target_list_height = (content_rect.height() - 180.0).clamp(100.0, 320.0);
     let has_target_list = label.contains("\n\n対象:");
     steady_modal(ctx, egui::Id::unique("delete_confirm_modal")).show(ctx, |ui| {
+        // A new Area can run an invisible sizing pass before drawing the warning.
+        response.drawn = ui.is_visible() && !ui.is_sizing_pass();
         ui.set_min_width(dialog_width.min(320.0));
         ui.set_max_width(dialog_width);
         ui.heading("削除の確認");
@@ -332,6 +340,11 @@ fn show_delete_confirm_modal(
                     .max_height(target_list_height)
                     .auto_shrink([false, true]);
                 if reset_scroll {
+                    let id = ui.make_persistent_id(egui::IdSalt::new("delete_confirm_targets"));
+                    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), id) {
+                        state.stop_vertical_scroll_motion();
+                        state.store(ui.ctx(), id);
+                    }
                     scroll = scroll.vertical_scroll_offset(0.0);
                 }
                 scroll.show(ui, |ui| {
@@ -366,7 +379,7 @@ fn show_delete_confirm_modal(
     response
 }
 
-fn show_delete_measuring_modal(ctx: &egui::Context) -> bool {
+fn show_delete_measuring_modal(ctx: &egui::Context) -> egui::Response {
     let dialog_width = (ctx.content_rect().width() - 32.0).clamp(240.0, 520.0);
     steady_modal(ctx, egui::Id::unique("delete_confirm_modal"))
         .show(ctx, |ui| {
@@ -376,7 +389,7 @@ fn show_delete_measuring_modal(ctx: &egui::Context) -> bool {
             ui.add_space(8.0);
             ui.label("大きさを確認しています…");
             ui.add_space(8.0);
-            ui.button("キャンセル[N]").clicked()
+            ui.button("キャンセル[N]")
         })
         .inner
 }
@@ -879,7 +892,7 @@ fn delete_confirm_content_for_kind(
         label,
         kind,
         folder_count,
-        reset_scroll: true,
+        first_frame: true,
     }
 }
 
@@ -978,35 +991,31 @@ fn context_item_path_text(item: &GridItem) -> String {
     }
 }
 
-#[derive(Clone)]
-struct DeleteVolume {
-    guid: String,
-    capacity: Option<u64>,
-}
-
 fn delete_confirm_kind_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmKind {
     #[cfg(windows)]
     {
         let mut roots = HashMap::new();
-        let mut unreadable = 0usize;
-        let kind = delete_confirm_kind_for_targets_with(
+        delete_confirm_kind_for_targets_with(
             targets,
             |path| delete_volume_for_path(path, &mut roots),
-            |path| match std::fs::metadata(path) {
-                Ok(meta) if meta.is_file() => Some(meta.len()),
-                Ok(_) => None,
-                Err(_) => {
-                    unreadable = unreadable.saturating_add(1);
-                    None
+            |path| {
+                // Single-target confirmation retains the published metadata check.
+                let metadata = if targets.len() == 1 {
+                    std::fs::metadata(path)
+                } else {
+                    std::fs::symlink_metadata(path)
+                };
+                match metadata {
+                    Ok(meta) => (
+                        meta.is_file().then(|| meta.len()),
+                        !crate::delete_worker::delete_metadata_unavailable(&meta)
+                            && (meta.is_file() || meta.is_dir()),
+                    ),
+                    Err(_) => (None, false),
                 }
             },
-        );
-        if unreadable != 0 {
-            crate::logger::log(format!(
-                "[delete] confirmation size: {unreadable} unreadable targets"
-            ));
-        }
-        kind
+            ordinary_delete_parent,
+        )
     }
     #[cfg(not(windows))]
     {
@@ -1015,129 +1024,188 @@ fn delete_confirm_kind_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmKin
     }
 }
 
+fn unknown_delete_confirmation(count: usize) -> DeleteConfirmKind {
+    crate::logger::log("[delete] confirmation size unknown");
+    if count > FILE_OPERATION_CHUNK_SIZE {
+        DeleteConfirmKind::CapacityUnknown
+    } else {
+        DeleteConfirmKind::RecycleBin
+    }
+}
+
 fn delete_confirm_kind_for_targets_with(
     targets: &[DeleteTarget],
-    mut volume_for_path: impl FnMut(&Path) -> Option<DeleteVolume>,
-    mut file_size: impl FnMut(&Path) -> Option<u64>,
+    mut volume_for_path: impl FnMut(&Path) -> Option<(String, Option<u64>)>,
+    mut file_size: impl FnMut(&Path) -> (Option<u64>, bool),
+    mut ordinary_parent: impl FnMut(&Path, &str) -> bool,
 ) -> DeleteConfirmKind {
-    let mut kind = DeleteConfirmKind::RecycleBin;
     let mut totals = HashMap::<String, u64>::new();
-    let mut unknown_capacity_count = 0usize;
+    let mut roots = Vec::with_capacity(targets.len());
+    let mut unknown = false;
+    let mut over_capacity = false;
     for target in targets {
-        let Some(volume) = volume_for_path(&target.path) else {
+        let Some((root, capacity)) = volume_for_path(&target.path) else {
             return DeleteConfirmKind::MayPermanent;
         };
-        let Some(capacity) = volume.capacity else {
-            unknown_capacity_count += 1;
+        roots.push(root.clone());
+        let Some(capacity) = capacity else {
+            unknown = true;
             continue;
         };
-        if let Some(size) = file_size(&target.path) {
-            if size > capacity {
-                return DeleteConfirmKind::MayPermanent;
-            }
-            if targets.len() > 1 {
-                let total = totals.entry(volume.guid).or_default();
-                *total = total.saturating_add(size);
-                if *total > capacity {
-                    kind = DeleteConfirmKind::OverCapacity;
-                }
-            }
+        let (size, countable) = file_size(&target.path);
+        if size.is_some_and(|size| size > capacity) {
+            return DeleteConfirmKind::MayPermanent;
+        }
+        if !countable {
+            unknown = true;
+        } else if let Some(size) = size {
+            let total = totals.entry(root).or_default();
+            *total = total.saturating_add(size);
+            over_capacity |= *total > capacity;
         }
     }
-    // 1 回の Shell 操作で渡し切れるなら押し出し合わない。101 件以上か、上限の読める
-    // ボリュームが混ざって大きさで区切られ得る時だけ、確かめられないことを伝える。
-    let may_split =
-        targets.len() > FILE_OPERATION_CHUNK_SIZE || unknown_capacity_count < targets.len();
-    if unknown_capacity_count > 1 && may_split {
-        kind = DeleteConfirmKind::aggregate([kind, DeleteConfirmKind::CapacityUnknown]);
+    if targets.len() <= 1 {
+        return DeleteConfirmKind::RecycleBin;
     }
-    kind
+    if targets.len() <= FILE_OPERATION_CHUNK_SIZE && !over_capacity {
+        return if unknown {
+            unknown_delete_confirmation(targets.len())
+        } else {
+            DeleteConfirmKind::RecycleBin
+        };
+    }
+    let mut parents = HashMap::new();
+    if unknown
+        || targets.iter().zip(&roots).any(|(target, root)| {
+            !cached_ordinary_delete_parent(&target.path, root, &mut parents, &mut ordinary_parent)
+        })
+    {
+        return unknown_delete_confirmation(targets.len());
+    }
+    if over_capacity {
+        DeleteConfirmKind::OverCapacity
+    } else {
+        DeleteConfirmKind::RecycleBin
+    }
 }
 
 #[cfg(windows)]
 fn delete_volume_for_path(
     path: &Path,
-    roots: &mut HashMap<String, Option<DeleteVolume>>,
-) -> Option<DeleteVolume> {
+    roots: &mut HashMap<String, Option<Option<u64>>>,
+) -> Option<(String, Option<u64>)> {
     let root = windows_path_root_for_file_operation(path)?;
-    roots
-        .entry(root.clone())
-        .or_insert_with(|| {
-            if windows_root_may_permanently_delete(&root) {
-                return None;
-            }
-            Some(DeleteVolume {
-                guid: windows_volume_guid_for_root(&root).unwrap_or_else(|| root.clone()),
-                capacity: windows_recycle_bin_max_capacity_bytes(&root),
-            })
-        })
-        .clone()
+    let capacity = *roots.entry(root.clone()).or_insert_with(|| {
+        if windows_root_may_permanently_delete(&root) {
+            None
+        } else {
+            Some(windows_recycle_bin_max_capacity_bytes(&root))
+        }
+    });
+    Some((root, capacity?))
+}
+
+fn cached_ordinary_delete_parent(
+    path: &Path,
+    root: &str,
+    cache: &mut HashMap<PathBuf, bool>,
+    check: &mut impl FnMut(&Path, &str) -> bool,
+) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    *cache
+        .entry(parent.to_owned())
+        .or_insert_with(|| check(parent, root))
+}
+
+fn ordinary_delete_parent_with(
+    parent: &Path,
+    root: &str,
+    canonicalize: impl FnOnce(&Path) -> Option<PathBuf>,
+    volume_path: impl FnOnce(&Path) -> Option<PathBuf>,
+) -> bool {
+    use crate::path_key::physical_path_spelling;
+    let Some(spelling) = physical_path_spelling(parent) else {
+        return false;
+    };
+    if canonicalize(parent)
+        .as_deref()
+        .and_then(physical_path_spelling)
+        .as_deref()
+        != Some(spelling.as_str())
+    {
+        return false;
+    }
+    let Some(root) = physical_path_spelling(Path::new(root)) else {
+        return false;
+    };
+    volume_path(parent)
+        .as_deref()
+        .and_then(physical_path_spelling)
+        .as_deref()
+        == Some(root.as_str())
+}
+
+#[cfg(windows)]
+fn ordinary_delete_parent(parent: &Path, root: &str) -> bool {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    use windows::core::PCWSTR;
+    ordinary_delete_parent_with(
+        parent,
+        root,
+        |path| std::fs::canonicalize(path).ok(),
+        |path| {
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .map(|ch| if ch == b'/' as u16 { b'\\' as u16 } else { ch })
+                .chain(std::iter::once(0))
+                .collect();
+            let mut mount = vec![0u16; 32768];
+            unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut mount) }.ok()?;
+            let end = mount.iter().position(|&ch| ch == 0)?;
+            Some(PathBuf::from(std::ffi::OsString::from_wide(&mount[..end])))
+        },
+    )
+}
+
+#[cfg(not(windows))]
+fn ordinary_delete_parent(_parent: &Path, _root: &str) -> bool {
+    false
 }
 
 fn measure_delete_confirmation_with(
     targets: &[DeleteTarget],
     cancel: &AtomicBool,
-    mut volume_for_path: impl FnMut(&Path) -> Option<DeleteVolume>,
+    mut volume_for_path: impl FnMut(&Path) -> Option<(String, Option<u64>)>,
+    mut ordinary_parent: impl FnMut(&Path, &str) -> bool,
     mut measure: impl FnMut(&Path, u64, Option<usize>, &AtomicBool) -> DeleteSize,
 ) -> Option<DeleteConfirmKind> {
-    // Use the existing case-insensitive physical path spelling for both the
-    // selected set and its ancestors. Mark every selected parent, regardless
-    // of input order, so an oversized parent cannot be omitted from the sum.
-    let key = |path: &Path| {
-        crate::path_key::physical_path_spelling(path)
-            .unwrap_or_else(|| crate::path_key::normalize_keep_drive(path))
-    };
-    let folders: HashSet<_> = targets
-        .iter()
-        .filter(|target| target.is_folder)
-        .map(|target| key(&target.path))
-        .collect();
-    let mut parents = HashSet::new();
-    let mut outer = Vec::new();
-    let mut seen = HashSet::new();
+    let mut totals = HashMap::<String, u64>::new();
+    let mut parents = HashMap::new();
     for target in targets {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let spelling = key(&target.path);
-        let mut nested = false;
-        for ancestor in Path::new(&spelling).ancestors().skip(1) {
-            let ancestor_key = key(ancestor);
-            if folders.contains(&ancestor_key) {
-                parents.insert(ancestor_key);
-                nested = true;
-            }
-        }
-        if !nested && seen.insert(spelling.clone()) {
-            outer.push((target, spelling));
-        }
-    }
-    let mut totals = HashMap::<String, u64>::new();
-    for (target, spelling) in outer {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let Some(DeleteVolume {
-            guid,
-            capacity: Some(capacity),
-        }) = volume_for_path(&target.path)
-        else {
-            continue;
+        let Some((root, Some(capacity))) = volume_for_path(&target.path) else {
+            return Some(unknown_delete_confirmation(targets.len()));
         };
-        match measure(&target.path, capacity, None, cancel) {
+        if !cached_ordinary_delete_parent(&target.path, &root, &mut parents, &mut ordinary_parent) {
+            return Some(unknown_delete_confirmation(targets.len()));
+        }
+        let total = totals.entry(root).or_default();
+        match measure(&target.path, capacity - *total, None, cancel) {
             DeleteSize::Complete(size) => {
-                let total = totals.entry(guid).or_default();
                 *total = total.saturating_add(size);
                 if *total > capacity {
                     return Some(DeleteConfirmKind::OverCapacity);
                 }
             }
-            DeleteSize::OverBytes if parents.contains(&spelling) => {
-                return Some(DeleteConfirmKind::OverCapacity);
-            }
-            DeleteSize::OverBytes => {}
+            DeleteSize::OverBytes => return Some(DeleteConfirmKind::OverCapacity),
+            DeleteSize::Unknown => return Some(unknown_delete_confirmation(targets.len())),
             DeleteSize::Canceled => return None,
-            DeleteSize::ItemLimit => unreachable!("confirmation has no item limit"),
         }
     }
     (!cancel.load(Ordering::Relaxed)).then_some(DeleteConfirmKind::RecycleBin)
@@ -1166,6 +1234,7 @@ fn spawn_delete_measure(targets: Vec<DeleteTarget>) -> std::io::Result<DeleteMea
                         None
                     }
                 },
+                ordinary_delete_parent,
                 measure_delete_size,
             );
             if let Some(kind) = result {
@@ -1176,7 +1245,7 @@ fn spawn_delete_measure(targets: Vec<DeleteTarget>) -> std::io::Result<DeleteMea
 }
 
 #[cfg(windows)]
-fn windows_root_may_permanently_delete(root: &str) -> bool {
+pub(crate) fn windows_root_may_permanently_delete(root: &str) -> bool {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows::core::PCWSTR;
 
@@ -1221,7 +1290,12 @@ pub(crate) fn windows_recycle_bin_max_capacity_bytes(root: &str) -> Option<u64> 
         .map(|mb| u64::from(mb).saturating_mul(1024 * 1024))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
+fn windows_recycle_bin_dword(_root: &str, _value_name: &str) -> Option<u32> {
+    None
+}
+
+#[cfg(all(windows, not(test)))]
 fn windows_recycle_bin_dword(root: &str, value_name: &str) -> Option<u32> {
     let volume_guid = windows_volume_guid_for_root(root)?;
     let subkey = format!(
@@ -1230,8 +1304,8 @@ fn windows_recycle_bin_dword(root: &str, value_name: &str) -> Option<u32> {
     windows_registry_dword(&subkey, value_name)
 }
 
-#[cfg(windows)]
-pub(crate) fn windows_volume_guid_for_root(root: &str) -> Option<String> {
+#[cfg(all(windows, not(test)))]
+fn windows_volume_guid_for_root(root: &str) -> Option<String> {
     use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
     use windows::core::PCWSTR;
 
@@ -1248,7 +1322,7 @@ pub(crate) fn windows_volume_guid_for_root(root: &str) -> Option<String> {
     Some(volume_name[start..end].to_owned())
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn windows_registry_dword(subkey: &str, value_name: &str) -> Option<u32> {
     use std::ffi::c_void;
     use windows::Win32::System::Registry::{
@@ -3398,7 +3472,7 @@ impl crate::app::App {
     fn show_delete_confirm_dialog_with(
         &mut self,
         ctx: &egui::Context,
-        mut start_delete: impl FnMut(&mut Self, &egui::Context, Vec<DeleteTarget>),
+        mut start_delete: impl FnMut(&mut Self, &egui::Context, Vec<DeleteTarget>, DeleteBatching),
         mut start_measure: impl FnMut(Vec<DeleteTarget>) -> std::io::Result<DeleteMeasurePending>,
         classify: impl FnOnce(&[DeleteTarget]) -> DeleteConfirmContent,
     ) {
@@ -3424,7 +3498,7 @@ impl crate::app::App {
                     &mut self.delete_targets,
                     &mut self.delete_confirm_stage,
                 ) {
-                    start_delete(self, ctx, targets);
+                    start_delete(self, ctx, targets, content.kind.batching());
                 }
                 return;
             }
@@ -3436,10 +3510,16 @@ impl crate::app::App {
         let escape_pressed = self.dialog_escape_pressed(ctx);
         let enter_pressed = self.dialog_enter_pressed(ctx);
         let mut needs_measure = false;
+        let batching;
         let action = match self.delete_confirm_stage.as_mut().unwrap() {
             DeleteConfirmStage::Ask(content) => {
-                let reset_scroll = std::mem::take(&mut content.reset_scroll);
-                let selection = if reset_scroll {
+                batching = content.kind.batching();
+                let first_frame = content.first_frame;
+                let block_approval = first_frame && content.kind != DeleteConfirmKind::RecycleBin;
+                if block_approval {
+                    ctx.request_repaint();
+                }
+                let selection = if first_frame {
                     content.kind.initial_selection()
                 } else {
                     ctx.data(|data| data.get_temp(selection_id))
@@ -3452,13 +3532,16 @@ impl crate::app::App {
                     escape_pressed,
                     enter_pressed,
                 );
-                ctx.data_mut(|data| data.insert_temp(selection_id, key_response.selection));
                 let modal_response = show_delete_confirm_modal(
                     ctx,
                     &content.label,
                     key_response.selection,
-                    reset_scroll,
+                    first_frame,
                 );
+                if !block_approval || modal_response.drawn {
+                    content.first_frame = false;
+                    ctx.data_mut(|data| data.insert_temp(selection_id, key_response.selection));
+                }
                 needs_measure = content.kind == DeleteConfirmKind::RecycleBin
                     && content.folder_count > 0
                     && self.delete_targets.len() > 1;
@@ -3466,8 +3549,9 @@ impl crate::app::App {
                     || key_response.action == DeleteConfirmAction::Cancel
                 {
                     DeleteConfirmAction::Cancel
-                } else if modal_response.delete_clicked
-                    || key_response.action == DeleteConfirmAction::Delete
+                } else if !block_approval
+                    && (modal_response.delete_clicked
+                        || key_response.action == DeleteConfirmAction::Delete)
                 {
                     DeleteConfirmAction::Delete
                 } else {
@@ -3475,6 +3559,7 @@ impl crate::app::App {
                 }
             }
             DeleteConfirmStage::Measuring(pending) => {
+                batching = DeleteConfirmKind::RecycleBin.batching();
                 ctx.request_repaint();
                 // Consume all confirmation keys while measuring. Enter/Y and
                 // arrows cannot approve the next stage, even on the result frame.
@@ -3485,17 +3570,15 @@ impl crate::app::App {
                     escape_pressed,
                     false,
                 );
-                let canceled =
-                    show_delete_measuring_modal(ctx) || keys.action == DeleteConfirmAction::Cancel;
-                if canceled {
+                let cancel_button = show_delete_measuring_modal(ctx);
+                if cancel_button.clicked() || keys.action == DeleteConfirmAction::Cancel {
                     DeleteConfirmAction::Cancel
+                } else if cancel_button.is_pointer_button_down_on() {
+                    DeleteConfirmAction::None
                 } else {
                     match pending.rx.try_recv() {
                         Ok(DeleteConfirmKind::RecycleBin) => DeleteConfirmAction::Delete,
                         Ok(kind) => {
-                            ctx.data_mut(|data| {
-                                data.insert_temp(selection_id, kind.initial_selection())
-                            });
                             self.delete_confirm_stage = Some(DeleteConfirmStage::Ask(
                                 delete_confirm_content_for_kind(&self.delete_targets, kind),
                             ));
@@ -3539,7 +3622,7 @@ impl crate::app::App {
             &mut self.delete_targets,
             &mut self.delete_confirm_stage,
         ) {
-            start_delete(self, ctx, targets);
+            start_delete(self, ctx, targets, batching);
         }
     }
 
@@ -7974,7 +8057,7 @@ mod delete_confirm_tests {
             label: String::new(),
             kind,
             folder_count: 0,
-            reset_scroll: true,
+            first_frame: true,
         }
     }
 
@@ -7995,20 +8078,6 @@ mod delete_confirm_tests {
             content.kind.initial_selection(),
             DeleteConfirmSelection::Cancel
         );
-    }
-
-    #[test]
-    fn mixed_selection_uses_may_permanent_kind_and_does_not_skip() {
-        let kind = DeleteConfirmKind::aggregate([
-            DeleteConfirmKind::RecycleBin,
-            DeleteConfirmKind::MayPermanent,
-            DeleteConfirmKind::RecycleBin,
-        ]);
-        let content = delete_content(kind);
-
-        assert_eq!(kind, DeleteConfirmKind::MayPermanent);
-        assert!(!should_skip_delete_confirmation(true, &content));
-        assert_eq!(kind.initial_selection(), DeleteConfirmSelection::Cancel);
     }
 
     #[test]
@@ -8666,120 +8735,243 @@ mod delete_confirm_tests {
         );
     }
 
-    fn section1451_volume(guid: &str, capacity: Option<u64>) -> Option<DeleteVolume> {
-        Some(DeleteVolume {
-            guid: guid.into(),
-            capacity,
-        })
+    fn section1451_volume(root: &str, capacity: Option<u64>) -> Option<(String, Option<u64>)> {
+        Some((root.into(), capacity))
     }
 
     #[test]
-    fn section1451_file_confirmation_totals_by_guid_and_warning_strength() {
-        let targets = vec![
-            delete_file_target("C:/one.jpg"),
-            delete_file_target("D:/two.jpg"),
-        ];
-        for (same_guid, bytes, expected) in [
-            (true, 30, DeleteConfirmKind::OverCapacity),
-            (true, 25, DeleteConfirmKind::RecycleBin),
-            (false, 30, DeleteConfirmKind::RecycleBin),
-            (true, 51, DeleteConfirmKind::MayPermanent),
+    fn section1451_file_confirmation_totals_by_root_and_warning_strength() {
+        for (second_root, bytes, ordinary, expected) in [
+            ("C:/", 30, true, DeleteConfirmKind::OverCapacity),
+            ("C:/", 25, true, DeleteConfirmKind::RecycleBin),
+            ("D:/", 30, true, DeleteConfirmKind::RecycleBin),
+            ("C:/", 51, true, DeleteConfirmKind::MayPermanent),
+            ("C:/", 30, false, DeleteConfirmKind::RecycleBin),
         ] {
+            let targets = vec![
+                delete_file_target("C:/one.jpg"),
+                delete_file_target(format!("{second_root}two.jpg")),
+            ];
             let mut metadata_reads = 0;
+            let mut parent_checks = 0;
             let kind = delete_confirm_kind_for_targets_with(
                 &targets,
                 |path| {
                     section1451_volume(
-                        if same_guid || path == targets[0].path() {
-                            "a"
+                        if path == targets[0].path() {
+                            "C:/"
                         } else {
-                            "b"
+                            second_root
                         },
                         Some(50),
                     )
                 },
                 |_| {
                     metadata_reads += 1;
-                    Some(bytes)
+                    (Some(bytes), true)
+                },
+                |_, _| {
+                    parent_checks += 1;
+                    ordinary
                 },
             );
             assert_eq!(kind, expected);
             if bytes <= 50 {
                 assert_eq!(metadata_reads, targets.len());
             }
-            let content = delete_confirm_content_for_kind(&targets, kind);
             assert_eq!(
-                should_skip_delete_confirmation(true, &content),
-                kind == DeleteConfirmKind::RecycleBin
-            );
-        }
-        assert_eq!(
-            DeleteConfirmKind::aggregate([
-                DeleteConfirmKind::CapacityUnknown,
-                DeleteConfirmKind::OverCapacity,
-                DeleteConfirmKind::MayPermanent
-            ]),
-            DeleteConfirmKind::MayPermanent
-        );
-        assert_eq!(
-            DeleteConfirmKind::aggregate([
-                DeleteConfirmKind::CapacityUnknown,
-                DeleteConfirmKind::OverCapacity
-            ]),
-            DeleteConfirmKind::OverCapacity
-        );
-    }
-
-    #[test]
-    fn section1451_unknown_capacity_warns_only_above_chunk_count() {
-        for count in [FILE_OPERATION_CHUNK_SIZE, FILE_OPERATION_CHUNK_SIZE + 1] {
-            let targets = (0..count)
-                .map(|i| delete_file_target(format!("C:/{i}.jpg")))
-                .collect::<Vec<_>>();
-            let kind = delete_confirm_kind_for_targets_with(
-                &targets,
-                |_| section1451_volume("a", None),
-                |_| panic!("no known capacity"),
-            );
-            assert_eq!(
-                kind,
-                if count == FILE_OPERATION_CHUNK_SIZE {
-                    DeleteConfirmKind::RecycleBin
-                } else {
-                    DeleteConfirmKind::CapacityUnknown
-                }
+                parent_checks,
+                usize::from(second_root == "C:/" && bytes == 30)
             );
             assert_eq!(
                 should_skip_delete_confirmation(
                     true,
                     &delete_confirm_content_for_kind(&targets, kind)
                 ),
-                count == FILE_OPERATION_CHUNK_SIZE
+                kind == DeleteConfirmKind::RecycleBin,
+            );
+        }
+        let targets = [
+            delete_file_target("C:/one.jpg"),
+            delete_file_target("D:/two.jpg"),
+        ];
+        assert_eq!(
+            delete_confirm_kind_for_targets_with(
+                &targets,
+                |path| if path == targets[0].path() {
+                    section1451_volume("C:/", Some(50))
+                } else {
+                    None
+                },
+                |_| (Some(1), true),
+                |_, _| panic!("MayPermanent takes precedence"),
+            ),
+            DeleteConfirmKind::MayPermanent
+        );
+    }
+
+    #[test]
+    fn section1451_confirmation_fast_path_and_parent_cache() {
+        for count in [100, 101] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/album/{i}.jpg")))
+                .collect::<Vec<_>>();
+            let mut checks = 0;
+            let mut reads = 0;
+            assert_eq!(
+                delete_confirm_kind_for_targets_with(
+                    &targets,
+                    |_| section1451_volume("C:/", Some(101)),
+                    |_| {
+                        reads += 1;
+                        (Some(1), true)
+                    },
+                    |_, _| {
+                        checks += 1;
+                        true
+                    },
+                ),
+                DeleteConfirmKind::RecycleBin
+            );
+            assert_eq!(reads, count);
+            assert_eq!(checks, usize::from(count > 100));
+
+            checks = 0;
+            assert_eq!(
+                measure_delete_confirmation_with(
+                    &targets,
+                    &AtomicBool::new(false),
+                    |_| section1451_volume("C:/", Some(101)),
+                    |_, _| {
+                        checks += 1;
+                        true
+                    },
+                    |_, _, _, _| DeleteSize::Complete(1),
+                ),
+                Some(DeleteConfirmKind::RecycleBin)
+            );
+            assert_eq!(checks, 1);
+        }
+    }
+
+    #[test]
+    fn section1451_uncountable_targets_warn_only_above_chunk_count() {
+        // Missing capacity, unavailable metadata, or a nonordinary parent.
+        for count in [100, 101] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/album/{i}.jpg")))
+                .collect::<Vec<_>>();
+            let expected = if count == 100 {
+                DeleteConfirmKind::RecycleBin
+            } else {
+                DeleteConfirmKind::CapacityUnknown
+            };
+            for reason in 0..3 {
+                let volume = |_: &Path| section1451_volume("C:/", (reason != 0).then_some(1000));
+                assert_eq!(
+                    delete_confirm_kind_for_targets_with(
+                        &targets,
+                        volume,
+                        |_| (Some(1), reason != 1),
+                        |_, _| reason != 2,
+                    ),
+                    expected,
+                );
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        volume,
+                        |_, _| reason != 2,
+                        |_, _, _, _| if reason == 1 {
+                            DeleteSize::Unknown
+                        } else {
+                            DeleteSize::Complete(1)
+                        },
+                    ),
+                    Some(expected),
+                );
+            }
+            // A mixture of known and unknown limits still uses the item count alone.
+            let mut targets = targets;
+            targets[0] = delete_file_target("D:/known.jpg");
+            assert_eq!(
+                delete_confirm_kind_for_targets_with(
+                    &targets,
+                    |path| if path == targets[0].path() {
+                        section1451_volume("D:/", Some(1000))
+                    } else {
+                        section1451_volume("C:/", None)
+                    },
+                    |_| (Some(1), true),
+                    |_, _| true,
+                ),
+                expected
             );
         }
     }
 
     #[test]
-    fn section1451_unknown_capacity_mixed_with_known_volume_warns_when_it_may_split() {
-        // C: has a readable limit and may split the batch by size; D: does not.
-        for (unknown, expected) in [
-            (1, DeleteConfirmKind::RecycleBin),
-            (2, DeleteConfirmKind::CapacityUnknown),
+    fn section1451_cloud_attributes_control_confirmation_countability() {
+        use crate::delete_worker::delete_attributes_unavailable;
+        for count in [100, 101] {
+            let targets = (0..count)
+                .map(|i| delete_file_target(format!("C:/cloud/{i}.jpg")))
+                .collect::<Vec<_>>();
+            for attrs in [0x400, 0x80400, 0x1400, 0x40400, 0x400400] {
+                let countable = !delete_attributes_unavailable(attrs);
+                let expected = if countable {
+                    DeleteConfirmKind::OverCapacity
+                } else if count == 101 {
+                    DeleteConfirmKind::CapacityUnknown
+                } else {
+                    DeleteConfirmKind::RecycleBin
+                };
+                assert_eq!(
+                    delete_confirm_kind_for_targets_with(
+                        &targets,
+                        |_| section1451_volume("C:/", Some(50)),
+                        |_| (Some(1), countable),
+                        |_, _| true,
+                    ),
+                    expected,
+                    "attrs={attrs:#x}, count={count}"
+                );
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        |_| section1451_volume("C:/", Some(50)),
+                        |_, _| true,
+                        |_, _, _, _| if countable {
+                            DeleteSize::Complete(1)
+                        } else {
+                            DeleteSize::Unknown
+                        },
+                    ),
+                    Some(expected),
+                    "attrs={attrs:#x}, count={count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1451_single_target_checks_only_published_warning() {
+        let targets = [delete_file_target("C:/one.jpg")];
+        for (size, countable, expected) in [
+            (Some(51), true, DeleteConfirmKind::MayPermanent),
+            (None, false, DeleteConfirmKind::RecycleBin),
         ] {
-            let mut targets = vec![delete_file_target("C:/known.jpg")];
-            targets.extend((0..unknown).map(|i| delete_file_target(format!("D:/{i}.jpg"))));
-            let kind = delete_confirm_kind_for_targets_with(
-                &targets,
-                |path| {
-                    if path == targets[0].path() {
-                        section1451_volume("a", Some(50))
-                    } else {
-                        section1451_volume("b", None)
-                    }
-                },
-                |_| Some(1),
+            assert_eq!(
+                delete_confirm_kind_for_targets_with(
+                    &targets,
+                    |_| section1451_volume("C:/", Some(50)),
+                    |_| (size, countable),
+                    |_, _| panic!("single target must not resolve its parent"),
+                ),
+                expected
             );
-            assert_eq!(kind, expected, "unknown={unknown}");
         }
     }
 
@@ -8791,74 +8983,42 @@ mod delete_confirm_tests {
     }
 
     #[test]
-    fn section1451_measurement_deduplicates_ancestors_regardless_of_order() {
+    fn section1451_measurement_counts_parent_and_child_in_both_orders() {
         let parent = section1451_folder("C:/Album");
         let child = section1451_folder("c:/album/Child");
-        let grandchild = delete_file_target("C:/ALBUM/child/image.jpg");
-        let other = delete_file_target("D:/other.jpg");
         for targets in [
-            vec![
-                parent.clone(),
-                child.clone(),
-                grandchild.clone(),
-                other.clone(),
-            ],
-            vec![
-                other.clone(),
-                grandchild.clone(),
-                child.clone(),
-                parent.clone(),
-            ],
+            [parent.clone(), child.clone()],
+            [child.clone(), parent.clone()],
         ] {
-            for (parent_size, same_guid, expected) in [
-                (35, true, DeleteConfirmKind::OverCapacity),
-                (35, false, DeleteConfirmKind::RecycleBin),
-                (30, true, DeleteConfirmKind::RecycleBin),
-                (60, false, DeleteConfirmKind::OverCapacity),
-            ] {
-                let mut measured = Vec::new();
-                let result = measure_delete_confirmation_with(
-                    &targets,
-                    &AtomicBool::new(false),
-                    |path| {
-                        section1451_volume(
-                            if same_guid || path == parent.path() {
-                                "a"
+            for parent_size in [30, 60] {
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        |_| section1451_volume("C:/", Some(50)),
+                        |_, _| true,
+                        |path, stop, items, _| {
+                            assert_eq!(items, None);
+                            let size = if path == parent.path() {
+                                parent_size
                             } else {
-                                "b"
-                            },
-                            Some(50),
-                        )
-                    },
-                    |path, stop, items, _| {
-                        assert_eq!(stop, 50);
-                        assert_eq!(items, None);
-                        measured.push(path.to_owned());
-                        assert!(
-                            path == parent.path() || path == other.path(),
-                            "nested selection was measured"
-                        );
-                        let size = if path == parent.path() {
-                            parent_size
-                        } else {
-                            20
-                        };
-                        if size > stop {
-                            DeleteSize::OverBytes
-                        } else {
-                            DeleteSize::Complete(size)
-                        }
-                    },
+                                25
+                            };
+                            if size > stop {
+                                DeleteSize::OverBytes
+                            } else {
+                                DeleteSize::Complete(size)
+                            }
+                        },
+                    ),
+                    Some(DeleteConfirmKind::OverCapacity)
                 );
-                assert_eq!(result, Some(expected));
-                assert!(measured.contains(&parent.path));
-                assert!(measured.len() <= 2);
             }
         }
     }
 
     #[test]
-    fn section1451_oversized_standalone_target_does_not_count_toward_total() {
+    fn section1451_oversized_folder_and_small_target_warn() {
         let targets = [
             section1451_folder("C:/big"),
             delete_file_target("C:/small.jpg"),
@@ -8867,24 +9027,123 @@ mod delete_confirm_tests {
             measure_delete_confirmation_with(
                 &targets,
                 &AtomicBool::new(false),
-                |_| section1451_volume("a", Some(50)),
+                |_| section1451_volume("C:/", Some(50)),
+                |_, _| true,
                 |path, _, _, _| if path == targets[0].path() {
                     DeleteSize::OverBytes
                 } else {
-                    DeleteSize::Complete(45)
+                    DeleteSize::Complete(1)
                 }
             ),
-            Some(DeleteConfirmKind::RecycleBin)
+            Some(DeleteConfirmKind::OverCapacity)
         );
         assert_eq!(
             measure_delete_confirmation_with(
                 &targets,
                 &AtomicBool::new(true),
                 |_| panic!("canceled"),
+                |_, _| panic!("canceled"),
                 |_, _, _, _| panic!("canceled")
             ),
             None
         );
+    }
+
+    #[test]
+    fn section1451_ordinary_parent_checks_spelling_and_mount() {
+        let parent = Path::new(r"C:\album");
+        for (canonical, mount, expected) in [
+            (Some(r"\\?\C:\album"), Some(r"C:\"), true),
+            (Some(r"\\?\D:\album"), Some(r"C:\"), false),
+            (Some(r"\\?\C:\elsewhere"), Some(r"C:\"), false),
+            (Some(r"\\?\C:\album"), Some(r"C:\album\"), false),
+            (None, Some(r"C:\"), false),
+            (Some(r"\\?\C:\album"), None, false),
+        ] {
+            assert_eq!(
+                ordinary_delete_parent_with(
+                    parent,
+                    r"C:\",
+                    |_| canonical.map(PathBuf::from),
+                    |_| mount.map(PathBuf::from),
+                ),
+                expected
+            );
+        }
+        assert!(!cached_ordinary_delete_parent(
+            Path::new("/"),
+            r"C:\",
+            &mut HashMap::new(),
+            &mut |_, _| panic!("root has no parent"),
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1451_parent_junction_is_not_ordinary() {
+        let temp = tempfile::tempdir().unwrap();
+        let ordinary = temp.path().join("ordinary");
+        std::fs::create_dir(&ordinary).unwrap();
+        let container = temp.path().join("container");
+        std::fs::create_dir(&container).unwrap();
+        let link = container.join("link");
+        let _junction = crate::addon::TestJunction::new(&link, &ordinary);
+        let root = windows_path_root_for_file_operation(&ordinary).unwrap();
+        assert!(!ordinary_delete_parent_with(
+            &link,
+            &root,
+            |path| std::fs::canonicalize(path).ok(),
+            |_| panic!("different spelling already identifies the junction"),
+        ));
+
+        // The same real junction, as a selected item or inside a folder, and
+        // a missing item must terminate counting with the same warning policy.
+        let small = ordinary.join("small.jpg");
+        std::fs::write(&small, [0u8; 1]).unwrap();
+        let missing = container.join("missing.jpg");
+        for count in [100, 101] {
+            let expected = if count == 100 {
+                DeleteConfirmKind::RecycleBin
+            } else {
+                DeleteConfirmKind::CapacityUnknown
+            };
+            for (path, is_folder) in [(&link, true), (&container, true), (&missing, false)] {
+                let mut targets = vec![DeleteTarget {
+                    path: path.clone(),
+                    is_folder,
+                }];
+                targets.extend((1..count).map(|_| delete_file_target(small.clone())));
+                assert_eq!(
+                    measure_delete_confirmation_with(
+                        &targets,
+                        &AtomicBool::new(false),
+                        |_| section1451_volume(&root, Some(1000)),
+                        |_, _| true,
+                        measure_delete_size,
+                    ),
+                    Some(expected),
+                    "{path:?}, count={count}"
+                );
+            }
+            // A normal file reached through the junction has an unusual parent.
+            let mut targets = vec![delete_file_target(link.join("small.jpg"))];
+            targets.extend((1..count).map(|_| delete_file_target(small.clone())));
+            assert_eq!(
+                measure_delete_confirmation_with(
+                    &targets,
+                    &AtomicBool::new(false),
+                    |_| section1451_volume(&root, Some(1000)),
+                    |parent, root| ordinary_delete_parent_with(
+                        parent,
+                        root,
+                        |path| std::fs::canonicalize(path).ok(),
+                        |_| Some(PathBuf::from(root)),
+                    ),
+                    |_, _, _, _| panic!("ordinary parent check must stop first"),
+                ),
+                Some(expected),
+            );
+        }
     }
 
     #[test]
@@ -8928,6 +9187,7 @@ mod delete_confirm_tests {
         cancel: Arc<AtomicBool>,
         measured: Vec<Vec<DeleteTarget>>,
         started: Vec<Vec<DeleteTarget>>,
+        batchings: Vec<DeleteBatching>,
         multiple_click_seen: bool,
     }
 
@@ -8945,6 +9205,7 @@ mod delete_confirm_tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 measured: vec![],
                 started: vec![],
+                batchings: vec![],
                 multiple_click_seen: false,
             }
         }
@@ -8961,7 +9222,10 @@ mod delete_confirm_tests {
             let kind = self.kind;
             self.app.show_delete_confirm_dialog_with(
                 ctx,
-                |_, _, targets| self.started.push(targets),
+                |_, _, targets, batching| {
+                    self.started.push(targets);
+                    self.batchings.push(batching);
+                },
                 |targets| {
                     self.measured.push(targets);
                     let rx = self
@@ -9056,6 +9320,7 @@ mod delete_confirm_tests {
             if over_capacity {
                 f.assert_warning();
                 assert!(f.app.show_delete_confirm);
+                f.frame(&ctx, vec![]);
                 assert_eq!(
                     ctx.data(
                         |data| data.get_temp::<DeleteConfirmSelection>(egui::Id::unique(
@@ -9067,10 +9332,40 @@ mod delete_confirm_tests {
                 f.key(&ctx, egui::Key::Y, true);
             }
             assert_eq!(f.started, vec![f.targets.clone()]);
+            assert_eq!(
+                f.batchings,
+                vec![if over_capacity {
+                    DeleteBatching::BySize
+                } else {
+                    DeleteBatching::ByCount
+                }]
+            );
             assert!(!f.app.show_delete_confirm);
             assert!(f.app.delete_confirm_stage.is_none());
             assert!(f.cancel.load(Ordering::Relaxed));
         }
+    }
+
+    #[test]
+    fn section1451_dialog_unknown_measurement_requires_count_batched_approval() {
+        let ctx = egui::Context::default();
+        let mut targets = section1451_mixed_targets();
+        targets.extend((2..101).map(|i| delete_file_target(format!("C:/album/{i}.jpg"))));
+        let mut f = Section1451DialogFixture::new(DeleteConfirmKind::RecycleBin, targets);
+        f.key(&ctx, egui::Key::Y, true);
+        f.assert_measuring();
+        f.result(DeleteConfirmKind::CapacityUnknown);
+        f.key(&ctx, egui::Key::Y, false);
+        assert!(matches!(
+            &f.app.delete_confirm_stage,
+            Some(DeleteConfirmStage::Ask(content)) if content.kind == DeleteConfirmKind::CapacityUnknown
+        ));
+        f.key(&ctx, egui::Key::Y, true);
+        assert!(f.started.is_empty());
+        f.key(&ctx, egui::Key::Y, false);
+        f.key(&ctx, egui::Key::Y, true);
+        assert_eq!(f.started, vec![f.targets.clone()]);
+        assert_eq!(f.batchings, vec![DeleteBatching::ByCount]);
     }
 
     #[test]
@@ -9097,11 +9392,21 @@ mod delete_confirm_tests {
             let mut f = Section1451DialogFixture::new(kind, targets);
             f.app.settings.skip_recycle_bin_delete_confirmation = true;
             f.frame(&ctx, vec![]);
+            f.frame(&ctx, vec![]);
             assert!(f.app.show_delete_confirm);
             assert!(f.started.is_empty());
             f.key(&ctx, egui::Key::Y, true);
             assert!(f.measured.is_empty());
             assert_eq!(f.started, vec![f.targets.clone()]);
+            assert_eq!(
+                f.batchings,
+                vec![match kind {
+                    DeleteConfirmKind::MayPermanent | DeleteConfirmKind::OverCapacity =>
+                        DeleteBatching::BySize,
+                    DeleteConfirmKind::RecycleBin | DeleteConfirmKind::CapacityUnknown =>
+                        DeleteBatching::ByCount,
+                }]
+            );
         }
     }
 
@@ -9225,6 +9530,70 @@ mod delete_confirm_tests {
     }
 
     #[test]
+    fn section1451_dialog_first_warning_frame_consumes_fresh_approval() {
+        for key in [egui::Key::Y, egui::Key::Enter] {
+            let ctx = egui::Context::default();
+            let mut f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            f.key(&ctx, egui::Key::Y, true);
+            f.key(&ctx, egui::Key::Y, false);
+            f.result(DeleteConfirmKind::OverCapacity);
+            f.key(&ctx, key, true);
+            f.assert_warning();
+            // Release and press again in the first frame showing the red text.
+            // Select Delete in that same frame so Enter is an approval.
+            let event = |key, pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            f.frame(
+                &ctx,
+                vec![
+                    event(key, false),
+                    event(egui::Key::ArrowLeft, true),
+                    event(key, true),
+                ],
+            );
+            f.assert_warning();
+            assert!(
+                ctx.has_requested_repaint(),
+                "first warning frame must request another frame"
+            );
+            f.frame(&ctx, vec![event(key, false), event(key, true)]);
+            assert_eq!(f.started, vec![f.targets.clone()]);
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_initial_red_waits_for_first_visible_frame() {
+        let ctx = egui::Context::default();
+        let mut f = Section1451DialogFixture::new(
+            DeleteConfirmKind::OverCapacity,
+            section1451_mixed_targets(),
+        );
+        // The new Modal initially performs an invisible sizing pass.
+        f.frame(&ctx, vec![]);
+        assert!(matches!(
+            &f.app.delete_confirm_stage,
+            Some(DeleteConfirmStage::Ask(content)) if content.first_frame
+        ));
+        f.key(&ctx, egui::Key::Y, true);
+        f.assert_warning();
+        assert!(matches!(
+            &f.app.delete_confirm_stage,
+            Some(DeleteConfirmStage::Ask(content)) if !content.first_frame
+        ));
+        f.key(&ctx, egui::Key::Y, false);
+        f.key(&ctx, egui::Key::Y, true);
+        assert_eq!(f.started, vec![f.targets.clone()]);
+    }
+
+    #[test]
     fn section1451_dialog_fresh_enter_after_selecting_delete_confirms_second_warning() {
         let ctx = egui::Context::default();
         let mut f = Section1451DialogFixture::new(
@@ -9268,6 +9637,175 @@ mod delete_confirm_tests {
             Some(DeleteConfirmStage::Ask(_))
         ));
         assert!(f.started.is_empty());
+    }
+
+    fn section1451_pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_cancel_press_holds_measurement_result_until_release() {
+        use egui_kittest::kittest::Queryable;
+        for release_inside in [true, false] {
+            let f = Section1451DialogFixture::new(
+                DeleteConfirmKind::RecycleBin,
+                section1451_mixed_targets(),
+            );
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(720.0, 480.0))
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+            harness.run_steps(4);
+            let delete = harness.get_by_label("削除[Y]").rect().center();
+            harness.event(egui::Event::PointerMoved(delete));
+            harness.event(section1451_pointer_button(delete, true));
+            harness.run_steps(1);
+            harness.event(section1451_pointer_button(delete, false));
+            harness.run_steps(4);
+            harness.state().assert_measuring();
+            let cancel = harness.get_by_label("キャンセル[N]").rect().center();
+            harness.event(egui::Event::PointerMoved(cancel));
+            harness.run_steps(1);
+            harness.state().result(DeleteConfirmKind::RecycleBin);
+            harness.event(section1451_pointer_button(cancel, true));
+            harness.run_steps(1);
+            harness.state().assert_measuring();
+            harness.run_steps(1);
+            harness.state().assert_measuring();
+            let release = if release_inside {
+                cancel
+            } else {
+                egui::pos2(5.0, 5.0)
+            };
+            harness.event(egui::Event::PointerMoved(release));
+            harness.event(section1451_pointer_button(release, false));
+            harness.run_steps(1);
+            assert!(!harness.state().app.show_delete_confirm);
+            if release_inside {
+                assert!(harness.state().started.is_empty());
+            } else {
+                assert_eq!(
+                    harness.state().started,
+                    vec![harness.state().targets.clone()]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1451_dialog_double_click_across_measurement_does_not_approve_warning() {
+        use egui_kittest::kittest::Queryable;
+        let f = Section1451DialogFixture::new(
+            DeleteConfirmKind::RecycleBin,
+            section1451_mixed_targets(),
+        );
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(720.0, 480.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+        harness.run_steps(4);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        harness.state().assert_measuring();
+        harness.state().result(DeleteConfirmKind::OverCapacity);
+        harness.run_steps(1);
+        harness.state().assert_warning();
+        harness.event(section1451_pointer_button(delete, true));
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        assert!(harness.state().multiple_click_seen);
+        harness.state().assert_warning();
+        harness.run_steps(30);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        assert_eq!(
+            harness.state().started,
+            vec![harness.state().targets.clone()]
+        );
+    }
+
+    #[test]
+    fn section1451_dialog_result_frame_pointer_approval_is_consumed() {
+        use egui_kittest::kittest::Queryable;
+        let f = Section1451DialogFixture::new(
+            DeleteConfirmKind::RecycleBin,
+            section1451_mixed_targets(),
+        );
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(720.0, 480.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+        harness.run_steps(4);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(30);
+        harness.state().assert_measuring();
+        harness.state().result(DeleteConfirmKind::OverCapacity);
+        // This is a new click at the original Delete position on the result frame.
+        harness.event(section1451_pointer_button(delete, true));
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        harness.state().assert_warning();
+        harness.run_steps(30);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        assert_eq!(
+            harness.state().started,
+            vec![harness.state().targets.clone()]
+        );
+    }
+
+    #[test]
+    fn section1451_dialog_first_red_frame_consumes_click() {
+        use egui_kittest::kittest::Queryable;
+        let f = Section1451DialogFixture::new(
+            DeleteConfirmKind::OverCapacity,
+            section1451_mixed_targets(),
+        );
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(720.0, 480.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+        harness.run_steps(4);
+        let delete = harness.get_by_label("削除[Y]").rect().center();
+        harness.event(egui::Event::PointerMoved(delete));
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        // A new request draws its first red frame under the already pressed button.
+        let targets = harness.state().targets.clone();
+        harness.state_mut().app.request_delete_confirm(targets);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        harness.state().assert_warning();
+        harness.run_steps(30);
+        harness.event(section1451_pointer_button(delete, true));
+        harness.run_steps(1);
+        harness.event(section1451_pointer_button(delete, false));
+        harness.run_steps(1);
+        assert_eq!(
+            harness.state().started,
+            vec![harness.state().targets.clone()]
+        );
     }
 
     #[test]

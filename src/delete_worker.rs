@@ -24,6 +24,12 @@ use std::sync::mpsc;
 /// 大きいほど Shell の固定費を畳めるが、mIV 側キャンセルはチャンク間でしか効かない。
 pub(crate) const FILE_OPERATION_CHUNK_SIZE: usize = 100;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeleteBatching {
+    ByCount,
+    BySize,
+}
+
 /// viewer close 後の decoder teardown を待つための Shell 再試行上限。
 const DELETE_RETRY_LIMIT: usize = 5;
 const DELETE_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(200);
@@ -104,13 +110,21 @@ pub(crate) fn spawn_with_stack(
     hwnd: Option<isize>,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
 ) -> DeletePending {
-    spawn_with_stack_and_activity(paths, source_scopes, hwnd, stack, None)
+    spawn_with_stack_and_activity(
+        paths,
+        source_scopes,
+        hwnd,
+        stack,
+        DeleteBatching::ByCount,
+        None,
+    )
 }
 pub(crate) fn spawn_with_stack_and_activity(
     paths: Vec<PathBuf>,
     source_scopes: Vec<DeleteSourceScope>,
     hwnd: Option<isize>,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    batching: DeleteBatching,
     activity: Option<crate::idle_prepare::owner::IdleActivity>,
 ) -> DeletePending {
     let total = paths.len();
@@ -132,6 +146,7 @@ pub(crate) fn spawn_with_stack_and_activity(
                 cancel_worker,
                 tx_worker,
                 stack,
+                batching,
             );
         });
     if let Err(e) = spawn_result {
@@ -172,6 +187,7 @@ fn run_worker(
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<DeleteMsg>,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    batching: DeleteBatching,
 ) {
     let data_dir = crate::data_dir::get();
     run_worker_with_metadata(
@@ -182,6 +198,7 @@ fn run_worker(
         cancel,
         tx,
         stack,
+        batching,
         recycle_chunk,
     );
 }
@@ -194,6 +211,7 @@ fn run_worker_with_metadata(
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<DeleteMsg>,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    batching: DeleteBatching,
     recycle: impl FnMut(isize, &[PathBuf]) -> DeleteChunkOutcome,
 ) {
     let has_pdf_passwords = crate::pdf_passwords::PdfPasswordStore::has_entries_at(data_dir);
@@ -207,7 +225,9 @@ fn run_worker_with_metadata(
         tx,
         has_pdf_passwords,
         stack,
+        batching,
         |path| recycle_capacity_for_path(path, &mut capacities),
+        measure_delete_size,
         recycle,
         collect_pdf_paths_for_delete,
         |succeeded, pdf_paths, guard| {
@@ -243,6 +263,7 @@ pub(crate) fn delete_tree_at(
         Arc::new(AtomicBool::new(false)),
         tx,
         None,
+        DeleteBatching::ByCount,
         recycle,
     );
     let mut removed = false;
@@ -290,7 +311,9 @@ fn run_worker_with_recycler_scoped<F, C, P, J>(
     tx: mpsc::Sender<DeleteMsg>,
     collect_pdf_paths: bool,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    batching: DeleteBatching,
     mut capacity: impl FnMut(&Path) -> Option<u64>,
+    mut measure: impl FnMut(&Path, u64, Option<usize>, &AtomicBool) -> DeleteSize,
     mut recycle: F,
     mut collect_pdfs: C,
     mut purge: P,
@@ -334,15 +357,21 @@ fn run_worker_with_recycler_scoped<F, C, P, J>(
 
     let mut remaining = paths.as_slice();
     while !remaining.is_empty() {
-        let Some(count) = next_recycle_chunk_len(
-            remaining,
-            &cancel,
-            &mut capacity,
-            measure_delete_size,
-            paths.len() > 1,
-        ) else {
+        if cancel.load(Ordering::Relaxed) {
             canceled = true;
             break;
+        }
+        let count = match batching {
+            DeleteBatching::ByCount => remaining.len().min(FILE_OPERATION_CHUNK_SIZE),
+            DeleteBatching::BySize => {
+                let Some(count) =
+                    next_recycle_chunk_len(remaining, &cancel, &mut capacity, &mut measure)
+                else {
+                    canceled = true;
+                    break;
+                };
+                count
+            }
         };
         let (chunk, rest) = remaining.split_at(count);
         remaining = rest;
@@ -560,6 +589,7 @@ where
                 cancel_worker,
                 tx,
                 stack,
+                DeleteBatching::ByCount,
                 recycle,
             );
         })
@@ -612,7 +642,9 @@ fn run_worker_with_recycler<F, C, P, J>(
         tx,
         collect_pdf_paths,
         None,
+        DeleteBatching::ByCount,
         |_| None,
+        measure_delete_size,
         recycle,
         collect_pdfs,
         |scopes, pdf_paths, guard| {
@@ -633,22 +665,30 @@ fn run_worker_with_recycler<F, C, P, J>(
 pub(crate) enum DeleteSize {
     Complete(u64),
     OverBytes,
-    ItemLimit,
+    Unknown,
     Canceled,
 }
 
-fn is_reparse_directory(metadata: &std::fs::Metadata) -> bool {
+#[cfg(any(windows, test))]
+pub(crate) fn delete_attributes_unavailable(attributes: u32) -> bool {
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x40000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x400000;
+    attributes & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+pub(crate) fn delete_metadata_unavailable(metadata: &std::fs::Metadata) -> bool {
+    // Windows std's is_symlink includes name-surrogate reparse points (junctions too).
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const DIRECTORY: u32 = 0x10;
-        const REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & (DIRECTORY | REPARSE_POINT) == (DIRECTORY | REPARSE_POINT)
+        delete_attributes_unavailable(metadata.file_attributes())
     }
     #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
+    false
 }
 
 pub(crate) fn measure_delete_size(
@@ -657,56 +697,52 @@ pub(crate) fn measure_delete_size(
     item_limit: Option<usize>,
     cancel: &AtomicBool,
 ) -> DeleteSize {
-    let mut unreadable = 0usize;
-    let result = (|| {
-        let mut bytes = 0u64;
-        let mut items = 0usize;
-        let mut directories: Vec<std::fs::ReadDir> = Vec::new();
-        let mut next = Some(path.to_owned());
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return DeleteSize::Canceled;
-            }
-            let entry = if let Some(path) = next.take() {
-                std::fs::symlink_metadata(&path).map(|metadata| (path, metadata))
-            } else if let Some(entries) = directories.last_mut() {
-                match entries.next() {
-                    Some(Ok(entry)) => entry.metadata().map(|metadata| (entry.path(), metadata)),
-                    Some(Err(error)) => Err(error),
-                    None => {
-                        directories.pop();
-                        continue;
-                    }
-                }
-            } else {
-                return DeleteSize::Complete(bytes);
-            };
-            items = items.saturating_add(1);
-            match entry {
-                Ok((_, metadata)) if is_reparse_directory(&metadata) => {}
-                Ok((current, metadata)) if metadata.is_dir() => match std::fs::read_dir(&current) {
-                    Ok(entries) => directories.push(entries),
-                    Err(_) => unreadable = unreadable.saturating_add(1),
-                },
-                Ok((_, metadata)) => bytes = bytes.saturating_add(metadata.len()),
-                Err(_) => unreadable = unreadable.saturating_add(1),
-            }
-            if bytes > stop_bytes {
-                return DeleteSize::OverBytes;
-            }
-            if item_limit.is_some_and(|limit| items >= limit) {
-                return DeleteSize::ItemLimit;
-            }
+    let mut bytes = 0u64;
+    let mut items = 0usize;
+    let mut directories: Vec<std::fs::ReadDir> = Vec::new();
+    let mut next = Some(path.to_owned());
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return DeleteSize::Canceled;
         }
-    })();
-    if unreadable != 0 {
-        crate::logger::log(format!(
-            "[delete] size measurement: {} unreadable items under {}",
-            unreadable,
-            path.display()
-        ));
+        let entry = if let Some(path) = next.take() {
+            std::fs::symlink_metadata(&path).map(|metadata| (path, metadata))
+        } else if let Some(entries) = directories.last_mut() {
+            match entries.next() {
+                Some(Ok(entry)) => entry.metadata().map(|metadata| (entry.path(), metadata)),
+                Some(Err(error)) => Err(error),
+                None => {
+                    directories.pop();
+                    continue;
+                }
+            }
+        } else {
+            return DeleteSize::Complete(bytes);
+        };
+        let Ok((current, metadata)) = entry else {
+            return DeleteSize::Unknown;
+        };
+        if delete_metadata_unavailable(&metadata) {
+            return DeleteSize::Unknown;
+        }
+        items += 1;
+        if item_limit.is_some_and(|limit| items >= limit) {
+            return DeleteSize::Unknown;
+        }
+        if metadata.is_dir() {
+            match std::fs::read_dir(&current) {
+                Ok(entries) => directories.push(entries),
+                Err(_) => return DeleteSize::Unknown,
+            }
+        } else if metadata.is_file() {
+            bytes = bytes.saturating_add(metadata.len());
+        } else {
+            return DeleteSize::Unknown;
+        }
+        if bytes > stop_bytes {
+            return DeleteSize::OverBytes;
+        }
     }
-    result
 }
 
 fn recycle_capacity_for_path(
@@ -717,11 +753,16 @@ fn recycle_capacity_for_path(
     {
         use crate::ui_dialogs::context_menu::{
             windows_path_root_for_file_operation, windows_recycle_bin_max_capacity_bytes,
+            windows_root_may_permanently_delete,
         };
         let root = windows_path_root_for_file_operation(path)?;
-        *capacities
-            .entry(root.clone())
-            .or_insert_with(|| windows_recycle_bin_max_capacity_bytes(&root))
+        *capacities.entry(root.clone()).or_insert_with(|| {
+            if windows_root_may_permanently_delete(&root) {
+                None
+            } else {
+                windows_recycle_bin_max_capacity_bytes(&root)
+            }
+        })
     }
     #[cfg(any(not(windows), test))]
     {
@@ -739,8 +780,10 @@ fn next_recycle_chunk_len(
     cancel: &AtomicBool,
     capacity: &mut impl FnMut(&Path) -> Option<u64>,
     mut measure: impl FnMut(&Path, u64, Option<usize>, &AtomicBool) -> DeleteSize,
-    measure_sizes: bool,
 ) -> Option<usize> {
+    if paths.len() == 1 {
+        return (!cancel.load(Ordering::Relaxed)).then_some(1);
+    }
     let mut bytes = 0u64;
     let mut limit = u64::MAX;
     let mut count = 0;
@@ -748,7 +791,7 @@ fn next_recycle_chunk_len(
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        if measure_sizes && let Some(capacity) = capacity(path) {
+        if let Some(capacity) = capacity(path) {
             let next_limit = limit.min(capacity / 2);
             if bytes > next_limit {
                 return Some(count.max(1));
@@ -760,7 +803,14 @@ fn next_recycle_chunk_len(
                 cancel,
             ) {
                 DeleteSize::Canceled => return None,
-                DeleteSize::OverBytes | DeleteSize::ItemLimit => return Some(count.max(1)),
+                DeleteSize::OverBytes => return Some(count.max(1)),
+                DeleteSize::Unknown => {
+                    crate::logger::log(format!(
+                        "[delete] size measurement unknown: {}",
+                        path.display()
+                    ));
+                    return Some(count.max(1));
+                }
                 DeleteSize::Complete(size) => {
                     let total = bytes.saturating_add(size);
                     if total > next_limit {
@@ -1496,7 +1546,7 @@ mod worker_tests {
             assert_eq!(items, Some(10_000));
             let index = index(path);
             if index == 6 {
-                return DeleteSize::ItemLimit;
+                return DeleteSize::Unknown;
             }
             if fixtures[index].0 > limit {
                 DeleteSize::OverBytes
@@ -1507,14 +1557,9 @@ mod worker_tests {
         let mut remaining = paths.as_slice();
         let mut chunks = Vec::new();
         while !remaining.is_empty() {
-            let count = next_recycle_chunk_len(
-                remaining,
-                &AtomicBool::new(false),
-                &mut capacity,
-                measure,
-                true,
-            )
-            .unwrap();
+            let count =
+                next_recycle_chunk_len(remaining, &AtomicBool::new(false), &mut capacity, measure)
+                    .unwrap();
             let (chunk, rest) = remaining.split_at(count);
             chunks.push(chunk.to_vec());
             remaining = rest;
@@ -1531,26 +1576,17 @@ mod worker_tests {
         let paths = dummy_paths(FILE_OPERATION_CHUNK_SIZE + 1);
         let cancel = AtomicBool::new(false);
         for capacity in [None, Some(100)] {
-            let count = next_recycle_chunk_len(
-                &paths,
-                &cancel,
-                &mut |_| capacity,
-                |_, _, items, _| {
+            let count =
+                next_recycle_chunk_len(&paths, &cancel, &mut |_| capacity, |_, _, items, _| {
                     assert_eq!(items, Some(10_000));
                     DeleteSize::Complete(0)
-                },
-                true,
-            );
+                });
             assert_eq!(count, Some(FILE_OPERATION_CHUNK_SIZE));
         }
         assert_eq!(
-            next_recycle_chunk_len(
-                &paths,
-                &cancel,
-                &mut |_| None,
-                |_, _, _, _| panic!("unknown volume must not be measured"),
-                true
-            ),
+            next_recycle_chunk_len(&paths, &cancel, &mut |_| None, |_, _, _, _| panic!(
+                "unknown volume must not be measured"
+            ),),
             Some(FILE_OPERATION_CHUNK_SIZE)
         );
         assert_eq!(
@@ -1559,7 +1595,6 @@ mod worker_tests {
                 &cancel,
                 &mut |_| panic!("single target must not look up capacity"),
                 |_, _, _, _| panic!("single target must not be measured"),
-                false
             ),
             Some(1)
         );
@@ -1570,10 +1605,24 @@ mod worker_tests {
                 &cancel,
                 &mut |_| panic!("canceled"),
                 |_, _, _, _| panic!("canceled"),
-                true
             ),
             None
         );
+    }
+
+    #[test]
+    fn section1451_recall_and_offline_attributes_are_unknown_but_local_reparse_is_countable() {
+        const REPARSE_POINT: u32 = 0x400;
+        const DIRECTORY: u32 = 0x10;
+        for attributes in [0, REPARSE_POINT, REPARSE_POINT | DIRECTORY, 0x80000] {
+            assert!(!delete_attributes_unavailable(attributes));
+        }
+        for unavailable in [0x1000, 0x40000, 0x400000] {
+            assert!(delete_attributes_unavailable(unavailable));
+            assert!(delete_attributes_unavailable(
+                unavailable | REPARSE_POINT | DIRECTORY
+            ));
+        }
     }
 
     #[test]
@@ -1594,11 +1643,11 @@ mod worker_tests {
         );
         assert_eq!(
             measure_delete_size(&folder, 50, Some(3), &cancel),
-            DeleteSize::ItemLimit
+            DeleteSize::Unknown
         );
         assert_eq!(
             measure_delete_size(&folder.join("missing"), 0, None, &cancel),
-            DeleteSize::Complete(0)
+            DeleteSize::Unknown
         );
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
@@ -1622,12 +1671,60 @@ mod worker_tests {
         let cancel = AtomicBool::new(false);
         assert_eq!(
             measure_delete_size(&root, 10, None, &cancel),
-            DeleteSize::Complete(10)
+            DeleteSize::Unknown
         );
         assert_eq!(
             measure_delete_size(&link, 0, None, &cancel),
-            DeleteSize::Complete(0)
+            DeleteSize::Unknown
         );
+    }
+
+    #[test]
+    fn section1451_worker_count_batches_never_read_capacity_or_size() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..FILE_OPERATION_CHUNK_SIZE * 2 + 1)
+            .map(|i| temp.path().join(format!("{i}.jpg")))
+            .collect();
+        let scopes = paths
+            .iter()
+            .cloned()
+            .map(DeleteSourceScope::Exact)
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        let mut batches = Vec::new();
+        run_worker_with_recycler_scoped(
+            temp.path(),
+            paths.clone(),
+            scopes,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            false,
+            None,
+            DeleteBatching::ByCount,
+            |_| panic!("ByCount must not read capacity"),
+            |_, _, _, _| panic!("ByCount must not measure size"),
+            |_, chunk| {
+                batches.push(chunk.to_vec());
+                DeleteChunkOutcome {
+                    succeeded: chunk.to_vec(),
+                    failed: vec![],
+                    shell_aborted: false,
+                    retryable: false,
+                }
+            },
+            |_, _| panic!("PDF enumeration is disabled"),
+            |_, _, _| Default::default(),
+            |_, _| panic!("purge succeeded"),
+        );
+        assert_eq!(
+            batches,
+            paths
+                .chunks(100)
+                .map(<[PathBuf]>::to_vec)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(rx.try_iter().count(), 4);
     }
 
     #[test]
@@ -1658,7 +1755,9 @@ mod worker_tests {
             tx,
             false,
             None,
+            DeleteBatching::BySize,
             |_| Some(100),
+            measure_delete_size,
             |_, chunk| {
                 batches.push(chunk.to_vec());
                 DeleteChunkOutcome {
@@ -1716,6 +1815,7 @@ mod worker_tests {
             tx,
             false,
             None,
+            DeleteBatching::BySize,
             |_| {
                 measurements += 1;
                 if measurements == 3 {
@@ -1723,6 +1823,7 @@ mod worker_tests {
                 }
                 Some(100)
             },
+            measure_delete_size,
             |_, chunk| {
                 calls += 1;
                 assert_eq!(chunk, &paths[..1]);
@@ -2068,7 +2169,9 @@ mod worker_tests {
                     tx,
                     false,
                     None,
+                    DeleteBatching::ByCount,
                     |_| None,
+                    measure_delete_size,
                     |_hwnd, paths| DeleteChunkOutcome {
                         succeeded: paths.to_vec(),
                         failed: Vec::new(),
@@ -2178,7 +2281,9 @@ mod worker_tests {
                 tx,
                 false,
                 None,
+                DeleteBatching::ByCount,
                 |_| None,
+                measure_delete_size,
                 |_hwnd, paths| {
                     std::fs::remove_file(&worker_removed).unwrap();
                     shell_done_tx.send(()).unwrap();

@@ -59393,6 +59393,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         targets: Vec<crate::ui_dialogs::context_menu::DeleteTarget>,
+        batching: crate::delete_worker::DeleteBatching,
     ) {
         let activity = self.idle_file_activity();
         self.start_delete_files_with(ctx, targets, move |paths, scopes, hwnd, stack| {
@@ -59401,6 +59402,7 @@ impl App {
                 scopes,
                 hwnd,
                 stack,
+                batching,
                 Some(activity),
             )
         });
