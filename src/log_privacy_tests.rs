@@ -1484,6 +1484,16 @@ fn versioned_log_routes_child() {
             );
         }
     }
+    // The App fixture starts a database backup on its own thread. Its rows were
+    // checked above and may land inside any section compared below.
+    let without_backup = |text: &str, own: &str| -> String {
+        text.lines()
+            .filter(|line| !line.contains(own))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    };
+    let normal = without_backup(&normal, "] db_backup: ");
+    let perf = without_backup(&perf, r#""cat":"db_backup""#);
     let mut normal_sections = Vec::new();
     let mut section = None;
     for line in normal.lines() {
