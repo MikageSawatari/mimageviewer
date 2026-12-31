@@ -1740,7 +1740,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | タグ書き込みワーカー | `std::thread` (常駐) | 1 | UI の Toggle / Add / Remove / Clear / SetTags を serial に処理し、**`tags.db` だけ**を更新する。メディア本体 / XMP / Tantivy には書かない (`docs/tag-catalog-redesign-plan.md` D13)。サイドカー `mimageviewer.dat` へのミラーは結果を受けた UI スレッド側が行う |
 | 補正レイヤー書き込みワーカー | `std::thread` (常駐、最初の保存で遅延起動) | 1 | 補正レイヤー文書の直列化 (q8 量子化 → deflate → base64) + `local_adjust.db` 書き込み。24MP で 70.6ms、かつマスク系スライダーのドラッグ中は毎フレーム走っていた。**同じ page key は最新 generation だけ書く** (要求 1 件が原寸マスクを抱えるので、合体しないとキューにメモリが積み上がる)。サイドカー `mimageviewer.dat` へのミラーは、結果 (`EditStoreOutcome`) が `Committed` のときだけ UI スレッド側が行う (R-26、§5.7) |
 | 編集内容の一括貼り付け / リセット | `std::thread` (`edit-bundle-bulk`) + bounded mpsc + `Arc<AtomicBool>` | 一括 job ごとに 1 本。回転だけのリセットは worker 0 本 | UI は在メモリ状態だけで対象と種類別件数を確定する。開始前に補正レイヤー producer と保存 worker の非同期 fence を待ち、後着の保存が一括 transaction を上書きしないようにする。worker は対象順に、未取得の通常画像 / ZIP 内画像 / raster PDF の寸法解決、貼り付け bundle の変換、リセット時に残す 6 DB 項目の strict 読み込み、対象 1 件ごとの attached transaction を行い、結果を 1 件ずつ返す。UI は成功結果だけ runtime / cache / sidecar へ反映し、必要なら同じ対象の回転を解除する。キャンセルは次の対象へ進む前に確認し、適用済み項目は保持する。プロセス終了時は次 item を止め、進行中 item の outcome を受信・反映してから join し、既存の sidecar flush へ渡す |
-| タスクトレイ (v0.9) | `std::thread` (常駐) | 1 (設定 ON 時のみ) | `mimv-tray` スレッド。`tray-icon` クレートで隠し HWND を作成 → `PeekMessageW` ポンプ (50ms 周期) + `TrayIconEvent` / `MenuEvent` の try_recv → `TrayEvent::Open / TogglePause / Quit` を UI に送信。`ActivityGate::set_paused` + `GlobalIoSemaphore::set_throttled` はメインスレッドで適用 |
+| タスクトレイ (§1.1442) | `std::thread` (常駐) | 0 or 1 (最初の設定 ON で起動、登録失敗またはプロセス終了まで) | `mimv-tray` スレッドで Menu・イベント handler を 1 度作り、`PeekMessageW` ポンプ (50ms 周期) で最新の表示希望・tooltip・pause を読み取る。ON/OFF は TrayIcon (隠し HWND) の生成・破棄のみ。`TrayIconEvent` / `MenuEvent` の handler から Win32 操作・pause / throttle の即時反映と `TrayEvent` の try_send。UI は毎回 pause を現在の状態へ合わせる |
 
 音楽解析の進行中結果と spectrum PCM は `MusicAnalysisSource` (所有 viewer context、fs index、player、load sequence、path、`applied` stream index) に属する。所有 context が mount されたときだけ受信し、player または source が変わった結果は破棄する。live fork で同じ player / path / `applied` stream が ParkedLive に移る場合は source と進行中 worker の所有 context だけを移し、解析結果と PCM を保持する。旧 context の終了は移管済みの解析を消さない。トラック選択の確定前は旧 `applied` の表示を保ち、確定時に解析・PCM・row raster・spectrum を作り直す。波形の session / holdover は viewer bundle と一緒に移動し、worker 内 raster LRU と永続 chunk も `applied` stream index で分離する。永続 chunk は `video_wave_chunks_track` に新規保存し、既定トラックだけ旧 `video_wave_chunks` を互換読みする。
 
@@ -1946,7 +1946,9 @@ UI thread の待機は追加しない。編集の commit 後、プレビュー�
 | `VideoDynamicState.present_path` | `Arc<AtomicU8>` | native-video-presenter (= `record_present`) | UI (右パネル overlay 描画) | per-frame のプレゼン経路 (Pending / GPU / CPU)。`d3d11_shared` なら GPU、`cpu_upload` なら CPU を store。デインターレース ON で CPU 経路に落ちた場合の右パネル「フレーム表示」表示根拠 |
 | `VideoDynamicState.deinterlace_status` | `Arc<AtomicU8>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | bwdif フィルタの動的状態 (Pending / Inactive / Active / Failed)。フィルタ初期化成功 → Active、失敗 → Failed、Auto モードで素材プログレッシブ判定 → Inactive、seek 直後 → Pending。Settings = Off は decode 開始時に Inactive |
 | `VideoDynamicState.interlace_detected` | `Arc<AtomicBool>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | `stream_interlaced || frame_interlaced` の latched 検出。一度 true になったら同 source 再生中は維持 (= 微小な interlaced フレーム混入でも表示安定)。`VideoPlayer::open` ごとに新 Arc 生成で false 初期化 |
-| `ActivityGate.paused` (v0.9) | `AtomicBool` | UI (トレイメニュー「一時停止」 / ウィンドウ hide) | `wait_until_idle` を呼ぶ全ワーカー (walker / ingest / name_bulk_indexer) | true の間 wait ループが解除 or cancel まで抜けない。cancel は貫通 (終了時の固まり防止)。Ctrl+G 検索中は paused ではなく `bump()` を継続して、検索完了後に通常の quiet threshold で自然再開させる |
+| `ActivityGate.paused` (v0.9) | `AtomicBool` | UI / tray thread | `wait_until_idle` を呼ぶ全ワーカー (walker / ingest / name_bulk_indexer) | true の間 wait ループが解除 or cancel まで抜けない。cancel は貫通 (終了時の固まり防止)。tray thread はクリック時に即時反映し、UI は常駐 ON・窓非表示・pause 設定 ON の積へ毎回合わせる。Ctrl+G 検索中は paused ではなく `bump()` を継続して、検索完了後に通常の quiet threshold で自然再開させる |
+| `TrayController.display_request` (§1.1442) | `Arc<Mutex<TrayDisplayRequest>>` | UI | tray thread | アイコン表示希望と最新 tooltip。短いコピーの間だけ lock を持ち、Win32 / 部品操作は lock の外で行う |
+| `TrayController.pause_checked` (§1.1442) | `Arc<AtomicBool>` | UI / tray thread | UI / tray thread | 一時停止の印の正本。UI の設定同期は store、クリックは fetch_xor。checkmark は tray thread がこの値へ合わせ、UI は ON の間だけ設定へ書き戻す |
 | `resident_media_wake_enabled` / `resident_media_wake_pending` | `Arc<AtomicBool>` | App / tray thread | tray thread / App | enabled は既存 media owner の再生継続 projection。pending は posted `WM_PAINT` 1 件の claim で、tray thread は false→true を取れた場合だけ投函し、`App::update` 入口が false に戻す。可視化・enabled=false・投函失敗でも reset し、未消化 wake を高々 1 件に保つ |
 | `GlobalIoSemaphore.throttled` (v0.9) | `Mutex` ガード | UI (ウィンドウ hide/show) | 全インデクサ worker | true の間、実効 permit=1 (in_use ≥ 1 なら新規 acquire 不可)。解除で `notify_all` |
 
@@ -3356,6 +3358,12 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 タスクトレイへ格納し、notify-rs を継続走行させる。
 
 - **エントリポイント**: `src/tray.rs` (常駐スレッド) + `src/tray_integration.rs` (App メソッド)
+- **スレッドとアイコンの寿命 (§1.1442)**: `sync_tray_with_settings` は最初の ON に controller を作り、
+  OFF/ON 後も同じ controller・Menu・イベント handler を使う。UI が置く最新値を 50ms pump で読み、
+  アイコンの作成・破棄と表示の差分だけを適用する。試験用の Open/Quit だけを bounded channel の
+  `try_send` で渡し、プロセス終了時は shutdown flag と join で終える。登録失敗は worker の終端とし、
+  ON の間は警告と窓の復帰を行う。失敗後の再 ON では警告を出し、再登録にはプロセス再起動が必要。
+  詳細は [§1.1442 の設計](tray-once-1442-plan.md)。
 - **単一インスタンス保証**: `src/single_instance.rs` の `Global\mImageViewerInstance_v1`。
   `installer/launcher_swap.iss` の `SignalAppShutdown` は shutdown event があれば立て、
   mutex が消えるまで最大 5 秒待つ。
@@ -3377,9 +3385,11 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 - **インデクサ throttle**: `hide_to_tray` から `IndexerManager::set_io_throttled(true)`。
   `GlobalIoSemaphore` の実効 permit を 1 に絞るため、ユーザーが選んだ速度プロファイル
   (Low/Medium/High) に関係なく常駐中は 1 permit 相当になる。`show_from_tray` で解除。
-- **インデクサ pause (オプトイン)**: 設定 `pause_indexer_while_minimized = true` のときだけ、
-  `hide_to_tray` から `ActivityGate::set_paused(true)`。既存の `wait_until_idle` は
-  paused 中ループブロックし、`show_from_tray` で解除されると通常動作に戻る。
+- **インデクサ pause (オプトイン)**: `sync_tray_activity` が常駐 ON・窓非表示・
+  `pause_indexer_while_minimized = true` のときだけ `ActivityGate` を pause にし、tooltip も合わせる。
+  トレイメニューのクリック時は即座に反映し、`poll_tray_events` は通知の有無によらず毎回、
+  最新の設定・窓の状態へ合わせる。常駐 OFF の間も通知は drain し、一時停止の設定は書き戻さない。
+  既存の `wait_until_idle` は paused 中ループブロックし、解除されると通常動作に戻る。
   **cancel は paused を貫通** させる (アプリ終了時に supervisor スレッドが固まらないため)。
 - **media / viewport hide**: `hide_to_tray` は transport を変更せず、mounted `fs_cache`、active detached
   bundle、全 ParkedLive bundle、source-swap pending の native output へ FIFO の
