@@ -502,6 +502,32 @@ impl EngineActor {
         self.try_transition_from_buffering();
     }
 
+    /// Only the applied audio track can hold playback for stem preparation.
+    fn stem_preparation_blocks_playing(&self) -> bool {
+        use super::super::stem_source::{StemOriginalReason, StemTrackSource};
+
+        let clock = &self.av_clock;
+        if !clock.stem_playback.levels.snapshot().enabled
+            || clock.audio_lane_lost()
+            || (self.duration_secs.is_some() && !self.has_audio)
+        {
+            return false;
+        }
+        let Some(selection) = clock.audio_track_selection.get() else {
+            // Audio metadata is known but the applied track is not yet available.
+            return self.has_audio;
+        };
+        // Demux publishes the selection before the UI adopts InfoReceived.
+        // A pre-metadata seek can already have reached Buffering by then.
+        let Some(snapshot) = selection.active_snapshot() else {
+            return false;
+        };
+        matches!(
+            clock.stem_playback.table.get(snapshot.applied.stream_index),
+            StemTrackSource::Lookup(_) | StemTrackSource::Original(StemOriginalReason::Unprepared)
+        )
+    }
+
     #[cfg(test)]
     pub(super) fn media_visual_mode(&self) -> MediaVisualMode {
         self.visual_mode
@@ -728,6 +754,11 @@ impl EngineActor {
         self.opts.autoplay = true;
         match self.state {
             EngineState::Paused => {
+                if self.stem_preparation_blocks_playing() {
+                    // Retire the original-audio preroll through the normal seek generation.
+                    self.handle_seek_request(self.av_clock.now_secs());
+                    return;
+                }
                 // 一時停止中の anchor PTS を起点に再開。
                 let mut pts = self.clock.anchor().pts_secs;
                 let epoch = self.current_seek_epoch();
@@ -1024,6 +1055,9 @@ impl EngineActor {
         if !self.latch.is_ready(requirements) {
             return;
         }
+        if self.opts.autoplay && self.stem_preparation_blocks_playing() {
+            return;
+        }
         // anchor source の選択: audio あり → Audio anchor、なし → Wall anchor。
         // is_ready が true なら Option は必ず Some (= 改訂 is_ready で保証、設計 v3 P2)。
         //
@@ -1088,6 +1122,232 @@ mod tests {
 
     fn fresh_actor() -> EngineActor {
         fresh_actor_with_opts(OpenOptions::default())
+    }
+
+    fn stem_gate_actor(autoplay: bool) -> EngineActor {
+        let actor = fresh_actor_with_opts(OpenOptions {
+            autoplay,
+            ..Default::default()
+        });
+        assert!(
+            actor
+                .av_clock
+                .audio_track_selection
+                .set(Arc::new(
+                    crate::video::audio_track_selection::AudioTrackSelection::new(2)
+                ))
+                .is_ok()
+        );
+        actor
+    }
+
+    fn stem_gate_open(actor: &mut EngineActor, has_audio: bool) {
+        actor.begin_loading();
+        actor.handle_decoder_event(DecoderEvent::InfoReceived {
+            epoch: 0,
+            duration_secs: 30.0,
+            has_audio,
+            has_video: !has_audio,
+        });
+    }
+
+    fn stem_gate_ready(actor: &mut EngineActor, pts: f64) {
+        actor.handle_audio_event(AudioEvent::BufferReady {
+            epoch: actor.current_seek_epoch(),
+            pts,
+            wall_now: Instant::now(),
+        });
+    }
+
+    #[test]
+    fn stem_1406_gate_all_sources_on_off_and_play_intents() {
+        use crate::video::stem_source::{StemOriginalReason as Reason, StemTrackSource as Source};
+        let ready = crate::stem::test_support::data(crate::stem::StemMode::Vocals, 1001, 0.0);
+        let cases = [
+            (Source::Lookup(None), true),
+            (Source::Original(Reason::Unprepared), true),
+            (Source::Ready(ready), false),
+            (Source::Original(Reason::Cancelled), false),
+            (Source::Original(Reason::Yielded), false),
+            (Source::Original(Reason::Failed), false),
+            (Source::Original(Reason::LongerThanTenMinutes), false),
+            (Source::Original(Reason::Unavailable), false),
+        ];
+        for (source, needs_preparation) in cases {
+            for enabled in [false, true] {
+                for autoplay in [false, true] {
+                    let mut actor = stem_gate_actor(autoplay);
+                    actor.av_clock.stem_playback.levels.set(enabled, [1.0; 4]);
+                    actor.av_clock.stem_playback.table.set(2, source.clone());
+                    stem_gate_open(&mut actor, true);
+                    actor.handle_seek_request(5.0);
+                    let epoch = actor.current_seek_epoch();
+                    actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                        epoch,
+                        actual_pts: 5.0,
+                    });
+                    stem_gate_ready(&mut actor, 5.0);
+                    let expected = if !autoplay {
+                        EngineState::Paused
+                    } else if enabled && needs_preparation {
+                        EngineState::Buffering
+                    } else {
+                        EngineState::Playing
+                    };
+                    assert_eq!(
+                        actor.state, expected,
+                        "{source:?}, enabled={enabled}, autoplay={autoplay}"
+                    );
+                    assert_eq!(actor.autoplay_intent(), autoplay);
+                    if expected != EngineState::Playing {
+                        assert!(!actor.av_clock.is_playing());
+                        assert_eq!(actor.av_clock.now_secs(), 5.0);
+                    }
+                    if expected == EngineState::Paused {
+                        assert!(!actor.av_clock.is_seeking());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_gate_change_rechecks_once_from_same_position() {
+        use crate::video::stem_source::{StemOriginalReason as Reason, StemTrackSource as Source};
+        let mut actor = stem_gate_actor(true);
+        actor.av_clock.stem_playback.levels.set(true, [1.0; 4]);
+        stem_gate_open(&mut actor, true);
+        stem_gate_ready(&mut actor, 0.0);
+        assert_eq!(actor.state, EngineState::Buffering);
+        assert_eq!(actor.av_clock.now_secs(), 0.0);
+        actor
+            .av_clock
+            .stem_playback
+            .table
+            .set(2, Source::Original(Reason::Cancelled));
+        actor.try_transition_from_buffering();
+        assert_eq!(actor.state, EngineState::Playing);
+        let anchor = actor.clock().anchor();
+        assert_eq!(anchor.pts_secs, 0.0);
+        actor.try_transition_from_buffering();
+        assert_eq!(actor.clock().anchor().wall_at_anchor, anchor.wall_at_anchor);
+        assert_eq!(actor.current_seek_epoch(), 0);
+    }
+
+    #[test]
+    fn stem_1406_gate_paused_play_reseeks_only_when_needed() {
+        for enabled in [false, true] {
+            for seek_while_paused in [false, true] {
+                let mut actor = stem_gate_actor(false);
+                actor.av_clock.stem_playback.levels.set(enabled, [1.0; 4]);
+                stem_gate_open(&mut actor, true);
+                stem_gate_ready(&mut actor, 0.0);
+                if seek_while_paused {
+                    actor.handle_seek_request(6.0);
+                    let epoch = actor.current_seek_epoch();
+                    actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                        epoch,
+                        actual_pts: 6.0,
+                    });
+                    stem_gate_ready(&mut actor, 6.0);
+                }
+                assert_eq!(actor.state, EngineState::Paused);
+                let position = actor.av_clock.now_secs();
+                let serial = actor.current_seek_epoch();
+                actor.handle_play();
+                assert!(actor.autoplay_intent());
+                if enabled {
+                    assert_eq!(actor.current_seek_epoch(), serial + 1);
+                    assert_eq!(
+                        actor.state,
+                        EngineState::Seeking {
+                            target_secs: position
+                        }
+                    );
+                    assert_eq!(
+                        actor.av_clock.take_seek_request().unwrap().target_secs,
+                        position
+                    );
+                    actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+                        epoch: serial + 1,
+                        actual_pts: position,
+                    });
+                    stem_gate_ready(&mut actor, position);
+                    assert_eq!(actor.state, EngineState::Buffering);
+                    assert!(!actor.av_clock.is_playing());
+                    assert_eq!(actor.av_clock.now_secs(), position);
+                } else {
+                    assert_eq!(actor.current_seek_epoch(), serial);
+                    assert_eq!(actor.state, EngineState::Playing);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_gate_unknown_applied_and_lost_audio_track() {
+        use crate::video::stem_source::{StemOriginalReason as Reason, StemTrackSource as Source};
+        let mut actor = fresh_actor_with_opts(OpenOptions {
+            autoplay: true,
+            ..Default::default()
+        });
+        actor.av_clock.stem_playback.levels.set(true, [1.0; 4]);
+        stem_gate_open(&mut actor, true);
+        stem_gate_ready(&mut actor, 0.0);
+        assert_eq!(actor.state, EngineState::Buffering);
+        let selection = Arc::new(crate::video::audio_track_selection::AudioTrackSelection::new(2));
+        assert!(
+            actor
+                .av_clock
+                .audio_track_selection
+                .set(selection.clone())
+                .is_ok()
+        );
+        selection.request(3);
+        actor
+            .av_clock
+            .stem_playback
+            .table
+            .set(3, Source::Original(Reason::Cancelled));
+        actor.try_transition_from_buffering();
+        assert_eq!(
+            actor.state,
+            EngineState::Buffering,
+            "desired track must not release applied track"
+        );
+        selection.close_lane();
+        assert!(!actor.stem_preparation_blocks_playing());
+        actor.handle_audio_event(AudioEvent::AudioInactive);
+
+        let mut video_only = stem_gate_actor(true);
+        video_only.av_clock.stem_playback.levels.set(true, [1.0; 4]);
+        stem_gate_open(&mut video_only, false);
+        video_only.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+        assert_eq!(video_only.state, EngineState::Playing);
+    }
+
+    #[test]
+    fn stem_1406_gate_pre_metadata_seek_uses_published_audio_track() {
+        let mut actor = stem_gate_actor(true);
+        actor.av_clock.stem_playback.levels.set(true, [1.0; 4]);
+        actor.begin_loading();
+        actor.handle_seek_request(5.0);
+        let epoch = actor.current_seek_epoch();
+        actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: 5.0,
+        });
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 5.0 });
+        assert_eq!(actor.state, EngineState::Buffering);
+        actor.handle_decoder_event(DecoderEvent::InfoReceived {
+            epoch: 0,
+            duration_secs: 30.0,
+            has_audio: true,
+            has_video: true,
+        });
+        stem_gate_ready(&mut actor, 5.0);
+        assert_eq!(actor.state, EngineState::Buffering);
+        assert_eq!(actor.av_clock.now_secs(), 5.0);
     }
 
     #[test]

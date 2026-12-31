@@ -14552,6 +14552,11 @@ impl VideoPlayer {
         self.engine.lock().unwrap().set_media_visual_mode(mode);
     }
 
+    #[allow(dead_code)] // Called by the stem preparation control side in stage 1c-2.
+    pub(crate) fn recheck_stem_playback_readiness(&self) {
+        self.engine.lock().unwrap().try_transition_from_buffering();
+    }
+
     pub fn playback_speed(&self) -> f64 {
         self.clock.playback_speed()
     }
@@ -15534,6 +15539,47 @@ impl VideoPlayer {
             // paused seek 専用遷移を使い、途中で Play 状態を作らず到着後も停止を維持する。
             self.seek_paused_internal(clamped);
         }
+    }
+
+    /// Preserve the requested position, or the audio clock once the seek has settled.
+    fn take_stem_preparation_seek_position(&self) -> f64 {
+        // The pending request becomes the immediate seek below. Taking it here
+        // avoids treating it as a cancelled user move in the paused seek path.
+        let pending = self
+            .user_seek_coalesce
+            .lock()
+            .unwrap()
+            .pending_target_secs
+            .take();
+        if let Some(target) = pending {
+            return target;
+        }
+        if self.is_frame_step_active() {
+            return self.current_marker_secs_or(self.position());
+        }
+        #[cfg(windows)]
+        if let Some(position) = self.dsp_requested_position() {
+            return position.resolve(self.position());
+        }
+        // position() reads the clock's current seek override until output settles.
+        self.position()
+    }
+
+    /// Replace the preroll after publishing Ready or Lookup. Return the actual
+    /// target only when a new seek was issued now (DSP may defer issuance).
+    #[allow(dead_code)] // Called by the stem preparation control side in stage 1c-2.
+    pub(crate) fn seek_after_stem_preparation(&self, should_play: bool) -> Option<f64> {
+        if self.is_at_eof() {
+            return None;
+        }
+        let target = self.clamp_seek_target(self.take_stem_preparation_seek_position());
+        let previous_serial = self.current_seek_serial();
+        self.seek_with_play_state(
+            target,
+            should_play,
+            SeekOrigin::Internal(InternalContinuation::Normalize),
+        );
+        (self.current_seek_serial() != previous_serial).then_some(target)
     }
 
     /// mIV Remote の seek request は応答した generation と実際の decoder seek を
@@ -18360,6 +18406,125 @@ mod playback_position_tests;
 #[cfg(test)]
 mod tests {
     use super::SeekPlayback;
+
+    #[test]
+    fn stem_1406_gate_same_position_uses_audio_clock_after_seek_settles() {
+        for music in [false, true] {
+            for playing in [false, true] {
+                let player = selection_player(playing);
+                if music {
+                    player.set_media_visual_mode(music_core::MediaVisualMode::Music);
+                }
+                player.set_last_displayed_pts_for_test(12.0);
+                player.set_frozen_position_for_test(6.0);
+                let ab = super::AbRepeatState::Active { a: 2.0, b: 14.0 };
+                player.set_ab_repeat(ab);
+                let moves = player.playback_moves();
+                let serial = player.current_seek_serial();
+                assert_eq!(player.seek_after_stem_preparation(playing), Some(6.0));
+                assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 6.0);
+                assert_eq!(player.current_seek_serial(), serial + 1);
+                assert_eq!(player.intent_playing(), playing);
+                assert_eq!(player.ab_repeat(), ab);
+                assert_eq!(player.playback_moves(), moves);
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_gate_same_position_prefers_pending_and_in_flight_seek() {
+        for pending in [None, Some(10.0)] {
+            for should_play in [false, true] {
+                let player = selection_player(true);
+                player.seek_with_play_state(8.0, true, super::SeekOrigin::User);
+                player.set_last_displayed_pts_for_test(5.0);
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs = pending;
+                let expected = pending.unwrap_or(8.0);
+                let moves = player.playback_moves();
+                assert_eq!(
+                    player.seek_after_stem_preparation(should_play),
+                    Some(expected)
+                );
+                assert_eq!(
+                    player.clock.take_seek_request().unwrap().target_secs,
+                    expected
+                );
+                assert_eq!(player.intent_playing(), should_play);
+                assert_eq!(player.playback_moves(), moves);
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_gate_same_position_preserves_frame_step_and_eof() {
+        let player = selection_player(false);
+        player.set_last_displayed_pts_for_test(7.0);
+        player.step_frame(1);
+        player.complete_frame_step_for_test(7.0, 7.2);
+        assert!(player.is_frame_step_active());
+        assert_eq!(player.seek_after_stem_preparation(false), Some(7.2));
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 7.2);
+        assert!(!player.intent_playing());
+
+        let player = selection_player(true);
+        player.mark_eof_for_test(30.0);
+        let serial = player.current_seek_serial();
+        assert_eq!(player.seek_after_stem_preparation(true), None);
+        assert!(player.is_at_eof());
+        assert_eq!(player.current_seek_serial(), serial);
+        assert!(player.clock.take_seek_request().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stem_1406_gate_same_position_preserves_dsp_request() {
+        let player = selection_player(false);
+        player.set_last_displayed_pts_for_test(12.0);
+        player.set_frozen_position_for_test(6.0);
+        *player.dsp_handoff.lock().unwrap() =
+            super::LocalDspAcquisition::AwaitingMetadata(super::LocalDspPosition::Exact(9.0));
+        assert_eq!(player.seek_after_stem_preparation(true), Some(9.0));
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 9.0);
+        assert!(player.intent_playing());
+    }
+
+    #[test]
+    fn stem_1406_gate_player_recheck_releases_ready_latch_once() {
+        use super::stem_source::{StemOriginalReason, StemTrackSource};
+        let player = selection_player(false);
+        let selection = player.audio_track_selection.as_ref().unwrap().clone();
+        assert!(player.clock.audio_track_selection.set(selection).is_ok());
+        player.clock.stem_playback.levels.set(true, [1.0; 4]);
+        player.set_playing(true);
+        player.complete_seek_for_test(0.0);
+        assert_eq!(player.engine_state_name(), "Buffering");
+        let serial = player.current_seek_serial();
+        player
+            .clock
+            .stem_playback
+            .table
+            .set(1, StemTrackSource::Original(StemOriginalReason::Cancelled));
+        player.recheck_stem_playback_readiness();
+        assert!(player.is_playing());
+        let anchor = player.engine.lock().unwrap().clock().anchor();
+        player.recheck_stem_playback_readiness();
+        assert_eq!(
+            player
+                .engine
+                .lock()
+                .unwrap()
+                .clock()
+                .anchor()
+                .wall_at_anchor,
+            anchor.wall_at_anchor
+        );
+        assert_eq!(player.current_seek_serial(), serial);
+    }
+
     fn loading_resume_player(
         resume: crate::settings::VideoResumePosition,
         autoplay: bool,

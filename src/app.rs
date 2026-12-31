@@ -113339,6 +113339,42 @@ impl App {
         self.last_loop_pos.insert(fs_idx, (pos, serial));
     }
 
+    /// Re-seek after stem preparation and retain the existing loop baseline in the new epoch.
+    #[allow(dead_code)] // Called by the stem preparation control side in stage 1c-2.
+    pub(crate) fn resume_after_stem_preparation(&mut self, fs_idx: usize, should_play: bool) {
+        let Some(player) = self.fs_video_player(fs_idx) else {
+            return;
+        };
+        let Some(target) = player.seek_after_stem_preparation(should_play) else {
+            return;
+        };
+        let serial = player.current_seek_serial();
+        if let Some(baseline) = self.last_loop_pos.get_mut(&fs_idx) {
+            *baseline = (target, serial);
+        }
+    }
+
+    /// Select the same boundary tick for both Phase 3 and the preparation entry point.
+    /// Phase 3 passes its existing frame-start audio-mode snapshot.
+    pub(crate) fn tick_media_loop_boundary(
+        &mut self,
+        fs_idx: usize,
+        video_audio_mode: Option<usize>,
+        video_audio_vst_idx: Option<usize>,
+    ) -> Option<std::time::Duration> {
+        // 音声ファイル、および音声モードにトグルした動画 (Inc 7) は egui 経路の
+        // ブックマーク区間ループ tick を使う。それ以外の動画は native ループ tick。
+        if matches!(self.items.get(fs_idx), Some(GridItem::Audio(_)))
+            || (video_audio_mode == Some(fs_idx) && video_audio_vst_idx != Some(fs_idx))
+        {
+            return self.tick_music_loop_boundary(fs_idx);
+        }
+        #[cfg(windows)]
+        return self.tick_native_video_loop_boundary(fs_idx);
+        #[cfg(not(windows))]
+        return None;
+    }
+
     /// 音声のブックマーク区間ループの境界跨ぎ tick (映像 `tick_native_video_loop_boundary` の
     /// 音声版)。`poll_video` の入力反映後に呼ぶ。音声はチャプター無しなので Bookmark モード
     /// のみ実効。一時停止 / scrub 中は baseline のみ更新して誤爆 seek を防ぐ。cfg 不問
@@ -114224,20 +114260,9 @@ impl App {
         // 動画は従来どおり Windows native のみ。
         if !self.video_continuous_mode.is_enabled() {
             for idx in &active_video_indices {
-                // 音声ファイル、および音声モードにトグルした動画 (Inc 7) は egui 経路の
-                // ブックマーク区間ループ tick を使う。それ以外の動画は native ループ tick。
-                if matches!(self.items.get(*idx), Some(GridItem::Audio(_)))
-                    || (video_audio_mode == Some(*idx) && video_audio_vst_idx != Some(*idx))
-                {
-                    let deadline = self.tick_music_loop_boundary(*idx);
-                    merge_repaint_deadline(&mut next_repaint, deadline);
-                } else {
-                    #[cfg(windows)]
-                    {
-                        let deadline = self.tick_native_video_loop_boundary(*idx);
-                        merge_repaint_deadline(&mut next_repaint, deadline);
-                    }
-                }
+                let deadline =
+                    self.tick_media_loop_boundary(*idx, video_audio_mode, video_audio_vst_idx);
+                merge_repaint_deadline(&mut next_repaint, deadline);
             }
         } else {
             // No baseline while boundaries are disabled. The first enabled tick

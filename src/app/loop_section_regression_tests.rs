@@ -94,6 +94,184 @@ fn fixture(route: Route, selected: f64) -> (crate::app::AppTestEnvForTest, usize
     (app, idx)
 }
 
+fn stem_loop_tick(app: &mut App, idx: usize) {
+    let audio_mode = app.video_audio_mode;
+    let vst_idx = app.video_audio_vst.as_ref().map(|state| state.fs_idx);
+    app.tick_media_loop_boundary(idx, audio_mode, vst_idx);
+}
+
+fn stem_loop_fixture(route: Route, ab: bool) -> (crate::app::AppTestEnvForTest, usize) {
+    let (mut app, idx) = fixture(route, 15.0);
+    if ab {
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_ab_repeat(crate::video::AbRepeatState::Active { a: 10.0, b: 20.0 });
+        apply(&mut app, idx, route);
+    }
+    (app, idx)
+}
+
+#[test]
+fn stem_1406_loop_preparation_seek_keeps_crossing_in_new_epoch() {
+    for route in [
+        Route::VideoChapter,
+        Route::VideoBookmark,
+        Route::VideoAudio,
+        Route::Music,
+    ] {
+        for ab in [false, true] {
+            for speed in [0.5, 0.8, 4.0] {
+                let (mut app, idx) = stem_loop_fixture(route, ab);
+                let player = app.fs_video_player(idx).unwrap();
+                player.set_playback_speed(speed);
+                player.set_frozen_position_for_test(19.95);
+                let old_serial = player.current_seek_serial();
+                app.resume_after_stem_preparation(idx, true);
+                let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+                assert_eq!(serial, old_serial + 1);
+                assert_eq!(app.last_loop_pos[&idx], (19.95, serial));
+                land(&app, idx, 20.0 + speed * 0.005);
+                stem_loop_tick(&mut app, idx);
+                let player = app.fs_video_player(idx).unwrap();
+                assert_eq!(
+                    player.current_seek_serial(),
+                    serial + 1,
+                    "{route:?}, ab={ab}, speed={speed}"
+                );
+                assert_eq!(player.position_secs(), 10.0);
+                stem_loop_tick(&mut app, idx);
+                assert_eq!(
+                    app.fs_video_player(idx).unwrap().current_seek_serial(),
+                    serial + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stem_1406_loop_check_before_preparation_returns_only_once() {
+    for route in [
+        Route::VideoChapter,
+        Route::VideoBookmark,
+        Route::VideoAudio,
+        Route::Music,
+    ] {
+        for ab in [false, true] {
+            for speed in [0.5, 0.8, 4.0] {
+                for position in [19.99, 20.0, 20.01] {
+                    let (mut app, idx) = stem_loop_fixture(route, ab);
+                    let player = app.fs_video_player(idx).unwrap();
+                    player.set_playback_speed(speed);
+                    player.set_frozen_position_for_test(19.95);
+                    stem_loop_tick(&mut app, idx);
+                    let player = app.fs_video_player(idx).unwrap();
+                    let serial = player.current_seek_serial();
+                    player.set_frozen_position_for_test(position);
+                    stem_loop_tick(&mut app, idx);
+                    assert_eq!(
+                        app.fs_video_player(idx).unwrap().current_seek_serial(),
+                        serial + 1
+                    );
+                    stem_loop_tick(&mut app, idx);
+                    assert_eq!(
+                        app.fs_video_player(idx).unwrap().current_seek_serial(),
+                        serial + 1
+                    );
+                    app.resume_after_stem_preparation(idx, true);
+                    assert_eq!(app.fs_video_player(idx).unwrap().position_secs(), 10.0);
+                    assert_eq!(
+                        app.fs_video_player(idx).unwrap().current_seek_serial(),
+                        serial + 2
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stem_1406_loop_continuous_and_user_seek_keep_existing_baseline_policy() {
+    for route in [
+        Route::VideoChapter,
+        Route::VideoBookmark,
+        Route::VideoAudio,
+        Route::Music,
+    ] {
+        for ab in [false, true] {
+            let (mut app, idx) = stem_loop_fixture(route, ab);
+            app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous;
+            app.last_loop_pos.remove(&idx);
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_frozen_position_for_test(19.95);
+            app.resume_after_stem_preparation(idx, true);
+            assert!(!app.last_loop_pos.contains_key(&idx));
+            land(&app, idx, 20.01);
+            let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            app.video_continuous_mode = crate::video::VideoContinuousMode::Off;
+            stem_loop_tick(&mut app, idx);
+            assert_eq!(
+                app.fs_video_player(idx).unwrap().current_seek_serial(),
+                serial
+            );
+            for target in [19.996, 20.2] {
+                let player = app.fs_video_player(idx).unwrap();
+                player.seek_immediate(target, SeekPlayback::StartPlayback, SeekOrigin::User);
+                let serial = player.current_seek_serial();
+                land(&app, idx, target.max(20.01));
+                stem_loop_tick(&mut app, idx);
+                assert_eq!(
+                    app.fs_video_player(idx).unwrap().current_seek_serial(),
+                    serial,
+                    "{route:?}, ab={ab}, target={target}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stem_1406_loop_dsp_deferred_seek_uses_normal_paused_tick_baseline() {
+    let (mut app, idx) = stem_loop_fixture(Route::VideoChapter, true);
+    if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+        player.set_frozen_position_for_test(19.95);
+        player.enable_dsp_acquisition_for_test();
+    }
+    let old_serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+    let old_baseline = app.last_loop_pos[&idx];
+    app.resume_after_stem_preparation(idx, true);
+    assert_eq!(
+        app.fs_video_player(idx).unwrap().current_seek_serial(),
+        old_serial
+    );
+    assert_eq!(app.last_loop_pos[&idx], old_baseline);
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.fs_video_player(idx).unwrap().current_seek_serial() == old_serial {
+        stem_loop_tick(&mut app, idx);
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+            player.tick(&ctx);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "DSP handoff did not issue seek"
+        );
+        std::thread::yield_now();
+    }
+    let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+    assert_eq!(serial, old_serial + 1);
+    // The ordinary tick while seeking supplies the deferred generation's baseline.
+    stem_loop_tick(&mut app, idx);
+    assert_eq!(app.last_loop_pos[&idx], (19.95, serial));
+    land(&app, idx, 20.01);
+    stem_loop_tick(&mut app, idx);
+    assert_eq!(
+        app.fs_video_player(idx).unwrap().current_seek_serial(),
+        serial + 1
+    );
+}
+
 fn two_cycles(route: Route) {
     let (mut app, idx) = fixture(route, 15.0);
     let displayed = app.fs_video_player(idx).unwrap().displayed_frame_seq();
