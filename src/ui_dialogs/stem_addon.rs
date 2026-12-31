@@ -832,11 +832,22 @@ mod tests {
         let mut failures = Vec::new();
         let ctx = egui::Context::default();
         for popup in [false, true] {
-            for phase in ["install", "remove", "done", "cancelled", "error", "folder"] {
+            for phase in [
+                "confirm",
+                "remove_confirm",
+                "install",
+                "remove",
+                "done",
+                "cancelled",
+                "error",
+                "folder",
+            ] {
                 let mut app = crate::app::setup_app_for_test();
                 app.stem_setup.part_model_for_test(false);
-                let (_tx, rx) = mpsc::channel();
+                let (tx, rx) = mpsc::channel();
                 let active = match phase {
+                    "confirm" => Phase::Confirm(DownloadOrigin::Preferences),
+                    "remove_confirm" => Phase::RemoveConfirm,
                     "install" => Phase::Running(Some(DownloadOrigin::Preferences)),
                     "remove" => Phase::Running(None),
                     "done" => Phase::Done,
@@ -853,6 +864,14 @@ mod tests {
                 };
                 let actual = app.stem_setup.popup_availability(StemMode::Four);
                 let raw = app.stem_setup.availability(StemMode::Four);
+                // The popup must show the same answer, not the raw one.
+                let state = app.part_popup_state(0);
+                if (state.availability, state.other_availability) != (expected, expected) {
+                    failures.push(format!(
+                        "{phase} popup={popup}: the popup shows {:?} / {:?}",
+                        state.availability, state.other_availability
+                    ));
+                }
                 let view = app
                     .stem_setup
                     .view(StemModelKind::Four, StemGpuAvailability::Available);
@@ -881,6 +900,35 @@ mod tests {
                         "{phase} popup={popup}: {actual:?} raw={raw:?} view={} opened={opened}",
                         view.can_download
                     ));
+                }
+                if !allowed {
+                    // A refused request leaves the shown dialog exactly as it was.
+                    let mut kept = match (phase, &app.stem_setup.dialog) {
+                        ("confirm", Some((kind, Phase::Confirm(origin)))) => {
+                            *kind == StemModelKind::Vocal && *origin == DownloadOrigin::Preferences
+                        }
+                        ("remove_confirm", Some((kind, Phase::RemoveConfirm)))
+                        | ("remove", Some((kind, Phase::Running(None))))
+                        | ("folder", Some((kind, Phase::OpeningFolder(_)))) => {
+                            *kind == StemModelKind::Vocal
+                        }
+                        ("install", Some((kind, Phase::Running(Some(origin))))) => {
+                            *kind == StemModelKind::Vocal && *origin == DownloadOrigin::Preferences
+                        }
+                        _ => false,
+                    };
+                    if phase == "folder" {
+                        // The original worker still reports to it.
+                        kept &= tx.send(Err("fixture".into())).is_ok();
+                        app.stem_setup.poll_folder(&ctx);
+                        kept &= matches!(
+                            &app.stem_setup.dialog,
+                            Some((StemModelKind::Vocal, Phase::Error(error))) if error == "fixture"
+                        );
+                    }
+                    if !kept {
+                        failures.push(format!("{phase} popup={popup}: the dialog was replaced"));
+                    }
                 }
             }
         }

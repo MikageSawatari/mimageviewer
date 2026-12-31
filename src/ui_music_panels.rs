@@ -7449,6 +7449,19 @@ mod playback_overflow_tests {
                         for _ in 0..4 {
                             run(&mut app, width, vec![], false);
                         }
+                        assert_ne!(ctx.dragged_id(), Some(old_id));
+                        // Coming back while still held must not revive the retired drag.
+                        for mode in [StemMode::Vocals, StemMode::Four] {
+                            assert!(app.select_stem_mode(&ctx, mode));
+                            for offset in [-20.0, 0.0, 20.0, -30.0] {
+                                let moved =
+                                    egui::Event::PointerMoved(pos + egui::vec2(offset, 0.0));
+                                run(&mut app, width, vec![moved], false);
+                                assert_ne!(ctx.dragged_id(), Some(old_id));
+                                assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                                assert_eq!(app.settings.audio_stem_four_levels, four_before);
+                            }
+                        }
                         let new_id = music_control_id(scope, 0, MusicHudItem::Part, place)
                             .with("popup")
                             .with(("level", StemMode::Four.index(), part));

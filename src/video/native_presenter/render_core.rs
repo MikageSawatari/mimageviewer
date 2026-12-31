@@ -22069,6 +22069,21 @@ mod chrome_suppression_interaction_tests {
                             for _ in 0..4 {
                                 frame(&mut state);
                             }
+                            assert_ne!(state.egui_ctx.dragged_id(), Some(old_id));
+                            // Coming back while still held must not revive the retired drag.
+                            for mode in [StemMode::Vocals, StemMode::Four] {
+                                state.set_normalize_state(NormalizeOverlayState {
+                                    part: PartPopupState { mode, ..part },
+                                    ..Default::default()
+                                });
+                                for offset in [-20.0, 0.0, 20.0, -30.0] {
+                                    pointer(&mut state, pos + egui::vec2(offset, 0.0));
+                                    assert!(frame(&mut state).commands.iter().all(|command| {
+                                        !matches!(command, NativeOverlayCommand::PartPopup(_))
+                                    }));
+                                    assert_ne!(state.egui_ctx.dragged_id(), Some(old_id));
+                                }
+                            }
                             let new_id = native_part_popup_id(place).with((
                                 "level",
                                 StemMode::Four.index(),
