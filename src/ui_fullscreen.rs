@@ -77516,7 +77516,6 @@ mod tests {
                             FS_VIDEO_ACTIVE_SCOPES,
                             text_input,
                         );
-                        output.textures_delta.clear();
                         if let Some(summary) = &result {
                             for source in ["fullscreen", "native-backdrop", "root"] {
                                 log_fullscreen_shortcut_summary(ctx, source, summary);
@@ -77524,6 +77523,7 @@ mod tests {
                         }
                     },
                 );
+                output.textures_delta.clear();
             });
             (result, lines)
         };
