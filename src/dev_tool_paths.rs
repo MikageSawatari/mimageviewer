@@ -329,13 +329,14 @@ mod junction_tests {
     fn isolation_rejects_log_file_and_fallback_dll_symlinks() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
-        std::fs::create_dir_all(data.join("logs")).unwrap();
+        std::fs::create_dir_all(data.join("logs/v2")).unwrap();
         let outside = temp.path().join("original");
         std::fs::write(&outside, b"preserve").unwrap();
         for relative in [
             "logs/mimageviewer.log",
             "logs/mimageviewer.log.prev",
             "logs/mimageviewer.log.bak",
+            "logs/v2/mimageviewer.log",
             "DirectML.dll.tmp",
             "onnxruntime.dll.sha256.tmp",
         ] {

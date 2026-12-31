@@ -3,7 +3,7 @@
 mimageviewer パフォーマンスイベントログ (perf_events.jsonl) の解析ツール。
 
 `mimageviewer.exe --perf-log` で起動すると
-`%APPDATA%\\mimageviewer\\logs\\perf_events.jsonl` が作成される。
+`%APPDATA%\\mimageviewer\\logs\\v2\\perf_events.jsonl` が作成される。
 このスクリプトでそれを読み込み、入力→表示レイテンシやサムネイル優先度違反を分析する。
 
 使い方:

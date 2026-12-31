@@ -220,7 +220,7 @@ mod tests {
             assert!(!small.contains("private"));
             assert!(!small.contains("secret.png"));
             let detailed =
-                std::fs::read_to_string(directory.path().join("logs/panic.log")).unwrap();
+                std::fs::read_to_string(directory.path().join("logs/v2/panic.log")).unwrap();
             assert!(!detailed.contains("PRIVATE_RENDER_SENTINEL"));
             assert!(!detailed.contains("secret.png"));
             assert!(detailed.contains(match kind {

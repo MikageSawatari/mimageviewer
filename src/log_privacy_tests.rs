@@ -991,10 +991,244 @@ fn direct_log_file_names_are_fixed() {
     );
     assert!(
         include_str!("remote_ipc/service.rs")
-            .contains(r#"const LOG_FILE_NAME: &str = "remote-web-log.jsonl""#)
+            .contains(r#"const LOG_FILE_NAME: &str = "remote-web-log-v2.jsonl""#)
     );
     assert!(
         include_str!("../crates/startup-diagnostics/src/output.rs")
             .contains("{:016x}-{role}-{}.jsonl")
     );
+}
+
+#[test]
+fn versioned_log_routes_write_redacted_files() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "log_privacy_tests::versioned_log_routes_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "isolated real writer and disposable image/tag fixtures"]
+fn versioned_log_routes_child() {
+    use std::io::Write;
+    use std::sync::{Arc, atomic::AtomicBool};
+    #[cfg(feature = "test-script")]
+    let _key = mimageviewer_safe_log::test_key::scope();
+
+    let temp = tempfile::tempdir().unwrap();
+    let marker = "日本語 空白🙂 שלום 2024.jpg cafe";
+    let data = temp.path().join(marker);
+    std::fs::create_dir_all(data.join("logs")).unwrap();
+    crate::data_dir::set_test_override(Some(data.clone()));
+    let logs = crate::data_dir::logs_dir();
+    assert_eq!(logs, data.join("logs/v2"));
+    let old = data.join("logs/mimageviewer.log");
+    std::fs::write(&old, marker).unwrap();
+    let writer = crate::log_writer::test_support::writer(&logs, 1024, 1024 * 1024);
+    crate::log_writer::test_support::install_global(&writer);
+
+    let png_path = data.join(format!("{marker}.png"));
+    let archive_path = data.join(format!("{marker}.zip"));
+    let entry_name = format!("{marker}/{marker}.png");
+    fn png_image(prompt: &str, novel: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 7, 5);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        if novel {
+            encoder
+                .add_text_chunk("Software".into(), "NovelAI".into())
+                .unwrap();
+            encoder
+                .add_itxt_chunk("Description".into(), prompt.to_owned())
+                .unwrap();
+            encoder
+                .add_itxt_chunk(
+                    "Comment".into(),
+                    json!({"prompt":prompt,"steps":25,"seed":42}).to_string(),
+                )
+                .unwrap();
+        } else {
+            encoder
+                .add_text_chunk("Software".into(), "A1111/Forge".into())
+                .unwrap();
+            encoder.add_itxt_chunk("parameters".into(), format!("{prompt}\nNegative prompt: none\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 42, Size: 7x5")).unwrap();
+        }
+        encoder
+            .add_itxt_chunk("Title".into(), prompt.to_owned())
+            .unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0; 7 * 5 * 3])
+            .unwrap();
+        bytes
+    }
+    let pixels = png_image(marker, false);
+    std::fs::write(&png_path, &pixels).unwrap();
+    {
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&archive_path).unwrap());
+        archive
+            .start_file(&entry_name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(&pixels).unwrap();
+        archive.finish().unwrap();
+    }
+    let scan = crate::app::folder_scan::scan_directory(&data);
+    assert!(scan.all_media.iter().any(|entry| entry.path == png_path));
+    let (entry, content) = crate::zip_loader::read_first_image_bytes(&archive_path).unwrap();
+    assert_eq!(entry, entry_name);
+    assert_eq!(content, pixels);
+    let cancelled = Arc::new(AtomicBool::new(true));
+    assert!(
+        crate::zip_loader::read_first_image_bytes_cancellable(&archive_path, &cancelled).is_err()
+    );
+    assert!(crate::zip_loader::read_entry_bytes(&archive_path, "missing.png").is_err());
+
+    let tag_path = data.join("tags.db");
+    let mut tags = crate::tags_db::TagsDb::open_at(&tag_path).unwrap();
+    // A recent backup keeps this fixture synchronous.
+    std::fs::write(data.join("tags.db.bak1"), b"fixture").unwrap();
+    let tag = "日本語🙂2024.jpgcafe";
+    let key = png_path.to_string_lossy();
+    tags.set_item_tags(&key, [tag], crate::tags_db::source::EDIT)
+        .unwrap();
+    assert!(
+        tags.get_item_tags(&key)
+            .iter()
+            .any(|item| item.tag.contains("日本語"))
+    );
+    tags.apply_item_tag_delta(&key, &[tag.to_owned()], false)
+        .unwrap();
+    assert!(tags.get_item_tags(&key).is_empty());
+    drop(tags);
+
+    let other = "別文字 別名🙃 אבגד 2035.jpg babe";
+    assert_eq!(marker.chars().count(), other.chars().count());
+    for (text, novel, tool) in [
+        (marker, false, "A1111/Forge"),
+        (other, false, "A1111/Forge"),
+        (other, true, "NovelAI"),
+    ] {
+        std::fs::write(&png_path, png_image(text, novel)).unwrap();
+        crate::log!("privacy metadata begin");
+        crate::perf_event!("privacy", "metadata_begin");
+        crate::child_stderr::ChildStderr::drain(text.as_bytes(), "vlm");
+        let metadata = crate::png_metadata::extract_metadata(&png_path).unwrap();
+        assert_eq!(crate::png_metadata::ai_tool_name(&metadata), Some(tool));
+        assert!(crate::png_metadata::build_searchable_text(&metadata).contains(text));
+        let decoded = crate::image_decode::decode(
+            crate::image_decode::Source::Path(&png_path),
+            crate::avif_decoder::Workload::Background,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!((decoded.image.width(), decoded.image.height()), (7, 5));
+        crate::log!("privacy metadata end");
+        crate::perf_event!("privacy", "metadata_end");
+    }
+    // Verify the typed writer produces a real path token too.
+    crate::log!("privacy fixture path={png_path}");
+    crate::settings_db::log_diag(&crate::safe_format!("privacy fixture path={png_path}"));
+    let previous_hook = std::panic::take_hook();
+    crate::install_panic_log_hook();
+    let result = std::panic::catch_unwind(|| panic!("{marker}"));
+    std::panic::set_hook(previous_hook);
+    assert!(result.is_err());
+    assert!(writer.shutdown());
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), marker);
+    let new_before_old_run = std::fs::read(logs.join("mimageviewer.log")).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&old)
+        .unwrap()
+        .write_all(b"old run")
+        .unwrap();
+    assert_eq!(
+        std::fs::read(logs.join("mimageviewer.log")).unwrap(),
+        new_before_old_run
+    );
+
+    let normal = std::fs::read_to_string(logs.join("mimageviewer.log")).unwrap();
+    let perf = std::fs::read_to_string(logs.join("perf_events.jsonl")).unwrap();
+    let settings = std::fs::read_to_string(logs.join("settings.log")).unwrap();
+    let panic = std::fs::read_to_string(logs.join("panic.log")).unwrap();
+    assert!(panic.contains("rust-panic"));
+    let tokens = regex::Regex::new(r"<(?:s [0-9a-f]{16} n[0-9]+|p [0-9a-f]{16}/[0-9a-f]{16}\.[a-z0-9]+ d[0-9]+ n[0-9]+ f[0-9]+)(?: [a-z0-9]+)*>").unwrap();
+    assert!(tokens.is_match(&normal) && tokens.is_match(&settings));
+    let symbol_hashes = regex::Regex::new(r"\bh[0-9a-f]{16}\b").unwrap();
+    for content in [&normal, &perf, &settings, &panic] {
+        let without_numbers = tokens.replace_all(content, "");
+        let without_numbers = symbol_hashes.replace_all(&without_numbers, "");
+        for fragment in [
+            "日本語",
+            "空白",
+            "🙂",
+            "שלום",
+            "2024.jpg",
+            "cafe",
+            "別文字",
+            "別名",
+            "🙃",
+            "אבגד",
+            "2035.jpg",
+            "babe",
+        ] {
+            assert!(
+                !without_numbers.contains(fragment),
+                "marker leaked: {fragment}"
+            );
+        }
+    }
+    let mut normal_sections = Vec::new();
+    let mut section = None;
+    for line in normal.lines() {
+        let message = line.split_once("] ").map_or(line, |(_, message)| message);
+        if message == "privacy metadata begin" {
+            section = Some(vec![message.to_owned()]);
+        } else if let Some(lines) = section.as_mut() {
+            lines.push(message.to_owned());
+            if message == "privacy metadata end" {
+                normal_sections.push(section.take().unwrap());
+            }
+        }
+    }
+    assert_eq!(normal_sections.len(), 3);
+    assert_eq!(normal_sections[0], normal_sections[1]);
+    assert_eq!(normal_sections[1], normal_sections[2]);
+
+    let mut perf_sections = Vec::new();
+    let mut section = None;
+    for line in perf.lines() {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        let begin = row["cat"] == "privacy" && row["kind"] == "metadata_begin";
+        let end = row["cat"] == "privacy" && row["kind"] == "metadata_end";
+        if let Some(object) = row.as_object_mut() {
+            object.remove("t");
+            object.remove("ms");
+        }
+        if begin {
+            section = Some(vec![row]);
+        } else if let Some(rows) = section.as_mut() {
+            rows.push(row);
+            if end {
+                perf_sections.push(section.take().unwrap());
+            }
+        }
+    }
+    assert_eq!(perf_sections.len(), 3);
+    assert_eq!(perf_sections[0], perf_sections[1]);
+    assert_eq!(perf_sections[1], perf_sections[2]);
 }

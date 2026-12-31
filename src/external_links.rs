@@ -582,7 +582,7 @@ mod tests {
             Err(format!("open failed {url}"))
         });
         open_url("https://example.com/日本語 空白🙂 2024.jpg cafe").unwrap();
-        let path = std::path::PathBuf::from(directory).join("logs/mimageviewer.log");
+        let path = std::path::PathBuf::from(directory).join("logs/v2/mimageviewer.log");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             if std::fs::read_to_string(&path)
@@ -612,7 +612,7 @@ mod tests {
             .unwrap();
         assert!(status.success());
         let output =
-            std::fs::read_to_string(directory.path().join("logs/mimageviewer.log")).unwrap();
+            std::fs::read_to_string(directory.path().join("logs/v2/mimageviewer.log")).unwrap();
         assert!(output.contains("external_open url opened ok=false os=None"));
         for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe", "example.com"] {
             assert!(!output.contains(marker));

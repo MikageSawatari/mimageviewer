@@ -493,6 +493,54 @@ fn array_values(
     )
 }
 
+#[derive(Default)]
+struct CorrelationIds {
+    clients: Vec<String>,
+    sessions: Vec<String>,
+}
+
+impl CorrelationIds {
+    fn number(&mut self, field: &str, value: &str) -> Value {
+        let (entries, label, valid) = if field == "client_id" {
+            (
+                &mut self.clients,
+                "client",
+                (8..=128).contains(&value.len())
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            )
+        } else {
+            (
+                &mut self.sessions,
+                "session",
+                value.len() == 24
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            )
+        };
+        if !valid {
+            return text_length(value);
+        }
+        let index = match entries.iter().position(|entry| entry == value) {
+            Some(index) => index,
+            None if entries.len() < 256 => {
+                let index = entries.len();
+                entries.push(value.to_owned());
+                index
+            }
+            None => return text_length(value),
+        };
+        json!(format!("<{label} n{}>", index + 1))
+    }
+}
+
+fn correlation_ids() -> &'static std::sync::Mutex<CorrelationIds> {
+    static IDS: std::sync::OnceLock<std::sync::Mutex<CorrelationIds>> = std::sync::OnceLock::new();
+    IDS.get_or_init(Default::default)
+}
+
 fn event(value: &Value, dropped: &mut u64) -> Value {
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     let category = value.get("category").and_then(Value::as_str).unwrap_or("");
@@ -508,6 +556,13 @@ fn event(value: &Value, dropped: &mut u64) -> Value {
             .map_or("", |(_, fields)| *fields),
     };
     let mut output = copy_object(value, allowed, COMMON_EVENT_FIELDS, dropped);
+    if let Ok(mut ids) = correlation_ids().lock() {
+        for field in ["client_id", "remote_session_correlation"] {
+            if let Some(text) = value.get(field).and_then(Value::as_str) {
+                output[field] = ids.number(field, text);
+            }
+        }
+    }
     if kind == "error"
         && matches!(
             category,
@@ -629,6 +684,38 @@ pub(super) fn sanitize_details(value: &Value) -> (Value, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn correlation_ids_are_separate_bounded_and_stable() {
+        let mut ids = CorrelationIds::default();
+        for i in 0..256 {
+            let client = format!("client-{i:04}");
+            let session = format!("{i:024x}");
+            assert_eq!(
+                ids.number("client_id", &client),
+                format!("<client n{}>", i + 1)
+            );
+            assert_eq!(
+                ids.number("remote_session_correlation", &session),
+                format!("<session n{}>", i + 1)
+            );
+        }
+        assert_eq!(ids.number("client_id", "client-0000"), "<client n1>");
+        assert_eq!(
+            ids.number("remote_session_correlation", "000000000000000000000000"),
+            "<session n1>"
+        );
+        assert_eq!(ids.number("client_id", "client-9999"), "<text n11>");
+        assert_eq!(
+            ids.number("remote_session_correlation", "ffffffffffffffffffffffff"),
+            "<text n24>"
+        );
+        assert_eq!(ids.number("client_id", "invalid!"), "<text n8>");
+        assert_eq!(
+            ids.number("remote_session_correlation", "FFFFFFFFFFFFFFFFFFFFFFFF"),
+            "<text n24>"
+        );
+    }
 
     #[test]
     fn boot_errors_and_wrong_types_are_projected() {

@@ -445,6 +445,28 @@ fn parse_backtrace_text(text: &str) -> SafeText {
 
 #[cfg(feature = "test-script")]
 #[doc(hidden)]
+pub mod test_key {
+    use std::cell::Cell;
+    thread_local! { static ACTIVE: Cell<bool> = const { Cell::new(false) }; }
+
+    pub(crate) fn active() -> bool {
+        ACTIVE.get()
+    }
+
+    pub struct Scope(bool, std::marker::PhantomData<*mut ()>);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            ACTIVE.set(self.0);
+        }
+    }
+
+    pub fn scope() -> Scope {
+        Scope(ACTIVE.replace(true), std::marker::PhantomData)
+    }
+}
+
+#[cfg(feature = "test-script")]
+#[doc(hidden)]
 pub mod test_names {
     use super::SafeText;
     use std::cell::Cell;

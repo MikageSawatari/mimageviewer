@@ -37,7 +37,7 @@ if ([string]::IsNullOrEmpty($AckFile)) {
     }
 }
 if ([string]::IsNullOrEmpty($LogDir)) {
-    $LogDir = Join-Path $env:APPDATA 'mimageviewer\logs'
+    $LogDir = Join-Path $env:APPDATA 'mimageviewer\logs\v2'
 }
 
 $helperRoot = $PSScriptRoot
@@ -51,13 +51,18 @@ if ([string]::IsNullOrEmpty($helperRoot)) {
 
 if (-not (Test-Path -LiteralPath $LogDir)) {
     Write-Host "panic log directory not found: $LogDir"
-    Write-Host 'Nothing to check. Pass -LogDir if the profile lives elsewhere.'
-    exit 0
+    Write-Host 'Cannot check panic records. Pass -LogDir if the profile lives elsewhere.'
+    exit 1
 }
 
 $records = Read-PanicRecords -Dir $LogDir
 if ($records.Count -eq 0) {
-    Write-Host "no panic records in $LogDir"
+    if (-not (Test-Path -LiteralPath (Join-Path $LogDir 'panic.log')) -and
+        -not (Test-Path -LiteralPath (Join-Path $LogDir 'panic.log.bak'))) {
+        Write-Host "panic log files are absent in $LogDir (no panic log has been written)"
+    } else {
+        Write-Host "no panic records in $LogDir"
+    }
     exit 0
 }
 

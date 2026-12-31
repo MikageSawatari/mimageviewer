@@ -274,7 +274,7 @@ fn is_transient_error(e: &SettingsDbError) -> bool {
 }
 
 /// 診断ログヘルパ。`crate::settings::settings_diag_log` は private なので、
-/// 同等の append-only sink にここから書く (= `<data_dir>/logs/settings.log`)。
+/// 同等の append-only sink にここから書く (= `<data_dir>/logs/v2/settings.log`)。
 ///
 /// settings.rs の関数を pub にすると lib との二重定義になる + Phase 6 で
 /// 削除予定の経路が増えるため、ここでは独立した実装を持つ (両者が同じ

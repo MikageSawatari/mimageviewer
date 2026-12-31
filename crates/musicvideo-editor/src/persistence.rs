@@ -81,7 +81,7 @@ impl Diagnostics {
                 panic_path: None,
             });
         };
-        let logs = data_dir.join("logs");
+        let logs = mimageviewer::data_dir::logs_dir_for(data_dir);
         fs::create_dir_all(&logs)?;
         let path = logs.join("musicvideo.log");
         if path.metadata().is_ok_and(|meta| meta.len() > LOG_LIMIT) {
@@ -178,7 +178,9 @@ fn run_worker(
             // No retries or recovery on a rare log failure.
             Diagnostics {
                 log: None,
-                panic_path: data_dir.map(|dir| dir.join("logs/musicvideo-panic.log")),
+                panic_path: data_dir.map(|dir| {
+                    mimageviewer::data_dir::logs_dir_for(dir).join("musicvideo-panic.log")
+                }),
             }
         }
     };

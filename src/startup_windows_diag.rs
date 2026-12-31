@@ -1055,7 +1055,7 @@ mod tests {
             native_generation: None,
             raw_hwnd: 0x123,
         });
-        let path = temp.path().join("logs/startup-windows.log");
+        let path = temp.path().join("logs/v2/startup-windows.log");
         write_log(
             &path,
             &perf_fields!("event": "session"),

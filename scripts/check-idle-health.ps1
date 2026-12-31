@@ -389,7 +389,7 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
-$LogDirectory = Join-Path $env:APPDATA "mimageviewer\logs"
+$LogDirectory = Join-Path $env:APPDATA "mimageviewer\logs\v2"
 $PerfLog = Join-Path $LogDirectory "perf_events.jsonl"
 $AppLog = Join-Path $LogDirectory "mimageviewer.log"
 $Launched = $false

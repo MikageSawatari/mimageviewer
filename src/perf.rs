@@ -4,7 +4,7 @@
 //! `--perf-log` 起動引数が指定された場合のみ有効化し、
 //! 無効時は `is_enabled()` の Atomic 読みのみで即 return する。
 //!
-//! 出力先: `%APPDATA%\mimageviewer\logs\perf_events.jsonl`
+//! 出力先: `%APPDATA%\mimageviewer\logs\v2\perf_events.jsonl`
 //! (起動時と 1 GiB を超える行の書き込み前に世代交代、現在を含め 3 世代)
 //!
 //! 行フォーマット:

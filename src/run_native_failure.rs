@@ -15,7 +15,7 @@ fn absolute_logs_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
     if let Some(directory) = crate::log_names::directory() {
         return std::path::absolute(directory);
     }
-    std::path::absolute(data_dir.join("logs"))
+    std::path::absolute(crate::data_dir::logs_dir_for(data_dir))
 }
 
 /// Classification and wording have no side effects. The app uses wgpu;
@@ -944,7 +944,7 @@ mod tests {
         ] {
             let path = absolute_logs_dir(&data).unwrap();
             assert!(path.is_absolute(), "{}", path.display());
-            assert_eq!(path.file_name().unwrap(), "logs");
+            assert_eq!(path.file_name().unwrap(), "v2");
             assert!(
                 !path.exists(),
                 "the helper must not need/create the logs folder"

@@ -101,10 +101,23 @@ fn export_diagnostics_zip(retired: &AtomicBool) -> Result<SavedExport, String> {
     if crate::log_names::directory().is_some() {
         return Err("名前を含む試験ログは書き出せません。".into());
     }
+    let logs_dir = crate::data_dir::logs_dir();
+    if let Some(parent) = logs_dir.parent() {
+        if std::fs::symlink_metadata(parent).is_ok_and(|metadata| is_reparse(&metadata)) {
+            return Err(
+                "ログの保存完了を確認できないため、書き出しに失敗しました: linked log directory"
+                    .into(),
+            );
+        }
+    }
+    if std::fs::symlink_metadata(&logs_dir).is_ok_and(|metadata| is_reparse(&metadata)) {
+        return Err(
+            "ログの保存完了を確認できないため、書き出しに失敗しました: linked log directory".into(),
+        );
+    }
     let snapshot = crate::log_writer::diagnostics_snapshot().map_err(|error| {
         format!("ログの保存完了を確認できないため、書き出しに失敗しました: {error}")
     })?;
-    let logs_dir = crate::data_dir::logs_dir();
     let out_dir = desktop_dir().unwrap_or_else(|| logs_dir.clone());
     static NEXT_EXPORT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let zip_path = out_dir.join(format!(
@@ -113,7 +126,13 @@ fn export_diagnostics_zip(retired: &AtomicBool) -> Result<SavedExport, String> {
         std::process::id(),
         NEXT_EXPORT.fetch_add(1, Ordering::Relaxed)
     ));
-    export_diagnostics_zip_from(&logs_dir, &zip_path, snapshot, retired)
+    export_diagnostics_zip_from(
+        &logs_dir,
+        &crate::data_dir::get().join("logs"),
+        &zip_path,
+        snapshot,
+        retired,
+    )
 }
 
 struct PartialArchive<'a> {
@@ -131,6 +150,7 @@ impl Drop for PartialArchive<'_> {
 /// 必須ログはwriterが確定した同一fileのprefixだけを保存する。
 fn export_diagnostics_zip_from(
     logs_dir: &Path,
+    native_logs_dir: &Path,
     zip_path: &Path,
     snapshot: crate::log_writer::ExportSnapshot,
     retired: &AtomicBool,
@@ -158,8 +178,8 @@ fn export_diagnostics_zip_from(
         "incomplete_reasons": if incomplete { vec!["session_records_dropped"] } else { vec![] },
         "checkpoint": snapshot.checkpoint,
         "snapshots": {
-            "normal": {"entry": "logs/mimageviewer.log", "path": snapshot.normal.path, "length": snapshot.normal.len},
-            "perf": snapshot.perf.as_ref().map(|perf| serde_json::json!({"entry": "logs/perf_events.jsonl", "path": perf.path, "length": perf.len})),
+            "normal": {"entry": "logs/mimageviewer.log", "length": snapshot.normal.len},
+            "perf": snapshot.perf.as_ref().map(|perf| serde_json::json!({"entry": "logs/perf_events.jsonl", "length": perf.len})),
         },
         "perf_witness_required": snapshot.perf.is_some(),
     });
@@ -194,30 +214,24 @@ fn export_diagnostics_zip_from(
         write_snapshot(&mut zw, "logs/perf_events.jsonl", perf, opts)?;
     }
 
-    // 補助ログは従来のbest-effort収集。旧perf世代とstale active perfは代用しない。
-    if let Ok(entries) = std::fs::read_dir(logs_dir) {
+    // Supplemental logs are selected by their exact names. Stale perf files
+    // never stand in for the snapshot of the current writer.
+    if let Ok(entries) = ordinary_directory_entries(logs_dir) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path == zip_path || path == normal_path || perf_path.as_ref() == Some(&path) {
-                continue;
-            }
-            if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name == "perf_events.jsonl"
-                || name == "mimageviewer.log"
-                || is_rotated_perf_generation(&name)
-            {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(path) else {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
                 continue;
             };
-            zw.start_file(format!("logs/{name}"), opts)
-                .map_err(|e| format!("zip 書き込み失敗: {e}"))?;
-            zw.write_all(&bytes)
-                .map_err(|e| format!("zip 書き込み失敗: {e}"))?;
+            let path = entry.path();
+            if !supplemental_log(name) || path == normal_path || perf_path.as_ref() == Some(&path) {
+                continue;
+            }
+            append_supplemental(&mut zw, &path, name, opts)?;
+        }
+    }
+    if ordinary_directory_entries(native_logs_dir).is_ok() {
+        for name in ["native-exception.log", "native-exception.log.bak"] {
+            append_supplemental(&mut zw, &native_logs_dir.join(name), name, opts)?;
         }
     }
     let mut output = zw
@@ -237,16 +251,113 @@ fn export_diagnostics_zip_from(
     })
 }
 
-/// `perf_events.<N>.jsonl` (N >= 1、rotate 済みの過去世代) かどうか。
-/// 現行の `perf_events.jsonl` は false (= zip に含める)。
-fn is_rotated_perf_generation(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("perf_events.") else {
-        return false;
+fn ordinary_directory_entries(path: &Path) -> std::io::Result<std::fs::ReadDir> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || is_reparse(&metadata) {
+        return Err(std::io::Error::other("linked log directory"));
+    }
+    std::fs::read_dir(path)
+}
+
+fn is_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn supplemental_log(name: &str) -> bool {
+    if matches!(
+        name,
+        "settings.log"
+            | "panic.log"
+            | "panic.log.bak"
+            | "startup-windows.log"
+            | "musicvideo.log"
+            | "musicvideo.log.1"
+            | "musicvideo-panic.log"
+            | "mimageviewer.log.prev"
+    ) {
+        return true;
+    }
+    [
+        "mimageviewer.log",
+        "trt-worker.log",
+        "browser-view.log",
+        "miv-sound-migration-probe.log",
+    ]
+    .iter()
+    .any(|base| {
+        if name == *base {
+            return name != "mimageviewer.log";
+        }
+        name.strip_prefix(*base)
+            .and_then(|suffix| suffix.strip_prefix(".bak"))
+            .is_some_and(|number| {
+                number.is_empty()
+                    || (number.len() <= 4
+                        && !number.starts_with('0')
+                        && number.bytes().all(|b| b.is_ascii_digit()))
+            })
+    })
+}
+
+fn append_supplemental<W: Write + std::io::Seek>(
+    zw: &mut zip::ZipWriter<W>,
+    path: &Path,
+    name: &str,
+    opts: zip::write::FileOptions<'static, ()>,
+) -> Result<(), String> {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return Ok(());
     };
-    let Some(num) = rest.strip_suffix(".jsonl") else {
-        return false;
+    if !metadata.is_file() || is_reparse(&metadata) {
+        return Ok(());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let Ok(mut file) = options.open(path) else {
+        return Ok(());
     };
-    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
+    let Ok(metadata) = file.metadata() else {
+        return Ok(());
+    };
+    if !metadata.is_file() || is_reparse(&metadata) {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.is_err()
+            || info.nNumberOfLinks != 1
+        {
+            return Ok(());
+        }
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return Ok(());
+    }
+    zw.start_file(format!("logs/{name}"), opts)
+        .map_err(|e| format!("zip 書き込み失敗: {e}"))?;
+    zw.write_all(&bytes)
+        .map_err(|e| format!("zip 書き込み失敗: {e}"))?;
+    Ok(())
 }
 
 fn system_info_text() -> String {
@@ -384,7 +495,7 @@ mod tests {
     #[test]
     fn zip_real_delivery_preserves_tail_witness_checkpoint_and_snapshot_prefix() {
         let tmp = tempfile::tempdir().unwrap();
-        let logs = tmp.path().join("logs");
+        let logs = tmp.path().join("logs/v2");
         std::fs::create_dir_all(&logs).unwrap();
         let writer = crate::log_writer::test_support::writer(&logs, 32, 65536);
         let enqueue = writer.pause_dequeue();
@@ -408,9 +519,41 @@ mod tests {
         drop(after);
         std::fs::write(logs.join("perf_events.1.jsonl"), "old generation").unwrap();
         std::fs::write(logs.join("panic.log"), "independent panic evidence").unwrap();
+        std::fs::write(tmp.path().join("logs/panic.log"), "private cafe 2024.jpg").unwrap();
+        std::fs::write(logs.join("arbitrary.txt"), "private cafe 2024.jpg").unwrap();
+        std::fs::write(logs.join("previous.zip"), "private cafe 2024.jpg").unwrap();
+        std::fs::hard_link(logs.join("arbitrary.txt"), logs.join("settings.log")).unwrap();
+        std::fs::create_dir(logs.join("trt-worker.log")).unwrap();
+        std::fs::write(
+            tmp.path().join("logs/native-exception.log"),
+            "native evidence",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("logs/native-exception.log.bak"),
+            "native previous evidence",
+        )
+        .unwrap();
+        #[cfg(windows)]
+        {
+            let link = logs.join("startup-windows.log");
+            match std::os::windows::fs::symlink_file(logs.join("arbitrary.txt"), &link) {
+                Ok(()) => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(1314) => {}
+                Err(error) => panic!("symlink fixture: {error}"),
+            }
+        }
         let path = tmp.path().join("diagnostics.zip");
-        let saved =
-            export_diagnostics_zip_from(&logs, &path, snapshot, &AtomicBool::new(false)).unwrap();
+        let saved = export_diagnostics_zip_from(
+            &logs,
+            &tmp.path().join("logs"),
+            &path,
+            snapshot,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(!saved.evidence_incomplete);
         let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
         let normal = read_entry(&mut zip, "logs/mimageviewer.log");
@@ -430,6 +573,37 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&read_entry(&mut zip, "delivery_manifest.json")).unwrap();
         assert_eq!(manifest["evidence_status"], "complete");
+        assert!(manifest["snapshots"]["normal"].get("path").is_none());
+        assert!(manifest["snapshots"]["perf"].get("path").is_none());
+        assert_eq!(
+            read_entry(&mut zip, "logs/native-exception.log"),
+            "native evidence"
+        );
+        assert!(zip.by_name("logs/arbitrary.txt").is_err());
+        assert!(zip.by_name("logs/previous.zip").is_err());
+        assert!(zip.by_name("logs/settings.log").is_err());
+        assert!(zip.by_name("logs/startup-windows.log").is_err());
+        assert_eq!(
+            read_entry(&mut zip, "logs/native-exception.log.bak"),
+            "native previous evidence"
+        );
+        let absolute = regex::Regex::new(r"(?i)[a-z]:[\\/]|\\\\[^\\]").unwrap();
+        let identifiers = regex::Regex::new(
+            r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        )
+        .unwrap();
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            assert!(!absolute.is_match(entry.name()));
+            let mut text = String::new();
+            entry.read_to_string(&mut text).unwrap();
+            let text = identifiers.replace_all(&text, "");
+            assert!(!absolute.is_match(&text), "{}", entry.name());
+            for marker in ["private", "2024.jpg", "cafe"] {
+                assert!(!text.contains(marker), "{}", entry.name());
+            }
+        }
+        assert!(zip.by_name("logs/trt-worker.log").is_err());
         assert_eq!(manifest["checkpoint"]["request_id"], request_id);
         assert!(writer.shutdown());
     }
@@ -437,15 +611,21 @@ mod tests {
     #[test]
     fn zip_real_delivery_prior_drop_saves_warning_and_short_snapshot_fails_cleanly() {
         let tmp = tempfile::tempdir().unwrap();
-        let logs = tmp.path().join("logs");
+        let logs = tmp.path().join("logs/v2");
         std::fs::create_dir_all(&logs).unwrap();
         let writer = crate::log_writer::test_support::writer(&logs, 32, 65536);
         writer.force_drop();
         let snapshot = writer.snapshot().unwrap();
         assert!(snapshot.checkpoint.evidence_incomplete());
         let path = tmp.path().join("incomplete.zip");
-        let saved =
-            export_diagnostics_zip_from(&logs, &path, snapshot, &AtomicBool::new(false)).unwrap();
+        let saved = export_diagnostics_zip_from(
+            &logs,
+            &tmp.path().join("logs"),
+            &path,
+            snapshot,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(saved.evidence_incomplete);
         let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
         let manifest: serde_json::Value =
@@ -456,25 +636,38 @@ mod tests {
         snapshot.normal.len += 1_000_000;
         let failed_path = tmp.path().join("failed.zip");
         assert!(
-            export_diagnostics_zip_from(&logs, &failed_path, snapshot, &AtomicBool::new(false))
-                .is_err()
+            export_diagnostics_zip_from(
+                &logs,
+                &tmp.path().join("logs"),
+                &failed_path,
+                snapshot,
+                &AtomicBool::new(false)
+            )
+            .is_err()
         );
         assert!(!failed_path.exists(), "worker removes partial archives");
         assert!(writer.shutdown());
     }
 
     #[test]
-    fn rotated_perf_generations_are_detected() {
-        assert!(is_rotated_perf_generation("perf_events.1.jsonl"));
-        assert!(is_rotated_perf_generation("perf_events.42.jsonl"));
+    fn supplemental_names_are_allowlisted() {
         for name in [
-            "perf_events.jsonl",
-            "mimageviewer.log",
-            "panic.log",
-            "perf_events.abc.jsonl",
-            "perf_events..jsonl",
+            "mimageviewer.log.prev",
+            "trt-worker.log.bak2",
+            "panic.log.bak",
+            "settings.log",
         ] {
-            assert!(!is_rotated_perf_generation(name));
+            assert!(supplemental_log(name), "{name}");
+        }
+        for name in [
+            "perf_events.1.jsonl",
+            "mimageviewer.log",
+            "settings.log.bak",
+            "foo.zip",
+            "trt-worker.log.bak01",
+            "private.txt",
+        ] {
+            assert!(!supplemental_log(name), "{name}");
         }
     }
 

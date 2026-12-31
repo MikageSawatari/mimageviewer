@@ -119,7 +119,7 @@ try {
     $parent = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target\combo-judge-tests'))
     $testRoot = Join-Path $parent ([Guid]::NewGuid().ToString('N'))
     $data = Join-Path $testRoot 'data'; $evidence = Join-Path $testRoot 'evidence'; $dump = Join-Path $testRoot 'dumps'
-    $logs = Join-Path $data 'logs'
+    $logs = Join-Path $data 'logs\v2'
     foreach ($dir in @($logs, $evidence, $dump)) { $null = [IO.Directory]::CreateDirectory($dir) }
     $ackFile = Join-Path $testRoot 'ack.tsv'
     $arguments = @{ DataDir = $data; EvidenceDir = $evidence; DumpDir = $dump; ExitCode = [int64]0
@@ -168,14 +168,14 @@ try {
     [IO.File]::WriteAllText($recordFile, ((New-TestExitRecord) | ConvertTo-Json))
 
     $panicBak = Join-Path $logs 'panic.log.bak'; $panicLog = Join-Path $logs 'panic.log'
-    $fixedLocation = 'src\fixed.rs:10:2'; $knownLocation = 'src\known.rs:20:3'
-    [IO.File]::WriteAllText($ackFile, "$fixedLocation`tfixed #`tfixed`tnote`n$knownLocation`tknown #`tfiled`tnote`n")
-    [IO.File]::WriteAllText($panicBak, "[SystemTime { intervals: 134000000000000000 }] PANIC at ${fixedLocation}: fixed 123`nbacktrace ignored`n")
-    [IO.File]::WriteAllText($panicLog, "unrelated`n[SystemTime { intervals: 134000000010000000 }] PANIC at ${knownLocation}: known 42`n[SystemTime { intervals: 134000000020000000 }] PANIC at src\new.rs:30:4: unknown 9`nUI THREAD HANG suspected`n")
+    $fixedLocation = 'fixed.rs:10:2'; $knownLocation = 'known.rs:20:3'
+    [IO.File]::WriteAllText($ackFile, "$fixedLocation`tindex-out-of-bounds`tfixed`tnote`n$knownLocation`tunwrap`tfiled`tnote`n")
+    [IO.File]::WriteAllText($panicBak, "[SystemTime { intervals: 134000000000000000 }] PANIC at ${fixedLocation}: index-out-of-bounds len=123 index=456`nbacktrace ignored`n")
+    [IO.File]::WriteAllText($panicLog, "unrelated`n[SystemTime { intervals: 134000000010000000 }] PANIC at ${knownLocation}: unwrap`n[SystemTime { intervals: 134000000020000000 }] PANIC at new.rs:30:4: expect`nUI THREAD HANG suspected`n")
     $facts = Get-ComboRunFacts @arguments
     Assert-ComboTest ($facts.PanicCount -eq 3 -and $facts.PanicRecords.Count -eq 3) 'facts counts both panic generations'
     Assert-ComboTest ($facts.PanicRecords[0].Source -ceq 'panic.log.bak') 'facts old generation first'
-    Assert-ComboTest ($facts.PanicRecords[0].Fingerprint -ceq "$fixedLocation`tfixed #") 'shared panic normalization'
+    Assert-ComboTest ($facts.PanicRecords[0].Fingerprint -ceq "$fixedLocation`tindex-out-of-bounds") 'shared panic normalization'
     Assert-ComboTest ($facts.KnownPanicCount -eq 2 -and $facts.RegressionPanicCount -eq 1) 'facts known and fixed regression counts'
     Assert-ComboTest ($facts.HangDetected) 'facts hang marker'
     Assert-ComboTest ((Get-ComboVerdict $facts).Verdict -ceq 'Failure') 'facts panic beats valid success'
@@ -224,7 +224,9 @@ try {
     $facts = Get-ComboRunFacts @arguments
     Assert-ComboTest ((Get-ComboVerdict $facts).Verdict -ceq 'Success') 'native exception alone is not failure'
     $arguments.DataDir = Join-Path $testRoot 'absent-data'
-    Assert-ComboTest ((Get-ComboRunFacts @arguments).PanicCount -eq 0) 'missing log directory'
+    Assert-ComboTest ((Get-ComboVerdict (Get-ComboRunFacts @arguments)).Verdict -ceq 'Environment') 'missing log directory must not succeed'
+    $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $gate -LogDir (Join-Path $testRoot 'absent-logs') -AckFile $ackFile
+    Assert-ComboTest ($LASTEXITCODE -ne 0) 'panic gate missing directory fails'
 
     Write-Host "PASS: $script:checks checks"
 } catch {

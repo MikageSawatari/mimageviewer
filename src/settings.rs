@@ -10955,7 +10955,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 ///
 /// そこで本関数は:
 ///   1. `crate::logger::log` にも投げる (initialized なら mimageviewer.log に残る)
-///   2. **常に** `<data_dir>/logs/settings.log` に append する
+///   2. **常に** `<data_dir>/logs/v2/settings.log` に append する
 ///      (= release ビルドでも `--log` 不要で診断履歴が残る)
 ///
 /// `panic.log` と同じ「常時 ON の診断ログ」枠の扱い。
@@ -10965,7 +10965,7 @@ fn settings_diag_log(msg: &mimageviewer_safe_log::SafeText) {
     // dev / `--log` 起動時はメインの logger にも残しておく。
     crate::logger::write(msg.clone());
 
-    // <data_dir>/logs/settings.log は常に append する (init 不要の独立 sink)。
+    // <data_dir>/logs/v2/settings.log は常に append する (init 不要の独立 sink)。
     let path = crate::data_dir::logs_dir().join("settings.log");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -24500,7 +24500,7 @@ mod tests {
     }
 
     /// Codex P2 (#3): release ビルド (= main logger 未初期化) でも、復旧経路の
-    /// 診断は `<data_dir>/logs/settings.log` に常時記録される。
+    /// 診断は `<data_dir>/logs/v2/settings.log` に常時記録される。
     ///
     /// Phase 3: 旧 JSON 経路の文字列を検証していたため ignore。SQLite 経路の log は
     /// `phase3_sqlite::diag_log_records_boot_path` で別途検証する。

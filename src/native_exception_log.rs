@@ -388,7 +388,7 @@ pub(crate) fn install_in(
 }
 
 pub(crate) fn install_background() {
-    let log_dir = crate::data_dir::logs_dir();
+    let log_dir = crate::data_dir::get().join("logs");
     let identity = miv_startup::process_identity();
     if let Err(error) = std::thread::Builder::new()
         .name("native-exception-startup".into())
@@ -403,7 +403,7 @@ pub(crate) fn install_background() {
 #[cfg(test)]
 pub(crate) fn install() -> Result<(), String> {
     install_in(
-        &crate::data_dir::logs_dir(),
+        &crate::data_dir::get().join("logs"),
         miv_startup::process_identity(),
     )
 }

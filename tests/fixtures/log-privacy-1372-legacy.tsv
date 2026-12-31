@@ -34,7 +34,7 @@ src/ai/transcript_audio.rs	0	1
 src/ai/transcript_job_worker.rs	5	2
 src/ai/trt_worker_lifecycle.rs	13	0
 src/ai/trt_worker_pool.rs	5	0
-src/ai/trt_worker_runtime.rs	10	0
+src/ai/trt_worker_runtime.rs	9	0
 src/ai/upscale.rs	5	6
 src/ai/upscale_selection.rs	1	1
 src/ai/vlm_worker.rs	1	0

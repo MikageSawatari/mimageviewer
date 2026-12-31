@@ -403,9 +403,10 @@ mod tests {
             assert!(!e.to_string().contains("PRIVATE_MARKER"));
             crate::log!("chat fake failure: {}", e.to_string());
         });
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("chat fake failure: <s "));
-        assert!(!lines[0].contains("PRIVATE_MARKER"));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "chat_worker failure kind=Fatal");
+        assert!(lines[1].starts_with("chat fake failure: <s "));
+        assert!(lines.iter().all(|line| !line.contains("PRIVATE_MARKER")));
     }
 }
 

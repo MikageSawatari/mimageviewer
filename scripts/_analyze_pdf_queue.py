@@ -1,7 +1,7 @@
 import json, os, sys
 from collections import Counter
 
-path = os.path.expandvars(r'%APPDATA%\mimageviewer\logs\perf_events.jsonl')
+path = os.path.expandvars(r'%APPDATA%\mimageviewer\logs\v2\perf_events.jsonl')
 if len(sys.argv) > 1:
     path = sys.argv[1]
 

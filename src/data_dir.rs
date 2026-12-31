@@ -152,13 +152,18 @@ impl Drop for TestDataDirGuard {
     }
 }
 
-/// ログ用サブディレクトリ `<data_dir>/logs` を返す。
+/// Versioned diagnostic directory shared with the editor.
+pub fn logs_dir_for(data_dir: &Path) -> PathBuf {
+    data_dir.join("logs").join("v2")
+}
+
+/// ログ用サブディレクトリ `<data_dir>/logs/v2` を返す。
 pub fn logs_dir() -> PathBuf {
     #[cfg(all(feature = "test-script", windows))]
     if let Some(directory) = crate::log_names::directory() {
         return directory.to_owned();
     }
-    get().join("logs")
+    logs_dir_for(&get())
 }
 
 /// Returns the data directory when it is on a network location and has not been dismissed.

@@ -144,6 +144,11 @@ impl SingleInstanceGuard {
         Self { _mutex, is_first }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn valid_primary_mutex(&self) -> bool {
+        self.is_first && !self._mutex.is_invalid()
+    }
+
     /// 今のプロセスが 1 個目 (mutex の新規作成者) か。
     /// false のときは既にもう 1 つ mImageViewer が動いている。
     pub fn is_first_instance(&self) -> bool {

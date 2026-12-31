@@ -53,10 +53,11 @@ pub(crate) fn spawn(o: Arc<Owner>) -> io::Result<()> {
         .map(|_| ())
 }
 fn run(o: &Owner) -> io::Result<bool> {
-    let directory = o.sink.as_ref().ok_or_else(|| {
+    let base = o.sink.as_ref().ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "diagnostic directory unavailable")
     })?;
-    std::fs::create_dir_all(directory)?;
+    let directory = base.join("v2");
+    std::fs::create_dir_all(&directory)?;
     let role = match o.role {
         Role::Launcher => "launcher",
         Role::Core => "core",
@@ -82,7 +83,7 @@ fn run(o: &Owner) -> io::Result<bool> {
     write_line(&mut file, &header, &mut bytes)?;
     file.flush()?;
     // The new evidence is durable enough for a flush before best-effort pruning.
-    if let Err(error) = retain(directory, o.run) {
+    if let Err(error) = retain(&directory, o.run) {
         write_line(
             &mut file,
             &perf_fields!("kind":"retention_error","error":safe_format!("{error}")),
@@ -91,6 +92,9 @@ fn run(o: &Owner) -> io::Result<bool> {
         file.flush()?;
     }
     pump(o, &mut file, &mut bytes)
+}
+pub(crate) fn try_retention_lock(file: &std::fs::File) -> io::Result<bool> {
+    FileExt::try_lock_exclusive(file)
 }
 fn open_lease(path: &Path) -> io::Result<std::fs::File> {
     OpenOptions::new()
@@ -106,7 +110,7 @@ fn open_log(path: &Path) -> io::Result<(std::fs::File, std::fs::File)> {
     // Never byte-lock JSONL: Windows shared locks forbid even the owner's writes,
     // and exclusive locks would prevent collecting an active/hung run's evidence.
     let lease = open_lease(path)?;
-    if !FileExt::try_lock_exclusive(&lease)? {
+    if !try_retention_lock(&lease)? {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "diagnostic log lease busy",
@@ -300,7 +304,7 @@ fn retain(directory: &Path, current_run: u64) -> io::Result<()> {
         // New writers lease the sidecar; old v4.4.0 writers shared-lock JSONL.
         // Keep both nonblocking locks until removal, including the sidecar.
         let lease = open_lease(&path)?;
-        if !matches!(FileExt::try_lock_exclusive(&lease), Ok(true)) {
+        if !matches!(try_retention_lock(&lease), Ok(true)) {
             continue;
         }
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
@@ -308,7 +312,7 @@ fn retain(directory: &Path, current_run: u64) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if !matches!(FileExt::try_lock_exclusive(&file), Ok(true)) {
+        if !matches!(try_retention_lock(&file), Ok(true)) {
             continue;
         }
         // Windows permits removing the pathname while our file is open with
@@ -443,7 +447,7 @@ mod tests {
         o.shutdown
             .store(super::super::ProcessState::Stopped as u8, Ordering::Release);
         run(&o).unwrap();
-        let path = std::fs::read_dir(directory.path())
+        let path = std::fs::read_dir(directory.path().join("v2"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
@@ -551,10 +555,11 @@ mod tests {
         super::super::terminal_for(&o, Outcome::Ok);
         spawn(o.clone()).unwrap();
         assert!(o.wait_writer_until(std::time::Instant::now() + Duration::from_secs(2)));
-        let path =
-            directory
-                .path()
-                .join(format!("{:016x}-core-{}.jsonl", o.run, std::process::id()));
+        let path = directory.path().join("v2").join(format!(
+            "{:016x}-core-{}.jsonl",
+            o.run,
+            std::process::id()
+        ));
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 194);
         let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
@@ -903,7 +908,9 @@ mod tests {
     #[test]
     fn startup_privacy_written_file_contains_only_safe_arguments_and_detail() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("startup.jsonl");
+        let logs = directory.path().join("startup/v2");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("0000000000000001-core-1.jsonl");
         let marker = "日本語 空白🙂 2024.jpg cafe".to_owned();
         let args = super::super::bounded_args(&[
             marker.clone(),

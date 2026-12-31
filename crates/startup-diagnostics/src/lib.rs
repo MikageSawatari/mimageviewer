@@ -5,7 +5,6 @@ mod output;
 mod watch;
 
 pub use mimageviewer_safe_log::{SafeText, SafeTextBuffer, safe_format};
-use output::is_unc;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -151,6 +150,7 @@ impl Event {
         self.text = SafeTextBuffer::from_text(&text);
         self
     }
+    #[cfg(test)]
     fn message(&self) -> &str {
         self.text.as_str()
     }
@@ -158,6 +158,7 @@ impl Event {
         self.name = SafeTextBuffer::from_text(&name);
         self
     }
+    #[cfg(test)]
     fn name(&self) -> &str {
         self.name.as_str()
     }
@@ -283,6 +284,15 @@ pub fn process_identity() -> Option<ProcessIdentity> {
         started_utc_ms: owner.process_started_utc_ms,
         started_ticks: owner.process_started_ticks,
     })
+}
+
+/// The old JSONL location, from the already selected startup sink.
+pub fn legacy_log_directory() -> Option<PathBuf> {
+    owner()?.sink.clone()
+}
+
+pub fn try_retention_lock(file: &std::fs::File) -> std::io::Result<bool> {
+    output::try_retention_lock(file)
 }
 
 /// Reuse startup's normal/portable/explicit-data-dir selection, while keeping

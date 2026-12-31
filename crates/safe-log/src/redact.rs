@@ -17,6 +17,10 @@ pub const KNOWN_EXTENSIONS: &[&str] = &[
 ];
 
 fn key() -> Option<&'static [u8; 32]> {
+    #[cfg(feature = "test-script")]
+    if crate::test_key::active() {
+        return Some(&[0x37; 32]);
+    }
     static KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
     KEY.get_or_init(|| {
         let mut key = [0; 32];

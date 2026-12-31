@@ -2,7 +2,6 @@
 //! A bounded queue is drained by the existing perf writer, without recursive event calls.
 use serde_json::Value;
 use std::cell::RefCell;
-use std::io::Write;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -619,8 +618,9 @@ mod tests {
     }
     #[test]
     fn drain_releases_queue_guard_before_writing() {
+        use std::io::Write as _;
         struct Writer<'a>(&'a DiagnosticQueue);
-        impl Write for Writer<'_> {
+        impl std::io::Write for Writer<'_> {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
                 assert!(self.0.records.try_lock().is_ok());
                 Ok(bytes.len())

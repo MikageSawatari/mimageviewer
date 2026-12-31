@@ -27,7 +27,7 @@ fn p4c_recent_corrupt_and_unreadable_are_empty_and_logged() {
         assert!(recent(&service).is_empty());
         drop(guard);
         assert!(
-            fs::read_to_string(temp.path().join("logs/musicvideo.log"))
+            fs::read_to_string(temp.path().join("logs/v2/musicvideo.log"))
                 .unwrap()
                 .contains("最近使ったプロジェクト")
         );
@@ -167,7 +167,7 @@ fn p4c_without_data_dir_worker_ignores_recent_and_creates_no_files() {
 fn p4c_logs_rotate_only_over_limit_append_and_preserve_miv_logs() {
     for size in [LOG_LIMIT, LOG_LIMIT + 1] {
         let temp = tempfile::tempdir().unwrap();
-        let logs = temp.path().join("logs");
+        let logs = temp.path().join("logs/v2");
         fs::create_dir_all(&logs).unwrap();
         for path in ["mimageviewer.log", "panic.log", "musicvideo.log.1"] {
             fs::write(logs.join(path), b"keep").unwrap();
@@ -255,28 +255,29 @@ fn p4c_panic_hook_outputs_only_editor_panic_log() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let panic = fs::read_to_string(temp.path().join("logs/musicvideo-panic.log")).unwrap();
+    let panic = fs::read_to_string(temp.path().join("logs/v2/musicvideo-panic.log")).unwrap();
     assert!(panic.contains("PANIC at tests.rs:"));
     assert!(panic.contains("rust-panic"));
     assert!(panic.contains("panic-any"));
     for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
         assert!(!panic.contains(marker));
     }
-    assert!(!temp.path().join("logs/panic.log").exists());
-    assert!(!temp.path().join("logs/mimageviewer.log").exists());
+    assert!(!temp.path().join("logs/v2/panic.log").exists());
+    assert!(!temp.path().join("logs/v2/mimageviewer.log").exists());
 }
 
 #[test]
 fn p4c_log_failure_notifies_without_recovery() {
     let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("logs"), b"blocked").unwrap();
+    fs::create_dir(temp.path().join("logs")).unwrap();
+    fs::write(temp.path().join("logs/v2"), b"blocked").unwrap();
     let (service, guard) = Persistence::start(Some(temp.path().into())).unwrap();
     assert!(
         matches!(event(&service), Event::Notice(message) if message.contains("ログを開けません"))
     );
     assert!(recent(&service).is_empty());
     drop(guard);
-    assert_eq!(fs::read(temp.path().join("logs")).unwrap(), b"blocked");
+    assert_eq!(fs::read(temp.path().join("logs/v2")).unwrap(), b"blocked");
 }
 
 #[test]
@@ -287,7 +288,7 @@ fn editor_diagnostics_hide_marker_names_in_written_file() {
     let marker = "日本語 空白🙂 2024.jpg cafe".to_owned();
     log(Some(&service.tx), safe_format!("project read: {marker}"));
     drop(guard);
-    let text = fs::read_to_string(temp.path().join("logs/musicvideo.log")).unwrap();
+    let text = fs::read_to_string(temp.path().join("logs/v2/musicvideo.log")).unwrap();
     assert!(text.starts_with("project read: <s "));
     for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
         assert!(!text.contains(marker));
@@ -304,7 +305,7 @@ fn editor_recent_read_error_is_redacted_in_written_file() {
     let (service, guard) = Persistence::start(Some(temp.path().into())).unwrap();
     assert!(recent(&service).is_empty());
     drop(guard);
-    let text = fs::read_to_string(temp.path().join("logs/musicvideo.log")).unwrap();
+    let text = fs::read_to_string(temp.path().join("logs/v2/musicvideo.log")).unwrap();
     assert!(text.starts_with("最近使ったプロジェクト read failed: <s "));
     for value in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
         assert!(!text.contains(value));

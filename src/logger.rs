@@ -673,7 +673,8 @@ mod tests {
         assert!(crate::log_writer::shutdown_until(
             Instant::now() + std::time::Duration::from_secs(5)
         ));
-        let text = std::fs::read_to_string(directory.path().join("logs/mimageviewer.log")).unwrap();
+        let text =
+            std::fs::read_to_string(directory.path().join("logs/v2/mimageviewer.log")).unwrap();
         let pointer_lines: Vec<_> = text
             .lines()
             .filter(|line| {

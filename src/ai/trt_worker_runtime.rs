@@ -579,9 +579,7 @@ fn prepare_worker_model_at(
                 },
             }?;
             let elapsed_ms = t0.elapsed().as_millis() as u64;
-            crate::logger::log(format!(
-                "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
-            ));
+            crate::log!("[TRT-worker] LoadModel {}: {elapsed_ms} ms", kind.as_str());
             Ok((lease, elapsed_ms))
         },
         || runtime.acquire_loaded_model(kind).map(|lease| (lease, 0)),

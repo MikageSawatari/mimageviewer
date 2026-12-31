@@ -189,10 +189,14 @@ fn ai_crash_655_headless_zip_navigation() {
     impl Drop for Evidence {
         fn drop(&mut self) {
             crate::log_writer::shutdown_until(Instant::now() + Duration::from_secs(2));
-            if let Ok(files) = std::fs::read_dir(self.source.join("logs")) {
-                for file in files.flatten() {
-                    if file.path().is_file() {
-                        let _ = std::fs::copy(file.path(), self.destination.join(file.file_name()));
+            // The native exception record stays in `logs`; the other logs are in `logs/v2`.
+            for logs in ["logs", "logs/v2"] {
+                if let Ok(files) = std::fs::read_dir(self.source.join(logs)) {
+                    for file in files.flatten() {
+                        if file.path().is_file() {
+                            let _ =
+                                std::fs::copy(file.path(), self.destination.join(file.file_name()));
+                        }
                     }
                 }
             }

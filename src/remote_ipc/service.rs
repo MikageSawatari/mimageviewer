@@ -8,7 +8,7 @@ use std::time::Duration;
 const REMOTE_EXE_NAME: &str = "mimageviewer-remote.exe";
 const MANAGED_BY_CORE_ARG: &str = "--managed-by-core";
 const AUTH_FILE_NAME: &str = "remote-web-auth.json";
-const LOG_FILE_NAME: &str = "remote-web-log.jsonl";
+const LOG_FILE_NAME: &str = "remote-web-log-v2.jsonl";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RemoteServicePaths {
@@ -817,7 +817,7 @@ mod tests {
                 "--auth-file",
                 r"C:\isolated data\remote-web-auth.json",
                 "--log",
-                r"C:\local\mimageviewer\remote\remote-web-log.jsonl",
+                r"C:\local\mimageviewer\remote\remote-web-log-v2.jsonl",
                 "--port",
                 "8787",
                 MANAGED_BY_CORE_ARG,

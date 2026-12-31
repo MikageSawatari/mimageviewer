@@ -646,6 +646,53 @@ mod tests {
     }
 
     #[test]
+    fn written_debug_correlations_hide_original_ids_and_keep_relationships() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("remote.jsonl");
+        let logger = DiagnosticsLogger::open(&path, &[], &[]).unwrap();
+        for (id, client, session) in [
+            (1, "client-private-1372A", "aabbccddeeff001122334455"),
+            (2, "client-private-1372B", "bbcceeff0011223344556677"),
+            (3, "client-private-1372A", "aabbccddeeff001122334455"),
+        ] {
+            logger.log_request(RequestLog {
+                request_id: id,
+                timestamp_unix_ms: 0,
+                method: "POST",
+                raw_url: "/api/telemetry",
+                status: 204,
+                duration: Duration::ZERO,
+                response_bytes: 0,
+                response_write_ok: true,
+                details: Some(
+                    json!({"telemetry":{"events":[{"type":"command","client_id":client,
+                    "remote_session_correlation":session}]}}),
+                ),
+                sensitive_values: Vec::new(),
+            });
+        }
+        drop(logger);
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(
+            !written.contains("client-private-1372")
+                && !written.contains("aabbccddeeff")
+                && !written.contains("bbcceeff")
+        );
+        let rows: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let events: Vec<&Value> = rows
+            .iter()
+            .map(|row| &row["details"]["telemetry"]["events"][0])
+            .collect();
+        for field in ["client_id", "remote_session_correlation"] {
+            assert_eq!(events[0][field], events[2][field]);
+            assert_ne!(events[0][field], events[1][field]);
+        }
+    }
+
+    #[test]
     fn secrets_are_still_removed_after_projection() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.jsonl");
