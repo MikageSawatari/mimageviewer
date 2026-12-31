@@ -11060,7 +11060,7 @@ impl Keymap {
         })
     }
 
-    pub(crate) fn action_has_chord(&self, action: KeyAction, chord: Chord) -> bool {
+    fn action_has_chord(&self, action: KeyAction, chord: Chord) -> bool {
         self.effective_chords(action)
             .into_iter()
             .any(|c| c == chord)
@@ -11267,21 +11267,18 @@ impl Keymap {
         )
     }
 
+    /// True when another assignment of the scopes answers the same chord as `action`.
     #[cfg(windows)]
-    pub(crate) fn rating_has_chord(&self, chord: Chord) -> bool {
-        [
-            RatingTargetFamily::Container,
-            RatingTargetFamily::Item,
-            RatingTargetFamily::BookPreferred,
-        ]
-        .into_iter()
-        .any(|family| {
-            rating_actions(family)
-                .iter()
-                .any(|&(action, _)| self.action_has_chord(action, chord))
-                || rating_step_actions(family)
-                    .into_iter()
-                    .any(|(action, _)| self.action_has_chord(action, chord))
+    pub(crate) fn chord_is_shared_in_scopes(
+        &self,
+        action: KeyAction,
+        chord: Chord,
+        scopes: &[CommandScope],
+    ) -> bool {
+        KeyAction::all().iter().any(|other| {
+            *other != action
+                && scopes.contains(&other.context())
+                && self.action_has_chord(*other, chord)
         })
     }
 
@@ -15082,10 +15079,8 @@ mod tests {
         let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedFineUp,KeyAction::VideoSpeedFineDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
         assert!(
             egui_compact.contains(&format!(
-                "fnmusic_playback_speed_actions()->[KeyAction;6]{{[{speed_actions}]}}"
-            )) && egui_compact.contains(
-                "foractioninSelf::music_playback_speed_actions(){ifself.keymap.consume_action_no_repeat(ctx,action)"
-            ),
+                "foractionin[{speed_actions}]{{ifself.keymap.consume_action_no_repeat(ctx,action)"
+            )),
             "music speed consume route changed"
         );
         assert!(egui_compact.contains(&format!(

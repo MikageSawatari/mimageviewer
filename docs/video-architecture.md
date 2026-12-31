@@ -5542,7 +5542,7 @@ App が持つ共通の `settings_save_due_at` を最後の変更から1秒後へ
 操作は `NormPopupAction` で `handle_norm_popup_action` に集まり、オン・オフは `set_normalize_enabled(ctx, fs_idx, enabled)` を呼ぶ。
 割り当ての `VideoNormalizeToggle` (既定なし、FsVideo / Press) も同じ関数に設定の今の値の逆を渡し、変わった時だけ通知する。
 この関数は隠れたカーソルを出さず、ポインターで操作する側が `mark_native_video_hud_activity` を呼ぶ。
-測定画面の間は小窓からの切り替えを受け付けない。割り当てた操作では通常の入力優先順位に従い、オフへの切り替えだけを受け付けて通知する (K1)。つまみは設定と共有値をその場で変え、保存は `schedule_settings_save` に任せる。
+測定画面の間は小窓からの切り替えを受け付けない。割り当てた操作では、オフへの切り替えだけを受け付けて通知する (K1)。同じキーをほかの操作にも割り当てている時、native は通常の優先順位に従い、音楽の表示は受け付けない。つまみは設定と共有値をその場で変え、保存は `schedule_settings_save` に任せる。
 §1.1438 C の `VideoSpeedFineUp` / `VideoSpeedFineDown` は既定なしの FsVideo / Press 操作で、
 既存の速度キーと同じ入力所有・利用資格・通知の経路を通し、`PlaybackSpeedChange::StepFine` を即時反映・保存する。
 ゲームパッドの速度選択欄の左右 (`cycle_video_playback_speed`) は `step_playback_speed` で隣の11段へ進み、

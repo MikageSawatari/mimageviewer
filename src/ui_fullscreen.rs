@@ -41005,6 +41005,38 @@ impl App {
                 VideoKeyActionSurface::EguiMusic,
             );
         }
+        // Back/forward buttons and their browser keys reach their usual dispatch only below the
+        // modal return, so the one assignment allowed on the board is dispatched here.
+        #[cfg(windows)]
+        if has_focus
+            && self.music_normalize_off_allowed(ctx, fs_idx, KeyAction::VideoNormalizeToggle)
+        {
+            use crate::ring_shortcut::MouseButtonSlot;
+            for (slot, button, browser_pressed) in [
+                (
+                    MouseButtonSlot::Forward,
+                    egui::PointerButton::Extra2,
+                    browser_forward_presses.has_non_repeat,
+                ),
+                (
+                    MouseButtonSlot::Back,
+                    egui::PointerButton::Extra1,
+                    browser_back_presses.has_non_repeat,
+                ),
+            ] {
+                if (browser_pressed || ctx.input(|i| i.pointer.button_pressed(button)))
+                    && self.mouse_button_allows_norm_off(slot)
+                {
+                    self.dispatch_mouse_button(
+                        ctx,
+                        slot,
+                        crate::app::ActionSurface::Viewer,
+                        "fullscreen-egui-mouse",
+                    );
+                    return action;
+                }
+            }
+        }
         if fs_music_view_active && self.music_fullscreen_editor_or_modal_blocks_input(ctx, fs_idx) {
             #[cfg(windows)]
             if let Some(inputs) = video_audio_exit_key_diagnostic.as_ref() {
@@ -41343,7 +41375,14 @@ impl App {
             && self.music_vst_shell.is_none()
             && !self.video_audio_vst_active_for(fs_idx)
         {
-            for action in Self::music_playback_speed_actions() {
+            for action in [
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
+                KeyAction::VideoSpeedReset,
+                KeyAction::VideoSpeedCycle,
+            ] {
                 if self.keymap.consume_action_no_repeat(ctx, action) {
                     self.execute_egui_media_key_action(
                         ctx,
@@ -70009,60 +70048,18 @@ impl App {
         true
     }
 
-    #[cfg(windows)]
-    fn music_playback_speed_actions() -> [KeyAction; 6] {
-        [
-            KeyAction::VideoSpeedUp,
-            KeyAction::VideoSpeedDown,
-            KeyAction::VideoSpeedFineUp,
-            KeyAction::VideoSpeedFineDown,
-            KeyAction::VideoSpeedReset,
-            KeyAction::VideoSpeedCycle,
-        ]
-    }
-
-    /// The modal exception must not take a chord owned by an earlier music
-    /// operation or a rating/fixed viewer key.
+    /// A key shared with another operation stays refused during the measurement, so the
+    /// board never decides which of the two runs.
     #[cfg(windows)]
     fn music_preparation_norm_key_admitted(&self, chord: crate::keymap::Chord) -> bool {
-        if self.keymap.rating_has_chord(chord)
-            || (self.viewer_session_is_detached()
-                && chord == crate::keymap::Chord::key(crate::keymap::KeyName::Enter))
-        {
-            return false;
-        }
-        if self.music_vst_shell.is_none()
-            && !self
-                .fullscreen_idx
-                .is_some_and(|idx| self.video_audio_vst_active_for(idx))
-            && Self::music_playback_speed_actions()
-                .into_iter()
-                .any(|action| self.keymap.action_has_chord(action, chord))
-        {
-            return false;
-        }
-        ![
-            KeyAction::HelpShowContextShortcuts,
-            KeyAction::VideoAddToCollectionTarget,
-            KeyAction::VideoCloseFullscreen,
-            KeyAction::VideoToggleAudioMode,
-            KeyAction::VideoNextAudioTrack,
-            KeyAction::VideoPlayPause,
-            KeyAction::VideoBookmark,
-            KeyAction::VideoLoop,
-            KeyAction::VideoAbRepeat,
-            KeyAction::VideoAbRepeatSetStart,
-            KeyAction::VideoAbRepeatSetEnd,
-            KeyAction::VideoAbRepeatClear,
-            KeyAction::VideoSeekStart,
-            KeyAction::VideoMarkerPrev,
-            KeyAction::VideoMarkerNext,
-            KeyAction::VideoVolumeUp,
-            KeyAction::VideoVolumeDown,
-            KeyAction::VideoAudioEffectsToggle,
-        ]
-        .into_iter()
-        .any(|action| self.keymap.action_has_chord(action, chord))
+        let fixed_close = self.viewer_session_is_detached()
+            && chord == crate::keymap::Chord::key(crate::keymap::KeyName::Enter);
+        !fixed_close
+            && !self.keymap.chord_is_shared_in_scopes(
+                KeyAction::VideoNormalizeToggle,
+                chord,
+                FS_VIDEO_ACTIVE_SCOPES,
+            )
     }
 
     fn music_fullscreen_editor_or_modal_blocks_input(

@@ -9667,7 +9667,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn native_mouse_button_allows_norm_off(&self, slot: MouseButtonSlot) -> bool {
+    pub(crate) fn mouse_button_allows_norm_off(&self, slot: MouseButtonSlot) -> bool {
         let context = self.ring_shortcut_context_for_surface(crate::app::ActionSurface::Viewer);
         let (_, action) = self.resolve_mouse_button_action(
             context,

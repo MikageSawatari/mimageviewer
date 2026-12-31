@@ -458,7 +458,7 @@ struct PlaybackPreparation {
 | `disable_normalize_globally` (`:8508`) | Norm の段なら「次に要る段」へ。Stem の段なら続ける |
 | `start_normalize_scan_inner` の追い越し (`:8804`)、`resume_cancelled_normalize_scan_owner` (`:8554`) | 理由 = 別の窓に譲った / 同じ窓の切り替え。印を付ける条件は今のまま、Part の `Original(別の窓に譲った)` も同じ条件で付ける |
 | `poll_normalize_scan` の仮の値・完了・失敗 (`:8919`)、スレッドが作れない時 (`:8866`) | 段の終わり。§7.3 |
-| `cancel_blocking_normalize_scan_for_other_track` (`:1984`) | 理由 = トラックを変えた。止めるのは「板が出ている準備」だけで、仮の値の後の測定は今のまま続ける |
+| `cancel_blocking_normalize_scan_for_other_track` (`:1984`) | 理由 = トラックを変えた。止めるのは「板が出ている準備」と「再生の借りが残っている準備」だけ。借りを返した後の仮の値の測定は今のまま続ける |
 | `cleanup_normalize_state_for_fs_idx` (`:9132`)、退避した窓の撤去 (`app.rs:75850`)、窓を捨てる・作りかけをやめる (`viewer_context_registry.rs:7479`・`:7178`) | 理由 = プレイヤーごと捨てる。再生には触らない |
 | 消した・動かした項目の後始末 (`app.rs:56157`) | 同じ。**パスで照合する**。分けている間も元ファイルを開いているので、Stem の段も必ず止める |
 | Remote の開始 (`app.rs:75679`) | **今は再生を止めるだけで、測定も借りも残る。** 1c で「Remote が使い始めた」を足す |

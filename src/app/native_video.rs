@@ -14525,12 +14525,11 @@ impl App {
             && resolved_action.is_none()
             && rating_key.is_none()
             && match key.virtual_key {
-                0xA6 => self.native_mouse_button_allows_norm_off(
-                    crate::ring_shortcut::MouseButtonSlot::Back,
-                ),
-                0xA7 => self.native_mouse_button_allows_norm_off(
-                    crate::ring_shortcut::MouseButtonSlot::Forward,
-                ),
+                0xA6 => {
+                    self.mouse_button_allows_norm_off(crate::ring_shortcut::MouseButtonSlot::Back)
+                }
+                0xA7 => self
+                    .mouse_button_allows_norm_off(crate::ring_shortcut::MouseButtonSlot::Forward),
                 _ => false,
             };
         if self.preparation_blocks_input(fs_idx)
@@ -18461,7 +18460,7 @@ impl App {
                 _ => None,
             };
             if let Some(slot) = slot {
-                if !self.native_mouse_button_allows_norm_off(slot)
+                if !self.mouse_button_allows_norm_off(slot)
                     || (!event.down && slot != MouseButtonSlot::Middle)
                 {
                     if slot == MouseButtonSlot::Middle {

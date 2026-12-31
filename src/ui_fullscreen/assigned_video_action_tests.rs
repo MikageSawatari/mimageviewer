@@ -1325,6 +1325,8 @@ fn prep_1406_music_modal_norm_does_not_steal_overlapping_keys() {
         Some(KeyAction::VideoAudioEffectsToggle),
         Some(KeyAction::VideoCloseFullscreen),
         Some(KeyAction::VideoPlayPause),
+        Some(KeyAction::FsMinimizeWindow),
+        Some(KeyAction::ClearVideoMediaMemory),
         None,
     ] {
         let ctx = egui::Context::default();
@@ -1354,6 +1356,45 @@ fn prep_1406_music_modal_norm_does_not_steal_overlapping_keys() {
         );
         assert!(app.settings.audio_normalize_enabled);
         assert!(app.playback_preparation.is_some());
+    }
+}
+
+#[test]
+fn prep_1406_music_modal_buttons_run_only_norm_off() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for surface in [1, 2] {
+        for route in 1..=5 {
+            for (action, enabled_after) in [
+                (KeyAction::VideoNormalizeToggle, false),
+                (KeyAction::VideoAudioEffectsToggle, true),
+                (KeyAction::FsCtrlNavNext, true),
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = public_fixture(&ctx, action, surface);
+                prep_1406_install_egui_scan(&mut app, false);
+                let bypassed = app.audio_effects_bypassed();
+                let result = public_entry(&mut app, &ctx, route);
+                let label = format!("surface={surface} route={route} {action:?}");
+                assert_eq!(
+                    app.settings.audio_normalize_enabled, enabled_after,
+                    "{label}"
+                );
+                assert_eq!(app.playback_preparation.is_some(), enabled_after, "{label}");
+                assert_eq!(app.audio_effects_bypassed(), bypassed, "{label}");
+                assert!(result.mouse_nav.is_none(), "{label}");
+                assert_eq!(app.fullscreen_idx, Some(1), "{label}");
+                crate::take_pending_mouse_nav();
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::VideoNormalizeToggle, surface);
+        prep_1406_install_egui_scan(&mut app, false);
+        crate::take_pending_mouse_nav();
+        crate::inject_browser_keydown_for_test(false, true);
+        public_frame(&mut app, &ctx, vec![]);
+        assert!(app.settings.audio_normalize_enabled, "browser repeat");
+        crate::take_pending_mouse_nav();
     }
 }
 
