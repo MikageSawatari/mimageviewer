@@ -7663,6 +7663,9 @@ pub struct Settings {
     /// グローバル ON/OFF。OFF (既定) なら gain は常に 1.0。
     #[serde(default)]
     pub audio_normalize_enabled: bool,
+    /// Percentage of the available dynamic-range boost.
+    #[serde(default)]
+    pub audio_normalize_boost_level: u32,
     /// ターゲット音量 (LUFS の千分の一単位、整数で持つ)。
     /// 既定 -14000 (= -14.000 LUFS、YouTube/Spotify 相当)。
     /// 直接編集される可能性を考慮し、使用時は `clamped_audio_normalize_target_lufs_milli()` で
@@ -9879,6 +9882,7 @@ impl Default for Settings {
             vst3_panel_pos: None,
             vst3_chain_slots: Vst3ChainPresetSlots::default(),
             audio_normalize_enabled: false,
+            audio_normalize_boost_level: 0,
             audio_normalize_target_lufs_milli: default_audio_normalize_target_lufs_milli(),
             last_seen_version: None,
             whats_new_acknowledged_version: None,

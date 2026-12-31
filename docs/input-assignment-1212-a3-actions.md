@@ -288,3 +288,5 @@ The scroll fixtures share `in_page_scroll::handler_tests::paint/seed` and assert
 `fs_scroll_layout_matches(ctx)` immediately before their input.
 
 D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は712。
+
+現行の公開 Press 操作の総数は725 (§1.1377)。

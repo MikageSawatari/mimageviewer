@@ -219,10 +219,10 @@ pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
                         if active_serial != Some(frame.seek_serial) {
                             active_serial = Some(frame.seek_serial);
                             audio_clock.notify_audio_active();
-                            audio_clock.set_audio_pts_jump(frame.pts_secs);
+                            audio_clock.set_audio_pts_jump(frame.pts_secs, 1.0);
                             audio_clock.clear_seek_target_override(frame.seek_serial);
                         } else {
-                            audio_clock.set_audio_pts(frame.pts_secs);
+                            audio_clock.set_audio_pts(frame.pts_secs, 1.0, 1.0);
                         }
                         audio_clock.add_audio_tx_queued_secs(-frame.duration_secs);
                     }

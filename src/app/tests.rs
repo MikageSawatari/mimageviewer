@@ -73105,6 +73105,227 @@ mod still_window_mode_key_tests {
 
     #[test]
     #[cfg(windows)]
+    fn norm_popup_1377_current_track_state_and_settings_owner() {
+        use crate::app::normalize::RangeFillOutcome;
+        use crate::video::{
+            normalize_gain::TrackMeasurement,
+            normalize_types::{NormPopupAction, NormTrackState, NormalizeRange, NormalizeUiState},
+        };
+        let mut app = setup_app();
+        let path = app.tmp.path().join("norm-popup.wav");
+        let key = norm_range_1377_install_measured(&mut app, path, 100);
+        let idx = key.fs_idx;
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Missing);
+        let ctx = egui::Context::default();
+        app.fs_video_player(idx).unwrap().set_playing(false);
+        let saves = crate::settings::save_attempts_for_test();
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::SetLevel(70));
+        let deadline = app.scheduled_settings_save_deadline_for_test().unwrap();
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        assert_eq!(app.normalize_boost_level.get(), 70);
+        assert!(!app.fs_video_player(idx).unwrap().is_playing());
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::SetLevel(70));
+        assert_eq!(
+            app.scheduled_settings_save_deadline_for_test(),
+            Some(deadline)
+        );
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, deadline - std::time::Duration::from_millis(1));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, deadline);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(
+            crate::settings::Settings::load().audio_normalize_boost_level,
+            70
+        );
+
+        let mut tx = None;
+        let level = app.normalize_boost_level.get();
+        app.poll_range_fill_with(level, |_, _, sender, _| {
+            tx = Some(sender);
+            Ok(())
+        });
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Measuring);
+        tx.unwrap()
+            .send(RangeFillOutcome::Done(NormalizeRange {
+                lra_lu: 15.6,
+                audio_duration_secs: 60.0,
+            }))
+            .unwrap();
+        app.poll_range_fill_with(70, |_, _, _, _| panic!("range is resolved"));
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Range(15.6));
+        let target = app.settings.clamped_audio_normalize_target_lufs_milli();
+        for (duration, expected) in [
+            (59.9, NormTrackState::Short),
+            (60.0, NormTrackState::Range(15.6)),
+        ] {
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_normalize_gain_with_measurement(
+                    key.stream_index,
+                    0.5,
+                    Some(TrackMeasurement::new(
+                        target,
+                        Some(100),
+                        Some(NormalizeRange {
+                            lra_lu: 15.6,
+                            audio_duration_secs: duration,
+                        }),
+                        -2.0,
+                    )),
+                );
+            assert_eq!(app.norm_popup_state(idx).track, expected);
+        }
+        let mut failed = TrackMeasurement::new(target, Some(100), None, -2.0);
+        failed.range = crate::video::normalize_gain::TrackRange::Failed;
+        app.fs_video_player(idx)
+            .unwrap()
+            .set_normalize_gain_with_measurement(key.stream_index, 0.5, Some(failed));
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Failed);
+        app.set_normalize_ui_state_for_player(
+            idx,
+            NormalizeUiState::ProvisionalApplied { gain_db: -6.0 },
+        );
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Unmeasured);
+        let mut scan = normalize_scan_state_for_test(idx, key.file_path.clone());
+        scan.owner_context_id = app.projected_viewer_context_id();
+        scan.stream_index = key.stream_index;
+        scan.provisional_applied = true;
+        app.normalize_state = Some(scan);
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Measuring);
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::Enable);
+        assert!(app.normalize_state.is_some());
+        app.normalize_state = None;
+        app.fs_video_player(idx)
+            .unwrap()
+            .reset_normalize_gains(true);
+        app.set_normalize_ui_state_for_player(idx, NormalizeUiState::OnUnmeasured);
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Missing);
+        assert!(app.norm_popup_state(idx).enabled);
+        app.set_normalize_ui_state_for_player(idx, NormalizeUiState::Off);
+        assert!(app.norm_popup_state(idx).enabled);
+
+        let second_window = app.normalize_boost_level.clone();
+        let mut replacement = (*app.settings).clone();
+        replacement.audio_normalize_boost_level = 105;
+        app.settings = Box::new(replacement);
+        app.sync_normalize_boost_level();
+        assert_eq!(app.normalize_boost_level.get(), 100);
+        assert_eq!(second_window.get(), 100);
+        app.settings.audio_normalize_enabled = false;
+        assert_eq!(app.norm_popup_state(idx).track, NormTrackState::Off);
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::SetLevel(5));
+        assert_eq!(app.normalize_boost_level.get(), 100);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn norm_popup_1377_two_viewers_and_exit_save_share_current_setting() {
+        use crate::video::normalize_types::NormPopupAction;
+        let mut app = setup_app();
+        let a_path = app.tmp.path().join("norm-a.wav");
+        let b_path = app.tmp.path().join("norm-b.wav");
+        let a = norm_range_1377_install_measured(&mut app, a_path, 100);
+        let owner_a = app.stash_mounted_and_start_fresh("norm-popup-owner");
+        let b = norm_range_1377_install_measured(&mut app, b_path, 200);
+        let ctx = egui::Context::default();
+        app.handle_norm_popup_action(&ctx, b.fs_idx, NormPopupAction::SetLevel(45));
+        app.with_viewer_context(owner_a, |owner| {
+            assert_eq!(owner.norm_popup_state(a.fs_idx).level, 45);
+            assert_eq!(owner.normalize_boost_level.get(), 45);
+            owner.handle_norm_popup_action(&ctx, a.fs_idx, NormPopupAction::SetLevel(65));
+        })
+        .unwrap();
+        assert_eq!(app.norm_popup_state(b.fs_idx).level, 65);
+        assert_eq!(app.normalize_boost_level.get(), 65);
+        assert!(app.scheduled_settings_save_deadline_for_test().is_some());
+        app.on_exit_inner();
+        assert_eq!(
+            crate::settings::Settings::load().audio_normalize_boost_level,
+            65
+        );
+        assert!(app.scheduled_settings_save_deadline_for_test().is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn norm_popup_1377_explicit_measure_restarts_only_unmeasured_track() {
+        use crate::video::normalize_types::{NormPopupAction, NormTrackState, NormalizeUiState};
+        let mut app = setup_app();
+        app.settings.audio_normalize_enabled = true;
+        let ctx = egui::Context::default();
+        for state in [
+            NormalizeUiState::OnUnmeasured,
+            NormalizeUiState::ProvisionalApplied { gain_db: -1.9 },
+        ] {
+            let path = app
+                .tmp
+                .path()
+                .join(format!("norm-measure-{}.wav", app.items.len()));
+            let key = normalize_1431_install_unmeasured(&mut app, path, false);
+            app.set_normalize_ui_state_for_player(key.fs_idx, state);
+            app.normalize_auto_scan_suppressed.insert(key.clone());
+            assert_eq!(
+                app.norm_popup_state(key.fs_idx).track,
+                NormTrackState::Unmeasured
+            );
+            app.handle_norm_popup_action(&ctx, key.fs_idx, NormPopupAction::Enable);
+            assert!(app.normalize_state.is_none());
+            app.handle_norm_popup_action(&ctx, key.fs_idx, NormPopupAction::Measure);
+            assert!(app.normalize_scan_is_modal_for_current_player(key.fs_idx));
+            assert!(!app.normalize_auto_scan_suppressed.contains(&key));
+            let worker = app.normalize_state.as_ref().unwrap().cancel.clone();
+            app.handle_norm_popup_action(&ctx, key.fs_idx, NormPopupAction::Measure);
+            assert!(Arc::ptr_eq(
+                &worker,
+                &app.normalize_state.as_ref().unwrap().cancel
+            ));
+            app.handle_cancel_normalize_scan(&ctx, key.fs_idx);
+            assert_eq!(
+                app.norm_popup_state(key.fs_idx).track,
+                NormTrackState::Unmeasured
+            );
+        }
+        let idx = app.fullscreen_idx.unwrap();
+        app.set_normalize_enabled(&ctx, idx, false);
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::Measure);
+        assert!(app.normalize_state.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalize_toggle_1377_disables_during_background_range_fill() {
+        use crate::app::VideoKeyActionResult;
+        use crate::app::VideoKeyActionSurface::{EguiMusic, EguiVideo, Native};
+        for surface in [Native, EguiVideo, EguiMusic] {
+            let mut app = setup_app();
+            let path = app.tmp.path().join("range-toggle.wav");
+            let key = norm_range_1377_install_measured(&mut app, path, 100);
+            app.settings.audio_normalize_boost_level = 50;
+            if surface == EguiMusic {
+                app.video_audio_mode = Some(key.fs_idx);
+            }
+            let _sender = norm_range_1377_start_fake(&mut app);
+            assert!(app.range_fill.is_some());
+            assert!(!app.normalize_scan_is_modal_for_current_player(key.fs_idx));
+            let ctx = egui::Context::default();
+            assert!(matches!(
+                app.execute_video_key_action(
+                    &ctx,
+                    key.fs_idx,
+                    crate::keymap::KeyAction::VideoNormalizeToggle,
+                    surface,
+                ),
+                VideoKeyActionResult::Accepted(_)
+            ));
+            assert!(!app.settings.audio_normalize_enabled);
+            assert!(app.range_fill.is_none());
+            assert!(app.fs_video_player(key.fs_idx).unwrap().intent_playing());
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn norm_range_1377_failure_is_suppressed_but_cancelled_is_not() {
         use crate::app::normalize::RangeFillOutcome;
         use crate::video::normalize_gain::TrackRange;
@@ -73699,7 +73920,7 @@ mod still_window_mode_key_tests {
             .unwrap();
             let _reon_tx = if route == "global_reon" {
                 app.disable_normalize_globally();
-                app.handle_toggle_normalize(&ctx, second.fs_idx);
+                app.set_normalize_enabled(&ctx, second.fs_idx, true);
                 assert!(app.settings.audio_normalize_enabled);
                 Some(normalize_1431_hold_scan_open(&mut app))
             } else {
@@ -73989,7 +74210,7 @@ mod still_window_mode_key_tests {
             );
         })
         .unwrap();
-        app.handle_toggle_normalize(&egui::Context::default(), 0);
+        app.set_normalize_enabled(&egui::Context::default(), 0, true);
         app.normalize_lookup_tx
             .send(NormalizeLookupMessage {
                 owner_context_id: parked_owner,
@@ -74088,7 +74309,7 @@ mod still_window_mode_key_tests {
         );
         app.fullscreen_idx = Some(0);
         app.disable_normalize_globally();
-        app.handle_toggle_normalize(&egui::Context::default(), 0);
+        app.set_normalize_enabled(&egui::Context::default(), 0, true);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             app.poll_normalize_lookups();
@@ -74221,7 +74442,7 @@ mod still_window_mode_key_tests {
         );
         app.fullscreen_idx = Some(0);
         app.disable_normalize_globally();
-        app.handle_toggle_normalize(&egui::Context::default(), 0);
+        app.set_normalize_enabled(&egui::Context::default(), 0, true);
         let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
             unreachable!()
         };

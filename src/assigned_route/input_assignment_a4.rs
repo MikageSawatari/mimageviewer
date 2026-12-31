@@ -26,7 +26,7 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
             .map(|action| action.ini_name())
             .collect();
         assert_eq!(actual, documented, "Video canonical input={input:?}");
-        assert_eq!(actual.len(), 94);
+        assert_eq!(actual.len(), 97);
         for key in KeyAction::all().iter().copied().filter(|key| {
             key.is_user_facing()
                 && key.trigger() == KeyTrigger::Press
@@ -49,4 +49,33 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         }
     }
     assert_eq!(NEW_ASSIGNMENT_SCREENS, Screen::all().collect::<Vec<_>>());
+}
+
+#[test]
+fn speed_fine_1438_assignment_screens_and_routes_match_preset_steps() {
+    for (coarse, fine) in [
+        (KeyAction::VideoSpeedUp, KeyAction::VideoSpeedFineUp),
+        (KeyAction::VideoSpeedDown, KeyAction::VideoSpeedFineDown),
+    ] {
+        assert_eq!(action_screens(fine), action_screens(coarse));
+        for screen in Screen::all() {
+            for input in AssignmentInput::all() {
+                assert_eq!(
+                    runtime_action_allowed(&RingActionId::Key(fine), screen, input),
+                    runtime_action_allowed(&RingActionId::Key(coarse), screen, input),
+                    "{screen:?}/{input:?}",
+                );
+                assert_eq!(
+                    matches!(
+                        canonical(RingActionId::Key(fine), screen, input),
+                        RingActionId::Key(_)
+                    ),
+                    matches!(
+                        canonical(RingActionId::Key(coarse), screen, input),
+                        RingActionId::Key(_)
+                    ),
+                );
+            }
+        }
+    }
 }

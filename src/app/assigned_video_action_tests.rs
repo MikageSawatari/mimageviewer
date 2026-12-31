@@ -5,6 +5,10 @@ mod reset_view_1391_tests;
 use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhase};
 fn ready(action: KeyAction) -> crate::app::AppTestEnvForTest {
     let mut app = crate::app::setup_app_for_test();
+    if action == KeyAction::VideoNormalizeToggle {
+        // A toggle-off fixture exercises routing without starting a scan worker.
+        app.settings.audio_normalize_enabled = true;
+    }
     let path = app.tmp.path().join("native-assigned.mp4");
     app.items = vec![GridItem::Video(path.clone())];
     app.rebuild_page_identities_for_test();
@@ -123,6 +127,8 @@ fn assigned_native_representative_resolved_effects_match_physical_keys() {
         KeyAction::VideoVolumeDown,
         KeyAction::VideoSpeedUp,
         KeyAction::VideoSpeedDown,
+        KeyAction::VideoSpeedFineUp,
+        KeyAction::VideoSpeedFineDown,
         KeyAction::VideoAbRepeatSetStart,
         KeyAction::VideoPerfOverlay,
         KeyAction::RatingItem3,
@@ -172,6 +178,8 @@ fn assigned_native_repeat_policy_matches_physical_branch_admission() {
     for action in [
         KeyAction::VideoVolumeUp,
         KeyAction::VideoSpeedUp,
+        KeyAction::VideoSpeedFineUp,
+        KeyAction::VideoSpeedFineDown,
         KeyAction::VideoPlayPause,
         KeyAction::VideoPerfOverlay,
     ] {
@@ -743,6 +751,8 @@ fn assigned_native_public_mouse_browser_middle_ring_gesture_pad_effects_match_ke
     for action in [
         KeyAction::VideoVolumeUp,
         KeyAction::VideoSpeedUp,
+        KeyAction::VideoSpeedFineUp,
+        KeyAction::VideoSpeedFineDown,
         KeyAction::VideoMute,
         KeyAction::VideoLoop,
         KeyAction::VideoAbRepeatSetStart,
@@ -807,6 +817,8 @@ fn assigned_native_public_browser_repeats_match_native_key_policy() {
         KeyAction::VideoPlayPause,
         KeyAction::VideoVolumeUp,
         KeyAction::VideoSpeedUp,
+        KeyAction::VideoSpeedFineUp,
+        KeyAction::VideoSpeedFineDown,
     ] {
         let mut expected = None;
         for entry in [0, 3, 4] {
@@ -1216,6 +1228,128 @@ fn assigned_native_pending_drain_key_and_browser_use_same_source_and_target() {
 }
 
 #[test]
+fn normalize_toggle_1377_native_public_entries_and_shell_admission() {
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    for shell in [false, true] {
+        for entry in 0..PUBLIC_ENTRIES.len() {
+            let mut accepted = Vec::new();
+            for action in [
+                KeyAction::VideoAudioEffectsToggle,
+                KeyAction::VideoNormalizeToggle,
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = public_ready(action, false);
+                app.settings.audio_normalize_enabled = true;
+                if shell {
+                    app.music_vst_shell = Some(crate::app::MusicVstShell {
+                        fs_idx: 0,
+                        phase: crate::app::MusicVstShellPhase::Active,
+                    });
+                }
+                public_pass(&mut app, &ctx, entry, false);
+                accepted.push(if action == KeyAction::VideoAudioEffectsToggle {
+                    app.audio_effects_bypassed()
+                } else {
+                    !app.settings.audio_normalize_enabled
+                });
+            }
+            assert_eq!(
+                accepted[0], accepted[1],
+                "shell={shell} entry={}",
+                PUBLIC_ENTRIES[entry]
+            );
+            if !shell || entry == 0 {
+                assert!(accepted[1], "shell={shell} entry={}", PUBLIC_ENTRIES[entry]);
+            } else if (1..8).contains(&entry) {
+                assert!(
+                    !accepted[1],
+                    "shell={shell} entry={}",
+                    PUBLIC_ENTRIES[entry]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn normalize_toggle_1377_native_modal_rejects_key_and_assignment() {
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(KeyAction::VideoNormalizeToggle);
+    let key = app.normalize_key_for_player(0).unwrap();
+    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        owner_context_id: app.projected_viewer_context_id(),
+        fs_idx: 0,
+        stream_index: key.stream_index,
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        progress: std::sync::Arc::new(
+            crate::video::normalize_scanner::NormalizeScanProgress::default(),
+        ),
+        rx: std::sync::mpsc::channel().1,
+        was_playing: false,
+        file_path: key.file_path,
+        target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+        provisional_applied: false,
+        provisional_result: None,
+        _join: std::thread::spawn(|| {}),
+    });
+    assert!(app.normalize_scan_is_modal_for_current_player(0));
+    let probe = match app.fs_cache.get_mut(&0).unwrap() {
+        FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
+        _ => unreachable!(),
+    };
+    let before = app.feedback_toasts_for_test.len();
+    assert!(matches!(
+        app.dispatch_native_video_key_event(&ctx, 0, native_key(false)),
+        NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal)
+    ));
+    assert!(matches!(
+        app.run_assigned_native_video_action(
+            &ctx,
+            press(KeyAction::VideoNormalizeToggle, false),
+            RingScriptPhase::BeforeRender,
+        ),
+        AssignedOutcome::Rejected(_)
+    ));
+    assert!(app.settings.audio_normalize_enabled);
+    assert_eq!(app.feedback_toasts_for_test.len(), before);
+    assert!(probe.drain_toasts().is_empty());
+}
+
+#[test]
+fn normalize_toggle_1377_native_key_twice_and_repeat() {
+    use crate::video::normalize_types::{NormalizeMeasurement, NormalizeResult};
+    let _serial = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(KeyAction::VideoNormalizeToggle);
+    assert!(!App::native_video_assigned_repeat_allowed(
+        KeyAction::VideoNormalizeToggle,
+        true
+    ));
+    let path = app.fs_video_player(0).unwrap().path().to_path_buf();
+    std::fs::write(&path, b"cached measurement fixture").unwrap();
+    let measurement = NormalizeMeasurement::without_range(NormalizeResult {
+        gain_db: -1.9,
+        integrated_lufs: -12.1,
+        true_peak_db: -4.0,
+        target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+    });
+    app.audio_normalize_db
+        .as_ref()
+        .unwrap()
+        .upsert(&path, 1, &measurement)
+        .unwrap()
+        .unwrap();
+    app.settings.audio_normalize_enabled = false;
+    for (repeat, expected) in [(false, true), (true, true), (false, false)] {
+        app.dispatch_native_video_key_event(&ctx, 0, native_key(repeat));
+        assert_eq!(app.settings.audio_normalize_enabled, expected);
+        assert!(app.normalize_state.is_none());
+    }
+}
+
+#[test]
 fn assigned_native_public_music_vst_keeps_existing_pointer_and_browser_ingress_closed() {
     let _serial = crate::key_input::lock_test_input();
     let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
@@ -1357,7 +1491,7 @@ fn assigned_native_rejected_body_preserves_hud_activity_request() {
 crate::test_parts::in_parts!(assigned_native_canonical_table_never_returns_detached_close_owner => canonical_close_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29]);
 fn canonical_close_part(part: usize, parts: usize) {
     let keys = public_keys();
-    assert_eq!(keys.len(), 94);
+    assert_eq!(keys.len(), 97);
     let mut failures = Vec::new();
     for action in crate::test_parts::rows_of(keys, part, parts) {
         let mut app = super::super::section1463_close_route_tests::fixture_for(

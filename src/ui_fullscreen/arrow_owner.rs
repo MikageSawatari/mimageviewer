@@ -139,6 +139,8 @@ impl App {
                     | VideoAbRepeatClear
                     | VideoSpeedUp
                     | VideoSpeedDown
+                    | VideoSpeedFineUp
+                    | VideoSpeedFineDown
                     | VideoSpeedReset
                     | VideoSpeedCycle
                     | VideoSeekStart
@@ -147,6 +149,7 @@ impl App {
                     | VideoVolumeUp
                     | VideoVolumeDown
                     | VideoAudioEffectsToggle
+                    | VideoNormalizeToggle
                     | VideoMute
                     | VideoSeekBackSmall
                     | VideoSeekForwardSmall
@@ -354,6 +357,8 @@ impl App {
                         | VideoRotateCcw
                         | VideoSpeedUp
                         | VideoSpeedDown
+                        | VideoSpeedFineUp
+                        | VideoSpeedFineDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
                         | FsToggleWindowMode
@@ -1513,6 +1518,8 @@ mod tests {
         let _cleanup = InputCleanup;
         let rows = [
             (KeyAction::VideoSpeedUp, true, false),
+            (KeyAction::VideoSpeedFineUp, true, false),
+            (KeyAction::VideoSpeedFineDown, true, false),
             (KeyAction::VideoToggleAudioMode, true, false),
             (KeyAction::VideoPlayPause, true, true),
             (KeyAction::VideoVolumeUp, false, false),
@@ -1606,7 +1613,9 @@ mod tests {
                             app.handle_fs_key_input(ctx, 1, false);
                         }
                         let worked = match action {
-                            KeyAction::VideoSpeedUp => {
+                            KeyAction::VideoSpeedUp
+                            | KeyAction::VideoSpeedFineUp
+                            | KeyAction::VideoSpeedFineDown => {
                                 app.fs_video_player(1).unwrap().playback_speed() != before.0
                             }
                             KeyAction::VideoToggleAudioMode => app.video_audio_mode != before.1,
@@ -1633,6 +1642,14 @@ mod tests {
                                 KeyAction::VideoSpeedUp => assert_eq!(
                                     app.fs_video_player(1).unwrap().playback_speed(),
                                     1.25
+                                ),
+                                KeyAction::VideoSpeedFineUp => assert_eq!(
+                                    app.fs_video_player(1).unwrap().playback_speed(),
+                                    1.05
+                                ),
+                                KeyAction::VideoSpeedFineDown => assert_eq!(
+                                    app.fs_video_player(1).unwrap().playback_speed(),
+                                    0.95
                                 ),
                                 KeyAction::VideoToggleAudioMode => {
                                     assert_eq!(app.video_audio_mode, Some(1))

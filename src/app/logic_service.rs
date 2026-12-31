@@ -2,9 +2,42 @@
 use super::App;
 
 impl App {
+    #[cfg(windows)]
+    pub(crate) fn schedule_settings_save(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        let delay = std::time::Duration::from_secs(1);
+        self.settings_save_due_at = Some(now + delay);
+        ctx.request_repaint_after_for(delay, egui::ViewportId::ROOT);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scheduled_settings_save_deadline_for_test(&self) -> Option<std::time::Instant> {
+        self.settings_save_due_at
+    }
+
+    pub(crate) fn poll_scheduled_settings_save(
+        &mut self,
+        ctx: &egui::Context,
+        now: std::time::Instant,
+    ) {
+        if let Some(deadline) = self.settings_save_due_at {
+            if now >= deadline {
+                self.settings_save_due_at = None;
+                self.settings.save();
+            } else {
+                ctx.request_repaint_after_for(deadline - now, egui::ViewportId::ROOT);
+            }
+        }
+    }
+
+    pub(super) fn sync_normalize_boost_level(&self) {
+        self.normalize_boost_level
+            .set(self.settings.audio_normalize_boost_level.min(100));
+    }
+
     pub(super) fn service_app_logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Capture modal ownership before any receipt/terminal changes it.
         let lifecycle = self.accept_root_lifecycle_before_frame(ctx);
+        self.poll_scheduled_settings_save(ctx, std::time::Instant::now());
         self.diagnostics_export.poll();
         self.edit_preview_repaint_ctx = Some(ctx.clone());
         self.poll_cover_rotation_cache(ctx);
@@ -21,6 +54,7 @@ impl App {
         self.poll_composition_editor_save_receipts(ctx);
         self.resume_composition_editor_root_close(ctx);
         self.service_settings_family_operation(ctx);
+        self.sync_normalize_boost_level();
         self.poll_browser_integration(ctx);
         self.poll_agent_permission_saver();
         self.service_image_folder_zip_exit(ctx);

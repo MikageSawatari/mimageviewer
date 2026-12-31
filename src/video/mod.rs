@@ -1419,6 +1419,12 @@ pub enum NativeVideoOutputEvent {
     SetPlaybackSpeed {
         speed: f64,
     },
+    StepPlaybackSpeedFine {
+        delta: i32,
+    },
+    SetPlaybackSpeedSlider {
+        speed: f64,
+    },
     StepPlaybackSpeed {
         delta: i32,
     },
@@ -1483,12 +1489,8 @@ pub enum NativeVideoOutputEvent {
     OpenTagViewForTag {
         name: String,
     },
-    /// 音量ノーマライズボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
-    /// OnUnmeasured → スキャン起動)。詳細は `App::handle_toggle_normalize`。
-    ToggleNormalize,
+    NormPopup(crate::video::normalize_types::NormPopupAction),
     ToggleAudioEffects,
-    /// 音量ノーマライズボタン右クリック (どの状態からでもグローバル OFF 化、救済経路)。
-    DisableNormalize,
     /// スキャン中の進捗パネル × ボタン or ESC でキャンセル。
     CancelNormalizeScan,
 }
@@ -6135,6 +6137,12 @@ fn send_native_overlay_command(
         }
         Command::RemeasureVideoAnime4k => NativeVideoOutputEvent::RemeasureVideoAnime4k,
         Command::SetPlaybackSpeed { speed } => NativeVideoOutputEvent::SetPlaybackSpeed { speed },
+        Command::StepPlaybackSpeedFine { delta } => {
+            NativeVideoOutputEvent::StepPlaybackSpeedFine { delta }
+        }
+        Command::SetPlaybackSpeedSlider { speed } => {
+            NativeVideoOutputEvent::SetPlaybackSpeedSlider { speed }
+        }
         Command::StepPlaybackSpeed { delta } => NativeVideoOutputEvent::StepPlaybackSpeed { delta },
         Command::CopyFrameToClipboard => NativeVideoOutputEvent::CopyFrameToClipboard,
         Command::FrameStep { direction } => NativeVideoOutputEvent::FrameStep { direction },
@@ -6169,9 +6177,8 @@ fn send_native_overlay_command(
         Command::AddTag { name } => NativeVideoOutputEvent::AddTag { name },
         Command::RemoveTag { name } => NativeVideoOutputEvent::RemoveTag { name },
         Command::OpenTagViewForTag { name } => NativeVideoOutputEvent::OpenTagViewForTag { name },
-        Command::ToggleNormalize => NativeVideoOutputEvent::ToggleNormalize,
+        Command::NormPopup(action) => NativeVideoOutputEvent::NormPopup(action),
         Command::ToggleAudioEffects => NativeVideoOutputEvent::ToggleAudioEffects,
-        Command::DisableNormalize => NativeVideoOutputEvent::DisableNormalize,
         Command::CancelNormalizeScan => NativeVideoOutputEvent::CancelNormalizeScan,
     };
     send_native_output_event(tx, source_epoch, event);
@@ -10243,7 +10250,10 @@ fn run_native_video_output(
                         presenter.request_overlay_render();
                     }
                     NativeVideoOutputCommand::SetNormalizeOverlayState { state } => {
-                        presenter.set_overlay_normalize_state(state);
+                        if presenter.set_overlay_normalize_state(state) {
+                            window_pump.mark_cursor_activity(cur_generation)?;
+                            presenter.mark_overlay_cursor_activity();
+                        }
                     }
                     NativeVideoOutputCommand::RaiseHudToTop { diagnostic } => {
                         window_pump.raise_hud_from_upstream(cur_generation, diagnostic)?;
@@ -11855,6 +11865,14 @@ fn run_native_video_output(
                                         NativeVideoOutputEvent::SetPlaybackSpeed { speed },
                                     );
                                 }
+                                crate::video::native_presenter::NativeOverlayCommand::StepPlaybackSpeedFine { delta } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch,
+                                        NativeVideoOutputEvent::StepPlaybackSpeedFine { delta });
+                                }
+                                crate::video::native_presenter::NativeOverlayCommand::SetPlaybackSpeedSlider { speed } => {
+                                    send_native_output_event(&ui_event_tx, event_epoch,
+                                        NativeVideoOutputEvent::SetPlaybackSpeedSlider { speed });
+                                }
                                 crate::video::native_presenter::NativeOverlayCommand::StepPlaybackSpeed { delta } => {
                                     send_native_output_event(&ui_event_tx, event_epoch,
                                         NativeVideoOutputEvent::StepPlaybackSpeed { delta });
@@ -12031,19 +12049,8 @@ fn run_native_video_output(
                                 crate::video::native_presenter::NativeOverlayCommand::ToggleAudioEffects => {
                                     send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::ToggleAudioEffects);
                                 }
-                                crate::video::native_presenter::NativeOverlayCommand::ToggleNormalize => {
-                                    send_native_output_event(
-                                        &ui_event_tx,
-                                        event_epoch,
-                                        NativeVideoOutputEvent::ToggleNormalize,
-                                    );
-                                }
-                                crate::video::native_presenter::NativeOverlayCommand::DisableNormalize => {
-                                    send_native_output_event(
-                                        &ui_event_tx,
-                                        event_epoch,
-                                        NativeVideoOutputEvent::DisableNormalize,
-                                    );
+                                crate::video::native_presenter::NativeOverlayCommand::NormPopup(action) => {
+                                    send_native_output_event(&ui_event_tx, event_epoch, NativeVideoOutputEvent::NormPopup(action));
                                 }
                                 crate::video::native_presenter::NativeOverlayCommand::CancelNormalizeScan => {
                                     send_native_output_event(
@@ -12495,7 +12502,7 @@ fn run_native_video_output(
                     // render のこの待機が mouse/resize dispatch を止めることはない。
                     16u64
                 } else {
-                    let speed = source.clock.playback_speed().max(clock::MIN_PLAYBACK_SPEED);
+                    let speed = source.clock.anchor_speed().max(clock::MIN_PLAYBACK_SPEED);
                     source
                         .queue
                         .front()
@@ -16377,7 +16384,6 @@ impl VideoPlayer {
             .clear_range_fill_failures();
     }
 
-    #[cfg(all(test, windows))]
     pub(crate) fn normalize_track_measurement(
         &self,
         stream_index: usize,
@@ -17714,7 +17720,7 @@ impl VideoPlayer {
                 if let Some(duration) = self.info.as_ref().map(|info| info.duration_secs) {
                     merge_next_wake(
                         &mut next_semantic_wake,
-                        position_deadline(now, duration, self.clock.playback_speed()),
+                        position_deadline(now, duration, self.clock.anchor_speed()),
                     );
                 }
             }
@@ -17816,7 +17822,7 @@ impl VideoPlayer {
             // 最初の真の未来フレーム → そのまま残し、次 tick を予約。
             // request_repaint_after は厳密なタイマーではないため、表示許容と同じ
             // 小さな margin だけ早めに起こし、displayable 判定側でまだ早ければ残す。
-            let speed = self.clock.playback_speed().max(clock::MIN_PLAYBACK_SPEED);
+            let speed = self.clock.anchor_speed().max(clock::MIN_PLAYBACK_SPEED);
             let until = ((front.pts_secs - now - self.repaint_prewake_secs()).max(0.001) / speed)
                 .max(0.001);
             next_due = Some(std::time::Duration::from_secs_f64(until));
@@ -20758,7 +20764,7 @@ mod tests {
             }
             actor.apply_command(super::engine::actor::TransportCommand::Play);
         }
-        player.clock.set_audio_pts_jump(position);
+        player.clock.set_audio_pts_jump(position, 1.0);
         player.clock.notify_demux_exhausted();
         player
     }
@@ -20853,7 +20859,7 @@ mod tests {
     fn real_short_stream_demux_exhausted_pause_resume_keeps_output_position() {
         let player = selection_player_with_demux_at_eof();
         for position in [2.9, 3.8] {
-            player.clock.set_audio_pts_jump(position);
+            player.clock.set_audio_pts_jump(position, 1.0);
             player.toggle_play();
             let paused = player.position();
             player.toggle_play();
@@ -21115,7 +21121,7 @@ mod tests {
         // wall-clock playback. The displayed PTS stays on the initial frame.
         player
             .clock
-            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs);
+            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs, 1.0);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !player.clock.is_demux_exhausted() && std::time::Instant::now() < deadline {
             let _ = player
@@ -21514,7 +21520,7 @@ mod tests {
         player
             .last_displayed_pts_bits
             .store(f64::NAN.to_bits(), Ordering::Release);
-        player.clock.set_audio_pts_jump(4.0);
+        player.clock.set_audio_pts_jump(4.0, 1.0);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         assert!((player.clock.take_seek_request().unwrap().target_secs - 4.0).abs() < 0.1);
     }
@@ -21546,7 +21552,7 @@ mod tests {
         player
             .last_displayed_pts_bits
             .store(f64::NAN.to_bits(), Ordering::Release);
-        player.clock.set_audio_pts_jump(4.0);
+        player.clock.set_audio_pts_jump(4.0, 1.0);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         let first = player.clock.take_seek_request().unwrap();
         assert!(
@@ -21556,7 +21562,7 @@ mod tests {
         );
         player.apply_desired_audio_track_for_test();
         player.clock.clear_seek_target_override(first.serial);
-        player.clock.set_audio_pts_jump(4.5);
+        player.clock.set_audio_pts_jump(4.5, 1.0);
         assert_eq!(player.select_audio_track(1).outcome, Outcome::Requested);
         let second = player.clock.take_seek_request().unwrap();
         assert!(
@@ -21602,7 +21608,7 @@ mod tests {
         use super::AudioTrackSelectOutcome as Outcome;
         let player = selection_player(true);
         player.set_last_displayed_pts_for_test(5.0);
-        player.clock.set_audio_pts_jump(8.0);
+        player.clock.set_audio_pts_jump(8.0, 1.0);
         assert!(player.position() > 7.9);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         assert!((player.clock.take_seek_request().unwrap().target_secs - 5.0).abs() < 1e-9);
@@ -21714,7 +21720,7 @@ mod tests {
         player.set_last_displayed_pts_for_test(displayed_pts);
         player
             .clock
-            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs);
+            .set_audio_pts_jump(player.info.as_ref().unwrap().duration_secs, 1.0);
         assert!(player.position() > displayed_pts);
         assert_eq!(player.select_audio_track(2).outcome, Outcome::Requested);
         assert_eq!(
@@ -21856,7 +21862,7 @@ mod tests {
             player.engine_event_tx.clone(),
             std::sync::Arc::clone(&player.engine_state_atomic),
         ));
-        player.clock.set_audio_pts_jump(5.4);
+        player.clock.set_audio_pts_jump(5.4, 1.0);
         assert_eq!(player.select_audio_track(0).outcome, Outcome::Requested);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
         let ctx = egui::Context::default();
@@ -24845,6 +24851,57 @@ mod tests {
         player.tick(&egui::Context::default());
         assert_eq!(player.future_frames.len(), 1);
         assert_eq!(player.clock.anchor_pts_for_test(), 5.0);
+    }
+
+    #[test]
+    fn speed_seam_1438_tick_schedules_by_audio_anchor_speed() {
+        use super::engine::clock::ClockAnchor;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        for (actual, requested) in [(2.0, 0.5), (0.5, 2.0)] {
+            let mut player =
+                super::VideoPlayer::stream_ready_disconnected_for_test("speed.mp4".into());
+            #[cfg(windows)]
+            player.configure_native_timing_for_test(5.0, 30.0, true, false);
+            player.displayed_frame_seq.store(1, Ordering::Release);
+            player
+                .engine_state_atomic
+                .store(super::engine::actor::state_code::PLAYING, Ordering::Release);
+            player.clock.notify_audio_active();
+            player.clock.set_playback_speed(actual);
+            // Keep now_secs fixed at 5.0 during this synchronous tick without
+            // sleeping or freezing the Audio anchor's interpolation speed.
+            player.clock.engine_start_playing(ClockAnchor::audio(
+                5.0,
+                Instant::now() + Duration::from_secs(60),
+            ));
+            player.clock.set_playback_speed(requested);
+            let ctx = egui::Context::default();
+
+            #[cfg(windows)]
+            {
+                // Native output's semantic deadline is the end position.
+                assert_eq!(
+                    player.tick(&ctx),
+                    Some(Duration::from_secs_f64(25.0 / actual)),
+                );
+                player.native_output = None;
+            }
+
+            player.video_output = super::VideoOutputState::Presentation;
+            let serial = player.current_seek_serial();
+            player.first_frame_event_last_epoch = Some(serial);
+            let next_pts = 5.2;
+            player
+                .future_frames
+                .push_back(test_video_frame(serial, next_pts));
+            let expected =
+                Duration::from_secs_f64((next_pts - 5.0 - player.repaint_prewake_secs()) / actual);
+            assert_eq!(player.tick(&ctx), Some(expected));
+            assert_eq!(player.future_frames.len(), 1);
+            assert_eq!(player.clock.playback_speed(), requested);
+        }
     }
 
     #[cfg(windows)]

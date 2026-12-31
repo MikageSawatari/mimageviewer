@@ -84,6 +84,7 @@ impl App {
                 | FsZoomModeToggle
                 | FsDisplayMirrorToggle
                 | VideoAudioEffectsToggle
+                | VideoNormalizeToggle
                 | VideoAbRepeat
                 | VideoAbRepeatSetStart
                 | VideoAbRepeatSetEnd
@@ -94,6 +95,8 @@ impl App {
                 | VideoRotateCcw
                 | VideoSpeedUp
                 | VideoSpeedDown
+                | VideoSpeedFineUp
+                | VideoSpeedFineDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
                 | VideoTimelineRangeNarrower
@@ -226,6 +229,8 @@ impl App {
                 | VideoNextAudioTrack
                 | VideoSpeedUp
                 | VideoSpeedDown
+                | VideoSpeedFineUp
+                | VideoSpeedFineDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
                 | VideoTimelineRangeNarrower
@@ -245,6 +250,8 @@ impl App {
                     key,
                     VideoSpeedUp
                         | VideoSpeedDown
+                        | VideoSpeedFineUp
+                        | VideoSpeedFineDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
                         | VideoTimelineRangeNarrower
@@ -261,6 +268,8 @@ impl App {
                         | VideoRotateCcw
                         | VideoSpeedUp
                         | VideoSpeedDown
+                        | VideoSpeedFineUp
+                        | VideoSpeedFineDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
                         | VideoTimelineRangeNarrower
@@ -442,6 +451,7 @@ impl App {
                     | VideoVolumeUp
                     | VideoVolumeDown
                     | VideoAudioEffectsToggle
+                    | VideoNormalizeToggle
                     | VideoMute
                     | VideoLoop
                     | VideoAbRepeat
@@ -450,6 +460,8 @@ impl App {
                     | VideoAbRepeatClear
                     | VideoSpeedUp
                     | VideoSpeedDown
+                    | VideoSpeedFineUp
+                    | VideoSpeedFineDown
                     | VideoSpeedReset
                     | VideoSpeedCycle
                     | VideoSeekStripToggle

@@ -4714,6 +4714,7 @@ pub(crate) struct ParkedLiveMusicWindowInfo {
     pub(crate) continuous_mode: crate::video::VideoContinuousMode,
     pub(crate) row_secs: f64,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
+    pub(crate) norm_popup: crate::video::normalize_types::NormPopupState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
 }
@@ -21109,6 +21110,7 @@ pub struct App {
     pub(crate) cursor_hide_reason: Option<crate::ui_fullscreen::FsCursorHide>,
     /// 動画倍速再生の現在設定。HUD 操作時は settings.video_playback_speed に保存する。
     pub(crate) video_playback_speed: f64,
+    settings_save_due_at: Option<std::time::Instant>,
     /// 動画ミュートのセッション内状態。HUD 操作時は settings.video_muted に保存し、
     /// 次の VideoPlayer 作成時にも引き継ぐ。
     pub(crate) video_session_muted: bool,
@@ -22563,6 +22565,8 @@ impl App {
         raw_develop_executor: Arc<crate::raw::RawDevelopExecutor>,
     ) -> Self {
         settings.raw_develop_parallelism = settings.raw_develop_parallelism.clamp(1, 10);
+        let normalize_boost_level = crate::video::normalize_gain::NormalizeBoostLevel::default();
+        normalize_boost_level.set(settings.audio_normalize_boost_level.min(100));
         let raw_brightness_for_materializer = settings.raw_brightness;
         let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
         let ref_board_history_for_service =
@@ -23689,7 +23693,7 @@ impl App {
             audio_normalize_db,
             normalize_state: None,
             range_fill: None,
-            normalize_boost_level: Default::default(),
+            normalize_boost_level,
             normalize_ui_states: std::collections::HashMap::new(),
             normalize_auto_scan_suppressed: std::collections::HashSet::new(),
             normalize_lookup_tx,
@@ -24178,6 +24182,7 @@ impl App {
             cursor_last_activity: None,
             cursor_hide_reason: None,
             video_playback_speed,
+            settings_save_due_at: None,
             video_session_muted,
             music_analysis_source: None,
             music_analysis: None,
@@ -75190,7 +75195,7 @@ impl App {
         if !viewer_context_is_music_consumer(context) {
             return None;
         }
-        let (position_secs, duration_secs, playing, title, volume, muted) =
+        let (position_secs, duration_secs, playing, title, playback_speed, volume, muted) =
             match context.fs_cache().get(&idx) {
                 Some(FsCacheEntry::Video { player, .. }) => (
                     player.position().max(0.0),
@@ -75201,10 +75206,19 @@ impl App {
                         .and_then(|i| i.title.clone())
                         .filter(|t| !t.trim().is_empty())
                         .unwrap_or_else(|| item.name().to_string()),
+                    player.playback_speed(),
                     player.volume(),
                     player.is_muted(),
                 ),
-                _ => (0.0, 0.0, false, item.name().to_string(), 1.0, false),
+                _ => (
+                    0.0,
+                    0.0,
+                    false,
+                    item.name().to_string(),
+                    self.video_playback_speed,
+                    1.0,
+                    false,
+                ),
             };
         let bookmark_secs: Vec<f64> = context
             .music_bookmarks()
@@ -75218,7 +75232,7 @@ impl App {
             duration_secs,
             playing,
             video_audio_mode,
-            playback_speed: self.video_playback_speed,
+            playback_speed,
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,
@@ -75229,6 +75243,12 @@ impl App {
             continuous_mode: self.video_continuous_mode,
             row_secs: self.settings.music_timeline_row_secs(),
             normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
+            // Parked music chrome is passive; it still needs the global setting for its tooltip.
+            norm_popup: crate::video::normalize_types::NormPopupState {
+                enabled: self.settings.audio_normalize_enabled,
+                level: self.settings.audio_normalize_boost_level.min(100),
+                ..Default::default()
+            },
             bookmark_secs,
             bookmarks_loaded: context.music_bookmarks_loaded(),
         })
@@ -97069,6 +97089,7 @@ impl App {
         self.local_adjust_mask_lasso_points.clear();
         self.local_adjust_mask_shape_drag_start = None;
         self.local_adjust_mask_shape_drag_end = None;
+        self.settings_save_due_at = None;
         self.settings.save();
         // **まず確定する。**保留のままの編集は、メモリにしか無いのでここで消える。
         self.commit_local_adjust_pending_edits();
@@ -124242,7 +124263,10 @@ mod playback_overflow_handoff_tests {
         });
         crate::egui_output::discard_headless_output(output);
         assert!(!app.music_hud_runtime.is_reset_for_test());
-        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::OverflowSpeed;
+        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::child(
+            crate::video::playback_controls::PlaybackChildKind::Speed,
+            crate::video::playback_controls::PlaybackControlPlace::Panel,
+        );
         app.music_speed_wheel_remainder = crate::seekbar_wheel::WheelRemainder::Speed(0.75);
         app.music_hud_last_volume_target = Some(0.5);
         app.settings.video_volume = 0.5; // drag has already applied its live value

@@ -31,7 +31,7 @@ fn start(name: &str, step: Option<(f64, i32)>) -> Session {
     let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
     clock.set_playing(true);
     // This is decoder verification, with no device or wall-clock playback.
-    clock.set_audio_pts_jump(100.0);
+    clock.set_audio_pts_jump(100.0, 1.0);
     if let Some((base, direction)) = step {
         clock.request_frame_step_seek((base - 1.0).max(0.0), base, direction);
     }
@@ -348,7 +348,7 @@ fn player_for_info(info: &VideoInfo, position: f64) -> crate::video::VideoPlayer
         actor.apply_command(crate::video::engine::actor::TransportCommand::Play);
     }
     player.set_last_displayed_pts_for_test(position);
-    player.clock.set_audio_pts_jump(position);
+    player.clock.set_audio_pts_jump(position, 1.0);
     player
 }
 

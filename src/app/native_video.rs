@@ -1683,6 +1683,74 @@ impl App {
             .unwrap_or(crate::video::normalize_types::NormalizeUiState::Off)
     }
 
+    pub(crate) fn norm_popup_state(
+        &self,
+        fs_idx: usize,
+    ) -> crate::video::normalize_types::NormPopupState {
+        use crate::video::normalize_types::{NormPopupState, NormTrackState};
+        let track = if !self.settings.audio_normalize_enabled {
+            NormTrackState::Off
+        } else {
+            self.normalize_key_for_player(fs_idx)
+                .map_or(NormTrackState::Missing, |key| self.norm_track_state(&key))
+        };
+        NormPopupState {
+            enabled: self.settings.audio_normalize_enabled,
+            level: self.settings.audio_normalize_boost_level.min(100),
+            track,
+        }
+    }
+
+    /// The applied track can change at any time, so the caller reads its key once.
+    fn norm_track_state(
+        &self,
+        key: &crate::app::normalize::NormalizeTargetKey,
+    ) -> crate::video::normalize_types::NormTrackState {
+        use crate::video::normalize_gain::{NormalizeTrackGain, TrackRange};
+        use crate::video::normalize_types::{NormTrackState, NormalizeUiState};
+        let Some(player) = self.fs_video_player(key.fs_idx) else {
+            return NormTrackState::Missing;
+        };
+        let scan_active = self.normalize_state.as_ref().is_some_and(|scan| {
+            scan.owner_context_id == self.projected_viewer_context_id()
+                && scan.fs_idx == key.fs_idx
+                && scan.file_path == key.file_path
+                && scan.stream_index == key.stream_index
+        });
+        let fill_active = self.range_fill.as_ref().is_some_and(|fill| {
+            fill.request.path == key.file_path && fill.request.stream_index == key.stream_index
+        });
+        if scan_active || fill_active {
+            return NormTrackState::Measuring;
+        }
+        if matches!(
+            player.normalize_track_gain(key.stream_index),
+            NormalizeTrackGain::Pending(_)
+        ) {
+            return NormTrackState::Missing;
+        }
+        if matches!(
+            self.normalize_ui_states.get(key),
+            Some(NormalizeUiState::OnUnmeasured | NormalizeUiState::ProvisionalApplied { .. })
+        ) {
+            return NormTrackState::Unmeasured;
+        }
+        match player
+            .normalize_track_measurement(key.stream_index)
+            .map(|m| m.range)
+        {
+            Some(TrackRange::Available(range))
+                if range.audio_duration_secs
+                    < crate::video::normalize_boost::MIN_BOOST_DURATION_SECS =>
+            {
+                NormTrackState::Short
+            }
+            Some(TrackRange::Available(range)) => NormTrackState::Range(range.lra_lu),
+            Some(TrackRange::Failed) => NormTrackState::Failed,
+            _ => NormTrackState::Missing,
+        }
+    }
+
     pub(super) fn set_normalize_ui_state_for_player(
         &mut self,
         fs_idx: usize,
@@ -2003,7 +2071,7 @@ impl App {
         }
     }
 
-    /// The App-owned level stays at its initial zero until stage 3 connects the setting.
+    /// Start eligible range-only work using the App-owned boost level.
     fn poll_range_fill(&mut self, boost: u32) {
         self.poll_range_fill_with(boost, |request, cancel, tx, wake| {
             let db_path = crate::audio_normalize_db::AudioNormalizeDb::db_path();
@@ -6269,6 +6337,8 @@ impl App {
             | Ev::SetVideoAnime4kBudget { .. }
             | Ev::RemeasureVideoAnime4k
             | Ev::SetPlaybackSpeed { .. }
+            | Ev::StepPlaybackSpeedFine { .. }
+            | Ev::SetPlaybackSpeedSlider { .. }
             | Ev::CopyFrameToClipboard
             | Ev::FrameStep { .. }
             | Ev::AddBookmarkCurrent
@@ -6289,9 +6359,8 @@ impl App {
             | Ev::AddTag { .. }
             | Ev::RemoveTag { .. }
             | Ev::OpenTagViewForTag { .. }
-            | Ev::ToggleNormalize
+            | Ev::NormPopup(_)
             | Ev::ToggleAudioEffects
-            | Ev::DisableNormalize
             | Ev::CancelNormalizeScan => true,
         }
     }
@@ -7675,6 +7744,20 @@ impl App {
             crate::video::NativeVideoOutputEvent::SetPlaybackSpeed { speed } => {
                 self.handle_video_playback_speed_command(ctx, fs_idx, speed);
             }
+            crate::video::NativeVideoOutputEvent::StepPlaybackSpeedFine { delta } => {
+                self.handle_native_playback_speed_change(
+                    ctx,
+                    fs_idx,
+                    crate::video::clock::PlaybackSpeedChange::StepFine(delta),
+                );
+            }
+            crate::video::NativeVideoOutputEvent::SetPlaybackSpeedSlider { speed } => {
+                self.handle_native_playback_speed_change(
+                    ctx,
+                    fs_idx,
+                    crate::video::clock::PlaybackSpeedChange::Slider(speed),
+                );
+            }
             crate::video::NativeVideoOutputEvent::StepPlaybackSpeed { delta } => {
                 self.step_video_playback_speed(ctx, fs_idx, delta);
             }
@@ -7764,11 +7847,8 @@ impl App {
                 self.toggle_audio_effects_bypass(ctx, VideoKeyActionSurface::Native);
                 self.mark_native_video_hud_activity(ctx);
             }
-            crate::video::NativeVideoOutputEvent::ToggleNormalize => {
-                self.handle_toggle_normalize(ctx, fs_idx);
-            }
-            crate::video::NativeVideoOutputEvent::DisableNormalize => {
-                self.handle_disable_normalize(ctx, fs_idx);
+            crate::video::NativeVideoOutputEvent::NormPopup(action) => {
+                self.handle_norm_popup_action(ctx, fs_idx, action);
             }
             crate::video::NativeVideoOutputEvent::CancelNormalizeScan => {
                 self.handle_cancel_normalize_scan(ctx, fs_idx);
@@ -8552,24 +8632,64 @@ impl App {
         )
     }
 
-    /// 音量ノーマライズ ボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
-    /// OnUnmeasured → スキャン起動)。
+    /// Toggle from the current global setting and acknowledge only an applied change.
     #[cfg(windows)]
-    pub(crate) fn handle_toggle_normalize(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        if self.fullscreen_idx != Some(fs_idx) {
+    fn toggle_normalize_enabled(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        surface: VideoKeyActionSurface,
+    ) -> bool {
+        let enabled = !self.settings.audio_normalize_enabled;
+        self.set_normalize_enabled(ctx, fs_idx, enabled);
+        if self.settings.audio_normalize_enabled != enabled {
+            return false;
+        }
+        let text = if enabled {
+            "ノーマライズ: オン"
+        } else {
+            "ノーマライズ: オフ"
+        }
+        .to_owned();
+        if surface == VideoKeyActionSurface::Native {
+            self.show_native_video_feedback(
+                text,
+                false,
+                crate::feedback::FeedbackKind::Info,
+                crate::feedback::FeedbackTiming::Text,
+            );
+        } else {
+            self.show_music_feedback(Some(fs_idx), text, crate::feedback::FeedbackKind::Info);
+        }
+        true
+    }
+
+    /// Apply an explicit global normalization setting to the current playback.
+    /// Shared by pointer and assigned input, so it never reveals a hidden cursor;
+    /// pointer callers report their own activity.
+    #[cfg(windows)]
+    pub(crate) fn set_normalize_enabled(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        enabled: bool,
+    ) {
+        if self.fullscreen_idx != Some(fs_idx) || (enabled && self.settings.audio_normalize_enabled)
+        {
             return;
         }
         // [Scanning] のモーダル段階だけクリック無効。仮 gain 適用後のバックグラウンド
         // scan 中は、クリック OFF で scan cancel + 全体 OFF にできる。
-        if self.normalize_state.as_ref().is_some_and(|state| {
-            state.owner_context_id == self.projected_viewer_context_id()
-                && !state.provisional_applied
-        }) {
+        if self.normalize_scan_is_modal_for_current_player(fs_idx) {
+            return;
+        }
+        if !enabled {
+            self.disable_normalize_globally();
+            ctx.request_repaint();
             return;
         }
         use crate::video::normalize_types::NormalizeUiState;
         // ── snapshot phase: self の借用を短くする ──
-        let current_state = self.normalize_ui_state_for_player(fs_idx);
         let target_milli = self.settings.clamped_audio_normalize_target_lufs_milli();
         let current_path: Option<PathBuf> = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => Some(player.path().to_path_buf()),
@@ -8579,75 +8699,95 @@ impl App {
             return;
         };
 
-        match current_state {
-            NormalizeUiState::OnApplied { .. } | NormalizeUiState::ProvisionalApplied { .. } => {
-                // [OnApplied/ProvisionalApplied] → [Off]:
-                // グローバル OFF + 全 player に gain=1.0 適用。仮 scan 中なら cancel も行う。
-                self.disable_normalize_globally();
-            }
-            NormalizeUiState::OnUnmeasured => {
-                // [OnUnmeasured] → [Scanning]: グローバル ON は維持、スキャン起動
-                self.start_normalize_scan(fs_idx);
-            }
-            NormalizeUiState::Off => {
-                // [Off] → [OnApplied] or [Scanning]: グローバル ON 化、現在動画 DB lookup
-                self.settings.audio_normalize_enabled = true;
-                self.settings.save();
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.reset_normalize_gains(true);
-                }
-                let lookup = self.audio_normalize_db.as_ref().and_then(|db| {
-                    let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&fs_idx)? else {
-                        return None;
-                    };
-                    let info = player.info()?;
-                    db.lookup(
-                        &current_path,
-                        target_milli,
-                        player.applied_audio_stream_index()?,
-                        info.default_audio_stream_index,
-                    )
-                });
-                if let Some(result) = lookup {
-                    self.apply_normalize_gain_db_to_player(fs_idx, result);
-                    self.set_normalize_ui_state_for_player(
-                        fs_idx,
-                        NormalizeUiState::OnApplied {
-                            gain_db: result.result.gain_db,
-                        },
-                    );
-                } else {
-                    self.start_normalize_scan(fs_idx);
-                }
-                self.start_normalize_lookups_for_selected_tracks(fs_idx);
-                // Every viewer owns its own player tables. Resolve the other
-                // players through their owner's async lookup route.
-                let current_context = self.projected_viewer_context_id();
-                self.start_normalize_lookups_in_mounted_context_except(Some(fs_idx));
-                for context_id in self.viewer_context_ids() {
-                    if context_id != current_context {
-                        self.with_viewer_context(context_id, |context| {
-                            context.start_normalize_lookups_in_mounted_context_except(None);
-                        })
-                        .expect("live viewer context must mount for global Norm ON");
-                    }
-                }
-            }
-            NormalizeUiState::Scanning => {
-                // is_some() ガードで通常到達しない
+        self.settings.audio_normalize_enabled = true;
+        self.settings.save();
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.reset_normalize_gains(true);
+        }
+        let lookup = self.audio_normalize_db.as_ref().and_then(|db| {
+            let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&fs_idx)? else {
+                return None;
+            };
+            let info = player.info()?;
+            db.lookup(
+                &current_path,
+                target_milli,
+                player.applied_audio_stream_index()?,
+                info.default_audio_stream_index,
+            )
+        });
+        if let Some(result) = lookup {
+            self.apply_normalize_gain_db_to_player(fs_idx, result);
+            self.set_normalize_ui_state_for_player(
+                fs_idx,
+                NormalizeUiState::OnApplied {
+                    gain_db: result.result.gain_db,
+                },
+            );
+        } else {
+            self.start_normalize_scan(fs_idx);
+        }
+        self.start_normalize_lookups_for_selected_tracks(fs_idx);
+        // Every viewer owns its own player tables. Resolve the other
+        // players through their owner's async lookup route.
+        let current_context = self.projected_viewer_context_id();
+        self.start_normalize_lookups_in_mounted_context_except(Some(fs_idx));
+        for context_id in self.viewer_context_ids() {
+            if context_id != current_context {
+                self.with_viewer_context(context_id, |context| {
+                    context.start_normalize_lookups_in_mounted_context_except(None);
+                })
+                .expect("live viewer context must mount for global Norm ON");
             }
         }
-        self.mark_native_video_hud_activity(ctx);
+        ctx.request_repaint();
     }
 
-    /// 音量ノーマライズ ボタン右クリック (どの状態からでもグローバル OFF 化、救済経路)。
     #[cfg(windows)]
-    pub(crate) fn handle_disable_normalize(&mut self, ctx: &egui::Context, fs_idx: usize) {
-        if self.fullscreen_idx != Some(fs_idx) {
+    pub(crate) fn handle_norm_popup_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        action: crate::video::normalize_types::NormPopupAction,
+    ) {
+        use crate::video::normalize_types::NormPopupAction;
+        if self.fullscreen_idx != Some(fs_idx)
+            || self.normalize_scan_is_modal_for_current_player(fs_idx)
+        {
             return;
         }
-        self.disable_normalize_globally();
-        self.mark_native_video_hud_activity(ctx);
+        match action {
+            NormPopupAction::Enable | NormPopupAction::Disable => {
+                self.set_normalize_enabled(ctx, fs_idx, action == NormPopupAction::Enable);
+                self.mark_native_video_hud_activity(ctx);
+            }
+            NormPopupAction::SetLevel(level) => {
+                let level = level.min(100);
+                if self.settings.audio_normalize_enabled
+                    && self.settings.audio_normalize_boost_level.min(100) != level
+                {
+                    self.settings.audio_normalize_boost_level = level;
+                    self.normalize_boost_level.set(level);
+                    self.schedule_settings_save(ctx, std::time::Instant::now());
+                    self.mark_native_video_hud_activity(ctx);
+                }
+            }
+            NormPopupAction::Measure => self.measure_normalize_current_track(ctx, fs_idx),
+        }
+    }
+
+    #[cfg(windows)]
+    fn measure_normalize_current_track(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        let Some(key) = self.normalize_key_for_player(fs_idx) else {
+            return;
+        };
+        if self.settings.audio_normalize_enabled
+            && self.norm_track_state(&key)
+                == crate::video::normalize_types::NormTrackState::Unmeasured
+        {
+            self.start_normalize_scan_for_key(key, None);
+            self.mark_native_video_hud_activity(ctx);
+        }
     }
 
     /// 進捗パネル × ボタン or ESC でキャンセル。
@@ -9007,24 +9147,25 @@ impl App {
 
     #[cfg(windows)]
     fn start_normalize_scan_inner(&mut self, fs_idx: usize, was_playing_override: Option<bool>) {
+        if let Some(key) = self.normalize_key_for_player(fs_idx) {
+            self.start_normalize_scan_for_key(key, was_playing_override);
+        }
+    }
+
+    #[cfg(windows)]
+    fn start_normalize_scan_for_key(
+        &mut self,
+        key: crate::app::normalize::NormalizeTargetKey,
+        was_playing_override: Option<bool>,
+    ) {
         use crate::video::normalize_types::NormalizeUiState;
-        let (path, stream_index, was_playing, ui_wake) = match self.fs_cache.get(&fs_idx) {
-            Some(FsCacheEntry::Video { player, .. }) => {
-                let Some(stream_index) = player.applied_audio_stream_index() else {
-                    return;
-                };
-                let was_playing = was_playing_override.unwrap_or_else(|| player.intent_playing());
-                (
-                    player.path().to_path_buf(),
-                    stream_index,
-                    was_playing,
-                    player.ui_wake_handle(),
-                )
-            }
-            _ => return,
+        let Some(player) = self.fs_video_player(key.fs_idx) else {
+            return;
         };
-        let key =
-            crate::app::normalize::NormalizeTargetKey::new(fs_idx, path.clone(), stream_index);
+        let (fs_idx, stream_index) = (key.fs_idx, key.stream_index);
+        let path = key.file_path.clone();
+        let was_playing = was_playing_override.unwrap_or_else(|| player.intent_playing());
+        let ui_wake = player.ui_wake_handle();
         self.range_fill.take();
         self.normalize_auto_scan_suppressed.remove(&key);
         // 後から開始した scan を優先し、既存 scan の所有 context に復帰処理を行う。
@@ -9143,7 +9284,7 @@ impl App {
 
     /// スキャン完了 / キャンセル / エラーを検知して後処理する。`App::update` から毎フレーム呼ぶ。
     #[cfg(windows)]
-    pub(super) fn poll_normalize_scan(&mut self, _ctx: &egui::Context) {
+    pub(super) fn poll_normalize_scan(&mut self, ctx: &egui::Context) {
         use crate::video::normalize_types::NormalizeUiState;
         if self
             .normalize_state
@@ -9230,6 +9371,14 @@ impl App {
                 if still_valid { "applied" } else { "stale" },
                 Some(result.gain_db),
             );
+            if still_valid
+                && self.fullscreen_idx == Some(fs_idx)
+                && self
+                    .music_playback_popup
+                    .child_open(crate::video::playback_controls::PlaybackChildKind::Norm)
+            {
+                self.mark_native_video_hud_activity(ctx);
+            }
             return;
         }
         // 2. 完了確定: state を所有してから後処理
@@ -9369,6 +9518,15 @@ impl App {
                 // unreachable - try_recv が Empty なら return 済み、Disconnected なら Some(Err(()))
             }
         }
+        if still_valid
+            && !state.provisional_applied
+            && self.fullscreen_idx == Some(state.fs_idx)
+            && self
+                .music_playback_popup
+                .child_open(crate::video::playback_controls::PlaybackChildKind::Norm)
+        {
+            self.mark_native_video_hud_activity(ctx);
+        }
     }
 
     /// fs_idx 単位の normalize state を cleanup (close_fullscreen / fs_cache evict 時に呼ぶ)。
@@ -9470,7 +9628,11 @@ impl App {
         } else {
             None
         };
-        player.set_native_normalize_state(NormalizeOverlayState { ui_state, progress });
+        player.set_native_normalize_state(NormalizeOverlayState {
+            ui_state,
+            progress,
+            popup: self.norm_popup_state(fs_idx),
+        });
     }
 
     #[cfg(windows)]
@@ -9531,18 +9693,78 @@ impl App {
         fs_idx: usize,
         speed: f64,
     ) {
-        if self.fullscreen_idx != Some(fs_idx) {
-            return;
+        self.handle_native_playback_speed_change(
+            ctx,
+            fs_idx,
+            crate::video::clock::PlaybackSpeedChange::Set(speed),
+        );
+    }
+
+    #[cfg(windows)]
+    fn handle_native_playback_speed_change(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        change: crate::video::clock::PlaybackSpeedChange,
+    ) {
+        if self.handle_video_playback_speed_change(ctx, fs_idx, change, std::time::Instant::now()) {
+            self.mark_native_video_hud_activity(ctx);
         }
-        let speed = crate::video::clock::clamp_playback_speed(speed);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handle_video_playback_speed_change(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        change: crate::video::clock::PlaybackSpeedChange,
+        now: std::time::Instant,
+    ) -> bool {
+        use crate::video::clock::{
+            PlaybackSpeedChange, clamp_playback_speed, step_playback_speed_fine,
+        };
+        if self.fullscreen_idx != Some(fs_idx) {
+            return false;
+        }
+        let current = self
+            .fs_video_player(fs_idx)
+            .map(|player| player.playback_speed());
+        let speed = match change {
+            PlaybackSpeedChange::Set(speed) | PlaybackSpeedChange::Slider(speed) => {
+                clamp_playback_speed(speed)
+            }
+            PlaybackSpeedChange::StepFine(delta) => {
+                let Some(speed) =
+                    step_playback_speed_fine(current.unwrap_or(self.video_playback_speed), delta)
+                else {
+                    return false;
+                };
+                speed
+            }
+        };
+        let slider = matches!(change, PlaybackSpeedChange::Slider(_));
+        if slider && current.is_some_and(|current| (current - speed).abs() <= 1.0e-9) {
+            return false;
+        }
         self.video_playback_speed = speed;
-        if (self.settings.video_playback_speed - speed).abs() > 1.0e-9 {
+        let settings_changed = (self.settings.video_playback_speed - speed).abs() > 1.0e-9;
+        if settings_changed {
             self.settings.video_playback_speed = speed;
+        }
+        if slider {
+            // Even if another window already selected this global value, this
+            // player's effective speed just changed.
+            self.schedule_settings_save(ctx, now);
+        } else if settings_changed || self.settings_save_due_at.is_some() {
+            self.settings_save_due_at = None;
             self.settings.save();
         }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.set_playback_speed(speed);
-            self.mark_native_video_hud_activity(ctx);
+            ctx.request_repaint();
+            true
+        } else {
+            false
         }
     }
 
@@ -9998,6 +10220,7 @@ impl App {
             audio_effects: self
                 .keymap
                 .ui_chord_label(KeyAction::VideoAudioEffectsToggle),
+            normalize: self.keymap.ui_chord_label(KeyAction::VideoNormalizeToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
             ab_repeat: self.keymap.ui_chord_label(KeyAction::VideoAbRepeat),
             speed_up: self.keymap.ui_chord_label(KeyAction::VideoSpeedUp),
@@ -13969,6 +14192,7 @@ impl App {
                 KeyAction::VideoPlayPause
                     | KeyAction::VideoMute
                     | KeyAction::VideoAudioEffectsToggle
+                    | KeyAction::VideoNormalizeToggle
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
@@ -13978,6 +14202,8 @@ impl App {
                     | KeyAction::VideoAbRepeatClear
                     | KeyAction::VideoSpeedUp
                     | KeyAction::VideoSpeedDown
+                    | KeyAction::VideoSpeedFineUp
+                    | KeyAction::VideoSpeedFineDown
                     | KeyAction::VideoSpeedReset
                     | KeyAction::VideoSpeedCycle
                     | KeyAction::VideoSeekStart
@@ -14141,6 +14367,8 @@ impl App {
             action,
             KeyAction::VideoSpeedUp
                 | KeyAction::VideoSpeedDown
+                | KeyAction::VideoSpeedFineUp
+                | KeyAction::VideoSpeedFineDown
                 | KeyAction::VideoSpeedReset
                 | KeyAction::VideoSpeedCycle
         ) {
@@ -14155,6 +14383,18 @@ impl App {
             match action {
                 KeyAction::VideoSpeedUp => self.step_video_playback_speed(ctx, fs_idx, 1),
                 KeyAction::VideoSpeedDown => self.step_video_playback_speed(ctx, fs_idx, -1),
+                KeyAction::VideoSpeedFineUp | KeyAction::VideoSpeedFineDown => {
+                    let delta = if action == KeyAction::VideoSpeedFineUp {
+                        1
+                    } else {
+                        -1
+                    };
+                    self.handle_native_playback_speed_change(
+                        ctx,
+                        fs_idx,
+                        crate::video::clock::PlaybackSpeedChange::StepFine(delta),
+                    );
+                }
                 _ => {
                     let next = if action == KeyAction::VideoSpeedReset {
                         Some(1.0)
@@ -14278,6 +14518,11 @@ impl App {
             }
             KeyAction::VideoAudioEffectsToggle => {
                 self.toggle_audio_effects_bypass(ctx, surface);
+            }
+            KeyAction::VideoNormalizeToggle => {
+                if !self.toggle_normalize_enabled(ctx, fs_idx, surface) {
+                    return rejected();
+                }
             }
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
@@ -14499,9 +14744,12 @@ impl App {
                 KeyAction::VideoVolumeUp,
                 KeyAction::VideoVolumeDown,
                 KeyAction::VideoAudioEffectsToggle,
+                KeyAction::VideoNormalizeToggle,
                 KeyAction::VideoMute,
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
                 KeyAction::VideoAbRepeat,
@@ -14593,7 +14841,7 @@ impl App {
             }
         }
         // 音声 VST シェル (Inc 6 ②-3): Escape はモード離脱、他キーは動画専用 (tile / frame step 等)
-        // が多く audio に不適なので無視する。FX のキーだけは共通の操作として許可する。
+        // が多く audio に不適なので無視する。FX と Norm のキーは共通の操作として許可する。
         if self
             .music_vst_shell
             .as_ref()
@@ -14610,20 +14858,24 @@ impl App {
                 );
             }
             if !key.repeat
-                && self
-                    .keymap
-                    .matches_vk_action(KeyAction::VideoAudioEffectsToggle, &key)
                 && !self.native_video_script_input_blocked()
                 && !self.normalize_scan_is_modal_for_current_player(fs_idx)
                 && self.fs_context_menu_idx.is_none()
             {
-                self.execute_video_key_action(
-                    ctx,
-                    fs_idx,
+                for action in [
                     KeyAction::VideoAudioEffectsToggle,
-                    VideoKeyActionSurface::Native,
-                );
-                return NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle);
+                    KeyAction::VideoNormalizeToggle,
+                ] {
+                    if self.keymap.matches_vk_action(action, &key) {
+                        self.execute_video_key_action(
+                            ctx,
+                            fs_idx,
+                            action,
+                            VideoKeyActionSurface::Native,
+                        );
+                        return NativeVideoKeyOutcome::Action(action);
+                    }
+                }
             }
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell);
         }
@@ -15270,6 +15522,20 @@ impl App {
                 )
                 .outcome
             }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoNormalizeToggle, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoNormalizeToggle,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
             // M: mute
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoMute, &key) => {
                 self.execute_native_video_resolved_action(
@@ -15300,6 +15566,34 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoSpeedDown,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedFineUp, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineUp,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoSpeedFineDown, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineDown,
                     close_owner,
                     &mut hud_activity,
                 )
@@ -16331,6 +16625,8 @@ impl App {
                 | Ev::SetVolume { .. }
                 | Ev::FinishVolumeDrag { .. }
                 | Ev::SetPlaybackSpeed { .. }
+                | Ev::StepPlaybackSpeedFine { .. }
+                | Ev::SetPlaybackSpeedSlider { .. }
                 | Ev::StepPlaybackSpeed { .. }
                 | Ev::SelectAudioTrack { .. }
                 | Ev::TogglePerfOverlay
@@ -16347,10 +16643,9 @@ impl App {
                 | Ev::Vst3SetBypass { .. }
                 | Ev::Vst3LoadChainSlot { .. }
                 | Ev::Vst3SaveChainSlot { .. }
-                | Ev::ToggleNormalize
+                | Ev::NormPopup(_)
             | Ev::ToggleAudioEffects
-                | Ev::DisableNormalize
-                | Ev::CancelNormalizeScan
+                    | Ev::CancelNormalizeScan
         )
     }
 
@@ -21331,6 +21626,278 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn speed_fine_1438_native_popup_commands_apply_and_debounce_settings() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        use crate::video::clock::PlaybackSpeedChange;
+        use crate::video::native_presenter::{
+            NativeOverlayCommand, native_speed_fine_commands_for_test,
+        };
+        use std::time::{Duration, Instant};
+
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let probe = match app.fs_cache.get_mut(&idx) {
+            Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+        app.video_playback_speed = 2.5;
+        let (step, slider) = native_speed_fine_commands_for_test();
+        let step: Vec<_> = step
+            .into_iter()
+            .filter(|c| matches!(c, NativeOverlayCommand::StepPlaybackSpeedFine { .. }))
+            .collect();
+        assert_eq!(step.len(), 1);
+        for command in step {
+            probe.send_overlay_command(command);
+        }
+        for envelope in app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events()
+        {
+            assert!(matches!(
+                envelope.event,
+                Ev::StepPlaybackSpeedFine { delta: 1 }
+            ));
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.05);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.05);
+
+        let saves = crate::settings::save_attempts_for_test();
+        let mut slider_commands = 0;
+        for command in slider {
+            if matches!(command, NativeOverlayCommand::SetPlaybackSpeedSlider { .. }) {
+                slider_commands += 1;
+                probe.send_overlay_command(command);
+            }
+        }
+        assert!(slider_commands > 0);
+        for envelope in app
+            .fs_video_player(idx)
+            .unwrap()
+            .drain_native_presenter_events()
+        {
+            assert!(matches!(
+                envelope.event,
+                Ev::SetPlaybackSpeedSlider { speed: 1.75 }
+            ));
+            app.handle_native_video_output_event(&ctx, idx, envelope.source_epoch, envelope.event);
+        }
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 1.75);
+        assert_eq!(app.settings.video_playback_speed, 1.75);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        let first_deadline = app.settings_save_due_at.unwrap();
+        let now = first_deadline - Duration::from_millis(800);
+        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(1.75), now);
+        assert_eq!(app.settings_save_due_at, Some(first_deadline));
+        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(1.8), now);
+        let last_deadline = now + Duration::from_secs(1);
+        assert_eq!(app.settings_save_due_at, Some(last_deadline));
+        app.poll_scheduled_settings_save(&ctx, first_deadline);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, last_deadline);
+        app.poll_scheduled_settings_save(&ctx, last_deadline + Duration::from_secs(1));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(app.settings_save_due_at, None);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.8);
+
+        // The shared exit checkpoint includes an unexpired scheduled value.
+        app.handle_video_playback_speed_change(
+            &ctx,
+            idx,
+            PlaybackSpeedChange::Slider(0.85),
+            Instant::now(),
+        );
+        assert!(app.settings_save_due_at.is_some());
+        app.persist_window_state_and_flush(crate::app::PersistScope::ProcessIsStopping);
+        assert_eq!(app.settings_save_due_at, None);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 0.85);
+    }
+
+    #[test]
+    fn speed_fine_1438_same_slider_step_is_noop_in_active_video_and_music() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        use crate::video::clock::PlaybackSpeedChange;
+        use std::time::{Duration, Instant};
+
+        for audio in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            if audio {
+                app.items[idx] = GridItem::Audio(PathBuf::from(r"C:\clips\speed-fine.flac"));
+            }
+            let ctx = egui::Context::default();
+            app.fs_video_player(idx).unwrap().set_playback_speed(1.0);
+            // Another window may already have selected a different global value.
+            app.video_playback_speed = 1.5;
+            app.settings.video_playback_speed = 1.5;
+            app.fs_feedback_toast = None;
+            let epoch = app
+                .fs_video_player(idx)
+                .unwrap()
+                .native_source_epoch()
+                .unwrap();
+            let now = Instant::now();
+            let saves = crate::settings::save_attempts_for_test();
+            let activity = app.cursor_last_activity;
+            let seek_serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            let moves = app.fs_video_player(idx).unwrap().playback_moves();
+            for deadline in [None, Some(now + Duration::from_millis(400))] {
+                app.settings_save_due_at = deadline;
+                if audio {
+                    assert!(!app.handle_video_playback_speed_change(
+                        &ctx,
+                        idx,
+                        PlaybackSpeedChange::Slider(1.0),
+                        now,
+                    ));
+                } else {
+                    app.handle_native_video_output_event(
+                        &ctx,
+                        idx,
+                        epoch,
+                        Ev::SetPlaybackSpeedSlider { speed: 1.0 },
+                    );
+                }
+                assert_eq!(app.video_playback_speed, 1.5);
+                assert_eq!(app.settings.video_playback_speed, 1.5);
+                assert_eq!(crate::settings::save_attempts_for_test(), saves);
+                assert_eq!(app.settings_save_due_at, deadline);
+                assert_eq!(app.cursor_last_activity, activity);
+                assert!(app.fs_feedback_toast.is_none());
+                let player = app.fs_video_player(idx).unwrap();
+                assert_eq!(player.playback_speed(), 1.0);
+                assert_eq!(player.current_seek_serial(), seek_serial);
+                assert_eq!(player.playback_moves(), moves);
+            }
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_new_events_follow_preset_activation_and_epoch() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        let initial = app.fs_video_player(idx).unwrap().playback_speed();
+        for event in [
+            Ev::SetPlaybackSpeed { speed: initial },
+            Ev::SetPlaybackSpeedSlider { speed: initial },
+            Ev::StepPlaybackSpeedFine { delta: 1 },
+            Ev::SetPlaybackSpeedSlider { speed: 2.0 },
+        ] {
+            assert!(App::native_video_output_event_is_parked_live_hud_click_activation(&event));
+            assert!(App::native_event_allowed_in_music_shell(&event));
+            assert!(!app.native_video_output_event_allowed_while_parked_live(&event));
+            app.handle_native_video_output_event(&ctx, idx, epoch.wrapping_add(1), event);
+            assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), initial);
+            assert!(app.settings_save_due_at.is_none());
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_paused_player_and_source_switch_keep_app_save_deadline() {
+        use crate::video::clock::PlaybackSpeedChange;
+        use std::time::{Duration, Instant};
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        let other_idx = app.items.len();
+        let path = PathBuf::from(r"C:\clips\speed-fine-other.mp4");
+        let other = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        other.set_playback_speed(1.25);
+        app.items.push(GridItem::Video(path));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.fs_cache.insert(
+            other_idx,
+            FsCacheEntry::Video {
+                player: Box::new(other),
+                load_seq: 0,
+            },
+        );
+        app.fs_video_player(idx).unwrap().set_playing(false);
+        let now = Instant::now();
+        let saves = crate::settings::save_attempts_for_test();
+        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(0.85), now);
+        assert!(!app.fs_video_player(idx).unwrap().is_playing());
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.85);
+        assert_eq!(
+            app.fs_video_player(other_idx).unwrap().playback_speed(),
+            1.25
+        );
+        assert_eq!(app.video_playback_speed, 0.85);
+        app.fullscreen_idx = Some(other_idx);
+        assert!(!app.handle_video_playback_speed_change(
+            &ctx,
+            idx,
+            PlaybackSpeedChange::Slider(2.0),
+            now + Duration::from_millis(100),
+        ));
+        assert_eq!(app.settings_save_due_at, Some(now + Duration::from_secs(1)));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, now + Duration::from_secs(1));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 0.85);
+        app.handle_video_playback_speed_change(
+            &ctx,
+            other_idx,
+            PlaybackSpeedChange::StepFine(1),
+            now + Duration::from_secs(2),
+        );
+        assert_eq!(
+            app.fs_video_player(other_idx).unwrap().playback_speed(),
+            1.3
+        );
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.85);
+    }
+
+    #[test]
+    fn norm_popup_1377_stale_slider_intents_cannot_change_setting() {
+        use crate::video::{NativeVideoOutputEvent, normalize_types::NormPopupAction};
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.settings.audio_normalize_enabled = true;
+        let epoch = app
+            .fs_video_player(idx)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            epoch,
+            NativeVideoOutputEvent::NormPopup(NormPopupAction::SetLevel(70)),
+        );
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        let deadline = app.settings_save_due_at;
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            epoch.wrapping_add(1),
+            NativeVideoOutputEvent::NormPopup(NormPopupAction::SetLevel(100)),
+        );
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        app.fullscreen_idx = Some(idx + 1);
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::SetLevel(100));
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        app.fullscreen_idx = Some(idx);
+        app.set_normalize_enabled(&ctx, idx, false);
+        app.handle_norm_popup_action(&ctx, idx, NormPopupAction::SetLevel(100));
+        assert_eq!(app.normalize_boost_level.get(), 70);
+        assert_eq!(app.settings.audio_normalize_boost_level, 70);
+        assert_eq!(app.settings_save_due_at, deadline);
+        app.poll_scheduled_settings_save(&ctx, deadline.unwrap());
+        assert_eq!(
+            crate::settings::Settings::load().audio_normalize_boost_level,
+            70
+        );
+    }
+
+    #[test]
     fn playback_speed_native_steps_use_current_player_and_reject_old_epoch_or_parked_input() {
         use crate::video::NativeVideoOutputEvent as Ev;
         let (mut app, idx) = setup_seek_app();
@@ -21395,6 +21962,8 @@ mod configurable_video_seek_dispatch_tests {
         for action in [
             KeyAction::VideoSpeedUp,
             KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedFineUp,
+            KeyAction::VideoSpeedFineDown,
             KeyAction::VideoSpeedReset,
             KeyAction::VideoSpeedCycle,
         ] {
@@ -21426,6 +21995,8 @@ mod configurable_video_seek_dispatch_tests {
             for action in [
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
             ] {
@@ -21768,6 +22339,203 @@ mod configurable_video_seek_dispatch_tests {
     }
 
     #[test]
+    fn normalize_toggle_1377_native_shortcut_labels_follow_keymap() {
+        let (mut app, _) = setup_seek_app();
+        assert!(app.native_overlay_shortcut_labels().normalize.is_none());
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoNormalizeToggle = Ctrl+Alt+Left\n",
+        );
+        assert_eq!(
+            app.native_overlay_shortcut_labels().normalize,
+            app.keymap.ui_chord_label(KeyAction::VideoNormalizeToggle),
+        );
+        assert!(app.native_overlay_shortcut_labels().normalize.is_some());
+    }
+
+    #[test]
+    fn normalize_toggle_1377_off_modal_feedback_and_popup_state() {
+        use crate::video::normalize_types::NormalizeUiState;
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        use VideoKeyActionSurface::{EguiMusic, EguiVideo, Native};
+
+        for surface in [Native, EguiVideo, EguiMusic] {
+            for state in [
+                NormalizeUiState::Off,
+                NormalizeUiState::OnUnmeasured,
+                NormalizeUiState::OnApplied { gain_db: -1.9 },
+                NormalizeUiState::ProvisionalApplied { gain_db: -1.9 },
+                NormalizeUiState::Scanning,
+            ] {
+                for popup in [
+                    PlaybackPopup::Closed,
+                    PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Bar),
+                    PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Panel),
+                ] {
+                    let (mut app, idx) = setup_seek_app();
+                    let ctx = egui::Context::default();
+                    if surface == EguiMusic {
+                        app.video_audio_mode = Some(idx);
+                    }
+                    app.settings.audio_normalize_enabled = true;
+                    app.music_playback_popup = popup;
+                    app.set_normalize_ui_state_for_player(idx, state);
+                    let mut scan_cancel = None;
+                    if matches!(
+                        state,
+                        NormalizeUiState::Scanning | NormalizeUiState::ProvisionalApplied { .. }
+                    ) {
+                        let key = app.normalize_key_for_player(idx).unwrap();
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                            owner_context_id: app.projected_viewer_context_id(),
+                            fs_idx: idx,
+                            stream_index: key.stream_index,
+                            cancel: cancel.clone(),
+                            progress: Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: mpsc::channel().1,
+                            was_playing: false,
+                            file_path: key.file_path,
+                            target_lufs_milli: app
+                                .settings
+                                .clamped_audio_normalize_target_lufs_milli(),
+                            provisional_applied: state != NormalizeUiState::Scanning,
+                            provisional_result: None,
+                            _join: std::thread::spawn(|| {}),
+                        });
+                        scan_cancel = Some(cancel);
+                    }
+                    let modal = state == NormalizeUiState::Scanning;
+                    assert_eq!(app.normalize_scan_is_modal_for_current_player(idx), modal);
+                    let probe = match app.fs_cache.get_mut(&idx).unwrap() {
+                        FsCacheEntry::Video { player, .. } => {
+                            player.install_native_ui_probe_for_test()
+                        }
+                        _ => unreachable!(),
+                    };
+                    app.fs_feedback_toast = None;
+                    let saves = crate::settings::save_attempts_for_test();
+                    app.cursor_last_activity = None;
+                    app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+                    let result = app.execute_video_key_action(
+                        &ctx,
+                        idx,
+                        KeyAction::VideoNormalizeToggle,
+                        surface,
+                    );
+                    assert!(app.cursor_last_activity.is_none());
+                    assert!(matches!(
+                        app.cursor_hide_reason,
+                        Some(crate::ui_fullscreen::FsCursorHide::Idle)
+                    ));
+                    assert_eq!(matches!(result, VideoKeyActionResult::Rejected), modal);
+                    assert_eq!(app.settings.audio_normalize_enabled, modal);
+                    assert_eq!(app.music_playback_popup, popup);
+                    assert_eq!(app.normalize_state.is_some(), modal);
+                    if let Some(cancel) = scan_cancel {
+                        assert_eq!(cancel.load(Ordering::Acquire), !modal);
+                    }
+                    let native = probe.drain_toasts();
+                    let egui = app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str());
+                    if modal {
+                        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+                        assert!(native.is_empty());
+                        assert!(egui.is_none());
+                    } else if surface != EguiMusic {
+                        // Both video surfaces publish through the native overlay only.
+                        assert_eq!(native.len(), 1);
+                        assert_eq!(native[0].0, "ノーマライズ: オフ");
+                        assert!(egui.is_none());
+                    } else {
+                        assert!(native.is_empty());
+                        assert_eq!(egui, Some("ノーマライズ: オフ"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_toggle_1377_pointer_action_reveals_cursor() {
+        use crate::video::normalize_types::NormPopupAction;
+        let (mut app, idx) = setup_seek_app();
+        app.settings.audio_normalize_enabled = true;
+        app.cursor_last_activity = None;
+        app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+        app.handle_norm_popup_action(&egui::Context::default(), idx, NormPopupAction::Disable);
+        assert!(!app.settings.audio_normalize_enabled);
+        assert!(app.cursor_last_activity.is_some());
+        assert!(app.cursor_hide_reason.is_none());
+    }
+
+    #[test]
+    fn normalize_toggle_1377_uncached_enable_notifies_and_keeps_popup() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        use VideoKeyActionSurface::{EguiMusic, EguiVideo, Native};
+
+        for surface in [Native, EguiVideo, EguiMusic] {
+            for popup in [
+                PlaybackPopup::Closed,
+                PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Bar),
+            ] {
+                let (mut app, idx) = setup_seek_app();
+                let ctx = egui::Context::default();
+                if surface == EguiMusic {
+                    app.video_audio_mode = Some(idx);
+                }
+                app.settings.audio_normalize_enabled = false;
+                app.music_playback_popup = popup;
+                app.audio_normalize_db = None;
+                let path = app.tmp.path().join("unmeasured.mp4");
+                app.items[idx] = GridItem::Video(path.clone());
+                app.fs_cache.insert(
+                    idx,
+                    FsCacheEntry::Video {
+                        player: Box::new(
+                            crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                        ),
+                        load_seq: 0,
+                    },
+                );
+                let probe = match app.fs_cache.get_mut(&idx).unwrap() {
+                    FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
+                    _ => unreachable!(),
+                };
+                app.fs_feedback_toast = None;
+                assert!(matches!(
+                    app.execute_video_key_action(
+                        &ctx,
+                        idx,
+                        KeyAction::VideoNormalizeToggle,
+                        surface
+                    ),
+                    VideoKeyActionResult::Accepted(_)
+                ));
+                assert!(app.settings.audio_normalize_enabled);
+                assert!(app.normalize_scan_is_modal_for_current_player(idx));
+                assert_eq!(app.music_playback_popup, popup);
+                let native = probe.drain_toasts();
+                let egui = app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str());
+                if surface != EguiMusic {
+                    // Both video surfaces publish through the native overlay only.
+                    assert_eq!(native.len(), 1);
+                    assert_eq!(native[0].0, "ノーマライズ: オン");
+                    assert!(egui.is_none());
+                } else {
+                    assert!(native.is_empty());
+                    assert_eq!(egui, Some("ノーマライズ: オン"));
+                }
+                app.handle_cancel_normalize_scan(&ctx, idx);
+            }
+        }
+    }
+
+    #[test]
     fn playback_key_feedback_is_single_surface_for_music_native_and_fx_hud() {
         use VideoKeyActionSurface::{EguiMusic, Native};
         for surface in [Native, EguiMusic] {
@@ -21890,6 +22658,42 @@ mod configurable_video_seek_dispatch_tests {
 
     #[test]
     fn playback_speed_three_surfaces_save_and_notify_only_on_change() {
+        assert_playback_speed_actions_save_and_notify(
+            &[
+                (KeyAction::VideoSpeedUp, 1.25, 1.5),
+                (KeyAction::VideoSpeedDown, 1.5, 1.25),
+                (KeyAction::VideoSpeedReset, 1.25, 1.0),
+                (KeyAction::VideoSpeedCycle, 1.25, 1.5),
+                (KeyAction::VideoSpeedCycle, 2.0, 1.0),
+            ],
+            &[
+                (KeyAction::VideoSpeedUp, 3.0),
+                (KeyAction::VideoSpeedDown, 0.5),
+                (KeyAction::VideoSpeedReset, 1.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn speed_fine_1438_three_surfaces_apply_save_and_notify_only_on_change() {
+        assert_playback_speed_actions_save_and_notify(
+            &[
+                (KeyAction::VideoSpeedFineUp, 0.9, 0.95),
+                (KeyAction::VideoSpeedFineUp, 0.33, 0.5),
+                (KeyAction::VideoSpeedFineDown, 1.11, 1.1),
+                (KeyAction::VideoSpeedFineDown, 4.0, 3.0),
+            ],
+            &[
+                (KeyAction::VideoSpeedFineUp, 3.0),
+                (KeyAction::VideoSpeedFineDown, 0.5),
+            ],
+        );
+    }
+
+    fn assert_playback_speed_actions_save_and_notify(
+        changes: &[(KeyAction, f64, f64)],
+        unchanged: &[(KeyAction, f64)],
+    ) {
         use VideoKeyActionSurface::*;
         for surface in [Native, EguiVideo, EguiMusic] {
             let (mut app, idx) = setup_seek_app();
@@ -21906,13 +22710,7 @@ mod configurable_video_seek_dispatch_tests {
                 _ => unreachable!(),
             };
             app.settings.video_speed_cycle = vec![1.0, 1.5, 2.0];
-            for (action, before, expected) in [
-                (KeyAction::VideoSpeedUp, 1.25, 1.5),
-                (KeyAction::VideoSpeedDown, 1.5, 1.25),
-                (KeyAction::VideoSpeedReset, 1.25, 1.0),
-                (KeyAction::VideoSpeedCycle, 1.25, 1.5),
-                (KeyAction::VideoSpeedCycle, 2.0, 1.0),
-            ] {
+            for &(action, before, expected) in changes {
                 app.fs_video_player(idx).unwrap().set_playback_speed(before);
                 app.fs_feedback_toast = None;
                 probe.drain_toasts();
@@ -21943,22 +22741,55 @@ mod configurable_video_seek_dispatch_tests {
                     );
                 }
             }
-            for (action, current) in [
-                (KeyAction::VideoSpeedUp, 3.0),
-                (KeyAction::VideoSpeedDown, 0.5),
-                (KeyAction::VideoSpeedReset, 1.0),
-            ] {
+            for &(action, current) in unchanged {
                 app.fs_video_player(idx)
                     .unwrap()
                     .set_playback_speed(current);
                 app.fs_feedback_toast = None;
                 probe.drain_toasts();
+                let saves = crate::settings::save_attempts_for_test();
                 app.execute_video_key_action(&ctx, idx, action, surface);
                 assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), current);
+                assert_eq!(crate::settings::save_attempts_for_test(), saves);
                 assert!(app.fs_feedback_toast.is_none());
                 assert!(probe.drain_toasts().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn speed_fine_1438_native_rebound_keys_ignore_repeat_and_vst_shell() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoSpeedFineUp = F16\nVideoSpeedFineDown = F17\n",
+        );
+        app.fs_video_player(idx).unwrap().set_playback_speed(0.9);
+        let mut up = native_key(0x7F, false, false);
+        up.repeat = true;
+        app.dispatch_native_video_key_event(&ctx, idx, up);
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.9);
+        up.repeat = false;
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, up),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineUp)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.95);
+        let down = native_key(0x80, false, false);
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, down),
+            NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineDown)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.9);
+        app.music_vst_shell = Some(super::super::MusicVstShell {
+            fs_idx: idx,
+            phase: crate::app::MusicVstShellPhase::Active,
+        });
+        assert!(matches!(
+            app.dispatch_native_video_key_event(&ctx, idx, up),
+            NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::MusicVstShell)
+        ));
+        assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.9);
     }
 
     #[test]

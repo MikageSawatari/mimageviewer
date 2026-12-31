@@ -26,7 +26,7 @@ impl Session {
         ffmpeg_the_third::init().unwrap();
         clock.set_playing(true);
         // Decode against a clock past fixture EOF rather than wall time.
-        clock.set_audio_pts_jump(100.0);
+        clock.set_audio_pts_jump(100.0, 1.0);
         let cancel = Arc::new(AtomicBool::new(false));
         let skipped = Arc::new(AtomicU64::new(0));
         let (event_tx, events) = bounded(256);
@@ -85,7 +85,7 @@ impl Session {
                 // Stand in for the presenter's successful first-frame adoption,
                 // then keep decoding headlessly instead of pacing in real time.
                 self.clock.clear_seek_target_override(serial);
-                self.clock.set_audio_pts_jump(100.0);
+                self.clock.set_audio_pts_jump(100.0, 1.0);
             }
             if self.clock.video_decoded_eos(serial)
                 && self.clock.audio_decoded_eos(serial)

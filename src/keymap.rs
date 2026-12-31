@@ -2112,6 +2112,7 @@ pub enum KeyAction {
     VideoPrevFile,
     VideoMute,
     VideoAudioEffectsToggle,
+    VideoNormalizeToggle,
     VideoLoop,
     VideoAbRepeat,
     VideoAbRepeatSetStart,
@@ -2119,6 +2120,8 @@ pub enum KeyAction {
     VideoAbRepeatClear,
     VideoSpeedUp,
     VideoSpeedDown,
+    VideoSpeedFineUp,
+    VideoSpeedFineDown,
     VideoSpeedReset,
     VideoSpeedCycle,
 
@@ -2888,6 +2891,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoPrevFile,
     KeyAction::VideoMute,
     KeyAction::VideoAudioEffectsToggle,
+    KeyAction::VideoNormalizeToggle,
     KeyAction::VideoLoop,
     KeyAction::VideoAbRepeat,
     KeyAction::VideoAbRepeatSetStart,
@@ -2895,6 +2899,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoAbRepeatClear,
     KeyAction::VideoSpeedUp,
     KeyAction::VideoSpeedDown,
+    KeyAction::VideoSpeedFineUp,
+    KeyAction::VideoSpeedFineDown,
     KeyAction::VideoSpeedReset,
     KeyAction::VideoSpeedCycle,
     KeyAction::VideoRotateCw,
@@ -4818,12 +4824,15 @@ impl KeyAction {
             | VideoVolumeDown
             | VideoMute
             | VideoAudioEffectsToggle
+            | VideoNormalizeToggle
             | VideoLoop
             | VideoAbRepeat
             | VideoAbRepeatSetEnd
             | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
+            | VideoSpeedFineUp
+            | VideoSpeedFineDown
             | VideoSpeedReset
             | VideoSpeedCycle
             | VideoRotateCw
@@ -6145,6 +6154,7 @@ impl KeyAction {
             VideoPrevFile => "VideoPrevFile",
             VideoMute => "VideoMute",
             VideoAudioEffectsToggle => "VideoAudioEffectsToggle",
+            VideoNormalizeToggle => "VideoNormalizeToggle",
             VideoLoop => "VideoLoop",
             VideoAbRepeat => "VideoAbRepeat",
             VideoAbRepeatSetStart => "VideoAbRepeatSetStart",
@@ -6152,6 +6162,8 @@ impl KeyAction {
             VideoAbRepeatClear => "VideoAbRepeatClear",
             VideoSpeedUp => "VideoSpeedUp",
             VideoSpeedDown => "VideoSpeedDown",
+            VideoSpeedFineUp => "VideoSpeedFineUp",
+            VideoSpeedFineDown => "VideoSpeedFineDown",
             VideoSpeedReset => "VideoSpeedReset",
             VideoSpeedCycle => "VideoSpeedCycle",
 
@@ -7084,6 +7096,7 @@ impl KeyAction {
             VideoPrevFile => "前のファイルへ移動する",
             VideoMute => "動画のミュートを切り替える",
             VideoAudioEffectsToggle => "音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする",
+            VideoNormalizeToggle => "音量ノーマライズをオン・オフする",
             VideoLoop => "動画のループ方式を順に切り替える",
             VideoAbRepeat => "A-B リピートの A・B を決める / 解除する",
             VideoAbRepeatSetStart => "A-B リピートの始点 (A) を今の位置にする",
@@ -7091,6 +7104,8 @@ impl KeyAction {
             VideoAbRepeatClear => "A-B リピートを解除する",
             VideoSpeedUp => "再生速度を上げる",
             VideoSpeedDown => "再生速度を下げる",
+            VideoSpeedFineUp => "再生速度を少し上げる (0.05)",
+            VideoSpeedFineDown => "再生速度を少し下げる (0.05)",
             VideoSpeedReset => "再生速度を x1 に戻す",
             VideoSpeedCycle => "決めた再生速度を順に切り替える",
 
@@ -7811,6 +7826,7 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoAudioEffectsToggle
+            | VideoNormalizeToggle
             | VideoLoop
             | VideoAbRepeat
             | VideoAbRepeatSetStart
@@ -7818,6 +7834,8 @@ impl KeyAction {
             | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
+            | VideoSpeedFineUp
+            | VideoSpeedFineDown
             | VideoSpeedReset
             | VideoSpeedCycle
             | VideoRotateCw
@@ -8533,6 +8551,7 @@ impl KeyAction {
             | VideoPrevFile
             | VideoMute
             | VideoAudioEffectsToggle
+            | VideoNormalizeToggle
             | VideoLoop
             | VideoAbRepeat
             | VideoAbRepeatSetStart
@@ -8540,6 +8559,8 @@ impl KeyAction {
             | VideoAbRepeatClear
             | VideoSpeedUp
             | VideoSpeedDown
+            | VideoSpeedFineUp
+            | VideoSpeedFineDown
             | VideoSpeedReset
             | VideoSpeedCycle
             | VideoRotateCw
@@ -9272,12 +9293,15 @@ impl KeyAction {
             VideoPrevFile => ChordList::one(Chord::key(Up)),
             VideoMute => ChordList::one(Chord::key(M)),
             VideoAudioEffectsToggle => ChordList::one(Chord::shift(M)),
+            VideoNormalizeToggle => ChordList::EMPTY,
             VideoLoop => ChordList::one(Chord::key(L)),
             VideoAbRepeat => ChordList::one(Chord::shift(L)),
             VideoAbRepeatSetStart | VideoAbRepeatSetEnd | VideoAbRepeatClear => ChordList::EMPTY,
             VideoSpeedUp => ChordList::one(Chord::key(CloseBracket)),
             VideoSpeedDown => ChordList::one(Chord::key(OpenBracket)),
-            VideoSpeedReset | VideoSpeedCycle => ChordList::EMPTY,
+            VideoSpeedFineUp | VideoSpeedFineDown | VideoSpeedReset | VideoSpeedCycle => {
+                ChordList::EMPTY
+            }
             VideoRotateCw => ChordList::one(Chord::key(R)),
             VideoRotateCcw => ChordList::one(Chord::shift(R)),
             VideoMarkerPrev => ChordList::one(Chord::key(J)),
@@ -13645,6 +13669,23 @@ mod tests {
     }
 
     #[test]
+    fn normalize_toggle_1377_default_binding_and_publication() {
+        let action = KeyAction::VideoNormalizeToggle;
+        assert!(ALL_ACTIONS.contains(&action));
+        assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsVideo);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(action.default_chords().iter().count(), 0);
+        assert!(Keymap::default().ui_chord_label(action).is_none());
+        assert!(native_video_shortcut_action(action));
+        let reference = format!("# {} = none ; {}", action.ini_name(), action.description());
+        assert!(include_str!("../docs/keymap.ini.default").contains(&reference));
+        assert!(Keymap::default_reference_ini().contains(&reference));
+        let keymap = Keymap::from_ini_str("[FsVideo]\nVideoNormalizeToggle = F16\n");
+        assert_eq!(keymap.ui_chord_label(action).as_deref(), Some("F16"));
+    }
+
+    #[test]
     fn audio_effects_1142_default_binding_and_publication() {
         let action = KeyAction::VideoAudioEffectsToggle;
         assert!(ALL_ACTIONS.contains(&action));
@@ -14993,7 +15034,7 @@ mod tests {
         egui_actions.extend([KeyAction::VideoPrevFile, KeyAction::VideoNextFile]);
 
         // These routes consume a selected array element rather than a literal action.
-        let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
+        let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedFineUp,KeyAction::VideoSpeedFineDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
         assert!(
             egui_compact.contains(&format!(
                 "foractionin[{speed_actions}]{{ifself.keymap.consume_action_no_repeat(ctx,action)"
@@ -15006,6 +15047,8 @@ mod tests {
         egui_actions.extend([
             KeyAction::VideoSpeedUp,
             KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedFineUp,
+            KeyAction::VideoSpeedFineDown,
             KeyAction::VideoSpeedReset,
             KeyAction::VideoSpeedCycle,
         ]);
@@ -22591,6 +22634,8 @@ mod playback_speed_tests {
         let actions = [
             KeyAction::VideoSpeedUp,
             KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedFineUp,
+            KeyAction::VideoSpeedFineDown,
             KeyAction::VideoSpeedReset,
             KeyAction::VideoSpeedCycle,
         ];
@@ -22650,6 +22695,22 @@ mod playback_speed_tests {
                 .effective_chords(KeyAction::VideoSpeedCycle)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn speed_fine_1438_key_actions_are_unassigned_and_match_coarse_metadata() {
+        let defaults = Keymap::empty();
+        for (coarse, fine) in [
+            (KeyAction::VideoSpeedUp, KeyAction::VideoSpeedFineUp),
+            (KeyAction::VideoSpeedDown, KeyAction::VideoSpeedFineDown),
+        ] {
+            assert_eq!(fine.context(), coarse.context());
+            assert_eq!(fine.trigger(), coarse.trigger());
+            assert_eq!(fine.assignment_category(), coarse.assignment_category());
+            assert_eq!(fine.is_user_facing(), coarse.is_user_facing());
+            assert!(defaults.effective_chords(fine).is_empty());
+            assert!(native_video_shortcut_action(fine));
+        }
     }
 
     #[test]

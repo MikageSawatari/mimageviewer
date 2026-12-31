@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 94 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 97 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -11,11 +11,12 @@ remain rejected in music. An audio-file audio-mode assignment is rejected by Vid
 while the physical key is consumed without switching (same observable no-op).
 The native Undo key has no dispatcher branch and is rejected.
 
-Native target accounting: 70 operations use execution parts moved from native key
+Original A4 native target accounting: 70 operations use execution parts moved from native key
 branches (45 ordinary operations, 24 ratings, one panel operation), 18 call existing
 entries directly (six CVD, ten adjustment slots, two frozen list-order operations),
 one opens help through the new presenter command, one has no native key body, and
 one D2 operation calls the shared menu target and dispatcher.
+The two fine playback speed actions added in §1.1438 C use the existing speed dispatcher.
 Egui extracts four body families (perf, Anime4K, scale, track); other
 rows use existing entries or explicitly reject a surface that has no key body.
 
@@ -80,12 +81,15 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | `VideoNextFile` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; !front menu, !music editor; shared music normalize-navigation exception |
 | `VideoPrevFile` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; !front menu, !music editor; shared music normalize-navigation exception |
 | `VideoAudioEffectsToggle` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
+| `VideoNormalizeToggle` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Same owner as FX; !normalize modal; no-repeat |
 | `VideoAbRepeat` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoAbRepeatSetStart` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoAbRepeatSetEnd` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoAbRepeatClear` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoSpeedUp` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoSpeedDown` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
+| `VideoSpeedFineUp` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
+| `VideoSpeedFineDown` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoSpeedReset` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoSpeedCycle` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | !context menu, !wants, !normalize, !hidden presenter; music also !VST; no-repeat |
 | `VideoRotateCw` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | Rejected (video only) | Video only; !context menu, !wants, !normalize, !hidden presenter; no-repeat |
@@ -139,7 +143,7 @@ discard draw requests execute viewer Key actions BeforeRender.
 Image and Video LegacyLocation are Connected. Opened-screen mouse validation,
 persistence and runtime use the same route table; closed-screen legacy behavior is
 unchanged. Browser A6/A7 retain the 48c24aa2c navigation-only wrapper for legacy IDs.
-None of the 94 canonical Key actions returns DetachedCloseOwner; the separate
+None of the 97 canonical Key actions returns DetachedCloseOwner; the separate
 legacy close ID remains the responsibility of browse-nav-bundle.
 
 ## Written tests (not executed)
@@ -216,3 +220,5 @@ its explicit expected list and egui_video_only_key intentionally exclude range a
 music receives them. Existing physical egui mode consumer keeps the five-action list; the new
 no-repeat consumer calls the same executor as assignments. Script permissions and RingActionId
 remain unchanged. 音楽の行長読み出しと印の row_secs は同じ Settings getter を使う。
+
+現行の公開 Press 操作の総数は725 (§1.1377)。

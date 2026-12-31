@@ -184,7 +184,7 @@ pub(super) struct Labels {
     pub(super) norm: Arc<Galley>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub(super) enum Item {
     Replay,
@@ -440,6 +440,44 @@ mod tests {
                     assert_eq!(layout.rects.map(|r| r.is_some()), descending[2000 - width]);
                 }
             });
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
+    fn speed_fine_1438_native_labels_keep_nominal_width_and_placement() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut cache = TextCache::default();
+            let mut measure = |speed| {
+                cache.measure(
+                    ui.painter(),
+                    28.0,
+                    5.0,
+                    30.0,
+                    false,
+                    speed,
+                    1.0,
+                    Some(1),
+                    true,
+                )
+            };
+            let baseline = measure(1.0);
+            for index in 0..crate::video::clock::PLAYBACK_SPEED_FINE_STEPS {
+                let speed = crate::video::clock::playback_speed_fine_value(index);
+                let metrics = measure(speed);
+                assert_eq!(
+                    metrics.widths[Item::Speed as usize],
+                    baseline.widths[Item::Speed as usize]
+                );
+                for width in [360.0, 543.0, 800.0, 1093.0, 1400.0] {
+                    let row = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 28.0));
+                    let actual = Layout::resolve(row, 28.0, metrics.clone());
+                    let expected = Layout::resolve(row, 28.0, baseline.clone());
+                    assert_eq!(actual.rects, expected.rects, "{speed} at {width}");
+                }
+            }
         });
         crate::egui_output::discard_headless_output(output);
     }

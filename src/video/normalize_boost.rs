@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use super::normalize_gain::BoostSource;
 
 pub(crate) const BOOST_DELAY_SECS: f64 = 0.010;
+pub(crate) const MIN_BOOST_DURATION_SECS: f64 = 60.0;
 
 fn linear(db: f64) -> f64 {
     10_f64.powf(db / 20.0)
@@ -17,19 +18,28 @@ pub(crate) fn rounded_range(value: f64) -> f64 {
     (lower + if upper { 1.0 } else { 0.0 }) / 10.0
 }
 
+pub(crate) fn available_boost_db(lra_lu: f64) -> f64 {
+    (rounded_range(lra_lu) - 5.0).clamp(0.0, 16.0)
+}
+
+pub(crate) fn boost_db(amount: f64, share: f64) -> f64 {
+    amount * share
+}
+
+pub(crate) fn boost_share(level: u32) -> f64 {
+    level.min(100) as f64 / 100.0
+}
+
 fn available(source: BoostSource) -> Option<(f64, f64)> {
     match source {
         BoostSource::Measured {
             range,
             true_peak_db,
-        } if range.audio_duration_secs >= 60.0
+        } if range.audio_duration_secs >= MIN_BOOST_DURATION_SECS
             && range.lra_lu.is_finite()
             && true_peak_db.is_finite() =>
         {
-            Some((
-                (rounded_range(range.lra_lu) - 5.0).clamp(0.0, 16.0),
-                true_peak_db as f64,
-            ))
+            Some((available_boost_db(range.lra_lu), true_peak_db as f64))
         }
         _ => None,
     }
@@ -214,7 +224,6 @@ pub(crate) struct BoostBlock {
     pub stream: usize,
     pub pts: f64,
     pub source_rate: f64,
-    pub stretch_latency: f64,
     pub source: BoostSource,
     pub level: u32,
 }
@@ -261,7 +270,7 @@ impl NormalizeBoost {
     fn update_targets(&mut self, block: BoostBlock) {
         let measured = available(block.source);
         let amount = measured.map_or(0.0, |(amount, _)| amount);
-        let share = block.level.min(100) as f64 / 100.0;
+        let share = boost_share(block.level);
         let enabled = share > 0.0 && amount > 0.0;
         let identity = (block.serial, block.stream);
         let short = (0.3 * self.rate as f64).round() as usize;
@@ -284,7 +293,7 @@ impl NormalizeBoost {
                 self.amount.target(amount, long);
                 self.share.snap(share);
                 self.limiters.clear();
-                let extra = self.amount.value * self.share.value;
+                let extra = boost_db(self.amount.value, self.share.value);
                 for frame in self.history.iter().copied() {
                     self.limiters.process(frame, extra, self.peak);
                 }
@@ -336,7 +345,7 @@ impl NormalizeBoost {
                 }
                 frame.copy_from_slice(&dry);
             } else {
-                let extra = self.amount.next() * self.share.next();
+                let extra = boost_db(self.amount.next(), self.share.next());
                 let wet = self.limiters.process(input, extra, self.peak);
                 if mix == 1.0 {
                     frame.copy_from_slice(&wet);
@@ -420,7 +429,6 @@ pub(crate) mod tests {
             stream: 0,
             pts: 0.0,
             source_rate: 1.0,
-            stretch_latency: 0.0,
             source,
             level,
         }
@@ -481,6 +489,21 @@ pub(crate) mod tests {
         }
         assert_eq!(available(measured(24.0)).unwrap().0, 16.0);
         assert_eq!(available(measured(5.0)).unwrap().0, 0.0);
+    }
+
+    #[test]
+    fn norm_popup_1377_display_uses_the_audio_gain_amount() {
+        for width in [5.0, 5.1, 9.9, 10.0, 15.6, 24.0] {
+            let (amount, _) = available(measured(width)).unwrap();
+            assert_eq!(amount.to_bits(), available_boost_db(width).to_bits());
+            for level in (0..=100).step_by(5) {
+                let share = level as f64 / 100.0;
+                assert_eq!(
+                    boost_db(amount, share).to_bits(),
+                    (amount * share).to_bits()
+                );
+            }
+        }
     }
 
     #[test]

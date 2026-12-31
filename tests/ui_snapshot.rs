@@ -7616,6 +7616,137 @@ fn playback_music_overflow_speed_dark() {
 
 #[test]
 #[cfg(windows)]
+fn speed_fine_1438_native_bar_085_dark() {
+    snapshot_with_theme_at_size(
+        "speed_fine_1438_native_bar_085_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1093.0, 614.0),
+        None,
+        mimageviewer::video::native_presenter::draw_native_bar_speed_fine_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn speed_fine_1438_music_narrow_dark() {
+    snapshot_with_theme_at_size(
+        "speed_fine_1438_music_narrow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(360.0, 614.0),
+        None,
+        mimageviewer::ui_music_panels::draw_music_overflow_speed_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn norm_popup_1377_native_bar_dark() {
+    snapshot_with_theme_at_size(
+        "norm_popup_1377_native_bar_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1400.0, 360.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_norm_popup_snapshot_fixture(
+                ui, false, false,
+            )
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn norm_popup_1377_native_bar_bright() {
+    snapshot_with_theme_at_size(
+        "norm_popup_1377_native_bar_bright",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1400.0, 360.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_norm_popup_snapshot_fixture(
+                ui, false, true,
+            )
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn norm_popup_1377_native_overflow_dark() {
+    snapshot_with_theme_at_size(
+        "norm_popup_1377_native_overflow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(543.0, 360.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_norm_popup_snapshot_fixture(
+                ui, true, false,
+            )
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn norm_popup_1377_music_bar_dark() {
+    snapshot_with_theme_at_size(
+        "norm_popup_1377_music_bar_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1400.0, 360.0),
+        None,
+        |ui| mimageviewer::ui_music_panels::draw_music_norm_popup_snapshot_fixture(ui, false),
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn norm_popup_1377_music_overflow_dark() {
+    snapshot_with_theme_at_size(
+        "norm_popup_1377_music_overflow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(543.0, 360.0),
+        None,
+        |ui| mimageviewer::ui_music_panels::draw_music_norm_popup_snapshot_fixture(ui, true),
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn norm_popup_1377_states_dark() {
+    snapshot_with_theme_at_size(
+        "norm_popup_1377_states_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(720.0, 664.0),
+        None,
+        mimageviewer::video::native_presenter::draw_norm_popup_states_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn norm_popup_1377_native_200pct_dark() {
+    let size = egui::vec2(1093.0, 614.0) / 2.0;
+    let mut harness = test_ui::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(
+                ctx,
+                mimageviewer::os_theme::ResolvedTheme::Dark,
+            );
+        })
+        .build_ui(|ui| {
+            mimageviewer::video::native_presenter::draw_native_norm_popup_snapshot_fixture(
+                ui, true, false,
+            )
+        });
+    harness.run_steps(6);
+    harness.snapshot("norm_popup_1377_native_200pct_dark");
+}
+
+#[test]
+#[cfg(windows)]
 fn audio_effects_hud_states_light() {
     snapshot_with_theme_at_size("audio_effects_hud_states_light",
         mimageviewer::os_theme::ResolvedTheme::Light, egui::vec2(220.0, 80.0), None,

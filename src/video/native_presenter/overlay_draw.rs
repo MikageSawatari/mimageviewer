@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui_helpers::HoverTipExt;
+use crate::video::normalize_types::{NormPopupAction, NormPopupState, NormTrackState};
 
 use super::{
     NativeBookmarkTitleEdit, NativeBulkBookmarkDialog, NativeFrameStepHold, NativeOverlayCommand,
@@ -8219,6 +8220,1079 @@ pub(crate) fn draw_overlay_volume_slider(
     out
 }
 
+struct ChildPopupLayout {
+    pos: egui::Pos2,
+    inner_size: egui::Vec2,
+    content_w: f32,
+}
+
+/// Measure at the full content width first; reserve a scrollbar only if the
+/// initial height does not fit and measure again at the reduced width.
+#[allow(clippy::too_many_arguments)]
+fn child_popup_layout(
+    anchor_x: f32,
+    container_left: f32,
+    container_width: f32,
+    preferred_width: f32,
+    hud_top: f32,
+    popup_top: f32,
+    screen_top: f32,
+    margin: egui::Vec2,
+    scroll: &egui::style::ScrollStyle,
+    height_for: impl Fn(f32) -> f32,
+) -> ChildPopupLayout {
+    let popup_w = preferred_width.min((container_width - 16.0).max(0.0));
+    let inner_w = (popup_w - margin.x).max(0.0);
+    let mut natural_h = height_for(inner_w) + margin.y;
+    let above = popup_top - 6.0 - natural_h >= screen_top + 8.0;
+    let max_h = if above {
+        (popup_top - screen_top - 8.0).max(0.0)
+    } else {
+        (hud_top - screen_top - 14.0).max(0.0)
+    };
+    let needs_scroll = natural_h > max_h;
+    let content_w = if needs_scroll {
+        (inner_w - scroll.bar_width - scroll.bar_inner_margin - scroll.bar_outer_margin).max(0.0)
+    } else {
+        inner_w
+    };
+    if needs_scroll {
+        natural_h = height_for(content_w) + margin.y;
+    }
+    let popup_h = natural_h.min(max_h);
+    let popup_min_x = container_left + 8.0;
+    let popup_max_x = (container_left + container_width - popup_w - 8.0).max(popup_min_x);
+    let popup_x = (anchor_x - popup_w * 0.5).clamp(popup_min_x, popup_max_x);
+    let popup_y = if above {
+        popup_top - popup_h - 6.0
+    } else {
+        screen_top + 8.0
+    };
+    ChildPopupLayout {
+        pos: egui::pos2(popup_x, popup_y),
+        inner_size: egui::vec2(inner_w, (popup_h - margin.y).max(0.0)),
+        content_w,
+    }
+}
+
+/// Shared child popup frame. The height callback excludes frame margins;
+/// the drawing callback receives the final content width.
+#[allow(clippy::too_many_arguments)]
+fn draw_child_popup(
+    ctx: &egui::Context,
+    popup_area_id: egui::Id,
+    anchor_x: f32,
+    container_left: f32,
+    container_width: f32,
+    preferred_width: f32,
+    hud_top: f32,
+    popup_top: f32,
+    gap: egui::Vec2,
+    height_for: impl Fn(f32) -> f32,
+    draw_contents: impl FnOnce(&mut egui::Ui, f32),
+) -> (egui::Rect, egui::scroll_area::ScrollAreaOutput<()>) {
+    let frame = egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::same(6));
+    let margin = frame.total_margin().sum();
+    let scroll = native_metadata_panel_scroll_style();
+    let layout = child_popup_layout(
+        anchor_x,
+        container_left,
+        container_width,
+        preferred_width,
+        hud_top,
+        popup_top,
+        ctx.content_rect().top(),
+        margin,
+        &scroll,
+        height_for,
+    );
+    let popup = egui::Area::new(popup_area_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(layout.pos)
+        .show(ctx, |ui| {
+            // popup は `ctx` 直下の独立 Area なので、コンテキストの既定 visuals を継承する。
+            // 音楽ビューのフルスクリーンコンテキストは os_theme で light になり得るため、
+            // 選択ボタンの `interact_selectable` 色が崩れる (実機 FB 2026-07-02)。dark 固定に
+            // することで動画 (既定 dark) と音楽で見た目を揃える。
+            crate::os_theme::apply_dark_ui(ui);
+            ui.spacing_mut().item_spacing = gap;
+            ui.style_mut().spacing.scroll = scroll;
+            frame
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        layout.inner_size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt(popup_area_id.with("choices_scroll"))
+                                .max_height(layout.inner_size.y)
+                                .min_scrolled_height(0.0)
+                                .min_scrolled_width(0.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| draw_contents(ui, layout.content_w))
+                        },
+                    )
+                    .inner
+                })
+                .inner
+        });
+    (popup.response.rect, popup.inner)
+}
+
+enum QuantizedSliderInput {
+    Step(usize),
+    Reset,
+}
+
+const QUANTIZED_SLIDER_FILL_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 194, 62);
+const NORM_POPUP_ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 198, 62);
+const NORM_POPUP_KNOB_RADIUS: f32 = 6.5;
+
+struct QuantizedSliderAppearance {
+    fill_color: egui::Color32,
+    knob_color: egui::Color32,
+    enabled: bool,
+    knob_radius: f32,
+    track_half_height: f32,
+}
+
+/// Draw the position under the pointer while it owns the slider. Send the
+/// first step of each press, and deduplicate subsequent steps within that
+/// press. The receiver must ignore a step equal to its actual current value.
+/// Return the command and the pointer's displayed step independently.
+fn draw_quantized_slider(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    steps: usize,
+    position: f32,
+    reset_position: f32,
+    appearance: QuantizedSliderAppearance,
+) -> (Option<QuantizedSliderInput>, Option<usize>) {
+    let QuantizedSliderAppearance {
+        fill_color,
+        knob_color,
+        enabled,
+        knob_radius,
+        track_half_height,
+    } = appearance;
+    debug_assert!(steps >= 2);
+    if !enabled {
+        crate::video::playback_controls::finish_moved_control(ui.ctx(), id);
+    }
+    let was_drawn = ui.ctx().read_response(id).is_some();
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    if enabled && (response.hovered() || response.dragged()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let radius = knob_radius.min(rect.width() * 0.5);
+    let track = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + radius, rect.center().y - track_half_height),
+        egui::pos2(rect.right() - radius, rect.center().y + track_half_height),
+    );
+    let (primary_down, primary_pressed) = ui
+        .ctx()
+        .input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed()));
+    let held = (response.is_pointer_button_down_on() && primary_down)
+        || response.dragged_by(egui::PointerButton::Primary);
+    // A fresh press or a missing popup invalidates the previous command.
+    let last_sent_step = ui.ctx().data_mut(|data| {
+        if primary_pressed || !was_drawn {
+            data.remove::<usize>(id);
+        }
+        data.get_temp::<usize>(id)
+    });
+    let mut shown_step = None;
+    let (position, input) = if !enabled {
+        (position, None)
+    } else if response.double_clicked() || response.triple_clicked() {
+        (reset_position, Some(QuantizedSliderInput::Reset))
+    } else if (held || response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked())
+        && track.width() > 0.0
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let index = (fraction * (steps - 1) as f32).round() as usize;
+        shown_step = Some(index);
+        let changed = last_sent_step != Some(index);
+        (
+            index as f32 / (steps - 1) as f32,
+            changed.then_some(QuantizedSliderInput::Step(index)),
+        )
+    } else {
+        (position, None)
+    };
+    if held && shown_step.is_some() {
+        if let Some(QuantizedSliderInput::Step(index)) = &input {
+            ui.ctx().data_mut(|data| data.insert_temp(id, *index));
+        }
+    } else {
+        ui.ctx().data_mut(|data| data.remove::<usize>(id));
+    }
+    let x = track.left() + track.width() * position;
+    let painter = ui.painter();
+    painter.rect_filled(track, 2.0, egui::Color32::from_gray(74));
+    painter.rect_filled(
+        egui::Rect::from_min_max(track.min, egui::pos2(x, track.bottom())),
+        2.0,
+        fill_color,
+    );
+    painter.circle_filled(
+        egui::pos2(x, track.center().y),
+        radius,
+        if enabled {
+            knob_color
+        } else {
+            egui::Color32::from_gray(120)
+        },
+    );
+    (input, shown_step)
+}
+
+const SPEED_FINE_VALUE_FONT_SIZE: f32 = 19.0;
+const SPEED_FINE_VALUE_HEIGHT: f32 = 32.0;
+const SPEED_FINE_CONTROL_HEIGHT: f32 = 28.0;
+const SPEED_FINE_HINT_HEIGHT: f32 = 14.0;
+const SPEED_FINE_HINT: &str = "0.05 刻み。音の高さは変わりません";
+
+struct NormPopupLine {
+    text: String,
+    amount: String,
+    effective: bool,
+    measure: bool,
+}
+
+fn norm_popup_line(state: NormPopupState, video: bool) -> NormPopupLine {
+    use crate::video::normalize_boost::{available_boost_db, boost_db, boost_share, rounded_range};
+    let kind = if video { "動画" } else { "曲" };
+    let mut amount = String::new();
+    let mut effective = false;
+    let mut measure = false;
+    let text = match state.track {
+        NormTrackState::Off => "オフのため変わりません".to_owned(),
+        NormTrackState::Measuring => "強弱の幅を測定中 (再生は続きます)".to_owned(),
+        NormTrackState::Unmeasured => {
+            measure = true;
+            "未測定".to_owned()
+        }
+        NormTrackState::Short => format!("短い{kind}のため対象外"),
+        NormTrackState::Failed => "強弱の幅を測れませんでした".to_owned(),
+        NormTrackState::Missing => "強弱の幅 未測定".to_owned(),
+        NormTrackState::Range(raw) => {
+            let width = rounded_range(raw);
+            let available = available_boost_db(raw);
+            let description = if width <= 5.0 {
+                "狭い"
+            } else if width < 10.0 {
+                "ふつう"
+            } else {
+                "広い"
+            };
+            let extra = boost_db(available, boost_share(state.level));
+            effective = state.enabled && extra > 0.0;
+            let suffix = if available == 0.0 {
+                "対象外"
+            } else if state.level == 0 {
+                "+0 dB"
+            } else {
+                amount = format!("+{extra:.1} dB");
+                ""
+            };
+            format!("強弱の幅 {width:.1} LU（{description}）→ {suffix}")
+        }
+    };
+    NormPopupLine {
+        text: format!("この{kind}: {text}"),
+        amount,
+        effective,
+        measure,
+    }
+}
+
+/// Draw the same normalization controls above either HUD, using a fixed row
+/// geometry and the child frame's scrolling/clamping rules.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_norm_popup(
+    ctx: &egui::Context,
+    id: egui::Id,
+    anchor_x: f32,
+    container_left: f32,
+    container_width: f32,
+    hud_top: f32,
+    popup_top: f32,
+    state: NormPopupState,
+    video: bool,
+    rect_out: &mut Option<egui::Rect>,
+) -> Option<NormPopupAction> {
+    let mut action = None;
+    let (rect, _) = draw_child_popup(
+        ctx,
+        id,
+        anchor_x,
+        container_left,
+        container_width,
+        328.0,
+        hud_top,
+        popup_top,
+        egui::Vec2::ZERO,
+        |_| 98.0,
+        |ui, width| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 98.0), egui::Sense::hover());
+            let padding = 5.0_f32.min(width * 0.1);
+            let x = rect.left() + padding;
+            let right = (rect.right() - padding).max(x);
+            let inner_width = right - x;
+            let y = rect.top();
+            let painter = ui.painter();
+            let ink = egui::Color32::from_gray(238);
+            let weak = egui::Color32::from_gray(205);
+            let off = egui::Color32::from_gray(110);
+            let label_color = if state.enabled { ink } else { off };
+            let body_color = if state.enabled { weak } else { off };
+            let font = |size| crate::ui_fonts::hud_text_font(size);
+            // The HUD font has more space below its glyphs than above. One
+            // reference glyph keeps every text of a row on the same line.
+            let glyph_center_y = |size| {
+                painter
+                    .layout_no_wrap("静".to_owned(), font(size), ink)
+                    .mesh_bounds
+                    .center()
+                    .y
+            };
+            let fitted_text =
+                |pos: egui::Pos2, align: egui::Align, text: &str, size, color, max_width: f32| {
+                    if max_width > 0.0 {
+                        let natural = painter
+                            .layout_no_wrap(text.to_owned(), font(size), color)
+                            .size()
+                            .x;
+                        let fitted = size * (max_width / natural.max(1.0)).min(1.0);
+                        let galley = painter.layout_no_wrap(text.to_owned(), font(fitted), color);
+                        let left = pos.x - galley.size().x * align.to_factor();
+                        painter.galley(
+                            egui::pos2(left, pos.y - glyph_center_y(fitted)),
+                            galley,
+                            color,
+                        );
+                    }
+                };
+            let check_size = 14.0_f32.min(inner_width * 0.2);
+            let checkbox = egui::Rect::from_min_size(
+                egui::pos2(x, y + 11.0 - check_size * 0.5),
+                egui::Vec2::splat(check_size),
+            );
+            let check_row = egui::Rect::from_min_max(checkbox.min, egui::pos2(right, y + 22.0));
+            let check = ui.interact(check_row, id.with("enable"), egui::Sense::CLICK);
+            painter.rect_filled(
+                checkbox,
+                3.0,
+                if state.enabled {
+                    egui::Color32::from_rgb(0, 92, 128)
+                } else {
+                    egui::Color32::from_gray(60)
+                },
+            );
+            painter.rect_stroke(
+                checkbox,
+                3.0,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
+                egui::StrokeKind::Inside,
+            );
+            if state.enabled {
+                let scale = check_size / 14.0;
+                painter.line(
+                    vec![
+                        checkbox.min + egui::vec2(3.0, 7.0) * scale,
+                        checkbox.min + egui::vec2(6.0, 10.0) * scale,
+                        checkbox.min + egui::vec2(11.0, 3.0) * scale,
+                    ],
+                    egui::Stroke::new(2.0 * scale, ink),
+                );
+            }
+            let check_label_x = checkbox.right() + 7.0_f32.min(inner_width * 0.1);
+            fitted_text(
+                egui::pos2(check_label_x, y + 11.0),
+                egui::Align::Min,
+                "音量ノーマライズ",
+                12.5,
+                ink,
+                right - check_label_x,
+            );
+            if check.clicked() {
+                action = Some(if state.enabled {
+                    NormPopupAction::Disable
+                } else {
+                    NormPopupAction::Enable
+                });
+            }
+            painter.hline(
+                x..=right,
+                y + 27.0,
+                egui::Stroke::new(1.0, egui::Color32::from_gray(62)),
+            );
+            let left_slot = 27.5_f32.min(inner_width * 0.25);
+            let right_slot = 31.5_f32.min(inner_width * 0.25);
+            let slider = egui::Rect::from_min_max(
+                egui::pos2(x + left_slot, y + 50.0),
+                egui::pos2(right - right_slot, y + 78.0),
+            );
+            let line = norm_popup_line(
+                NormPopupState {
+                    level: 100,
+                    ..state
+                },
+                video,
+            );
+            let fill = if line.effective {
+                NORM_POPUP_ACCENT
+            } else {
+                egui::Color32::from_gray(if state.enabled { 140 } else { 74 })
+            };
+            let (input, shown) = draw_quantized_slider(
+                ui,
+                slider,
+                id.with("level"),
+                21,
+                state.level.min(100) as f32 / 100.0,
+                0.0,
+                QuantizedSliderAppearance {
+                    fill_color: fill,
+                    knob_color: ink,
+                    enabled: state.enabled,
+                    knob_radius: NORM_POPUP_KNOB_RADIUS,
+                    track_half_height: 2.5,
+                },
+            );
+            let level = match input {
+                Some(QuantizedSliderInput::Reset) => {
+                    action = Some(NormPopupAction::SetLevel(0));
+                    0
+                }
+                Some(QuantizedSliderInput::Step(step)) => {
+                    let value = step as u32 * 5;
+                    action = Some(NormPopupAction::SetLevel(value));
+                    value
+                }
+                None => shown.map_or(state.level.min(100), |step| step as u32 * 5),
+            };
+            let percent_slot = 40.0_f32.min(inner_width * 0.3);
+            let end_color = if state.enabled {
+                egui::Color32::from_gray(165)
+            } else {
+                off
+            };
+            fitted_text(
+                egui::pos2(x, y + 41.0),
+                egui::Align::Min,
+                "静かな所を持ち上げる",
+                12.5,
+                label_color,
+                inner_width - percent_slot,
+            );
+            fitted_text(
+                egui::pos2(right, y + 41.0),
+                egui::Align::Max,
+                &format!("{level}%"),
+                12.5,
+                label_color,
+                percent_slot,
+            );
+            fitted_text(
+                egui::pos2(x, y + 64.0),
+                egui::Align::Min,
+                "なし",
+                11.0,
+                end_color,
+                left_slot,
+            );
+            fitted_text(
+                egui::pos2(right, y + 64.0),
+                egui::Align::Max,
+                "最大",
+                11.0,
+                end_color,
+                right_slot,
+            );
+            let radius = NORM_POPUP_KNOB_RADIUS.min(slider.width() * 0.5);
+            for i in 0..5 {
+                let tx = egui::lerp(
+                    (slider.left() + radius)..=(slider.right() - radius),
+                    i as f32 / 4.0,
+                );
+                painter.vline(
+                    tx,
+                    (y + 69.0)..=(y + 72.0),
+                    egui::Stroke::new(1.0, egui::Color32::from_gray(110)),
+                );
+            }
+            let line = norm_popup_line(NormPopupState { level, ..state }, video);
+            let button_width = 66.0_f32.min(inner_width * 0.4);
+            let line_right = if line.measure {
+                right - button_width - 4.0_f32.min(inner_width * 0.05)
+            } else {
+                right
+            };
+            let row =
+                egui::Rect::from_min_max(egui::pos2(x, y + 79.0), egui::pos2(line_right, y + 98.0));
+            let mut job = egui::text::LayoutJob::default();
+            let color = if line.effective {
+                NORM_POPUP_ACCENT
+            } else {
+                body_color
+            };
+            let full = format!("{}{}", line.text, line.amount);
+            let natural_width = painter
+                .layout_no_wrap(full, font(11.5), body_color)
+                .size()
+                .x;
+            let size = 11.5 * (row.width() / natural_width.max(1.0)).min(1.0).max(0.01);
+            job.append(
+                &line.text,
+                0.0,
+                egui::TextFormat {
+                    font_id: font(size),
+                    color: body_color,
+                    ..Default::default()
+                },
+            );
+            job.append(
+                &line.amount,
+                0.0,
+                egui::TextFormat {
+                    font_id: font(size),
+                    color,
+                    ..Default::default()
+                },
+            );
+            let galley = painter.layout_job(job);
+            painter.galley(
+                egui::pos2(x, row.center().y - glyph_center_y(size)),
+                galley,
+                body_color,
+            );
+            ui.interact(row, id.with("range"), egui::Sense::hover())
+                .hover_tip_dark(if video {
+                    "動画の静かな所と大きい所の、音量の差です。LU は dB と同じ大きさの単位です。"
+                } else {
+                    "曲の静かな所と大きい所の、音量の差です。LU は dB と同じ大きさの単位です。"
+                });
+            if line.measure {
+                let button = egui::Rect::from_min_max(
+                    egui::pos2(right - button_width, y + 78.0),
+                    egui::pos2(right, y + 98.0),
+                );
+                let response = ui.interact(button, id.with("measure"), egui::Sense::CLICK);
+                let visuals = ui.style().interact(&response);
+                painter.rect_filled(button, 3.0, visuals.weak_bg_fill);
+                painter.rect_stroke(
+                    button,
+                    3.0,
+                    egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from_gray(if response.hovered() { 170 } else { 110 }),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                fitted_text(
+                    button.center(),
+                    egui::Align::Center,
+                    "測定する",
+                    11.5,
+                    ink,
+                    button_width,
+                );
+                if response.clicked() {
+                    action = Some(NormPopupAction::Measure);
+                }
+            }
+        },
+    );
+    *rect_out = Some(rect);
+    action
+}
+
+#[doc(hidden)]
+pub fn draw_norm_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
+    use NormTrackState::*;
+    let states = [
+        (Range(15.6), 0),
+        (Range(15.6), 100),
+        (Range(9.0), 70),
+        (Range(4.7), 70),
+        (Short, 70),
+        (Measuring, 70),
+        (Missing, 0),
+        (Unmeasured, 70),
+        (Off, 70),
+        (Failed, 70),
+    ];
+    let ctx = ui.ctx().clone();
+    for (i, (track, level)) in states.into_iter().enumerate() {
+        let x = ui.max_rect().left() + (i % 2) as f32 * 352.0;
+        let bottom = ui.max_rect().top() + 130.0 + (i / 2) as f32 * 128.0;
+        draw_norm_popup(
+            &ctx,
+            egui::Id::unique(("norm_popup_state", i)),
+            x + 176.0,
+            x,
+            352.0,
+            bottom,
+            bottom,
+            NormPopupState {
+                enabled: track != Off,
+                level,
+                track,
+            },
+            false,
+            &mut None,
+        );
+    }
+}
+
+#[cfg(test)]
+mod norm_popup_1377_tests {
+    use super::*;
+
+    #[test]
+    fn norm_popup_1377_text_color_and_measure_button() {
+        use NormTrackState::*;
+        for (video, kind) in [(false, "曲"), (true, "動画")] {
+            for (track, suffix, measure) in [
+                (Off, "オフのため変わりません".to_owned(), false),
+                (
+                    Measuring,
+                    "強弱の幅を測定中 (再生は続きます)".to_owned(),
+                    false,
+                ),
+                (Unmeasured, "未測定".to_owned(), true),
+                (Short, format!("短い{kind}のため対象外"), false),
+                (Failed, "強弱の幅を測れませんでした".to_owned(), false),
+                (Missing, "強弱の幅 未測定".to_owned(), false),
+            ] {
+                let line = norm_popup_line(
+                    NormPopupState {
+                        enabled: track != Off,
+                        level: 70,
+                        track,
+                    },
+                    video,
+                );
+                assert_eq!(line.text, format!("この{kind}: {suffix}"));
+                assert_eq!(line.measure, measure);
+                assert!(!line.effective);
+                assert!(line.amount.is_empty());
+            }
+            for (raw, word, available) in [
+                (5.0, "狭い", 0.0),
+                (5.1, "ふつう", 0.1),
+                (9.9, "ふつう", 4.9),
+                (10.0, "広い", 5.0),
+                (15.6, "広い", 10.6),
+                (25.0, "広い", 16.0),
+            ] {
+                for level in [0, 5, 100] {
+                    let line = norm_popup_line(
+                        NormPopupState {
+                            enabled: true,
+                            level,
+                            track: Range(raw),
+                        },
+                        video,
+                    );
+                    let expected_head = format!("この{kind}: 強弱の幅 {raw:.1} LU（{word}）→ ");
+                    if available == 0.0 {
+                        assert_eq!(line.text, format!("{expected_head}対象外"));
+                    } else if level == 0 {
+                        assert_eq!(line.text, format!("{expected_head}+0 dB"));
+                    } else {
+                        assert_eq!(line.text, expected_head);
+                        assert_eq!(
+                            line.amount,
+                            format!(
+                                "+{:.1} dB",
+                                crate::video::normalize_boost::boost_db(
+                                    crate::video::normalize_boost::available_boost_db(raw),
+                                    level as f64 / 100.0
+                                )
+                            )
+                        );
+                    }
+                    assert_eq!(line.effective, available > 0.0 && level > 0);
+                    assert!(!line.measure);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_geometry_is_independent_of_state_and_level() {
+        use NormTrackState::*;
+        let id = egui::Id::unique("norm_geometry");
+        for (width, height, scale) in [
+            (1093.0, 614.0, 1.0),
+            (543.0, 307.0, 2.0),
+            (260.0, 307.0, 1.0),
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let mut expected = None;
+            for track in [
+                Off,
+                Measuring,
+                Unmeasured,
+                Short,
+                Range(15.6),
+                Failed,
+                Missing,
+            ] {
+                for level in (0..=100).step_by(5) {
+                    let mut popup = None;
+                    // Outside a pass, responses come from the previous one, and
+                    // the first pass only measures the area.
+                    for _ in 0..3 {
+                        let mut input = egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        };
+                        input
+                            .viewports
+                            .get_mut(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .native_pixels_per_point = Some(scale);
+                        let output = ctx.run_ui(input, |_| {
+                            draw_norm_popup(
+                                &ctx,
+                                id,
+                                width - 40.0,
+                                0.0,
+                                width,
+                                height - 62.0,
+                                height - 62.0,
+                                NormPopupState {
+                                    enabled: track != Off,
+                                    level,
+                                    track,
+                                },
+                                true,
+                                &mut popup,
+                            );
+                        });
+                        crate::egui_output::discard_headless_output(output);
+                    }
+                    let rect = popup.unwrap();
+                    let check = ctx.read_response(id.with("enable")).unwrap().rect;
+                    let slider = ctx.read_response(id.with("level")).unwrap().rect;
+                    assert!(screen.contains_rect(rect));
+                    assert!(rect.contains_rect(check));
+                    assert!(rect.contains_rect(slider));
+                    assert!((rect.width() - 328.0_f32.min(width - 16.0)).abs() <= 1.0);
+                    assert!((rect.height() - 112.0).abs() <= 1.0);
+                    let actual = (rect, check, slider);
+                    if let Some(expected) = expected {
+                        assert_eq!(actual, expected);
+                    } else {
+                        expected = Some(actual);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_slider_steps_reset_and_disabled_input() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let id = egui::Id::unique("norm_slider");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(543.0, 307.0));
+        let mut state = NormPopupState {
+            enabled: true,
+            level: 0,
+            track: NormTrackState::Range(15.6),
+        };
+        let run = |state, events, time| {
+            let mut action = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |_| {
+                    action = draw_norm_popup(
+                        &ctx, id, 400.0, 0.0, 543.0, 245.0, 245.0, state, true, &mut None,
+                    );
+                },
+            );
+            let cursor = output.platform_output.cursor_icon;
+            crate::egui_output::discard_headless_output(output);
+            (action, cursor)
+        };
+        // Outside a pass, responses come from the previous one, and the first
+        // pass only measures the area.
+        for time in [0.0, 0.1, 0.2] {
+            run(state, vec![], time);
+        }
+        let check = ctx.read_response(id.with("enable")).unwrap();
+        assert!(!check.sense.is_focusable());
+        let slider = ctx.read_response(id.with("level")).unwrap().rect;
+        let at = |fraction| {
+            egui::pos2(
+                slider.left()
+                    + NORM_POPUP_KNOB_RADIUS
+                    + (slider.width() - 2.0 * NORM_POPUP_KNOB_RADIUS) * fraction,
+                slider.center().y,
+            )
+        };
+        let button = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (action, _) = run(state, button(at(0.23), true), 1.0);
+        assert_eq!(action, Some(NormPopupAction::SetLevel(25)));
+        state.level = 25;
+        let (action, _) = run(state, vec![egui::Event::PointerMoved(at(0.72))], 1.1);
+        assert_eq!(action, Some(NormPopupAction::SetLevel(70)));
+        state.level = 70;
+        run(state, button(at(0.72), false), 1.2);
+        run(state, button(at(0.72), true), 2.0);
+        run(state, button(at(0.72), false), 2.05);
+        run(state, button(at(0.72), true), 2.10);
+        assert_eq!(
+            run(state, button(at(0.72), false), 2.15).0,
+            Some(NormPopupAction::SetLevel(0))
+        );
+        state.track = NormTrackState::Unmeasured;
+        run(state, vec![], 3.0);
+        run(state, vec![], 3.1);
+        assert!(
+            !ctx.read_response(id.with("measure"))
+                .unwrap()
+                .sense
+                .is_focusable()
+        );
+        state.enabled = false;
+        state.track = NormTrackState::Off;
+        run(state, vec![], 4.0);
+        for pressed in [true, false] {
+            let (action, cursor) = run(
+                state,
+                button(at(1.0), pressed),
+                4.1 + if pressed { 0.0 } else { 0.1 },
+            );
+            assert!(action.is_none());
+            assert_ne!(cursor, egui::CursorIcon::ResizeHorizontal);
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_low_viewport_scroll_reaches_measure_button() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let id = egui::Id::unique("norm_low");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(543.0, 120.0));
+        let run = |events| {
+            let mut rect = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    draw_norm_popup(
+                        &ctx,
+                        id,
+                        400.0,
+                        0.0,
+                        543.0,
+                        92.0,
+                        92.0,
+                        NormPopupState {
+                            enabled: true,
+                            level: 70,
+                            track: NormTrackState::Unmeasured,
+                        },
+                        true,
+                        &mut rect,
+                    );
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+            rect.unwrap()
+        };
+        run(vec![]);
+        run(vec![]);
+        let popup = run(vec![]);
+        let before = ctx.read_response(id.with("measure")).unwrap().rect;
+        assert!(popup.height() < 112.0);
+        assert!(before.bottom() > popup.bottom());
+        run(vec![
+            egui::Event::PointerMoved(popup.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -240.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ]);
+        for _ in 0..20 {
+            run(vec![]);
+        }
+        let after = ctx.read_response(id.with("measure")).unwrap().rect;
+        assert!(after.center().y < before.center().y);
+        assert!(popup.contains(after.center()));
+    }
+}
+
+fn speed_preset_selected(current: f64, preset: f64) -> bool {
+    (current - preset).abs() < 1.0e-6
+}
+
+/// Center by the visible glyphs: the HUD font has more space below than above.
+/// `height_of` fixes the height, so changing digits do not move the text.
+fn paint_text_centered_by_glyphs(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    text: &str,
+    height_of: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let glyphs = painter
+        .layout_no_wrap(height_of.to_owned(), font.clone(), color)
+        .mesh_bounds;
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let pos = egui::pos2(
+        rect.center().x - galley.mesh_bounds.center().x,
+        rect.center().y - glyphs.center().y,
+    );
+    painter.galley(pos, galley, color);
+}
+
+fn draw_speed_fine_controls(
+    ui: &mut egui::Ui,
+    content_w: f32,
+    popup_id: egui::Id,
+    speed: f64,
+    show_hint: bool,
+) -> Option<crate::video::clock::PlaybackSpeedChange> {
+    use crate::video::clock::{
+        PLAYBACK_SPEED_FINE_STEPS, PlaybackSpeedChange, playback_speed_fine_position,
+        playback_speed_fine_value,
+    };
+    let (value_rect, _) = ui.allocate_exact_size(
+        egui::vec2(content_w, SPEED_FINE_VALUE_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(content_w, SPEED_FINE_CONTROL_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let button_w = 28.0;
+    let gap = ui.spacing().item_spacing.x;
+    let minus = egui::Rect::from_min_size(row.min, egui::vec2(button_w, row.height()));
+    let slider_w = (row.width() - 2.0 * (button_w + gap)).max(0.0);
+    let slider = egui::Rect::from_min_size(
+        egui::pos2(minus.right() + gap, row.top()),
+        egui::vec2(slider_w, row.height()),
+    );
+    let plus = egui::Rect::from_min_size(egui::pos2(slider.right() + gap, row.top()), minus.size());
+    let mut change = None;
+    for (rect, symbol, delta) in [(minus, "−", -1), (plus, "＋", 1)] {
+        let response = ui.interact(
+            rect,
+            popup_id.with(("fine_step", delta)),
+            egui::Sense::click(),
+        );
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
+        ui.painter()
+            .rect_stroke(rect, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
+        paint_text_centered_by_glyphs(
+            ui.painter(),
+            rect,
+            symbol,
+            symbol,
+            crate::ui_fonts::hud_text_font(14.0),
+            visuals.fg_stroke.color,
+        );
+        if response.clicked() {
+            change = Some(PlaybackSpeedChange::StepFine(delta));
+        }
+    }
+    let (input, shown_step) = draw_quantized_slider(
+        ui,
+        slider,
+        popup_id.with("fine_slider"),
+        PLAYBACK_SPEED_FINE_STEPS,
+        playback_speed_fine_position(speed),
+        playback_speed_fine_position(1.0),
+        QuantizedSliderAppearance {
+            fill_color: QUANTIZED_SLIDER_FILL_COLOR,
+            knob_color: ui.visuals().widgets.noninteractive.fg_stroke.color,
+            enabled: true,
+            knob_radius: 6.0,
+            track_half_height: 3.0,
+        },
+    );
+    let shown = match input {
+        Some(QuantizedSliderInput::Reset) => {
+            change = Some(PlaybackSpeedChange::Set(1.0));
+            1.0
+        }
+        Some(QuantizedSliderInput::Step(index)) => {
+            let value = playback_speed_fine_value(index);
+            change = Some(PlaybackSpeedChange::Slider(value));
+            value
+        }
+        None => shown_step.map(playback_speed_fine_value).unwrap_or(speed),
+    };
+    paint_text_centered_by_glyphs(
+        ui.painter(),
+        value_rect,
+        &format!("x{shown:.2}"),
+        "0",
+        crate::ui_fonts::hud_text_font(SPEED_FINE_VALUE_FONT_SIZE),
+        ui.visuals().strong_text_color(),
+    );
+    if show_hint {
+        let (hint_rect, _) = ui.allocate_exact_size(
+            egui::vec2(content_w, SPEED_FINE_HINT_HEIGHT),
+            egui::Sense::hover(),
+        );
+        ui.painter().text(
+            egui::pos2(minus.left(), hint_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            SPEED_FINE_HINT,
+            crate::ui_fonts::hud_text_font(11.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
+    change
+}
+
 /// 再生速度ボタン + プリセット popup (動画 HUD / 音楽 HUD 共有、Inc 5c-B2)。
 ///
 /// `speed_rect` にボタン背景 (`draw_overlay_button_bg`) + 現在速度ラベル
@@ -8227,8 +9301,7 @@ pub(crate) fn draw_overlay_volume_slider(
 /// 2026-07-02)。`popup_open` が true の間は `speed_rect` の上に `PLAYBACK_SPEED_CHOICES`
 /// の選択 popup を Area で出す。popup 外クリックで閉じる。
 ///
-/// 返り値: 速度変更を発行すべきなら `Some(speed)` (呼び出し側が `SetPlaybackSpeed` /
-/// `player.set_playback_speed` へ翻訳)。x1 リセットは `Some(1.0)`、選択は clamp 済み速度。
+/// 返り値は固定値、相対的な細かい刻み、つまみの値のいずれか。
 /// `popup_open` は helper が直接書き換える (frame 跨ぎ state、呼び出し側が所有)。popup を
 /// 描いた frame はその rect を `popup_rect_out` へ書く。native HWND の入力領域
 /// (SetWindowRgn) と、動画・音楽の CVD 表示の配置に使う。
@@ -8254,8 +9327,8 @@ pub(crate) fn draw_overlay_speed_control(
     tooltip: Option<String>,
     popup_open: &mut bool,
     popup_rect_out: &mut Option<egui::Rect>,
-) -> Option<f64> {
-    use crate::video::clock::{PLAYBACK_SPEED_CHOICES, format_playback_speed};
+) -> Option<crate::video::clock::PlaybackSpeedChange> {
+    use crate::video::clock::{PLAYBACK_SPEED_CHOICES, PlaybackSpeedChange, format_playback_speed};
 
     let mut result = None;
     let mut speed_resp = ui.interact(speed_rect, button_id, egui::Sense::click());
@@ -8277,7 +9350,7 @@ pub(crate) fn draw_overlay_speed_control(
     // フルスクリーン右クリック挙動に譲る。実機 FB 2026-07-02)。
     if speed_resp.double_clicked() {
         *popup_open = false;
-        result = Some(1.0);
+        result = Some(PlaybackSpeedChange::Set(1.0));
     } else if speed_resp.clicked() {
         *popup_open = !*popup_open;
     }
@@ -8287,139 +9360,99 @@ pub(crate) fn draw_overlay_speed_control(
         );
     }
     if *popup_open {
-        let frame = egui::Frame::new()
-            .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 225))
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(110)))
-            .corner_radius(egui::CornerRadius::same(4))
-            .inner_margin(egui::Margin::same(6));
-        let margin = frame.total_margin().sum();
-        let popup_w = 356.0_f32.min((container_width - 16.0).max(0.0));
-        let inner_w = (popup_w - margin.x).max(0.0);
         let gap = ui.spacing().item_spacing;
+        let hint_width = painter
+            .layout_no_wrap(
+                SPEED_FINE_HINT.to_owned(),
+                crate::ui_fonts::hud_text_font(11.0),
+                ui.visuals().weak_text_color(),
+            )
+            .size()
+            .x;
         let columns_for = |width: f32| (((width + gap.x) / (46.0 + gap.x)).floor() as usize).max(1);
-        let height_for = |cols: usize| {
-            let rows = PLAYBACK_SPEED_CHOICES.len().div_ceil(cols);
-            rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y + margin.y
-        };
-        let mut columns = columns_for(inner_w);
-        let mut natural_h = height_for(columns);
-        let screen_top = ctx.content_rect().top();
-        let above = popup_top - 6.0 - natural_h >= screen_top + 8.0;
-        let max_h = if above {
-            (popup_top - screen_top - 8.0).max(0.0)
-        } else {
-            (hud_top - screen_top - 14.0).max(0.0)
-        };
-        let scroll = native_metadata_panel_scroll_style();
-        let needs_scroll = natural_h > max_h;
-        let content_w = if needs_scroll {
-            (inner_w - scroll.bar_width - scroll.bar_inner_margin - scroll.bar_outer_margin)
-                .max(0.0)
-        } else {
-            inner_w
-        };
-        if needs_scroll {
-            columns = columns_for(content_w);
-            natural_h = height_for(columns);
-        }
-        let popup_h = natural_h.min(max_h);
-        let speed_choice_size = egui::vec2(46.0_f32.min(content_w), 24.0);
-        let speed_choice_text_y = 4.0;
-        let popup_min_x = container_left + 8.0;
-        let popup_max_x = (container_left + container_width - popup_w - 8.0).max(popup_min_x);
-        let popup_x = (speed_rect.center().x - popup_w * 0.5).clamp(popup_min_x, popup_max_x);
-        let popup_y = if above {
-            popup_top - popup_h - 6.0
-        } else {
-            screen_top + 8.0
+        let height_for = |width: f32| {
+            let rows = PLAYBACK_SPEED_CHOICES.len().div_ceil(columns_for(width));
+            rows as f32 * 24.0
+                + rows.saturating_sub(1) as f32 * gap.y
+                + 2.0 * gap.y
+                + SPEED_FINE_VALUE_HEIGHT
+                + SPEED_FINE_CONTROL_HEIGHT
+                + if hint_width <= width {
+                    gap.y + SPEED_FINE_HINT_HEIGHT
+                } else {
+                    0.0
+                }
         };
         let mut selected_speed = None;
-        let popup_inner = egui::Area::new(popup_area_id)
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(popup_x, popup_y))
-            .show(ctx, |ui| {
-                // popup は `ctx` 直下の独立 Area なので、コンテキストの既定 visuals を継承する。
-                // 音楽ビューのフルスクリーンコンテキストは os_theme で light になり得るため、
-                // 選択ボタンの `interact_selectable` 色が崩れる (実機 FB 2026-07-02)。dark 固定に
-                // することで動画 (既定 dark) と音楽で見た目を揃える。
-                crate::os_theme::apply_dark_ui(ui);
-                ui.spacing_mut().item_spacing = gap;
-                ui.style_mut().spacing.scroll = scroll;
-                frame.show(ui, |ui| {
-                    let size = egui::vec2(inner_w, (popup_h - margin.y).max(0.0));
-                    ui.allocate_ui_with_layout(
-                        size,
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            let scroll = egui::ScrollArea::vertical()
-                                .id_salt(popup_area_id.with("choices_scroll"))
-                                .max_height(size.y)
-                                .min_scrolled_height(0.0)
-                                .min_scrolled_width(0.0)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    for row in PLAYBACK_SPEED_CHOICES.chunks(columns) {
-                                        ui.horizontal(|ui| {
-                                            for speed in row {
-                                                let selected =
-                                                    (playback_speed - *speed).abs() < 1.0e-6;
-                                                let label = format_playback_speed(*speed);
-                                                let (button_rect, button_resp) = ui
-                                                    .allocate_exact_size(
-                                                        speed_choice_size,
-                                                        egui::Sense::click(),
-                                                    );
-                                                if button_resp.hovered() {
-                                                    ui.ctx().set_cursor_icon(
-                                                        egui::CursorIcon::PointingHand,
-                                                    );
-                                                }
-                                                let visuals = ui
-                                                    .style()
-                                                    .interact_selectable(&button_resp, selected);
-                                                let painter = &ui.painter().with_clip_rect(
-                                                    button_rect.intersect(ui.clip_rect()),
-                                                );
-                                                painter.rect_filled(
-                                                    button_rect,
-                                                    3.0,
-                                                    visuals.weak_bg_fill,
-                                                );
-                                                painter.rect_stroke(
-                                                    button_rect,
-                                                    3.0,
-                                                    visuals.bg_stroke,
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                                painter.text(
-                                                    button_rect.center()
-                                                        + egui::vec2(0.0, speed_choice_text_y),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    label,
-                                                    crate::ui_fonts::hud_text_font(12.0),
-                                                    visuals.fg_stroke.color,
-                                                );
-                                                if button_resp.clicked() {
-                                                    selected_speed = Some(*speed);
-                                                }
-                                            }
-                                        });
-                                    }
-                                });
-                            #[cfg(test)]
-                            ctx.data_mut(|data| {
-                                data.insert_temp(
-                                    egui::Id::unique("speed_popup_scroll_probe"),
-                                    (scroll.inner_rect, scroll.state.clamped_offset()),
-                                )
-                            });
-                            #[cfg(not(test))]
-                            let _ = scroll;
-                        },
-                    );
-                });
-            });
-        let popup_rect = popup_inner.response.rect;
+        let (popup_rect, scroll) = draw_child_popup(
+            ctx,
+            popup_area_id,
+            speed_rect.center().x,
+            container_left,
+            container_width,
+            356.0,
+            hud_top,
+            popup_top,
+            gap,
+            height_for,
+            |ui, content_w| {
+                let columns = columns_for(content_w);
+                let speed_choice_size = egui::vec2(46.0_f32.min(content_w), 24.0);
+                let speed_choice_text_y = 4.0;
+                for row in PLAYBACK_SPEED_CHOICES.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        for speed in row {
+                            let selected = speed_preset_selected(playback_speed, *speed);
+                            let label = format_playback_speed(*speed);
+                            let (button_rect, button_resp) =
+                                ui.allocate_exact_size(speed_choice_size, egui::Sense::click());
+                            if button_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let visuals = ui.style().interact_selectable(&button_resp, selected);
+                            let painter = &ui
+                                .painter()
+                                .with_clip_rect(button_rect.intersect(ui.clip_rect()));
+                            painter.rect_filled(button_rect, 3.0, visuals.weak_bg_fill);
+                            painter.rect_stroke(
+                                button_rect,
+                                3.0,
+                                visuals.bg_stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                            painter.text(
+                                button_rect.center() + egui::vec2(0.0, speed_choice_text_y),
+                                egui::Align2::CENTER_CENTER,
+                                label,
+                                crate::ui_fonts::hud_text_font(12.0),
+                                visuals.fg_stroke.color,
+                            );
+                            if button_resp.clicked() {
+                                selected_speed = Some(*speed);
+                            }
+                        }
+                    });
+                }
+                if let Some(change) = draw_speed_fine_controls(
+                    ui,
+                    content_w,
+                    popup_area_id,
+                    playback_speed,
+                    hint_width <= content_w,
+                ) {
+                    result = Some(change);
+                }
+            },
+        );
+        #[cfg(test)]
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("speed_popup_scroll_probe"),
+                (scroll.inner_rect, scroll.state.clamped_offset()),
+            )
+        });
+        #[cfg(not(test))]
+        let _ = scroll;
         *popup_rect_out = Some(popup_rect);
         if ctx.input(|i| i.pointer.any_click())
             && !speed_resp.hovered()
@@ -8431,7 +9464,7 @@ pub(crate) fn draw_overlay_speed_control(
         if let Some(speed) = selected_speed {
             let speed = crate::video::clock::clamp_playback_speed(speed);
             *popup_open = false;
-            result = Some(speed);
+            result = Some(PlaybackSpeedChange::Set(speed));
         }
     }
     result
@@ -11315,6 +12348,605 @@ mod playback_speed_popup_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn popup_1438_layout_matches_previous_speed_geometry() {
+        let gap = egui::vec2(8.0, 4.0);
+        let margin = egui::vec2(14.0, 14.0);
+        let scroll = native_metadata_panel_scroll_style();
+        // Expected values are from the original speed popup calculations:
+        // 356pt cap, 46x24pt choices, 6pt vertical gap and 8pt side inset.
+        for (anchor_x, width, hud_top, popup_top, expected_pos, expected_size, expected_widths) in [
+            (
+                350.0,
+                500.0,
+                240.0,
+                200.0,
+                egui::pos2(172.0, 128.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            (
+                350.0,
+                500.0,
+                150.0,
+                78.0,
+                egui::pos2(172.0, 28.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            (
+                100.0,
+                500.0,
+                240.0,
+                200.0,
+                egui::pos2(108.0, 128.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            (
+                600.0,
+                500.0,
+                240.0,
+                200.0,
+                egui::pos2(236.0, 128.0),
+                egui::vec2(342.0, 52.0),
+                &[342.0][..],
+            ),
+            // Reserving the 14pt scrollbar reduces the number of columns from
+            // six to five. Measure again before clamping the popup height.
+            (
+                277.0,
+                354.0,
+                76.0,
+                64.0,
+                egui::pos2(108.0, 28.0),
+                egui::vec2(324.0, 28.0),
+                &[324.0, 310.0][..],
+            ),
+        ] {
+            let measured_widths = std::cell::RefCell::new(Vec::new());
+            let layout = child_popup_layout(
+                anchor_x,
+                100.0,
+                width,
+                356.0,
+                hud_top,
+                popup_top,
+                20.0,
+                margin,
+                &scroll,
+                |width| {
+                    measured_widths.borrow_mut().push(width);
+                    let columns = (((width + gap.x) / (46.0 + gap.x)).floor() as usize).max(1);
+                    let rows = 11_usize.div_ceil(columns);
+                    rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * gap.y
+                },
+            );
+            assert_eq!(layout.pos, expected_pos);
+            assert_eq!(layout.inner_size, expected_size);
+            assert_eq!(layout.content_w, *expected_widths.last().unwrap());
+            assert_eq!(measured_widths.into_inner().as_slice(), expected_widths);
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_popup_full_height_and_scroll_reaches_slider() {
+        for height in [614.0, 120.0] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let width = 1093.0;
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let hud_top = height - 40.0;
+            let button =
+                egui::Rect::from_min_size(egui::pos2(500.0, hud_top), egui::vec2(43.4, 28.0));
+            let id = egui::Id::unique("speed_fine_1438_popup");
+            let mut opened = true;
+            let mut drawn = None;
+            let mut scroll_rect = egui::Rect::NOTHING;
+            let mut offset = egui::Vec2::ZERO;
+            for pass in 0..28 {
+                let events = if height < 200.0 && pass == 5 {
+                    vec![
+                        egui::Event::PointerMoved(scroll_rect.center()),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -1000.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                        },
+                    ]
+                } else {
+                    vec![]
+                };
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(full),
+                        time: Some(pass as f64 / 60.0),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if pass == 0 {
+                            let value = ui.painter().layout_no_wrap(
+                                "x0.85".to_owned(),
+                                crate::ui_fonts::hud_text_font(SPEED_FINE_VALUE_FONT_SIZE),
+                                ui.visuals().strong_text_color(),
+                            );
+                            assert!(value.size().y <= SPEED_FINE_VALUE_HEIGHT);
+                        }
+                        assert_eq!(
+                            draw_overlay_speed_control(
+                                &ctx,
+                                ui,
+                                ui.painter(),
+                                button,
+                                button.center().y + 4.0,
+                                0.85,
+                                None,
+                                id.with("button"),
+                                id,
+                                0.0,
+                                width,
+                                hud_top,
+                                hud_top,
+                                None,
+                                &mut opened,
+                                &mut drawn,
+                            ),
+                            None
+                        );
+                        (scroll_rect, offset) = ctx
+                            .data(|data| {
+                                data.get_temp::<(egui::Rect, egui::Vec2)>(egui::Id::unique(
+                                    "speed_popup_scroll_probe",
+                                ))
+                            })
+                            .unwrap();
+                    },
+                );
+                crate::egui_output::discard_headless_output(output);
+            }
+            let slider = ctx.read_response(id.with("fine_slider")).unwrap().rect;
+            assert!(opened);
+            assert!(scroll_rect.expand(1.0).contains_rect(slider));
+            assert_eq!(offset.y > 0.0, height < 200.0);
+            if height >= 614.0 {
+                assert!(
+                    scroll_rect.height()
+                        >= 2.0 * 24.0
+                            + SPEED_FINE_VALUE_HEIGHT
+                            + SPEED_FINE_CONTROL_HEIGHT
+                            + SPEED_FINE_HINT_HEIGHT
+                            - 1.0
+                );
+                assert!(scroll_rect.bottom() >= slider.bottom() + SPEED_FINE_HINT_HEIGHT - 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_off_grid_does_not_select_preset() {
+        for index in 0..crate::video::clock::PLAYBACK_SPEED_FINE_STEPS {
+            let speed = crate::video::clock::playback_speed_fine_value(index);
+            let selected = crate::video::clock::PLAYBACK_SPEED_CHOICES
+                .into_iter()
+                .filter(|&preset| speed_preset_selected(speed, preset))
+                .count();
+            assert_eq!(selected, usize::from(index % 5 == 0));
+        }
+    }
+
+    struct SpeedFine1438SliderFixture {
+        ctx: egui::Context,
+        time: f64,
+        opened: bool,
+    }
+
+    impl SpeedFine1438SliderFixture {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut fixture = Self {
+                ctx,
+                time: 0.0,
+                opened: true,
+            };
+            for _ in 0..4 {
+                assert_eq!(fixture.frame(1.0, vec![]), None);
+            }
+            fixture
+        }
+
+        fn popup_id() -> egui::Id {
+            egui::Id::unique("speed_fine_1438_slider_input_popup")
+        }
+
+        fn point(&self, speed: f64) -> egui::Pos2 {
+            let rect = self
+                .ctx
+                .read_response(Self::popup_id().with("fine_slider"))
+                .unwrap()
+                .rect;
+            let position = crate::video::clock::playback_speed_fine_position(speed);
+            egui::pos2(
+                rect.left() + 6.0 + (rect.width() - 12.0) * position,
+                rect.center().y,
+            )
+        }
+
+        fn frame(
+            &mut self,
+            speed: f64,
+            events: Vec<egui::Event>,
+        ) -> Option<crate::video::clock::PlaybackSpeedChange> {
+            self.time += 1.0 / 60.0;
+            let ctx = &self.ctx;
+            let opened = &mut self.opened;
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
+            let hud_top = full.bottom() - 40.0;
+            let button =
+                egui::Rect::from_min_size(egui::pos2(500.0, hud_top), egui::vec2(43.4, 28.0));
+            let id = Self::popup_id();
+            let mut commands = Vec::new();
+            let mut drawn = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(full),
+                    time: Some(self.time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(change) = draw_overlay_speed_control(
+                        ctx,
+                        ui,
+                        ui.painter(),
+                        button,
+                        button.center().y + 4.0,
+                        speed,
+                        None,
+                        id.with("button"),
+                        id,
+                        0.0,
+                        full.width(),
+                        hud_top,
+                        hud_top,
+                        None,
+                        opened,
+                        &mut drawn,
+                    ) {
+                        commands.push(change);
+                    }
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+            assert!(
+                commands.len() <= 1,
+                "duplicate commands within a single frame: {commands:?}"
+            );
+            commands.pop()
+        }
+    }
+
+    fn speed_fine_1438_slider_button(
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        pressed: bool,
+    ) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_sends_final_position_on_drag_release() {
+        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        let mut fixture = SpeedFine1438SliderFixture::new();
+        let start = fixture.point(1.0);
+        let middle = fixture.point(1.25);
+        let end = fixture.point(1.5);
+        assert_eq!(
+            fixture.frame(
+                1.0,
+                vec![
+                    PointerMoved(start),
+                    speed_fine_1438_slider_button(start, Primary, true)
+                ]
+            ),
+            Some(Slider(1.0))
+        );
+        assert_eq!(
+            fixture.frame(1.0, vec![PointerMoved(middle)]),
+            Some(Slider(1.25))
+        );
+        assert_eq!(
+            fixture.frame(
+                1.25,
+                vec![
+                    PointerMoved(end),
+                    speed_fine_1438_slider_button(end, Primary, false)
+                ]
+            ),
+            Some(Slider(1.5))
+        );
+        assert_eq!(fixture.frame(1.25, vec![]), None);
+        assert!(fixture.opened);
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_sends_each_step_once_with_delayed_player_value() {
+        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        let mut fixture = SpeedFine1438SliderFixture::new();
+        let start = fixture.point(1.0);
+        let away = fixture.point(1.25);
+        for (events, expected) in [
+            (
+                vec![
+                    PointerMoved(start),
+                    speed_fine_1438_slider_button(start, Primary, true),
+                ],
+                Some(Slider(1.0)),
+            ),
+            (vec![PointerMoved(away)], Some(Slider(1.25))),
+            (vec![], None),
+            (vec![PointerMoved(away)], None),
+            (vec![PointerMoved(start)], Some(Slider(1.0))),
+            (vec![], None),
+            (
+                vec![speed_fine_1438_slider_button(start, Primary, false)],
+                None,
+            ),
+            (vec![], None),
+        ] {
+            assert_eq!(fixture.frame(1.0, events), expected);
+        }
+        assert!(fixture.opened);
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_stationary_click_and_next_press_clear_sent_step() {
+        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        let mut fixture = SpeedFine1438SliderFixture::new();
+        let away = fixture.point(1.25);
+        let current = fixture.point(1.0);
+        assert_eq!(
+            fixture.frame(
+                1.0,
+                vec![
+                    PointerMoved(away),
+                    speed_fine_1438_slider_button(away, Primary, true)
+                ]
+            ),
+            Some(Slider(1.25))
+        );
+        assert_eq!(fixture.frame(1.0, vec![]), None);
+        assert_eq!(
+            fixture.frame(
+                1.0,
+                vec![speed_fine_1438_slider_button(away, Primary, false)]
+            ),
+            None
+        );
+        let id = SpeedFine1438SliderFixture::popup_id().with("fine_slider");
+        assert_eq!(fixture.ctx.data(|data| data.get_temp::<usize>(id)), None);
+        // The player still reports x1.00, although x1.25 has already been sent.
+        assert_eq!(
+            fixture.frame(
+                1.0,
+                vec![
+                    PointerMoved(current),
+                    speed_fine_1438_slider_button(current, Primary, true)
+                ]
+            ),
+            Some(Slider(1.0))
+        );
+        assert_eq!(
+            fixture.frame(
+                1.0,
+                vec![speed_fine_1438_slider_button(current, Primary, false)]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_reopen_after_interrupted_drag_forgets_previous_sent_step() {
+        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        for release_while_closed in [false, true] {
+            let mut fixture = SpeedFine1438SliderFixture::new();
+            let start = fixture.point(1.0);
+            let away = fixture.point(1.25);
+            assert_eq!(
+                fixture.frame(
+                    1.0,
+                    vec![
+                        PointerMoved(start),
+                        speed_fine_1438_slider_button(start, Primary, true)
+                    ]
+                ),
+                Some(Slider(1.0))
+            );
+            assert_eq!(
+                fixture.frame(1.0, vec![PointerMoved(away)]),
+                Some(Slider(1.25))
+            );
+            fixture.opened = false;
+            assert_eq!(fixture.frame(1.0, vec![]), None);
+            assert_eq!(
+                fixture.frame(
+                    1.0,
+                    if release_while_closed {
+                        vec![speed_fine_1438_slider_button(away, Primary, false)]
+                    } else {
+                        vec![]
+                    }
+                ),
+                None
+            );
+            fixture.opened = true;
+            // egui can retain its drag owner while the popup is absent. On
+            // reappearance the slider has no previous command to compare with.
+            assert_eq!(
+                fixture.frame(1.0, vec![PointerMoved(start)]),
+                if release_while_closed {
+                    None
+                } else {
+                    Some(Slider(1.0))
+                }
+            );
+            let id = SpeedFine1438SliderFixture::popup_id().with("fine_slider");
+            assert_eq!(
+                fixture.ctx.data(|data| data.get_temp::<usize>(id)),
+                if release_while_closed { None } else { Some(10) }
+            );
+            if !release_while_closed {
+                assert_eq!(
+                    fixture.frame(
+                        1.0,
+                        vec![speed_fine_1438_slider_button(start, Primary, false)]
+                    ),
+                    None
+                );
+            }
+            fixture.time += 1.0;
+            let current = fixture.point(1.0);
+            assert_eq!(
+                fixture.frame(
+                    1.0,
+                    vec![
+                        PointerMoved(current),
+                        speed_fine_1438_slider_button(current, Primary, true)
+                    ]
+                ),
+                Some(Slider(1.0))
+            );
+            assert_eq!(
+                fixture.frame(
+                    1.0,
+                    vec![speed_fine_1438_slider_button(current, Primary, false)]
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_one_frame_clicks_send_return_to_stale_current_step() {
+        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        let mut fixture = SpeedFine1438SliderFixture::new();
+        for speed in [1.25, 1.0] {
+            let pos = fixture.point(speed);
+            assert_eq!(
+                fixture.frame(
+                    1.0,
+                    vec![
+                        PointerMoved(pos),
+                        speed_fine_1438_slider_button(pos, Primary, true),
+                        speed_fine_1438_slider_button(pos, Primary, false),
+                    ]
+                ),
+                Some(Slider(speed))
+            );
+            assert_eq!(fixture.frame(1.0, vec![]), None);
+        }
+        assert!(fixture.opened);
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_one_frame_click_and_double_click_reset() {
+        use crate::video::clock::PlaybackSpeedChange::{Set, Slider};
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        let mut fixture = SpeedFine1438SliderFixture::new();
+        let pos = fixture.point(1.25);
+        let click = || {
+            vec![
+                PointerMoved(pos),
+                speed_fine_1438_slider_button(pos, Primary, true),
+                speed_fine_1438_slider_button(pos, Primary, false),
+            ]
+        };
+        assert_eq!(fixture.frame(1.0, click()), Some(Slider(1.25)));
+        assert_eq!(fixture.frame(1.25, click()), Some(Set(1.0)));
+        assert_eq!(fixture.frame(1.25, vec![]), None);
+        assert!(fixture.opened);
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_rapid_clicks_keep_resetting_after_the_second() {
+        use crate::video::clock::PlaybackSpeedChange::{Set, Slider};
+        use egui::{Event::PointerMoved, PointerButton::Primary};
+        for split_press_and_release in [false, true] {
+            let mut fixture = SpeedFine1438SliderFixture::new();
+            let pos = fixture.point(1.75);
+            let mut speed = 1.0;
+            for count in 1..=5 {
+                let press = vec![
+                    PointerMoved(pos),
+                    speed_fine_1438_slider_button(pos, Primary, true),
+                ];
+                let release = speed_fine_1438_slider_button(pos, Primary, false);
+                let result = if split_press_and_release {
+                    if let Some(Slider(value)) = fixture.frame(speed, press) {
+                        speed = value;
+                    }
+                    fixture.frame(speed, vec![release])
+                } else {
+                    let mut click = press;
+                    click.push(release);
+                    fixture.frame(speed, click)
+                };
+                if count == 1 {
+                    assert_eq!(
+                        result,
+                        if split_press_and_release {
+                            None
+                        } else {
+                            Some(Slider(1.75))
+                        }
+                    );
+                    speed = 1.75;
+                } else {
+                    assert_eq!(result, Some(Set(1.0)), "click {count}");
+                    speed = 1.0;
+                }
+            }
+            assert!(fixture.opened);
+        }
+    }
+
+    #[test]
+    fn speed_fine_1438_slider_ignores_secondary_and_middle_drag() {
+        use egui::{Event::PointerMoved, PointerButton};
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let mut fixture = SpeedFine1438SliderFixture::new();
+            let start = fixture.point(1.25);
+            let end = fixture.point(1.5);
+            for events in [
+                vec![
+                    PointerMoved(start),
+                    speed_fine_1438_slider_button(start, button, true),
+                ],
+                vec![PointerMoved(end)],
+                vec![
+                    PointerMoved(start),
+                    speed_fine_1438_slider_button(start, button, false),
+                ],
+            ] {
+                assert_eq!(fixture.frame(1.0, events), None);
+            }
+            assert!(fixture.opened);
+        }
+    }
 
     #[test]
     fn playback_speed_popup_measured_rows_stay_above_bar_or_use_scroll_fallback() {

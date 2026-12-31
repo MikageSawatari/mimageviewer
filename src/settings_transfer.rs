@@ -1000,6 +1000,7 @@ preferences_policy! {
         vst3_panel_pos => "runtime overlay / PC のウィンドウ配置";
         vst3_chain_slots => "フォント / ツール / LUT / Susie / VST の実ファイル・導入状態・任意 state に依存";
         audio_normalize_enabled => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        audio_normalize_boost_level => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         audio_normalize_target_lufs_milli => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         last_seen_version => "初回/学習/通知/保存版の内部記録";
         ref_board_hotkey_hint_shown => "付箋ボードの初回案内の内部記録";
@@ -3756,6 +3757,35 @@ mod tests {
     }
 
     #[test]
+    fn norm_popup_1377_setting_is_excluded_and_defaults_for_older_data() {
+        let key = "audio_normalize_boost_level";
+        assert!(
+            classifications()
+                .iter()
+                .any(|(name, reason)| *name == key && reason.is_some())
+        );
+        assert!(!wire_keys().contains(&key));
+        let source = Settings {
+            audio_normalize_boost_level: 70,
+            ..Settings::default()
+        };
+        let mut value = serde_json::to_value(source).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Settings>(value.clone())
+                .unwrap()
+                .audio_normalize_boost_level,
+            70
+        );
+        value.as_object_mut().unwrap().remove(key);
+        assert_eq!(
+            serde_json::from_value::<Settings>(value)
+                .unwrap()
+                .audio_normalize_boost_level,
+            0
+        );
+    }
+
+    #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
         for key in [
@@ -3771,7 +3801,7 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 583); // §1.1406 adds stem_cache_max_bytes.
+        assert_eq!(entries.len(), 584); // §1.1406 adds stem_cache_max_bytes. §1.1377 adds the normalization boost level.
         // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162). Also the listing shuffle seed and migration marker (§1.1314), and three frame jump settings (§1.1354).
         assert_eq!(
             entries
@@ -3785,7 +3815,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            373 // §1.1406 adds stem_cache_max_bytes. Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
+            374 // §1.1406 adds stem_cache_max_bytes. §1.1377 adds the normalization boost level. Includes the listing shuffle seed and migration marker (§1.1314), and the music timeline row length (§1.1297).
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());

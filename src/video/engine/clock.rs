@@ -174,6 +174,35 @@ impl MasterClock {
         *self.inner.lock().unwrap() = anchor;
     }
 
+    /// A setting change must not overwrite an audio anchor published by a
+    /// callback between reading the old anchor and updating its speed.
+    pub(crate) fn set_anchor_unless_audio(&self, anchor: ClockAnchor) {
+        debug_assert_ne!(anchor.source, ClockSource::Audio);
+        let mut current = self.inner.lock().unwrap();
+        if current.source != ClockSource::Audio {
+            *current = anchor;
+        }
+    }
+
+    /// With no consumed audio, continue from the current position at the
+    /// requested speed. Read and update under one lock so a concurrent
+    /// anchor publication cannot be overwritten using an older position.
+    pub(crate) fn set_audio_speed_preserving_position(
+        &self,
+        speed: f64,
+        wall_now: impl FnOnce() -> Instant,
+    ) {
+        let mut anchor = self.inner.lock().unwrap();
+        if anchor.source != ClockSource::Audio || anchor.speed == speed {
+            return;
+        }
+        let wall = wall_now().max(anchor.wall_at_anchor);
+        let elapsed = wall.duration_since(anchor.wall_at_anchor).as_secs_f64();
+        anchor.pts_secs += elapsed * anchor.speed;
+        anchor.wall_at_anchor = wall;
+        anchor.speed = speed;
+    }
+
     /// 現在の再生時刻 (秒) を返す。
     ///
     /// - `Audio` / `Wall`: `pts + (now - wall_at_anchor) * speed`
