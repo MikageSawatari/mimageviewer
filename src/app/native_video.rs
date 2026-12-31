@@ -9282,7 +9282,8 @@ impl App {
             && self.fullscreen_idx == Some(fs_idx)
             && self
                 .music_playback_popup
-                .child_open(crate::video::playback_controls::PlaybackChildKind::Norm)
+                .child_kind()
+                .is_some_and(crate::video::playback_controls::PlaybackChildKind::survives_modal)
         {
             self.mark_native_video_hud_activity(ctx);
         }

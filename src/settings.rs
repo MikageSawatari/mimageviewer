@@ -13027,6 +13027,13 @@ impl Settings {
         self.cvd_sim_kind = src.cvd_sim_kind;
         self.cvd_sim_severity_percent = src.cvd_sim_severity_percent;
         // ── 動画プレビュー補正 (native 動画左パネルでライブ編集) ──
+        // The playback HUD owns these live settings even while preferences are open.
+        self.audio_normalize_enabled = src.audio_normalize_enabled;
+        self.audio_normalize_boost_level = src.audio_normalize_boost_level;
+        self.audio_stem_enabled = src.audio_stem_enabled;
+        self.audio_stem_mode = src.audio_stem_mode;
+        self.audio_stem_vocal_levels = src.audio_stem_vocal_levels;
+        self.audio_stem_four_levels = src.audio_stem_four_levels;
         self.video_adjustments = src.video_adjustments.clone();
         self.video_scale_filter = src.video_scale_filter;
         self.video_downscale_smoothing_percent = src.video_downscale_smoothing_percent;

@@ -13580,6 +13580,93 @@ mod tests {
     }
 
     #[test]
+    fn stem_1406_part_preferences_merge_copies_both_saved_modes() {
+        let mut draft = Settings::default();
+        let mut live = Settings {
+            audio_stem_enabled: true,
+            audio_stem_mode: 1,
+            audio_stem_vocal_levels: [35, 70],
+            audio_stem_four_levels: [10, 20, 30, 40],
+            audio_normalize_enabled: true,
+            audio_normalize_boost_level: 65,
+            ..Settings::default()
+        };
+        draft.overwrite_non_preferences_from(&mut live);
+        assert_eq!(
+            (
+                draft.audio_stem_enabled,
+                draft.audio_stem_mode,
+                draft.audio_stem_vocal_levels,
+                draft.audio_stem_four_levels,
+                draft.audio_normalize_enabled,
+                draft.audio_normalize_boost_level
+            ),
+            (true, 1, [35, 70], [10, 20, 30, 40], true, 65)
+        );
+    }
+
+    #[test]
+    fn stem_1406_part_preferences_keep_live_playback_settings_after_open() {
+        use egui_kittest::kittest::Queryable;
+        let mut failures = Vec::new();
+        for close in ["ok", "cancel", "window", "escape"] {
+            let mut harness = preferences_view_harness(PreferencesPage::General);
+            // The other viewer updates the shared live playback settings, after
+            // this dialog has already captured its draft.
+            let app = harness.state_mut();
+            app.settings.audio_stem_enabled = true;
+            app.settings.audio_stem_vocal_levels = [35, 70];
+            app.settings.audio_stem_four_levels = [20, 40, 60, 80];
+            app.settings.audio_normalize_enabled = true;
+            app.settings.audio_normalize_boost_level = 65;
+            #[cfg(windows)]
+            app.sync_part_configuration();
+            harness.run_steps(3);
+            match close {
+                "ok" => harness.get_by_label("  OK  ").click(),
+                "cancel" => harness.get_by_label("キャンセル").click(),
+                "window" => harness.get_by_label("Close window").click(),
+                "escape" => harness.event(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }),
+                _ => unreachable!(),
+            }
+            harness.run_steps(3);
+            let app = harness.state();
+            let actual = (
+                app.show_preferences,
+                app.show_preferences_discard_confirm,
+                app.pref_state.is_some(),
+                app.settings.audio_stem_enabled,
+                app.settings.audio_stem_mode,
+                app.settings.audio_stem_vocal_levels,
+                app.settings.audio_stem_four_levels,
+                app.settings.audio_normalize_enabled,
+                app.settings.audio_normalize_boost_level,
+            );
+            let expected = (
+                false,
+                false,
+                false,
+                true,
+                0,
+                [35, 70],
+                [20, 40, 60, 80],
+                true,
+                65,
+            );
+            if actual != expected {
+                failures.push(format!("{close}: {actual:?} != {expected:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn preferences_position_reopen_after_ok_cancel_window_close_and_escape() {
         use egui_kittest::kittest::Queryable;
         for close in ["ok", "cancel", "window", "escape"] {

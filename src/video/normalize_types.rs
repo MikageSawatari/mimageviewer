@@ -163,7 +163,6 @@ pub(crate) struct PartPopupState {
     pub states: [crate::video::stem_source::StemPartState; 4],
     pub track: PartTrackState,
     pub levels: [u32; 4],
-    pub part_count: usize,
     pub can_prepare: bool,
 }
 
@@ -178,7 +177,6 @@ impl Default for PartPopupState {
             states: [crate::video::stem_source::StemPartState::Normal; 4],
             track: Default::default(),
             levels: [100; 4],
-            part_count: 2,
             can_prepare: false,
         }
     }
@@ -212,7 +210,10 @@ impl PartPopupState {
 
     pub(crate) fn muted(self, part: usize) -> bool {
         self.levels_effective()
-            && crate::video::stem_source::part_suppressed(&self.states[..self.part_count], part)
+            && crate::video::stem_source::part_suppressed(
+                &self.states[..self.mode.part_names().len()],
+                part,
+            )
     }
 
     pub(crate) fn levels_effective(self) -> bool {

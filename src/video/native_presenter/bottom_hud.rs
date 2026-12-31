@@ -822,6 +822,7 @@ mod overflow_tests {
         use Item::*;
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
+        let mut failures = Vec::new();
         ctx.run_ui(Default::default(), |root| {
             for (track, strip) in [
                 (None, false),
@@ -852,7 +853,6 @@ mod overflow_tests {
                         metrics,
                     )
                 };
-                let mut exceptions = Vec::new();
                 for width in 1..=2000 {
                     let old = layout(width, previous.clone());
                     let new = layout(width, metrics.clone());
@@ -862,19 +862,22 @@ mod overflow_tests {
                             && !old.hidden.contains(&item)
                             && new.hidden.contains(&item)
                         {
-                            assert!(old.get(More).is_none() && new.get(More).is_some());
-                            assert_eq!(item, Fx);
-                            assert!(narrower.hidden.contains(&item), "{item:?} at {width}");
-                            exceptions.push((width, item));
+                            if old.get(More).is_some()
+                                || new.get(More).is_none()
+                                || item != Fx
+                                || !narrower.hidden.contains(&item)
+                            {
+                                failures.push(format!(
+                                    "track={track:?} strip={strip} width={width} item={item:?}"
+                                ));
+                            }
                         }
                     }
                 }
-                eprintln!(
-                    "Part reservation exceptions (track {track:?}, strip {strip}): {exceptions:?}"
-                );
             }
         })
         .drop_without_applying_deltas();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

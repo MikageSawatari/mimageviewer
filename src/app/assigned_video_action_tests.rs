@@ -1259,27 +1259,33 @@ fn stem_1406_part_native_assigned_all_public_routes() {
     let _serial = crate::key_input::lock_test_input();
     let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
     let action = KeyAction::VideoPartVolumeToggle;
+    let mut failures = Vec::new();
     for entry in 0..PUBLIC_ENTRIES.len() {
-        let ctx = egui::Context::default();
-        for modal in [false, true] {
+        for (modal, enabled) in [(false, true), (true, true), (true, false)] {
+            let ctx = egui::Context::default();
             let mut app = public_ready(action, false);
+            app.stem_setup.part_model_for_test(true);
+            app.settings.audio_stem_enabled = enabled;
+            app.sync_part_configuration();
             if modal {
                 app.settings.audio_normalize_enabled = true;
                 install_prep_1406_public_scan(&mut app);
             }
             public_pass(&mut app, &ctx, entry, false);
-            assert!(
-                !app.settings.audio_stem_enabled,
-                "{}",
-                PUBLIC_ENTRIES[entry]
+            let actual = (
+                app.settings.audio_stem_enabled,
+                app.playback_preparation.is_some(),
             );
-            if modal {
-                assert!(app.playback_preparation.is_some());
-                public_pass(&mut app, &ctx, entry, false);
-                assert!(!app.settings.audio_stem_enabled);
+            let expected = (false, modal);
+            if actual != expected {
+                failures.push(format!(
+                    "{} modal={modal} enabled={enabled}: {actual:?} != {expected:?}",
+                    PUBLIC_ENTRIES[entry]
+                ));
             }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

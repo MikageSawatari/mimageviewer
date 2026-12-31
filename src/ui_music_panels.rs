@@ -4061,11 +4061,10 @@ fn draw_music_playback_row_with_popup(
                 [MusicControlPlace::Bar, MusicControlPlace::Panel]
                     .into_iter()
                     .flat_map(|place| {
-                        (0usize..4).map(move |part| {
+                        crate::video::native_presenter::overlay_draw::part_popup_control_ids(
                             music_control_id(scope, fs_idx, MusicHudItem::Part, place)
-                                .with("popup")
-                                .with(("level", part))
-                        })
+                                .with("popup"),
+                        )
                     }),
             )
             .chain(
@@ -6038,7 +6037,7 @@ mod tests {
         };
         for _ in 0..4 {
             run(
-                500.0,
+                560.0,
                 vec![],
                 &mut volume,
                 &mut popup,
@@ -6051,7 +6050,7 @@ mod tests {
         let pos = ctx.read_response(old).unwrap().rect.center();
         assert!(pos.is_finite());
         run(
-            500.0,
+            560.0,
             vec![egui::Event::PointerMoved(pos)],
             &mut volume,
             &mut popup,
@@ -6059,7 +6058,7 @@ mod tests {
             &mut remainder,
         );
         run(
-            500.0,
+            560.0,
             vec![egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -6079,7 +6078,7 @@ mod tests {
         );
         // Keep More and the panel open at both widths. Volume itself moves
         // Panel -> Bar -> Panel while the original press is still held.
-        for width in [620.0, 500.0, 620.0] {
+        for width in [620.0, 560.0, 620.0] {
             let actions = run(
                 width,
                 vec![],
@@ -6089,7 +6088,7 @@ mod tests {
                 &mut remainder,
             );
             assert!(actions.set_vol.is_none() && !actions.vol_persist);
-            let place = if width == 500.0 {
+            let place = if width == 560.0 {
                 MusicControlPlace::Panel
             } else {
                 MusicControlPlace::Bar
@@ -7340,6 +7339,153 @@ mod playback_overflow_tests {
     }
 
     #[test]
+    fn stem_1406_part_music_drag_finishes_on_close_modal_and_relocation() {
+        use crate::video::normalize_types::{NormalizeUiState, PartTrackState};
+        let mut failures = Vec::new();
+        for (width, place) in [
+            (1200.0, MusicControlPlace::Bar),
+            (360.0, MusicControlPlace::Panel),
+        ] {
+            for reason in ["source", "modal", "move"] {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut app = crate::app::setup_app_for_test();
+                    let ctx = egui::Context::default();
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    app.fullscreen_idx = Some(0);
+                    app.stem_setup.part_model_for_test(true);
+                    app.settings.audio_stem_enabled = true;
+                    app.sync_part_configuration();
+                    let player = crate::video::VideoPlayer::stem_ready_disconnected_for_test(
+                        std::path::PathBuf::from("stem-music-drag.flac"),
+                        app.stem_control.levels.clone(),
+                    );
+                    app.fs_cache.insert(
+                        0,
+                        FsCacheEntry::Video {
+                            player: Box::new(player),
+                            load_seq: 0,
+                        },
+                    );
+                    let run = |app: &mut App, width, events, modal| {
+                        let full =
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0));
+                        let output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(full),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                let hud = egui::Rect::from_min_max(
+                                    egui::pos2(full.left(), full.bottom() - MUSIC_HUD_HEIGHT),
+                                    full.max,
+                                );
+                                let mut chrome = music_hud_snapshot_chrome();
+                                chrome.normalize_ui_state = if modal {
+                                    NormalizeUiState::Scanning
+                                } else {
+                                    NormalizeUiState::Off
+                                };
+                                chrome.part_popup = app.part_popup_state(0);
+                                chrome.part_popup.track = PartTrackState::Ready;
+                                app.draw_music_bottom_hud(
+                                    ui,
+                                    hud,
+                                    0,
+                                    &chrome,
+                                    true,
+                                    if modal {
+                                        MusicHudPresentation::NormalizeScan
+                                    } else {
+                                        MusicHudPresentation::Interactive
+                                    },
+                                );
+                            },
+                        );
+                        crate::egui_output::discard_headless_output(output);
+                    };
+                    let pointer = |pos, pressed| {
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                pressed,
+                                button: egui::PointerButton::Primary,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]
+                    };
+                    app.music_playback_popup = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                    for _ in 0..4 {
+                        run(&mut app, width, vec![], false);
+                    }
+                    let scope = app.music_hud_runtime.scope.as_ref().unwrap().1;
+                    let old_id = music_control_id(scope, 0, MusicHudItem::Part, place)
+                        .with("popup")
+                        .with(("level", 0usize));
+                    let slider = ctx.read_response(old_id).unwrap().rect;
+                    let pos = slider.center();
+                    run(&mut app, width, vec![egui::Event::PointerMoved(pos)], false);
+                    run(&mut app, width, pointer(pos, true), false);
+                    let before = app.settings.audio_stem_vocal_levels[0];
+                    run(
+                        &mut app,
+                        width,
+                        vec![egui::Event::PointerMoved(pos + egui::vec2(20.0, 0.0))],
+                        false,
+                    );
+                    assert_ne!(app.settings.audio_stem_vocal_levels[0], before);
+                    assert_eq!(ctx.dragged_id(), Some(old_id));
+                    let level = app.settings.audio_stem_vocal_levels[0];
+                    match reason {
+                        "source" => {
+                            // A previously mounted source has been replaced by the no-source fixture.
+                            app.music_hud_runtime.source =
+                                Some(std::path::PathBuf::from("retired.flac"));
+                            run(&mut app, width, vec![], false);
+                        }
+                        "modal" => run(&mut app, width, vec![], true),
+                        "move" => run(
+                            &mut app,
+                            if width == 1200.0 { 360.0 } else { 1200.0 },
+                            vec![],
+                            false,
+                        ),
+                        _ => unreachable!(),
+                    }
+                    // The existing viewport owner may finish a queued press at the next pass.
+                    run(&mut app, width, vec![], reason == "modal");
+                    assert_ne!(ctx.dragged_id(), Some(old_id));
+                    app.music_playback_popup = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                    for _ in 0..4 {
+                        run(&mut app, width, vec![], false);
+                    }
+                    run(
+                        &mut app,
+                        width,
+                        vec![egui::Event::PointerMoved(pos - egui::vec2(20.0, 0.0))],
+                        false,
+                    );
+                    assert_eq!(app.settings.audio_stem_vocal_levels[0], level);
+                    run(&mut app, width, pointer(pos, false), false);
+                    assert_eq!(app.settings.audio_stem_vocal_levels[0], level);
+                }));
+                if let Err(error) = result {
+                    failures.push(format!(
+                        "{place:?} {reason}: {}",
+                        error
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| error.downcast_ref::<&str>().copied())
+                            .unwrap_or("panic")
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn stem_1406_part_music_width_matches_norm_and_falls_before_it() {
         let metrics =
             MusicHudRowMetrics::new("0:15 / 2:36".into(), 80.0, "0:15".into(), 32.0, false);
@@ -7408,47 +7554,58 @@ mod playback_overflow_tests {
     #[test]
     fn stem_1406_part_music_preserves_previous_drop_boundaries() {
         use MusicHudItem::*;
-        for has_tracks in [false, true] {
-            let metrics = MusicHudRowMetrics::new(
-                "0:05 / 0:30".into(),
-                132.0,
-                "0:05".into(),
-                42.0,
-                has_tracks,
-            );
-            let mut previous = metrics.clone();
-            previous.widths[Part as usize] = None;
-            let layout = |width: i32, metrics| {
-                music_hud_row_layout(
-                    egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width.max(1) as f32, MUSIC_HUD_HEIGHT),
-                    ),
-                    metrics,
-                )
-            };
-            let mut exceptions = Vec::new();
-            for width in 1..=2000 {
-                let old = layout(width, previous.clone());
-                let new = layout(width, metrics.clone());
-                let narrower = layout(width - 36, previous.clone());
-                for item in MUSIC_HUD_ITEMS {
-                    if !matches!(item, Part | More)
-                        && !old.hidden.contains(&item)
-                        && new.hidden.contains(&item)
-                    {
-                        assert!(
-                            old.rects[More as usize].is_none()
-                                && new.rects[More as usize].is_some()
-                        );
-                        assert_eq!(item, Fx);
-                        assert!(narrower.hidden.contains(&item), "{item:?} at {width}");
-                        exceptions.push((width, item));
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut failures = Vec::new();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let chrome = music_hud_snapshot_chrome();
+            let tracks = music_hud_multitrack_fixture_rows();
+            for rows in [&[][..], &tracks[..]] {
+                let metrics = measure_music_hud_row(ui, &chrome, rows);
+                let mut previous = metrics.clone();
+                previous.widths[Part as usize] = None;
+                previous.widths[Norm as usize] = Some(
+                    ui.painter()
+                        .layout_no_wrap(
+                            "Norm".into(),
+                            crate::ui_fonts::hud_text_font(11.0),
+                            egui::Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                        .max(28.0),
+                );
+                let layout = |width: i32, metrics| {
+                    music_hud_row_layout(
+                        egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width.max(1) as f32, MUSIC_HUD_HEIGHT),
+                        ),
+                        metrics,
+                    )
+                };
+                for width in 1..=2000 {
+                    let old = layout(width, previous.clone());
+                    let new = layout(width, metrics.clone());
+                    let narrower = layout(width - 36, previous.clone());
+                    for item in MUSIC_HUD_ITEMS {
+                        if !matches!(item, Part | More)
+                            && !old.hidden.contains(&item)
+                            && new.hidden.contains(&item)
+                            && (old.rects[More as usize].is_some()
+                                || new.rects[More as usize].is_none()
+                                || item != Fx
+                                || !narrower.hidden.contains(&item))
+                        {
+                            failures
+                                .push(format!("tracks={} width={width} item={item:?}", rows.len()));
+                        }
                     }
                 }
             }
-            eprintln!("Part reservation exceptions (tracks {has_tracks}): {exceptions:?}");
-        }
+        });
+        crate::egui_output::discard_headless_output(output);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

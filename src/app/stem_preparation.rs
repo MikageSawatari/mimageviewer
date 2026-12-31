@@ -40,7 +40,7 @@ pub(crate) fn offered_stem_modes() -> &'static [StemMode] {
 
 impl StemConfiguration {
     pub(crate) fn from_settings(settings: &crate::settings::Settings) -> Self {
-        let saved = if settings.audio_stem_mode == 1 {
+        let saved = if settings.audio_stem_mode == StemMode::Four.index() as u32 {
             StemMode::Four
         } else {
             StemMode::Vocals
@@ -55,13 +55,13 @@ impl StemConfiguration {
             mode,
             ..Self::default()
         };
-        for (knob, value) in configuration.knobs[0]
+        for (knob, value) in configuration.knobs[StemMode::Vocals.index()]
             .iter_mut()
             .zip(settings.audio_stem_vocal_levels)
         {
             *knob = value.min(100) as f32 / 100.0;
         }
-        configuration.knobs[1] = settings
+        configuration.knobs[StemMode::Four.index()] = settings
             .audio_stem_four_levels
             .map(|v| v.min(100) as f32 / 100.0);
         configuration
@@ -69,18 +69,18 @@ impl StemConfiguration {
 
     pub(super) fn write_settings(&self, settings: &mut crate::settings::Settings) {
         settings.audio_stem_enabled = self.enabled;
-        settings.audio_stem_mode = u32::from(self.mode == StemMode::Four);
-        settings.audio_stem_vocal_levels =
-            std::array::from_fn(|i| (self.knobs[0][i] * 100.0).round() as u32);
-        settings.audio_stem_four_levels = self.knobs[1].map(|v| (v * 100.0).round() as u32);
+        settings.audio_stem_mode = self.mode.index() as u32;
+        settings.audio_stem_vocal_levels = std::array::from_fn(|i| {
+            (self.knobs[StemMode::Vocals.index()][i] * 100.0).round() as u32
+        });
+        settings.audio_stem_four_levels =
+            self.knobs[StemMode::Four.index()].map(|v| (v * 100.0).round() as u32);
     }
 
     fn gains(&self) -> [f32; 4] {
-        let index = usize::from(self.mode == StemMode::Four);
+        let index = self.mode.index();
         let mut states = self.states[index];
-        if self.mode == StemMode::Vocals {
-            states[2..].fill(StemPartState::Normal);
-        }
+        states[self.mode.part_names().len()..].fill(StemPartState::Normal);
         effective_levels(self.knobs[index], states)
     }
 }
@@ -142,8 +142,12 @@ pub(crate) struct StemControl {
     data_reply_for_test: Option<mpsc::Receiver<Option<Arc<StemData>>>>,
 }
 
+fn stem_duration_exceeds_limit(duration: f64) -> bool {
+    duration > 2.0 * 60.0 * 60.0
+}
+
 fn miss_reason(duration: f64, miss: Option<Reason>) -> Reason {
-    if duration > 2.0 * 60.0 * 60.0 {
+    if stem_duration_exceeds_limit(duration) {
         Reason::Unavailable
     } else if let Some(reason) = miss {
         reason
@@ -271,7 +275,7 @@ impl App {
         for owner in self.viewer_context_ids() {
             if owner != current {
                 let work = self
-                    .with_viewer_context(owner, |app| app.arm_stem_restart(kind, finished))
+                    .with_viewer_context_state(owner, |app| app.arm_stem_restart(kind, finished))
                     .expect("live stem viewer must mount");
                 restarts.push((owner, work));
             }
@@ -283,7 +287,7 @@ impl App {
             if owner == current {
                 self.issue_stem_restarts(work);
             } else {
-                self.with_viewer_context(owner, |app| app.issue_stem_restarts(work))
+                self.with_viewer_context_state(owner, |app| app.issue_stem_restarts(work))
                     .expect("live stem viewer must mount");
             }
         }
@@ -306,6 +310,11 @@ impl App {
             }
             if kind == StemRestartKind::Disabled {
                 player.recheck_stem_playback_readiness();
+                continue;
+            }
+            if kind == StemRestartKind::ModelInstalled
+                && stem_duration_exceeds_limit(player.duration())
+            {
                 continue;
             }
             if let Some(stream) = player.stem_active_stream()
@@ -726,7 +735,7 @@ impl App {
                         Reason::Yielded => Track::Yielded,
                         Reason::Failed => Track::Failed,
                         Reason::LongerThanTenMinutes => Track::LongerThanTenMinutes,
-                        Reason::Unavailable if player.duration() > 7200.0 => {
+                        Reason::Unavailable if stem_duration_exceeds_limit(player.duration()) => {
                             Track::LongerThanTwoHours
                         }
                         Reason::Unavailable => Track::Unavailable,
@@ -740,7 +749,7 @@ impl App {
         } else {
             Track::MissingAudio
         };
-        let index = usize::from(config.mode == StemMode::Four);
+        let index = config.mode.index();
         PartPopupState {
             enabled: config.enabled,
             availability,
@@ -756,7 +765,6 @@ impl App {
             states: config.states[index],
             track,
             levels: config.knobs[index].map(|v| (v * 100.0).round() as u32),
-            part_count: if index == 0 { 2 } else { 4 },
             can_prepare: !self
                 .playback_preparation
                 .as_ref()
@@ -847,7 +855,7 @@ impl App {
             }
             Action::ToggleMute(part) | Action::ToggleSolo(part) => {
                 let state = self.part_popup_state(idx);
-                if !state.enabled || !state.available() || part >= state.part_count {
+                if !state.enabled || !state.available() || part >= state.mode.part_names().len() {
                     return false;
                 }
                 let mut config = self.stem_control.configuration.clone();
@@ -864,10 +872,10 @@ impl App {
             Action::SetLevel(part, value) => {
                 let mut config = self.stem_control.configuration.clone();
                 let state = self.part_popup_state(idx);
-                if !state.enabled || !state.available() || part >= state.part_count {
+                if !state.enabled || !state.available() || part >= state.mode.part_names().len() {
                     return false;
                 }
-                let index = usize::from(config.mode == StemMode::Four);
+                let index = config.mode.index();
                 let value = value.min(100) as f32 / 100.0;
                 if config.knobs[index][part] != value {
                     config.knobs[index][part] = value;
@@ -881,7 +889,7 @@ impl App {
                 if !config.enabled || !self.part_popup_state(idx).available() {
                     return false;
                 }
-                let index = usize::from(config.mode == StemMode::Four);
+                let index = config.mode.index();
                 let levels_changed = config.knobs[index] != [1.0; 4];
                 config.knobs[index] = [1.0; 4];
                 config.states[index] = [StemPartState::Normal; 4];
@@ -1033,8 +1041,8 @@ mod tests {
             assert_eq!(effective_levels(knobs, states), expected);
         }
         let mut config = StemConfiguration::default();
-        config.states[0][0] = Mute;
-        config.states[1][0] = Solo;
+        config.states[StemMode::Vocals.index()][0] = Mute;
+        config.states[StemMode::Four.index()][0] = Solo;
         assert_eq!(config.gains()[0], 0.0);
         config.mode = StemMode::Four;
         assert_eq!(config.gains(), [1.0, 0.0, 0.0, 0.0]);
@@ -1153,6 +1161,85 @@ mod tests {
             assert!(matches!(player.stem_table().get(1), Source::Ready(actual) if Arc::ptr_eq(&actual, &data)));
             assert_eq!(player.current_seek_serial(), first_serial);
         }).unwrap();
+    }
+
+    #[test]
+    fn stem_1406_part_preferences_ok_keeps_other_viewer_action() {
+        use crate::video::normalize_types::PartPopupAction as Action;
+        let (mut app, idx) = fixture();
+        app.stem_setup.part_model_for_test(true);
+        let owner = app.stash_mounted_and_start_fresh("stem-preferences-other-viewer");
+        let ctx = egui::Context::default();
+        app.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::General);
+        app.ensure_preferences_state_for_test();
+        assert!(app.pref_state.is_some());
+        app.with_viewer_context_state(owner, |app| {
+            app.handle_part_popup_action(&ctx, idx, Action::Enable);
+            app.handle_part_popup_action(&ctx, idx, Action::SetLevel(0, 35));
+        })
+        .unwrap();
+        assert!(app.settings.audio_stem_enabled);
+        assert_eq!(app.settings.audio_stem_vocal_levels, [35, 100]);
+        app.apply_preferences_dialog(&ctx);
+        assert!(!app.show_preferences);
+        assert!(app.settings.audio_stem_enabled);
+        assert_eq!(app.settings.audio_stem_vocal_levels, [35, 100]);
+        assert!(app.stem_control.configuration.enabled);
+    }
+
+    #[test]
+    fn stem_1406_part_install_does_not_retry_over_two_hours() {
+        use crate::video::normalize_types::PartTrackState;
+        let mut failures = Vec::new();
+        for duration in [7199.0, 7200.0, 7200.001, 8000.0] {
+            for parked in [false, true] {
+                let (mut app, idx) = fixture();
+                app.stem_setup.part_model_for_test(false);
+                enable(&mut app);
+                let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&idx).unwrap() else {
+                    unreachable!();
+                };
+                player.set_duration_for_test(duration);
+                player
+                    .stem_table()
+                    .set(1, Source::Original(Reason::Unavailable));
+                player.complete_seek_for_test(0.0);
+                player.consume_post_seek_output_for_test();
+                let before = player.current_seek_serial();
+                let owner = if parked {
+                    app.stash_mounted_and_start_fresh("stem-duration-limit")
+                } else {
+                    app.projected_viewer_context_id()
+                };
+                let finish = app.stem_setup.pending_part_install_for_test();
+                finish();
+                app.poll_stem_setup(&egui::Context::default());
+                let observe = |app: &mut App| {
+                    let player = app.fs_video_player(idx).unwrap();
+                    (
+                        matches!(player.stem_table().get(1), Source::Lookup(_)),
+                        player.current_seek_serial() != before,
+                        app.part_popup_state(idx).track,
+                    )
+                };
+                let actual = if parked {
+                    app.with_viewer_context_state(owner, observe).unwrap()
+                } else {
+                    observe(&mut app)
+                };
+                let expected = if duration > 7200.0 {
+                    (false, false, PartTrackState::LongerThanTwoHours)
+                } else {
+                    (true, true, PartTrackState::Checking)
+                };
+                if actual != expected {
+                    failures.push(format!(
+                        "duration={duration} parked={parked}: {actual:?} != {expected:?}"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

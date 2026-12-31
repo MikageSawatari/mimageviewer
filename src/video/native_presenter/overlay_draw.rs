@@ -8850,9 +8850,36 @@ pub(crate) fn part_button_color(
     }
 }
 
+pub(crate) fn part_popup_control_ids(id: egui::Id) -> impl Iterator<Item = egui::Id> {
+    (0..crate::stem::StemMode::Four.part_names().len())
+        .map(move |part| id.with(("level", part)))
+        .chain([true, false].map(|reset| part_bottom_action_id(id, reset)))
+}
+
 pub(crate) fn finish_part_popup_controls(ctx: &egui::Context, id: egui::Id) {
-    for part in 0usize..4 {
-        crate::video::playback_controls::finish_moved_control(ctx, id.with(("level", part)));
+    finish_part_bottom_actions_except(ctx, id, None);
+    for control in part_popup_control_ids(id) {
+        crate::video::playback_controls::finish_moved_control(ctx, control);
+    }
+}
+
+fn part_bottom_action_id(id: egui::Id, reset: bool) -> egui::Id {
+    id.with(if reset {
+        "reset_levels"
+    } else {
+        "prepare_stems"
+    })
+}
+
+fn finish_part_bottom_actions_except(ctx: &egui::Context, id: egui::Id, active: Option<bool>) {
+    // A held click must end when its action disappears, even if that same
+    // action is displayed again before the physical release.
+    let retired = [true, false]
+        .into_iter()
+        .filter(|reset| Some(*reset) != active)
+        .map(|reset| part_bottom_action_id(id, reset));
+    if let Some(owner) = crate::video::playback_controls::record_pressed_control(ctx, retired) {
+        crate::video::playback_controls::queue_control_finish(ctx, owner);
     }
 }
 
@@ -8879,13 +8906,13 @@ fn part_popup_line(
             format!("この{noun}: 未準備 (再生すると準備します)"),
             prepare,
         ),
-        Track::Cancelled => ("準備を中止: もとの音で再生中".into(), prepare),
-        Track::Yielded => ("別の窓で準備: もとの音で再生中".into(), prepare),
-        Track::Failed => ("準備できませんでした: もとの音で再生中".into(), prepare),
-        Track::LongerThanTenMinutes => (format!("10 分より長い{noun}: もとの音で再生中"), prepare),
-        Track::LongerThanTwoHours => (format!("2 時間より長い{noun}: もとの音で再生中"), None),
+        Track::Cancelled => ("準備を中止: もとの音のまま".into(), prepare),
+        Track::Yielded => ("別の窓で準備: もとの音のまま".into(), prepare),
+        Track::Failed => ("準備できませんでした: もとの音のまま".into(), prepare),
+        Track::LongerThanTenMinutes => (format!("10 分より長い{noun}: もとの音のまま"), prepare),
+        Track::LongerThanTwoHours => (format!("2 時間より長い{noun}: もとの音のまま"), None),
         Track::MissingAudio => (format!("この{noun}: 音声がありません"), None),
-        Track::Unavailable => ("使えない: もとの音で再生中".into(), None),
+        Track::Unavailable => ("使えない: もとの音のまま".into(), None),
     }
 }
 
@@ -9379,6 +9406,13 @@ pub(crate) fn draw_part_popup(
                 if state.enabled { ink } else { gray },
                 text_w,
             );
+            finish_part_bottom_actions_except(
+                ui.ctx(),
+                id,
+                button
+                    .filter(|(_, _, enabled)| *enabled)
+                    .map(|(_, intent, _)| intent == Action::Reset),
+            );
             if let Some((label, intent, enabled)) = button {
                 let rect = egui::Rect::from_center_size(
                     egui::pos2(right - button_w / 2.0, bottom),
@@ -9386,7 +9420,7 @@ pub(crate) fn draw_part_popup(
                 );
                 let response = ui.interact(
                     rect,
-                    id.with("bottom_action"),
+                    part_bottom_action_id(id, intent == Action::Reset),
                     if enabled {
                         egui::Sense::click()
                     } else {
@@ -9560,7 +9594,6 @@ pub fn draw_part_popup_four_snapshot_fixture(ui: &mut egui::Ui) {
         mode: StemMode::Four,
         offered_modes: &[StemMode::Vocals, StemMode::Four],
         track: PartTrackState::Ready,
-        part_count: 4,
         levels: [100, 60, 100, 35],
         states: [Mute, Solo, Solo, Normal],
         can_prepare: true,
@@ -9599,29 +9632,21 @@ mod norm_popup_1377_tests {
                 "この曲: 未準備 (再生すると準備します)",
                 Some(A::Prepare),
             ),
-            (
-                T::Cancelled,
-                "準備を中止: もとの音で再生中",
-                Some(A::Prepare),
-            ),
-            (
-                T::Yielded,
-                "別の窓で準備: もとの音で再生中",
-                Some(A::Prepare),
-            ),
+            (T::Cancelled, "準備を中止: もとの音のまま", Some(A::Prepare)),
+            (T::Yielded, "別の窓で準備: もとの音のまま", Some(A::Prepare)),
             (
                 T::Failed,
-                "準備できませんでした: もとの音で再生中",
+                "準備できませんでした: もとの音のまま",
                 Some(A::Prepare),
             ),
             (
                 T::LongerThanTenMinutes,
-                "10 分より長い曲: もとの音で再生中",
+                "10 分より長い曲: もとの音のまま",
                 Some(A::Prepare),
             ),
             (
                 T::LongerThanTwoHours,
-                "2 時間より長い曲: もとの音で再生中",
+                "2 時間より長い曲: もとの音のまま",
                 None,
             ),
             (T::MissingAudio, "この曲: 音声がありません", None),
@@ -9881,7 +9906,6 @@ mod norm_popup_1377_tests {
         state.enabled = false;
         assert_eq!(click(state, id.with(("ms", 0usize, 0usize))), None);
         state.mode = StemMode::Four;
-        state.part_count = 4;
         state.enabled = true;
         assert_eq!(
             click(state, id.with(("ms", 3usize, 0usize))),
@@ -9898,7 +9922,97 @@ mod norm_popup_1377_tests {
     }
 
     #[test]
-    fn stem_1406_part_slider_steps_reset_and_drag_finish() {
+    fn stem_1406_part_bottom_action_press_cannot_switch_intent() {
+        use crate::video::normalize_types::{PartPopupState, PartTrackState as Track};
+        let mut failures = Vec::new();
+        for (initial, replacement, reset) in [
+            (Track::Ready, Track::Cancelled, true),
+            (Track::Cancelled, Track::Ready, false),
+        ] {
+            for restore in [false, true] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let id = egui::Id::unique("stem-bottom-action-switch");
+                let mut state = PartPopupState {
+                    enabled: true,
+                    availability: crate::stem_addon::PartAvailability::Available,
+                    track: initial,
+                    can_prepare: true,
+                    ..Default::default()
+                };
+                let run = |state: PartPopupState, events| {
+                    let mut action = None;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(543.0, 307.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |_| {
+                            action = draw_part_popup(
+                                &ctx,
+                                id,
+                                400.0,
+                                0.0,
+                                543.0,
+                                245.0,
+                                245.0,
+                                state,
+                                state.mode.part_names(),
+                                true,
+                                false,
+                                &mut None,
+                            );
+                        },
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                    action
+                };
+                for _ in 0..3 {
+                    run(state, vec![]);
+                }
+                let pos = ctx
+                    .read_response(part_bottom_action_id(id, reset))
+                    .unwrap()
+                    .rect
+                    .center();
+                let edge = |pressed| {
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                };
+                run(state, edge(true));
+                state.track = replacement;
+                for _ in 0..3 {
+                    run(state, vec![]);
+                }
+                if restore {
+                    state.track = initial;
+                    for _ in 0..3 {
+                        run(state, vec![]);
+                    }
+                }
+                if let Some(action) = run(state, edge(false)) {
+                    failures.push(format!(
+                        "{initial:?} -> {replacement:?} restore={restore}: {action:?}"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn stem_1406_part_slider_steps_reset_and_disabled_input() {
         use crate::video::normalize_types::{PartPopupAction as A, PartPopupState, PartTrackState};
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -9910,7 +10024,7 @@ mod norm_popup_1377_tests {
             availability: crate::stem_addon::PartAvailability::Available,
             ..Default::default()
         };
-        let run = |state, events, time, open| {
+        let run = |state, events, time| {
             let mut action = None;
             let output = ctx.run_ui(
                 egui::RawInput {
@@ -9920,31 +10034,27 @@ mod norm_popup_1377_tests {
                     ..Default::default()
                 },
                 |_| {
-                    if open {
-                        action = draw_part_popup(
-                            &ctx,
-                            id,
-                            400.0,
-                            0.0,
-                            543.0,
-                            245.0,
-                            245.0,
-                            state,
-                            crate::stem::StemMode::Vocals.part_names(),
-                            true,
-                            false,
-                            &mut None,
-                        );
-                    } else {
-                        finish_part_popup_controls(&ctx, id);
-                    }
+                    action = draw_part_popup(
+                        &ctx,
+                        id,
+                        400.0,
+                        0.0,
+                        543.0,
+                        245.0,
+                        245.0,
+                        state,
+                        crate::stem::StemMode::Vocals.part_names(),
+                        true,
+                        false,
+                        &mut None,
+                    );
                 },
             );
             crate::egui_output::discard_headless_output(output);
             action
         };
         for time in [0.0, 0.1, 0.2] {
-            run(state, vec![], time, true);
+            run(state, vec![], time);
         }
         let slider = ctx.read_response(id.with(("level", 0usize))).unwrap().rect;
         let second = ctx.read_response(id.with(("level", 1usize))).unwrap().rect;
@@ -9972,55 +10082,45 @@ mod norm_popup_1377_tests {
             run(
                 state,
                 button(at(0.23), true, egui::PointerButton::Primary),
-                1.0,
-                true
+                1.0
             ),
             Some(A::SetLevel(0, 25))
         );
         state.levels[0] = 25;
         assert_eq!(
-            run(state, vec![egui::Event::PointerMoved(at(0.72))], 1.1, true),
+            run(state, vec![egui::Event::PointerMoved(at(0.72))], 1.1),
             Some(A::SetLevel(0, 70))
         );
         state.levels[0] = 70;
-        run(state, vec![], 1.2, false);
-        assert_ne!(ctx.dragged_id(), Some(id.with(("level", 0usize))));
-        assert!(
-            run(
-                state,
-                button(at(0.72), false, egui::PointerButton::Primary),
-                1.3,
-                false
-            )
-            .is_none()
+        run(
+            state,
+            button(at(0.72), false, egui::PointerButton::Primary),
+            1.3,
         );
         for time in [2.0, 2.1, 2.2] {
-            run(state, vec![], time, true);
+            run(state, vec![], time);
         }
         run(
             state,
             button(at(0.72), true, egui::PointerButton::Secondary),
             3.0,
-            true,
         );
         assert_eq!(
             run(
                 state,
                 button(at(0.72), false, egui::PointerButton::Secondary),
-                3.1,
-                true
+                3.1
             ),
             Some(A::SetLevel(0, 100))
         );
         state.enabled = false;
         state.track = PartTrackState::Off;
-        run(state, vec![], 4.0, true);
+        run(state, vec![], 4.0);
         assert!(
             run(
                 state,
                 button(at(0.0), true, egui::PointerButton::Primary),
-                4.1,
-                true
+                4.1
             )
             .is_none()
         );

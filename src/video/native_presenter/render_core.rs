@@ -22008,6 +22008,116 @@ mod chrome_suppression_interaction_tests {
         }
 
         #[test]
+        fn stem_1406_part_native_drag_finishes_on_close_modal_and_relocation() {
+            use crate::stem_addon::PartAvailability;
+            use crate::video::normalize_types::{
+                NormalizeOverlayState, NormalizeProgressSnapshot, NormalizeUiState,
+                PartPopupAction, PartPopupState, PartTrackState,
+            };
+            let mut failures = Vec::new();
+            for (width, place) in [
+                (1400, NativeControlPlace::Bar),
+                (543, NativeControlPlace::Panel),
+            ] {
+                for reason in ["source", "modal", "move"] {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut state = narrow();
+                        state.resize_dimensions(width, 720);
+                        let part = PartPopupState {
+                            enabled: true,
+                            availability: PartAvailability::Available,
+                            track: PartTrackState::Ready,
+                            ..Default::default()
+                        };
+                        state.set_normalize_state(NormalizeOverlayState {
+                            part,
+                            ..Default::default()
+                        });
+                        for _ in 0..4 {
+                            frame(&mut state);
+                        }
+                        if place == NativeControlPlace::Panel {
+                            open_panel(&mut state);
+                        }
+                        let pos = control(&state, Item::Part, place);
+                        click(&mut state, pos);
+                        for _ in 0..4 {
+                            frame(&mut state);
+                        }
+                        let old_id = native_part_popup_id(place).with(("level", 0usize));
+                        let slider = state.egui_ctx.read_response(old_id).unwrap().rect;
+                        let pos = slider.center();
+                        pointer(&mut state, pos);
+                        frame(&mut state);
+                        button(&mut state, pos, true);
+                        frame(&mut state);
+                        pointer(&mut state, pos + egui::vec2(20.0, 0.0));
+                        assert!(frame(&mut state).commands.iter().any(|c| matches!(
+                            c,
+                            NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(0, _))
+                        )));
+                        assert_eq!(state.egui_ctx.dragged_id(), Some(old_id));
+                        match reason {
+                            "source" => state.set_metadata(None),
+                            "modal" => state.set_normalize_state(NormalizeOverlayState {
+                                part,
+                                ui_state: NormalizeUiState::Scanning,
+                                progress: Some(NormalizeProgressSnapshot {
+                                    stem: true,
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            }),
+                            "move" => {
+                                state.resize_dimensions(if width == 1400 { 543 } else { 1400 }, 720)
+                            }
+                            _ => unreachable!(),
+                        }
+                        frame(&mut state);
+                        assert_ne!(state.egui_ctx.dragged_id(), Some(old_id));
+                        assert!(
+                            !state
+                                .visible_playback_popup()
+                                .child_open(PlaybackChildKind::Part)
+                        );
+                        // Restore the same popup while the physical press is still held.
+                        state.resize_dimensions(width, 720);
+                        state.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+                        state.set_normalize_state(NormalizeOverlayState {
+                            part,
+                            ..Default::default()
+                        });
+                        state.playback_popup = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                        for _ in 0..4 {
+                            frame(&mut state);
+                        }
+                        pointer(&mut state, pos - egui::vec2(20.0, 0.0));
+                        assert!(frame(&mut state).commands.iter().all(|c| !matches!(
+                            c,
+                            NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(..))
+                        )));
+                        button(&mut state, pos, false);
+                        assert!(frame(&mut state).commands.iter().all(|c| !matches!(
+                            c,
+                            NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(..))
+                        )));
+                    }));
+                    if let Err(error) = result {
+                        failures.push(format!(
+                            "{place:?} {reason}: {}",
+                            error
+                                .downcast_ref::<String>()
+                                .map(String::as_str)
+                                .or_else(|| error.downcast_ref::<&str>().copied())
+                                .unwrap_or("panic")
+                        ));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
         fn stem_1406_part_native_button_popup_and_board() {
             use crate::stem_addon::PartAvailability;
             use crate::video::normalize_types::{

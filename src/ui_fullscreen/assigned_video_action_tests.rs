@@ -1367,30 +1367,41 @@ fn prep_1406_music_modal_norm_does_not_steal_overlapping_keys() {
 fn stem_1406_part_egui_assigned_routes_and_preparation_off_only() {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let mut failures = Vec::new();
     for surface in 0..=2 {
         for route in 0..=8 {
-            let ctx = egui::Context::default();
-            let mut app = public_fixture(&ctx, KeyAction::VideoPartVolumeToggle, surface);
-            public_entry(&mut app, &ctx, route);
-            assert!(
-                !app.settings.audio_stem_enabled,
-                "surface {surface}, route {route}"
-            );
-            crate::take_pending_mouse_nav();
-            if surface == 0 || route > 5 {
+            if surface == 0 && matches!(route, 6 | 7) {
+                // Native owns ordinary video's right-drag ingress.
                 continue;
             }
-            let mut app = public_fixture(&ctx, KeyAction::VideoPartVolumeToggle, surface);
-            prep_1406_install_egui_scan(&mut app, false);
-            public_entry(&mut app, &ctx, route);
-            assert!(
-                !app.settings.audio_stem_enabled,
-                "modal surface {surface}, route {route}"
-            );
-            assert!(app.playback_preparation.is_some());
-            crate::take_pending_mouse_nav();
+            for (modal, enabled) in [(false, true), (true, true), (true, false)] {
+                // The existing modal mouse-delivery matrix covers music routes 1..=5.
+                // The physical key is also admitted in the ordinary video path.
+                if modal && (route > 5 || (surface == 0 && route != 0)) {
+                    continue;
+                }
+                let ctx = egui::Context::default();
+                let mut app = public_fixture(&ctx, KeyAction::VideoPartVolumeToggle, surface);
+                app.stem_setup.part_model_for_test(true);
+                app.settings.audio_stem_enabled = enabled;
+                app.sync_part_configuration();
+                if modal {
+                    prep_1406_install_egui_scan(&mut app, false);
+                }
+                public_entry(&mut app, &ctx, route);
+                let actual = (
+                    app.settings.audio_stem_enabled,
+                    app.playback_preparation.is_some(),
+                );
+                let expected = (false, modal);
+                if actual != expected {
+                    failures.push(format!("surface={surface} route={route} modal={modal} enabled={enabled}: {actual:?} != {expected:?}"));
+                }
+                crate::take_pending_mouse_nav();
+            }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
