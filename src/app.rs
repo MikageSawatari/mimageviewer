@@ -113392,7 +113392,7 @@ impl App {
         // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
         let ab = self.player_ab_repeat(fs_idx);
         let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
-        let (cur, serial, is_playing, speed) = match self.fs_cache.get(&fs_idx) {
+        let (cur, serial, is_playing, speed, preserve_baseline) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
                 if ab_active {
                     player.position_secs()
@@ -113402,11 +113402,14 @@ impl App {
                 player.current_seek_serial(),
                 player.is_playing(),
                 player.playback_speed(),
+                player.preserves_preparation_loop_baseline(),
             ),
             _ => return None,
         };
         if !is_playing {
-            self.last_loop_pos.insert(fs_idx, (cur, serial));
+            if !preserve_baseline {
+                self.last_loop_pos.insert(fs_idx, (cur, serial));
+            }
             return None;
         }
         if let crate::video::AbRepeatState::Active { a, b } = ab {

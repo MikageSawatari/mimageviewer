@@ -8495,7 +8495,7 @@ impl App {
         // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
         let ab = self.player_ab_repeat(fs_idx);
         let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
-        let (cur, is_playing, is_seeking, speed) = {
+        let (cur, is_playing, is_seeking, speed, preserve_baseline) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
                 return (None, None);
             };
@@ -8508,10 +8508,13 @@ impl App {
                 player.is_playing(),
                 player.is_seeking(),
                 player.playback_speed(),
+                player.preserves_preparation_loop_baseline(),
             )
         };
         if !is_playing {
-            self.last_loop_pos.insert(fs_idx, (cur, serial));
+            if !preserve_baseline {
+                self.last_loop_pos.insert(fs_idx, (cur, serial));
+            }
             // A settled pause already knows its interval. Keep its limit ready for
             // playback to resume between ticks; an in-flight seek has no settled interval.
             if is_seeking {

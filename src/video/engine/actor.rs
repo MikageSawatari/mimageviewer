@@ -528,6 +528,14 @@ impl EngineActor {
         )
     }
 
+    pub(in crate::video) fn recheck_stem_playback_readiness(&mut self) {
+        match self.state {
+            EngineState::Paused if self.opts.autoplay => self.handle_play(),
+            EngineState::Buffering => self.try_transition_from_buffering(),
+            _ => {}
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn media_visual_mode(&self) -> MediaVisualMode {
         self.visual_mode
@@ -744,7 +752,7 @@ impl EngineActor {
     }
 
     /// `Play` 命令の処理。state によって挙動が変わる:
-    /// - Paused → Playing (anchor を audio/wall で再開)
+    /// - Paused → Playing (準備がそろえば anchor を audio/wall で再開)
     /// - Eof → Seeking{0} (周回再開、autoplay=true を強制)
     /// - Loading/Buffering/Seeking → autoplay フラグを true に変更 (= 遷移先で Playing)
     /// - Playing → no-op
@@ -755,8 +763,7 @@ impl EngineActor {
         match self.state {
             EngineState::Paused => {
                 if self.stem_preparation_blocks_playing() {
-                    // Retire the original-audio preroll through the normal seek generation.
-                    self.handle_seek_request(self.av_clock.now_secs());
+                    // Keep the stopped position and preroll until preparation has an answer.
                     return;
                 }
                 // 一時停止中の anchor PTS を起点に再開。
@@ -807,6 +814,9 @@ impl EngineActor {
                 // する事故が起きる。compat shim として AvClock から読む。
                 let pts = self.av_clock.now_secs();
                 self.transition_to_paused(pts);
+            }
+            EngineState::Buffering if self.stem_preparation_blocks_playing() => {
+                self.try_transition_from_buffering();
             }
             EngineState::Loading | EngineState::Buffering | EngineState::Seeking { .. } => {
                 // 遷移途中: autoplay=false 設定済 → Buffering 完了時に Paused
@@ -1035,10 +1045,9 @@ impl EngineActor {
                         .set_anchor(ClockAnchor::wall(pts, now).with_speed(self.playback_speed));
                 }
                 // Buffering 中なら latch 再評価 (= has_audio=false で requirements が
-                // first_frame だけになる可能性)
-                if matches!(self.state, EngineState::Buffering) {
-                    self.try_transition_from_buffering();
-                }
+                // first_frame だけになる可能性)。パートの準備を待つ Paused も、
+                // 音声が無ければ待つ理由が無くなるので、ここで再生に入る。
+                self.recheck_stem_playback_readiness();
             }
         }
     }
@@ -1235,13 +1244,20 @@ mod tests {
     }
 
     #[test]
-    fn stem_1406_gate_paused_play_reseeks_only_when_needed() {
+    fn stem_1406_gate_paused_play_waits_without_seek_or_position_change() {
+        use crate::video::stem_source::{StemOriginalReason as Reason, StemTrackSource as Source};
         for enabled in [false, true] {
-            for seek_while_paused in [false, true] {
+            for (duration, seek_while_paused) in [(0.0, false), (30.0, false), (30.0, true)] {
                 let mut actor = stem_gate_actor(false);
                 actor.av_clock.stem_playback.levels.set(enabled, [1.0; 4]);
-                stem_gate_open(&mut actor, true);
-                stem_gate_ready(&mut actor, 0.0);
+                actor.begin_loading();
+                actor.handle_decoder_event(DecoderEvent::InfoReceived {
+                    epoch: 0,
+                    duration_secs: duration,
+                    has_audio: true,
+                    has_video: false,
+                });
+                stem_gate_ready(&mut actor, 3.0);
                 if seek_while_paused {
                     actor.handle_seek_request(6.0);
                     let epoch = actor.current_seek_epoch();
@@ -1250,38 +1266,63 @@ mod tests {
                         actual_pts: 6.0,
                     });
                     stem_gate_ready(&mut actor, 6.0);
+                    assert!(actor.av_clock.take_seek_request().is_some());
                 }
                 assert_eq!(actor.state, EngineState::Paused);
                 let position = actor.av_clock.now_secs();
                 let serial = actor.current_seek_epoch();
                 actor.handle_play();
                 assert!(actor.autoplay_intent());
+                assert_eq!(actor.current_seek_epoch(), serial);
+                assert!(actor.av_clock.take_seek_request().is_none());
                 if enabled {
-                    assert_eq!(actor.current_seek_epoch(), serial + 1);
-                    assert_eq!(
-                        actor.state,
-                        EngineState::Seeking {
-                            target_secs: position
-                        }
-                    );
-                    assert_eq!(
-                        actor.av_clock.take_seek_request().unwrap().target_secs,
-                        position
-                    );
-                    actor.handle_decoder_event(DecoderEvent::SeekCompleted {
-                        epoch: serial + 1,
-                        actual_pts: position,
-                    });
-                    stem_gate_ready(&mut actor, position);
-                    assert_eq!(actor.state, EngineState::Buffering);
+                    assert_eq!(actor.state, EngineState::Paused);
                     assert!(!actor.av_clock.is_playing());
                     assert_eq!(actor.av_clock.now_secs(), position);
+                    actor
+                        .av_clock
+                        .stem_playback
+                        .table
+                        .set(2, Source::Original(Reason::Cancelled));
+                    actor.recheck_stem_playback_readiness();
+                    assert_eq!(actor.state, EngineState::Playing);
+                    assert_eq!(actor.clock().anchor().pts_secs, position);
+                    let anchor = actor.clock().anchor();
+                    actor.recheck_stem_playback_readiness();
+                    assert_eq!(actor.clock().anchor().wall_at_anchor, anchor.wall_at_anchor);
                 } else {
                     assert_eq!(actor.current_seek_epoch(), serial);
                     assert_eq!(actor.state, EngineState::Playing);
                 }
             }
         }
+    }
+
+    #[test]
+    fn stem_1406_gate_pause_while_buffering_and_paused_cancels_play_intent() {
+        use crate::video::stem_source::{StemOriginalReason as Reason, StemTrackSource as Source};
+        let mut actor = stem_gate_actor(true);
+        actor.av_clock.stem_playback.levels.set(true, [1.0; 4]);
+        stem_gate_open(&mut actor, true);
+        stem_gate_ready(&mut actor, 4.0);
+        assert_eq!(actor.state, EngineState::Buffering);
+        actor.handle_pause();
+        assert_eq!(actor.state, EngineState::Paused);
+        assert!(!actor.autoplay_intent());
+        actor.handle_play();
+        assert_eq!(actor.state, EngineState::Paused);
+        assert!(actor.autoplay_intent());
+        actor.handle_pause();
+        actor
+            .av_clock
+            .stem_playback
+            .table
+            .set(2, Source::Original(Reason::Cancelled));
+        actor.recheck_stem_playback_readiness();
+        assert_eq!(actor.state, EngineState::Paused);
+        assert!(!actor.autoplay_intent());
+        assert_eq!(actor.av_clock.now_secs(), 4.0);
+        assert_eq!(actor.current_seek_epoch(), 0);
     }
 
     #[test]
@@ -1292,7 +1333,14 @@ mod tests {
             ..Default::default()
         });
         actor.av_clock.stem_playback.levels.set(true, [1.0; 4]);
-        stem_gate_open(&mut actor, true);
+        actor.begin_loading();
+        actor.handle_decoder_event(DecoderEvent::InfoReceived {
+            epoch: 0,
+            duration_secs: 30.0,
+            has_audio: true,
+            has_video: true,
+        });
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
         stem_gate_ready(&mut actor, 0.0);
         assert_eq!(actor.state, EngineState::Buffering);
         let selection = Arc::new(crate::video::audio_track_selection::AudioTrackSelection::new(2));
@@ -1317,7 +1365,52 @@ mod tests {
         );
         selection.close_lane();
         assert!(!actor.stem_preparation_blocks_playing());
-        actor.handle_audio_event(AudioEvent::AudioInactive);
+        actor.recheck_stem_playback_readiness();
+        assert_eq!(actor.state, EngineState::Playing);
+
+        let mut lane_lost = stem_gate_actor(true);
+        lane_lost.av_clock.stem_playback.levels.set(true, [1.0; 4]);
+        lane_lost.begin_loading();
+        lane_lost.handle_decoder_event(DecoderEvent::InfoReceived {
+            epoch: 0,
+            duration_secs: 30.0,
+            has_audio: true,
+            has_video: true,
+        });
+        lane_lost.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+        stem_gate_ready(&mut lane_lost, 0.0);
+        assert_eq!(lane_lost.state, EngineState::Buffering);
+        lane_lost.av_clock.mark_audio_lane_lost();
+        assert!(!lane_lost.stem_preparation_blocks_playing());
+        lane_lost.recheck_stem_playback_readiness();
+        assert_eq!(lane_lost.state, EngineState::Playing);
+
+        for wants_play in [false, true] {
+            let mut paused = stem_gate_actor(false);
+            paused.av_clock.stem_playback.levels.set(true, [1.0; 4]);
+            paused.begin_loading();
+            paused.handle_decoder_event(DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: 30.0,
+                has_audio: true,
+                has_video: true,
+            });
+            paused.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+            stem_gate_ready(&mut paused, 0.0);
+            assert_eq!(paused.state, EngineState::Paused);
+            if wants_play {
+                paused.handle_play();
+                assert_eq!(paused.state, EngineState::Paused);
+            }
+            paused.av_clock.mark_audio_lane_lost();
+            paused.handle_audio_event(AudioEvent::AudioInactive);
+            let expected = if wants_play {
+                EngineState::Playing
+            } else {
+                EngineState::Paused
+            };
+            assert_eq!(paused.state, expected);
+        }
 
         let mut video_only = stem_gate_actor(true);
         video_only.av_clock.stem_playback.levels.set(true, [1.0; 4]);

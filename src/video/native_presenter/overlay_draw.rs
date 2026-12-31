@@ -11513,6 +11513,7 @@ pub(crate) mod tests {
                 serial: clock.current_seek_serial(),
                 at: std::time::Instant::now(),
                 displayed_seq: 0,
+                preserve_loop_baseline: false,
             }),
             ..Default::default()
         };

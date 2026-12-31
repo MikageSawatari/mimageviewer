@@ -6721,6 +6721,7 @@ mod native_initial_startup_tests {
             serial: source.clock.current_seek_serial(),
             at: Instant::now(),
             displayed_seq: source.displayed_frame_seq.load(Ordering::Acquire),
+            preserve_loop_baseline: false,
         });
         let selection =
             || native_marker_selection_position(&source.clock, &source.user_seek_coalesce);
@@ -6755,6 +6756,7 @@ mod native_initial_startup_tests {
             serial: source.clock.current_seek_serial(),
             at: Instant::now(),
             displayed_seq: source.displayed_frame_seq.load(Ordering::Acquire),
+            preserve_loop_baseline: false,
         });
         assert_eq!(
             selection(),
@@ -12668,12 +12670,21 @@ struct UserSeekCoalesceState {
     last_issued: Option<IssuedUserSeek>,
 }
 
+impl UserSeekCoalesceState {
+    fn clear_preparation_loop_baseline(&mut self) {
+        if let Some(issued) = self.last_issued.as_mut() {
+            issued.preserve_loop_baseline = false;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct IssuedUserSeek {
     target_secs: f64,
     serial: u64,
     at: std::time::Instant,
     displayed_seq: u64,
+    preserve_loop_baseline: bool,
 }
 
 fn user_seek_ready_to_issue(
@@ -13196,6 +13207,56 @@ impl VideoPlayer {
             pts: target_secs,
             wall_now: std::time::Instant::now(),
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn land_seek_picture_before_audio_for_test(
+        &self,
+        target_secs: f64,
+        picture_secs: f64,
+    ) {
+        let epoch = self.current_seek_serial();
+        self.clock.notify_audio_active();
+        {
+            let mut actor = self.engine.lock().unwrap();
+            actor.handle_decoder_event(engine::state::DecoderEvent::InfoReceived {
+                epoch,
+                duration_secs: self.duration(),
+                has_audio: true,
+                has_video: true,
+            });
+            actor.handle_decoder_event(engine::state::DecoderEvent::SeekCompleted {
+                epoch,
+                actual_pts: target_secs,
+            });
+            actor.handle_decoder_event(engine::state::DecoderEvent::FirstFrameReady {
+                epoch,
+                pts: picture_secs,
+            });
+        }
+        self.set_last_displayed_pts_for_test(picture_secs);
+        self.displayed_frame_seq.fetch_add(1, Ordering::Release);
+        self.update_egui_frame_clock(
+            epoch,
+            picture_secs,
+            true,
+            false,
+            "test_wait_audio",
+            "test_skip_clear",
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_audio_readiness_for_test(&self, pts: f64) {
+        let epoch = self.current_seek_serial();
+        self.engine
+            .lock()
+            .unwrap()
+            .handle_audio_event(engine::state::AudioEvent::BufferReady {
+                epoch,
+                pts,
+                wall_now: std::time::Instant::now(),
+            });
     }
 
     #[cfg(test)]
@@ -14554,7 +14615,10 @@ impl VideoPlayer {
 
     #[allow(dead_code)] // Called by the stem preparation control side in stage 1c-2.
     pub(crate) fn recheck_stem_playback_readiness(&self) {
-        self.engine.lock().unwrap().try_transition_from_buffering();
+        self.engine
+            .lock()
+            .unwrap()
+            .recheck_stem_playback_readiness();
     }
 
     pub fn playback_speed(&self) -> f64 {
@@ -15107,6 +15171,10 @@ impl VideoPlayer {
         }
         #[cfg(windows)]
         if !p && self.cancel_dsp_acquisition() {
+            self.user_seek_coalesce
+                .lock()
+                .unwrap()
+                .clear_preparation_loop_baseline();
             self.engine
                 .lock()
                 .unwrap()
@@ -15190,6 +15258,7 @@ impl VideoPlayer {
 
     fn clear_pending_user_seek(&self) {
         if let Ok(mut state) = self.user_seek_coalesce.lock() {
+            state.clear_preparation_loop_baseline();
             if state.pending_target_secs.take().is_some() {
                 self.note_playback_move(SeekOrigin::User);
             }
@@ -15402,6 +15471,7 @@ impl VideoPlayer {
             serial: self.clock.current_seek_serial(),
             at: std::time::Instant::now(),
             displayed_seq: displayed_seq_at_issue,
+            preserve_loop_baseline: false,
         });
     }
 
@@ -15412,12 +15482,14 @@ impl VideoPlayer {
             serial: self.clock.current_seek_serial(),
             at: std::time::Instant::now(),
             displayed_seq: self.displayed_frame_seq.load(Ordering::Acquire),
+            preserve_loop_baseline: false,
         });
     }
 
     fn request_user_seek(&self, target_secs: f64, should_play: bool) {
         let target = self.clamp_seek_target(target_secs);
         let mut state = self.user_seek_coalesce.lock().unwrap();
+        state.clear_preparation_loop_baseline();
         let now = std::time::Instant::now();
         let displayed_seq = self.displayed_frame_seq.load(Ordering::Acquire);
         // Establish new play intent immediately. Pending owns only a position;
@@ -15579,7 +15651,37 @@ impl VideoPlayer {
             should_play,
             SeekOrigin::Internal(InternalContinuation::Normalize),
         );
-        (self.current_seek_serial() != previous_serial).then_some(target)
+        let serial = self.current_seek_serial();
+        if serial == previous_serial {
+            return None;
+        }
+        if let Some(issued) = self.user_seek_coalesce.lock().unwrap().last_issued.as_mut()
+            && issued.serial == serial
+        {
+            issued.preserve_loop_baseline = should_play;
+        }
+        Some(target)
+    }
+
+    /// Retain the preparation continuation's boundary baseline until playback
+    /// starts. Picture landing can precede the first audible samples.
+    pub(crate) fn preserves_preparation_loop_baseline(&self) -> bool {
+        let mut state = self.user_seek_coalesce.lock().unwrap();
+        let Some(issued) = state.last_issued.as_mut() else {
+            return false;
+        };
+        if !issued.preserve_loop_baseline {
+            return false;
+        }
+        if issued.serial != self.current_seek_serial()
+            || self.clock.seek_was_interrupted(issued.serial)
+            || self.is_playing()
+            || !self.intent_playing()
+        {
+            issued.preserve_loop_baseline = false;
+            return false;
+        }
+        true
     }
 
     /// mIV Remote の seek request は応答した generation と実際の decoder seek を
@@ -18466,6 +18568,8 @@ mod tests {
         player.step_frame(1);
         player.complete_frame_step_for_test(7.0, 7.2);
         assert!(player.is_frame_step_active());
+        player.set_frozen_position_for_test(6.9);
+        assert_eq!(player.position(), 6.9);
         assert_eq!(player.seek_after_stem_preparation(false), Some(7.2));
         assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 7.2);
         assert!(!player.intent_playing());
@@ -18500,8 +18604,8 @@ mod tests {
         assert!(player.clock.audio_track_selection.set(selection).is_ok());
         player.clock.stem_playback.levels.set(true, [1.0; 4]);
         player.set_playing(true);
-        player.complete_seek_for_test(0.0);
-        assert_eq!(player.engine_state_name(), "Buffering");
+        assert_eq!(player.engine_state_name(), "Paused");
+        assert!(player.intent_playing());
         let serial = player.current_seek_serial();
         player
             .clock
@@ -18523,6 +18627,84 @@ mod tests {
             anchor.wall_at_anchor
         );
         assert_eq!(player.current_seek_serial(), serial);
+    }
+
+    #[test]
+    fn stem_1406_gate_first_audio_only_user_seek_is_issued_while_waiting() {
+        let mut player = selection_player(false);
+        player.set_has_video_for_test(false);
+        player.engine.lock().unwrap().handle_decoder_event(
+            super::engine::state::DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: 30.0,
+                has_audio: true,
+                has_video: false,
+            },
+        );
+        let selection = player.audio_track_selection.as_ref().unwrap().clone();
+        assert!(player.clock.audio_track_selection.set(selection).is_ok());
+        player.clock.stem_playback.levels.set(true, [1.0; 4]);
+        assert!(
+            player
+                .user_seek_coalesce
+                .lock()
+                .unwrap()
+                .last_issued
+                .is_none()
+        );
+        player.set_playing(true);
+        assert_eq!(player.engine_state_name(), "Paused");
+        assert!(player.intent_playing());
+        assert!(!player.clock.is_seeking());
+        assert!(
+            player
+                .user_seek_coalesce
+                .lock()
+                .unwrap()
+                .last_issued
+                .is_none()
+        );
+        let serial = player.current_seek_serial();
+        player.seek(8.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        assert_eq!(player.current_seek_serial(), serial + 1);
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 8.0);
+        assert!(
+            player
+                .user_seek_coalesce
+                .lock()
+                .unwrap()
+                .pending_target_secs
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn stem_1406_loop_pause_and_coalesced_user_seek_retire_preparation_baseline() {
+        for pause in [false, true] {
+            let player = selection_player(true);
+            player.set_frozen_position_for_test(6.0);
+            assert_eq!(player.seek_after_stem_preparation(true), Some(6.0));
+            assert!(player.preserves_preparation_loop_baseline());
+            let serial = player.current_seek_serial();
+            if pause {
+                player.set_playing(false);
+                assert!(!player.preserves_preparation_loop_baseline());
+                player.set_playing(true);
+            } else {
+                // The user request is coalesced while the old generation is seeking.
+                player.seek(8.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+                assert_eq!(
+                    player
+                        .user_seek_coalesce
+                        .lock()
+                        .unwrap()
+                        .pending_target_secs,
+                    Some(8.0)
+                );
+            }
+            assert_eq!(player.current_seek_serial(), serial);
+            assert!(!player.preserves_preparation_loop_baseline());
+        }
     }
 
     fn loading_resume_player(
@@ -24576,6 +24758,7 @@ mod tests {
                 serial: 1,
                 at: now,
                 displayed_seq: 7,
+                preserve_loop_baseline: false,
             }),
         };
         assert!(!super::user_seek_ready_to_issue(&state, true, 7, now));
@@ -24599,6 +24782,7 @@ mod tests {
                 serial: 1,
                 at: now - super::USER_SEEK_REISSUE_AFTER,
                 displayed_seq: 7,
+                preserve_loop_baseline: false,
             }),
         };
         assert!(super::user_seek_ready_to_issue(&state, true, 8, now));

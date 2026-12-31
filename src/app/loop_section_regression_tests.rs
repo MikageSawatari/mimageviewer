@@ -150,6 +150,51 @@ fn stem_1406_loop_preparation_seek_keeps_crossing_in_new_epoch() {
 }
 
 #[test]
+fn stem_1406_loop_picture_lands_beyond_boundary_before_audio_ready() {
+    for route in [Route::VideoChapter, Route::VideoBookmark, Route::VideoAudio] {
+        for ab in [false, true] {
+            for preparation in [false, true] {
+                let (mut app, idx) = stem_loop_fixture(route, ab);
+                let player = app.fs_video_player(idx).unwrap();
+                player.set_frozen_position_for_test(19.95);
+                if preparation {
+                    app.resume_after_stem_preparation(idx, true);
+                } else {
+                    player.seek_immediate(19.95, SeekPlayback::StartPlayback, SeekOrigin::User);
+                }
+                let player = app.fs_video_player(idx).unwrap();
+                let serial = player.current_seek_serial();
+                player.land_seek_picture_before_audio_for_test(19.95, 20.01);
+                assert_eq!(player.engine_state_name(), "Buffering");
+                assert!(!player.is_seeking());
+                assert_eq!(player.position_secs(), 20.01);
+                stem_loop_tick(&mut app, idx);
+                let expected_baseline = if preparation { 19.95 } else { 20.01 };
+                assert_eq!(app.last_loop_pos[&idx], (expected_baseline, serial));
+
+                let player = app.fs_video_player(idx).unwrap();
+                player.complete_audio_readiness_for_test(20.02);
+                assert!(player.is_playing());
+                player.set_frozen_position_for_test(20.02);
+                stem_loop_tick(&mut app, idx);
+                let player = app.fs_video_player(idx).unwrap();
+                let expected_serial = if preparation { serial + 1 } else { serial };
+                assert_eq!(
+                    player.current_seek_serial(),
+                    expected_serial,
+                    "{route:?}, ab={ab}, preparation={preparation}"
+                );
+                if preparation {
+                    assert_eq!(player.position_secs(), 10.0);
+                } else {
+                    assert_eq!(player.position_secs(), 20.02);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn stem_1406_loop_check_before_preparation_returns_only_once() {
     for route in [
         Route::VideoChapter,
