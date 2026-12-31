@@ -19320,9 +19320,8 @@ pub struct App {
     pub(crate) edit_bundle_bulk_pending: Option<Box<crate::edit_bundle_bulk::BulkPageEditPending>>,
     /// 対象決定時の実パスとフォルダ種別を保持する削除要求。
     pub(crate) delete_targets: Vec<crate::ui_dialogs::context_menu::DeleteTarget>,
-    /// 削除確認ダイアログの文言。ドライブ種別 / ゴミ箱設定 / 容量判定を毎フレーム
-    /// 繰り返さないよう、ダイアログ単位でキャッシュする。
-    pub(crate) delete_confirm_label: Option<String>,
+    /// 削除確認の文言と種類、または容量を数えている段階。確認を閉じると計測も取り消す。
+    pub(crate) delete_confirm_stage: Option<crate::ui_dialogs::context_menu::DeleteConfirmStage>,
 
     // ── ファイル操作後のフォルダ再読み込みフラグ ────────────────────
     pub(crate) pending_reload: bool,
@@ -23518,7 +23517,7 @@ impl App {
             edit_bundle_apply_pending: None,
             edit_bundle_bulk_pending: None,
             delete_targets: Vec::new(),
-            delete_confirm_label: None,
+            delete_confirm_stage: None,
             pending_reload: false,
             current_folder_watch: None,
             external_rescan_pending: None,

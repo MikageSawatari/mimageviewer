@@ -22,7 +22,7 @@ use std::sync::mpsc;
 
 /// 1 回の `IFileOperation::PerformOperations` にまとめる最大件数。
 /// 大きいほど Shell の固定費を畳めるが、mIV 側キャンセルはチャンク間でしか効かない。
-const FILE_OPERATION_CHUNK_SIZE: usize = 100;
+pub(crate) const FILE_OPERATION_CHUNK_SIZE: usize = 100;
 
 /// viewer close 後の decoder teardown を待つための Shell 再試行上限。
 const DELETE_RETRY_LIMIT: usize = 5;
@@ -197,6 +197,7 @@ fn run_worker_with_metadata(
     recycle: impl FnMut(isize, &[PathBuf]) -> DeleteChunkOutcome,
 ) {
     let has_pdf_passwords = crate::pdf_passwords::PdfPasswordStore::has_entries_at(data_dir);
+    let mut capacities = std::collections::HashMap::new();
     run_worker_with_recycler_scoped(
         data_dir,
         paths,
@@ -206,6 +207,7 @@ fn run_worker_with_metadata(
         tx,
         has_pdf_passwords,
         stack,
+        |path| recycle_capacity_for_path(path, &mut capacities),
         recycle,
         collect_pdf_paths_for_delete,
         |succeeded, pdf_paths, guard| {
@@ -288,6 +290,7 @@ fn run_worker_with_recycler_scoped<F, C, P, J>(
     tx: mpsc::Sender<DeleteMsg>,
     collect_pdf_paths: bool,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    mut capacity: impl FnMut(&Path) -> Option<u64>,
     mut recycle: F,
     mut collect_pdfs: C,
     mut purge: P,
@@ -329,11 +332,20 @@ fn run_worker_with_recycler_scoped<F, C, P, J>(
             }
         };
 
-    for chunk in paths.chunks(FILE_OPERATION_CHUNK_SIZE) {
-        if cancel.load(Ordering::Relaxed) {
+    let mut remaining = paths.as_slice();
+    while !remaining.is_empty() {
+        let Some(count) = next_recycle_chunk_len(
+            remaining,
+            &cancel,
+            &mut capacity,
+            measure_delete_size,
+            paths.len() > 1,
+        ) else {
             canceled = true;
             break;
-        }
+        };
+        let (chunk, rest) = remaining.split_at(count);
+        remaining = rest;
 
         let t0 = std::time::Instant::now();
         // pdf_passwords.json は path hash しか持たず prefix 逆引きできないため、フォルダが
@@ -600,6 +612,7 @@ fn run_worker_with_recycler<F, C, P, J>(
         tx,
         collect_pdf_paths,
         None,
+        |_| None,
         recycle,
         collect_pdfs,
         |scopes, pdf_paths, guard| {
@@ -613,6 +626,154 @@ fn run_worker_with_recycler<F, C, P, J>(
         },
         journal_failure,
     );
+}
+
+/// Logical bytes, with distinct early-stop and cancellation outcomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeleteSize {
+    Complete(u64),
+    OverBytes,
+    ItemLimit,
+    Canceled,
+}
+
+fn is_reparse_directory(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY: u32 = 0x10;
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & (DIRECTORY | REPARSE_POINT) == (DIRECTORY | REPARSE_POINT)
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+pub(crate) fn measure_delete_size(
+    path: &Path,
+    stop_bytes: u64,
+    item_limit: Option<usize>,
+    cancel: &AtomicBool,
+) -> DeleteSize {
+    let mut unreadable = 0usize;
+    let result = (|| {
+        let mut bytes = 0u64;
+        let mut items = 0usize;
+        let mut directories: Vec<std::fs::ReadDir> = Vec::new();
+        let mut next = Some(path.to_owned());
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return DeleteSize::Canceled;
+            }
+            let entry = if let Some(path) = next.take() {
+                std::fs::symlink_metadata(&path).map(|metadata| (path, metadata))
+            } else if let Some(entries) = directories.last_mut() {
+                match entries.next() {
+                    Some(Ok(entry)) => entry.metadata().map(|metadata| (entry.path(), metadata)),
+                    Some(Err(error)) => Err(error),
+                    None => {
+                        directories.pop();
+                        continue;
+                    }
+                }
+            } else {
+                return DeleteSize::Complete(bytes);
+            };
+            items = items.saturating_add(1);
+            match entry {
+                Ok((_, metadata)) if is_reparse_directory(&metadata) => {}
+                Ok((current, metadata)) if metadata.is_dir() => match std::fs::read_dir(&current) {
+                    Ok(entries) => directories.push(entries),
+                    Err(_) => unreadable = unreadable.saturating_add(1),
+                },
+                Ok((_, metadata)) => bytes = bytes.saturating_add(metadata.len()),
+                Err(_) => unreadable = unreadable.saturating_add(1),
+            }
+            if bytes > stop_bytes {
+                return DeleteSize::OverBytes;
+            }
+            if item_limit.is_some_and(|limit| items >= limit) {
+                return DeleteSize::ItemLimit;
+            }
+        }
+    })();
+    if unreadable != 0 {
+        crate::logger::log(format!(
+            "[delete] size measurement: {} unreadable items under {}",
+            unreadable,
+            path.display()
+        ));
+    }
+    result
+}
+
+fn recycle_capacity_for_path(
+    path: &Path,
+    capacities: &mut std::collections::HashMap<String, Option<u64>>,
+) -> Option<u64> {
+    #[cfg(all(windows, not(test)))]
+    {
+        use crate::ui_dialogs::context_menu::{
+            windows_path_root_for_file_operation, windows_recycle_bin_max_capacity_bytes,
+        };
+        let root = windows_path_root_for_file_operation(path)?;
+        *capacities
+            .entry(root.clone())
+            .or_insert_with(|| windows_recycle_bin_max_capacity_bytes(&root))
+    }
+    #[cfg(any(not(windows), test))]
+    {
+        let _ = (path, capacities);
+        None
+    }
+}
+
+const CHUNK_MEASURE_ITEM_LIMIT: usize = 10_000;
+
+/// Form only the next Shell batch, preserving source order. A candidate which
+/// does not fit is measured again after the preceding batch has been removed.
+fn next_recycle_chunk_len(
+    paths: &[PathBuf],
+    cancel: &AtomicBool,
+    capacity: &mut impl FnMut(&Path) -> Option<u64>,
+    mut measure: impl FnMut(&Path, u64, Option<usize>, &AtomicBool) -> DeleteSize,
+    measure_sizes: bool,
+) -> Option<usize> {
+    let mut bytes = 0u64;
+    let mut limit = u64::MAX;
+    let mut count = 0;
+    for path in paths.iter().take(FILE_OPERATION_CHUNK_SIZE) {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if measure_sizes && let Some(capacity) = capacity(path) {
+            let next_limit = limit.min(capacity / 2);
+            if bytes > next_limit {
+                return Some(count.max(1));
+            }
+            match measure(
+                path,
+                next_limit - bytes,
+                Some(CHUNK_MEASURE_ITEM_LIMIT),
+                cancel,
+            ) {
+                DeleteSize::Canceled => return None,
+                DeleteSize::OverBytes | DeleteSize::ItemLimit => return Some(count.max(1)),
+                DeleteSize::Complete(size) => {
+                    let total = bytes.saturating_add(size);
+                    if total > next_limit {
+                        return Some(count.max(1));
+                    }
+                    bytes = total;
+                    limit = next_limit;
+                }
+            }
+        }
+        count += 1;
+    }
+    (!cancel.load(Ordering::Relaxed)).then_some(count)
 }
 
 fn path_matches_removed(path: &std::path::Path, removed: &[PathBuf]) -> bool {
@@ -750,6 +911,9 @@ fn wait_retry_backoff(cancel: &AtomicBool) -> bool {
 }
 
 fn is_retryable_shell_failure(shell_aborted: bool, hresult: Option<i32>) -> bool {
+    if hresult.is_some_and(crate::shell_file_ops::is_cancel_hresult) {
+        return false;
+    }
     const WIN32_SHARING: i32 = 0x8007_0020_u32 as i32;
     const WIN32_LOCK: i32 = 0x8007_0021_u32 as i32;
     const COPYENGINE_SHARING_SRC: i32 = 0x8027_0027_u32 as i32;
@@ -762,11 +926,8 @@ fn is_retryable_shell_failure(shell_aborted: bool, hresult: Option<i32>) -> bool
 }
 
 /// `IFileOperation` (削除) のフラグ。**FOF_WANTNUKEWARNING を必ず含める**こと。
-/// 含めないと、ゴミ箱に入れられない対象 (容量超過 / ゴミ箱無効ボリューム / リムーバブル /
-/// ネットワーク共有) で完全削除へフォールバックする際の警告が出ない構成へ退行しうる。
-/// mIV が削除確認 / 進捗 UI を持つため通常の Shell UI は抑制するが、
-/// `FOF_WANTNUKEWARNING` は `FOF_NOCONFIRMATION` を部分的に上書きし、
-/// ゴミ箱へ入らない対象が完全削除される前の警告を残す。
+/// 容量超過の対象では Windows の完全削除警告が出る。ゴミ箱無効のドライブや
+/// ネットワークでは警告なしで完全削除されるため、mIV の確認が先に伝える。
 #[cfg(windows)]
 fn recycle_flags() -> windows::Win32::UI::Shell::FILEOPERATION_FLAGS {
     use windows::Win32::UI::Shell::{
@@ -1279,6 +1440,315 @@ mod worker_tests {
     }
 
     #[test]
+    fn section1451_declined_shell_operation_is_not_retried() {
+        let paths = dummy_paths(2);
+        for (hresult, expected_calls) in [
+            (None, 2),
+            (Some(0x8027_0027_u32 as i32), 2),
+            (Some(0x8027_0000_u32 as i32), 1),
+            (Some(0x8007_04c7_u32 as i32), 1),
+        ] {
+            let mut calls = 0;
+            let outcome =
+                recycle_chunk_with_retry(0, &paths, &AtomicBool::new(false), &mut |_, chunk| {
+                    calls += 1;
+                    assert_eq!(chunk, paths.as_slice());
+                    if calls == 1 {
+                        let mut outcome = failed_outcome(chunk, true);
+                        outcome.retryable = is_retryable_shell_failure(true, hresult);
+                        outcome
+                    } else {
+                        DeleteChunkOutcome {
+                            succeeded: chunk.to_vec(),
+                            failed: Vec::new(),
+                            shell_aborted: false,
+                            retryable: false,
+                        }
+                    }
+                });
+            assert_eq!(calls, expected_calls, "{hresult:?}");
+            assert_eq!(
+                outcome.succeeded.len(),
+                if expected_calls == 2 { 2 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn section1451_chunks_respect_half_capacity_and_smallest_volume() {
+        // Each index supplies the logical bytes and volume limit; no disk or registry access.
+        let fixtures = [
+            (20, Some(100)),
+            (30, Some(100)),
+            (51, Some(100)),
+            (15, Some(100)),
+            (10, Some(40)),
+            (5, Some(40)),
+            (0, Some(100)),
+            (4, Some(100)),
+        ];
+        let paths: Vec<_> = (0..fixtures.len())
+            .map(|i| PathBuf::from(i.to_string()))
+            .collect();
+        let index = |path: &Path| path.to_str().unwrap().parse::<usize>().unwrap();
+        let mut capacity = |path: &Path| fixtures[index(path)].1;
+        let measure = |path: &Path, limit: u64, items: Option<usize>, _: &AtomicBool| {
+            assert_eq!(items, Some(10_000));
+            let index = index(path);
+            if index == 6 {
+                return DeleteSize::ItemLimit;
+            }
+            if fixtures[index].0 > limit {
+                DeleteSize::OverBytes
+            } else {
+                DeleteSize::Complete(fixtures[index].0)
+            }
+        };
+        let mut remaining = paths.as_slice();
+        let mut chunks = Vec::new();
+        while !remaining.is_empty() {
+            let count = next_recycle_chunk_len(
+                remaining,
+                &AtomicBool::new(false),
+                &mut capacity,
+                measure,
+                true,
+            )
+            .unwrap();
+            let (chunk, rest) = remaining.split_at(count);
+            chunks.push(chunk.to_vec());
+            remaining = rest;
+        }
+        assert_eq!(
+            chunks.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2, 1, 1, 2, 1, 1]
+        );
+        assert_eq!(chunks.into_iter().flatten().collect::<Vec<_>>(), paths);
+    }
+
+    #[test]
+    fn section1451_chunks_unknown_capacity_and_single_target_do_not_measure() {
+        let paths = dummy_paths(FILE_OPERATION_CHUNK_SIZE + 1);
+        let cancel = AtomicBool::new(false);
+        for capacity in [None, Some(100)] {
+            let count = next_recycle_chunk_len(
+                &paths,
+                &cancel,
+                &mut |_| capacity,
+                |_, _, items, _| {
+                    assert_eq!(items, Some(10_000));
+                    DeleteSize::Complete(0)
+                },
+                true,
+            );
+            assert_eq!(count, Some(FILE_OPERATION_CHUNK_SIZE));
+        }
+        assert_eq!(
+            next_recycle_chunk_len(
+                &paths,
+                &cancel,
+                &mut |_| None,
+                |_, _, _, _| panic!("unknown volume must not be measured"),
+                true
+            ),
+            Some(FILE_OPERATION_CHUNK_SIZE)
+        );
+        assert_eq!(
+            next_recycle_chunk_len(
+                &paths[..1],
+                &cancel,
+                &mut |_| panic!("single target must not look up capacity"),
+                |_, _, _, _| panic!("single target must not be measured"),
+                false
+            ),
+            Some(1)
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            next_recycle_chunk_len(
+                &paths,
+                &cancel,
+                &mut |_| panic!("canceled"),
+                |_, _, _, _| panic!("canceled"),
+                true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn section1451_size_measurement_counts_logical_bytes_and_stops() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("folder");
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        std::fs::write(folder.join("top.jpg"), [0u8; 20]).unwrap();
+        std::fs::write(folder.join("nested/inside.jpg"), [0u8; 30]).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            measure_delete_size(&folder, 50, None, &cancel),
+            DeleteSize::Complete(50)
+        );
+        assert_eq!(
+            measure_delete_size(&folder, 49, None, &cancel),
+            DeleteSize::OverBytes
+        );
+        assert_eq!(
+            measure_delete_size(&folder, 50, Some(3), &cancel),
+            DeleteSize::ItemLimit
+        );
+        assert_eq!(
+            measure_delete_size(&folder.join("missing"), 0, None, &cancel),
+            DeleteSize::Complete(0)
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            measure_delete_size(&folder, 50, None, &cancel),
+            DeleteSize::Canceled
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1451_size_measurement_never_enters_junction_or_selected_junction() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(root.join("inside.jpg"), [0u8; 10]).unwrap();
+        std::fs::write(outside.join("outside.jpg"), [0u8; 100]).unwrap();
+        let link = root.join("junction");
+        let _junction = crate::addon::TestJunction::new(&link, &outside);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            measure_delete_size(&root, 10, None, &cancel),
+            DeleteSize::Complete(10)
+        );
+        assert_eq!(
+            measure_delete_size(&link, 0, None, &cancel),
+            DeleteSize::Complete(0)
+        );
+    }
+
+    #[test]
+    fn section1451_worker_passes_each_path_once_in_capacity_batches() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = [20, 30, 51, 10, 30]
+            .into_iter()
+            .enumerate()
+            .map(|(i, size)| {
+                let path = temp.path().join(format!("{i}.jpg"));
+                std::fs::write(&path, vec![0u8; size]).unwrap();
+                path
+            })
+            .collect();
+        let scopes = paths
+            .iter()
+            .cloned()
+            .map(DeleteSourceScope::Exact)
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        let mut batches = Vec::new();
+        run_worker_with_recycler_scoped(
+            temp.path(),
+            paths.clone(),
+            scopes,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            false,
+            None,
+            |_| Some(100),
+            |_, chunk| {
+                batches.push(chunk.to_vec());
+                DeleteChunkOutcome {
+                    succeeded: chunk.to_vec(),
+                    failed: vec![],
+                    shell_aborted: false,
+                    retryable: false,
+                }
+            },
+            |_, _| panic!("PDF enumeration is disabled"),
+            |scopes, _, _| {
+                assert_eq!(scopes.len(), paths.len());
+                Default::default()
+            },
+            |_, _| panic!("purge succeeded"),
+        );
+        assert_eq!(
+            batches,
+            vec![
+                paths[..2].to_vec(),
+                paths[2..3].to_vec(),
+                paths[3..].to_vec()
+            ]
+        );
+        let messages: Vec<_> = rx.try_iter().collect();
+        assert_eq!(messages.len(), 4);
+        assert!(!done_canceled(&messages[3]));
+    }
+
+    #[test]
+    fn section1451_worker_cancellation_during_next_measurement_purges_only_completed_chunk() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..3)
+            .map(|i| temp.path().join(format!("{i}.jpg")))
+            .collect();
+        for path in &paths {
+            std::fs::write(path, [0u8; 30]).unwrap();
+        }
+        let scopes = paths
+            .iter()
+            .cloned()
+            .map(DeleteSourceScope::Exact)
+            .collect();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let mut calls = 0;
+        let mut measurements = 0;
+        let mut purged = Vec::new();
+        run_worker_with_recycler_scoped(
+            temp.path(),
+            paths.clone(),
+            scopes,
+            0,
+            Arc::clone(&cancel),
+            tx,
+            false,
+            None,
+            |_| {
+                measurements += 1;
+                if measurements == 3 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                Some(100)
+            },
+            |_, chunk| {
+                calls += 1;
+                assert_eq!(chunk, &paths[..1]);
+                DeleteChunkOutcome {
+                    succeeded: chunk.to_vec(),
+                    failed: vec![],
+                    shell_aborted: false,
+                    retryable: false,
+                }
+            },
+            |_, _| panic!("PDF enumeration is disabled"),
+            |scopes, _, _| {
+                purged.extend_from_slice(scopes);
+                Default::default()
+            },
+            |_, _| panic!("purge succeeded"),
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(purged, vec![DeleteSourceScope::Exact(paths[0].clone())]);
+        let messages: Vec<_> = rx.try_iter().collect();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(batch_counts(&messages[0]), (1, 0));
+        assert!(done_canceled(&messages[1]));
+    }
+
+    #[test]
     fn retry_requeues_only_failed_paths() {
         let paths = dummy_paths(2);
         let cancel = AtomicBool::new(false);
@@ -1598,6 +2068,7 @@ mod worker_tests {
                     tx,
                     false,
                     None,
+                    |_| None,
                     |_hwnd, paths| DeleteChunkOutcome {
                         succeeded: paths.to_vec(),
                         failed: Vec::new(),
@@ -1707,6 +2178,7 @@ mod worker_tests {
                 tx,
                 false,
                 None,
+                |_| None,
                 |_hwnd, paths| {
                     std::fs::remove_file(&worker_removed).unwrap();
                     shell_done_tx.send(()).unwrap();

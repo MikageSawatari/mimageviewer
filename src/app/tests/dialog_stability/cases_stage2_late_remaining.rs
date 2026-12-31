@@ -134,7 +134,11 @@ pub(super) fn cases() -> Vec<Case> {
                     crate::ui_dialogs::context_menu::DeleteTarget::from_grid_item(&item).unwrap(),
                 ];
                 // Bypass classification entirely; neither deletion nor filesystem type lookup is called.
-                app.delete_confirm_label = Some("検証対象を削除しますか？".into());
+                app.delete_confirm_stage = Some(
+                    crate::ui_dialogs::context_menu::DeleteConfirmStage::ask_with_label_for_test(
+                        "検証対象を削除しますか？".into(),
+                    ),
+                );
                 app.show_delete_confirm = true;
             },
             vec![],
