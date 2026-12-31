@@ -122,7 +122,7 @@ impl App {
         }
         self.conceal_shapes.extend(shapes);
         self.conceal_selected_shape = None;
-        self.conceal_mask_texture = None;
+        self.mark_conceal_mask_texture_dirty(None);
         if let Some(idx) = self.fullscreen_idx {
             self.clear_conceal_caches(idx);
         }
@@ -695,7 +695,7 @@ impl App {
         self.conceal_shapes.clear();
         self.conceal_selected_shape = None;
         self.conceal_drag = None;
-        self.conceal_mask_texture = None;
+        self.mark_conceal_mask_texture_dirty(None);
         // 編集中の一時状態も破棄
         self.conceal_last_paint_pos = None;
         self.conceal_lasso_points.clear();
@@ -835,7 +835,7 @@ impl App {
                     self.conceal_shapes.remove(idx);
                     self.conceal_selected_shape = None;
                     self.conceal_drag = None;
-                    self.conceal_mask_texture = None;
+                    self.mark_conceal_mask_texture_dirty(None);
                     // shape 構成が変わったので合成 cache を失効させる (Codex P2 R3 #1)。
                     if let Some(fs_idx) = self.fullscreen_idx {
                         self.clear_conceal_caches(fs_idx);
@@ -1247,8 +1247,9 @@ impl App {
             width / (nx / rx).hypot(ny / ry)
         };
         if paint && [rx, ry] != [1.0, 1.0] {
-            // A subpixel horizontal Add line can be lost by the polygon scanline rounding.
-            thickness.max(1.5)
+            // Keep a full pixel of thickness on either side of the center so
+            // polygon scanline rounding cannot lose an Add line at the image edge.
+            thickness.max(2.0)
         } else {
             thickness
         }
@@ -2346,7 +2347,9 @@ impl App {
             }
         }
         if primary_released {
-            if let (Some(start), Some(end)) = (self.conceal_line_start, self.conceal_line_end) {
+            if let (Some(start), Some(end)) = (self.conceal_line_start, self.conceal_line_end)
+                && (self.conceal_tool != ConcealTool::Line || start != end)
+            {
                 let [w, h] = self.conceal_mask_size;
                 self.push_conceal_undo();
                 let shape = match self.conceal_tool {
@@ -2491,7 +2494,7 @@ impl App {
         // 微調整できる (= 「線幅をパネルで設定 → 引いた線にハンドルで調整」
         // ワークフロー)。
         self.conceal_selected_shape = Some(self.conceal_shapes.len() - 1);
-        self.conceal_mask_texture = None;
+        self.mark_conceal_mask_texture_dirty(None);
         // 新規 shape / shape 削除は conceal_cache の composite 内容を変えるので、
         // 現在編集中の idx 分だけ cache を破棄して次回 preview / 隠蔽合成時に
         // 再計算させる (実機 FB: 矩形/楕円描画後にプレビューしてもモザイクが
@@ -3866,7 +3869,8 @@ mod tests {
         let transform = conceal_test_line_transform(20.0);
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let size = [16, 16]; // 1000 -> 1250 keeps k=1 and gives a ratio of 0.8.
-        for y in [3.0, 3.2, 3.5, 3.8, 9.0, 9.7] {
+        // In mask coordinates 16.0 is the bottom edge of the 20-pixel image.
+        for y in [0.0, 0.125, 0.24, 3.0, 3.2, 3.5, 3.8, 9.0, 9.7, 16.0] {
             app.conceal_db
                 .as_ref()
                 .unwrap()
@@ -3903,7 +3907,7 @@ mod tests {
             let Shape::Line { thickness, .. } = app.conceal_shapes[0] else {
                 panic!("expected horizontal line")
             };
-            assert_eq!(thickness, 1.5);
+            assert_eq!(thickness, 2.0);
             app.reset_conceal_mode();
             let saved = app
                 .conceal_db
@@ -3937,6 +3941,101 @@ mod tests {
                 );
             }
             app.reset_conceal_mode();
+        }
+    }
+
+    #[test]
+    fn section1453_line_click_without_motion_only_creates_axis_spanning_lines() {
+        for tool in [
+            ConcealTool::Line,
+            ConcealTool::HorizLine,
+            ConcealTool::VertLine,
+        ] {
+            let mut env = crate::app::setup_app_for_test();
+            let page = env.tmp.path().join("line-click.png");
+            image::RgbaImage::from_pixel(20, 20, image::Rgba([255; 4]))
+                .save(&page)
+                .unwrap();
+            let app = &mut env.app;
+            app.items = vec![crate::grid_item::GridItem::Image(page)];
+            app.fullscreen_idx = Some(0);
+            app.spread_mode = crate::settings::SpreadMode::Single;
+            let key = app.page_path_key(0).unwrap();
+            let source = Arc::new(egui::ColorImage::filled([20, 20], egui::Color32::WHITE));
+            assert!(app.complete_conceal_mode_entry_sized(
+                0,
+                source,
+                "test",
+                vec![false; 400],
+                vec![],
+                [20, 20]
+            ));
+            app.conceal_tool = tool;
+            app.settings.conceal_line_width = 2.0;
+            let transform = conceal_test_line_transform(20.0);
+            let pos = Some(egui::pos2(10.0, 10.0));
+            app.handle_line_tool(true, false, pos, true, &transform);
+            app.handle_line_tool(false, true, pos, true, &transform);
+            assert!(app.conceal_line_start.is_none() && app.conceal_line_end.is_none());
+            if tool == ConcealTool::Line {
+                assert!(app.conceal_shapes.is_empty());
+                assert!(app.conceal_undo_stack.is_empty());
+            } else {
+                assert_eq!(app.conceal_shapes.len(), 1);
+                assert_eq!(app.conceal_undo_stack.len(), 1);
+                let Shape::Line { p0, p1, .. } = app.conceal_shapes[0] else {
+                    panic!("expected line")
+                };
+                match tool {
+                    ConcealTool::HorizLine => assert_eq!((p0, p1), ((0.0, 10.0), (20.0, 10.0))),
+                    ConcealTool::VertLine => assert_eq!((p0, p1), ((10.0, 0.0), (10.0, 20.0))),
+                    _ => unreachable!(),
+                }
+            }
+            app.reset_conceal_mode();
+            assert_eq!(
+                app.conceal_db.as_ref().unwrap().dimensions(&key).is_some(),
+                tool != ConcealTool::Line
+            );
+            assert_eq!(app.conceal_pages.contains(&0), tool != ConcealTool::Line);
+            assert_eq!(
+                app.conceal_page_keys.contains(&key),
+                tool != ConcealTool::Line
+            );
+        }
+    }
+
+    #[test]
+    fn section1453_full_overlay_invalidation_also_discards_pending_region() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        app.conceal_mask_size = [8, 8];
+        app.conceal_entry_image_size = [8, 8];
+        app.conceal_mask = Some(vec![true; 64]);
+        let shape = Shape::Rect {
+            op: ShapeOp::Add,
+            center: (4.0, 4.0),
+            half_w: 1.0,
+            half_h: 1.0,
+            rotation_rad: 0.0,
+        };
+        for operation in 0..4 {
+            app.conceal_shapes = vec![shape];
+            app.conceal_selected_shape = Some(0);
+            app.ensure_conceal_mask_texture(&ctx);
+            app.mark_conceal_mask_texture_dirty(MaskDirtyRect::new(2, 2, 4, 4));
+            assert!(app.conceal_mask_texture_dirty_rect.is_some());
+            match operation {
+                0 => app.apply_mask_detect_to_conceal(vec![shape], &[], [8, 8]),
+                1 => app.delete_all_conceal_mask(),
+                2 => {
+                    app.apply_conceal_key_action(&ctx, 0, KeyAction::ConcealDeleteShape);
+                }
+                3 => app.commit_conceal_shape(shape, true),
+                _ => unreachable!(),
+            }
+            assert!(app.conceal_mask_texture.is_none());
+            assert!(app.conceal_mask_texture_dirty_rect.is_none());
         }
     }
 
@@ -4155,7 +4254,7 @@ mod tests {
             assert!((width - 4.0).abs() < 1e-5, "image width {width}");
         }
         app.settings.conceal_line_width = 1.0;
-        assert_eq!(app.conceal_new_line_thickness(p0, (30.0, 2.0), true), 1.5);
+        assert_eq!(app.conceal_new_line_thickness(p0, (30.0, 2.0), true), 2.0);
         assert_eq!(app.conceal_new_line_thickness(p0, (30.0, 2.0), false), 0.5);
         assert_eq!(app.conceal_new_line_thickness(p0, p0, false), 1.25);
     }

@@ -618,9 +618,28 @@ pub(crate) fn transfer_region(
     Some(result)
 }
 
-/// Only redraw at a near-uniform enlargement whose axis difference can be
-/// explained by rounding the source and target dimensions to whole pixels.
-fn can_redraw_conceal_shapes(size: [usize; 2], target: [usize; 2]) -> bool {
+/// A line's transformed endpoints are exact, but scale_xy uses the mean
+/// thickness and the normal of those transformed endpoints. Bound the offset
+/// error at both endpoints (including the normal's change of direction).
+fn line_scale_deviation(p0: (f32, f32), p1: (f32, f32), thickness: f32, sx: f64, sy: f64) -> f64 {
+    let normal = |dx: f64, dy: f64| {
+        let len = dx.hypot(dy).max(1e-6);
+        (-dy / len, dx / len)
+    };
+    let dx = f64::from(p1.0) - f64::from(p0.0);
+    let dy = f64::from(p1.1) - f64::from(p0.1);
+    let (nx, ny) = normal(dx, dy);
+    let (scaled_nx, scaled_ny) = normal(sx * dx, sy * dy);
+    let mean = (sx + sy) * 0.5;
+    let normal_error = (sx * nx - mean * scaled_nx).hypot(sy * ny - mean * scaled_ny);
+    // At an oblique angle the normal error can slightly exceed the axis
+    // difference itself. Use the larger bound for both Add and Subtract.
+    f64::from(thickness.abs()) * 0.5 * normal_error.max((sx - sy).abs())
+}
+
+/// Redraw at a near-uniform enlargement only when every shape's geometric
+/// approximation stays within half an output pixel.
+fn can_redraw_conceal_shapes(size: [usize; 2], target: [usize; 2], shapes: &[Shape]) -> bool {
     if size.contains(&0) || target[0] < size[0] || target[1] < size[1] {
         return false;
     }
@@ -629,21 +648,40 @@ fn can_redraw_conceal_shapes(size: [usize; 2], target: [usize; 2]) -> bool {
     if sx.max(sy) > sx.min(sy) * 1.01 {
         return false;
     }
-    let interval = |source: usize, target: usize| {
-        let source = source as f64;
-        let target = target as f64;
-        let upper = if source == 1.0 {
-            f64::INFINITY
-        } else {
-            (target + 1.0) / (source - 1.0)
+    let difference = (sx - sy).abs();
+    if difference == 0.0 {
+        return true;
+    }
+    shapes.iter().all(|shape| {
+        let deviation = match *shape {
+            Shape::Rect {
+                half_w,
+                half_h,
+                rotation_rad,
+                ..
+            }
+            | Shape::Ellipse {
+                rx: half_w,
+                ry: half_h,
+                rotation_rad,
+                ..
+            } => {
+                if rotation_rad == 0.0 {
+                    0.0
+                } else {
+                    // scale_xy scales the local axes without rotating them.
+                    // The commutator of diagonal scale and rotation has norm
+                    // |sx - sy| * |sin(rotation)|, and the half diagonal bounds
+                    // every point of either shape relative to its center.
+                    f64::from(half_w).hypot(f64::from(half_h)) * difference
+                }
+            }
+            Shape::Line {
+                p0, p1, thickness, ..
+            } => line_scale_deviation(p0, p1, thickness, sx, sy),
         };
-        ((target - 1.0) / (source + 1.0), upper)
-    };
-    let (x_lo, x_hi) = interval(size[0], target[0]);
-    let (y_lo, y_hi) = interval(size[1], target[1]);
-    // Real aspect changes can distort rotated subtract shapes. Rounding-only
-    // differences (including PDF renders) keep the smooth vector path.
-    x_lo.max(y_lo) <= x_hi.min(y_hi)
+        deviation <= 0.5
+    })
 }
 
 /// Compose concealment in its canonical pixel space before any shrinking or aspect change.
@@ -659,7 +697,7 @@ pub(crate) fn composite_for_image(
     }
     let sx = target[0] as f64 / size[0] as f64;
     let sy = target[1] as f64 / size[1] as f64;
-    if can_redraw_conceal_shapes(size, target) {
+    if can_redraw_conceal_shapes(size, target, shapes) {
         let mut out = transfer_region(bitmap, size, target, true, Some(cancel))?;
         let mut shapes = shapes.to_vec();
         if size != target {
@@ -820,34 +858,129 @@ mod tests {
     }
 
     #[test]
-    fn section1453_only_rounding_compatible_enlargements_redraw_shapes() {
-        assert!(can_redraw_conceal_shapes([1000, 1000], [1000, 1004]));
-        assert!(!can_redraw_conceal_shapes([1000, 1000], [1000, 1005]));
-        assert!(!can_redraw_conceal_shapes([1000, 1000], [1000, 1009]));
-        assert!(can_redraw_conceal_shapes([827, 1169], [1240, 1754]));
-        assert!(can_redraw_conceal_shapes([827, 1169], [1654, 2339]));
-        assert!(can_redraw_conceal_shapes([1, 1], [2, 2]));
-        assert!(!can_redraw_conceal_shapes([827, 1169], [826, 1169]));
+    fn section1453_redraw_limits_geometric_error_for_each_shape() {
+        let rect = |half_w, half_h, rotation_rad, op| Shape::Rect {
+            op,
+            center: (500.0, 500.0),
+            half_w,
+            half_h,
+            rotation_rad,
+        };
+        let angle = std::f32::consts::FRAC_PI_2;
+        for op in [ShapeOp::Add, ShapeOp::Subtract] {
+            let ordinary = rect(100.0, 50.0, angle, op);
+            assert!(can_redraw_conceal_shapes(
+                [827, 1169],
+                [1240, 1754],
+                &[ordinary]
+            ));
+            assert!(can_redraw_conceal_shapes(
+                [827, 1169],
+                [1654, 2339],
+                &[ordinary]
+            ));
+            let below = rect(10.0, 123.0, angle, op);
+            let above = rect(10.0, 125.0, angle, op);
+            assert!(can_redraw_conceal_shapes(
+                [1000, 1000],
+                [1000, 1004],
+                &[below]
+            ));
+            assert!(!can_redraw_conceal_shapes(
+                [1000, 1000],
+                [1000, 1004],
+                &[below, above]
+            ));
+            assert!(!can_redraw_conceal_shapes(
+                [1000, 1000],
+                [1000, 1009],
+                &[rect(10.0, 400.0, angle, op)]
+            ));
+            assert!(can_redraw_conceal_shapes(
+                [1000, 1000],
+                [1000, 1009],
+                &[rect(10.0, 400.0, 0.0, op)]
+            ));
+            let ellipse = Shape::Ellipse {
+                op,
+                center: (500.0, 500.0),
+                rx: 10.0,
+                ry: 125.0,
+                rotation_rad: angle,
+            };
+            assert!(!can_redraw_conceal_shapes(
+                [1000, 1000],
+                [1000, 1004],
+                &[ellipse]
+            ));
+        }
+        let thin = Shape::Line {
+            op: ShapeOp::Add,
+            kind: LineKind::Diagonal,
+            p0: (0.0, 0.0),
+            p1: (100.0, 100.4),
+            thickness: 98.0,
+        };
+        let thick = Shape::Line {
+            op: ShapeOp::Add,
+            kind: LineKind::Diagonal,
+            p0: (0.0, 0.0),
+            p1: (100.0, 100.4),
+            thickness: 102.0,
+        };
+        assert!(can_redraw_conceal_shapes(
+            [1000, 1000],
+            [1010, 1000],
+            &[thin]
+        ));
+        assert!(!can_redraw_conceal_shapes(
+            [1000, 1000],
+            [1010, 1000],
+            &[thick]
+        ));
+        let naive = 50.0 * (1.01_f64 - 1.0);
+        assert!(line_scale_deviation((0.0, 0.0), (100.0, 100.4), 100.0, 1.01, 1.0) > naive);
+        assert!(can_redraw_conceal_shapes([1, 1], [2, 2], &[]));
+        assert!(!can_redraw_conceal_shapes([827, 1169], [826, 1169], &[]));
+        assert!(!can_redraw_conceal_shapes([1000, 1000], [1000, 1011], &[]));
     }
 
     #[test]
-    fn section1453_aspect_change_does_not_expand_rotated_subtract_beyond_its_mask() {
-        let size = [1000, 1000];
-        let target = [1000, 1009];
-        let mut bitmap = vec![false; size[0] * size[1]];
-        bitmap[500 * size[0] + 902] = true;
-        let shape = Shape::Rect {
-            op: ShapeOp::Subtract,
-            center: (500.0, 500.0),
-            half_w: 10.0,
-            half_h: 400.0,
-            rotation_rad: std::f32::consts::FRAC_PI_2,
-        };
-        let expected = transfer_region(&bitmap, size, target, true, None).unwrap();
-        let result =
-            composite_for_image(&bitmap, &[shape], size, target, &AtomicBool::new(false)).unwrap();
-        assert!(result[504 * target[0] + 902]);
-        assert_eq!(result, expected);
+    fn section1453_aspect_change_preserves_rotated_shape_coverage() {
+        for (size, target, center, half_h, outside_x) in [
+            ([1000, 1000], [1000, 1009], (500.0, 500.0), 400.0, 902),
+            ([4000, 500], [4000, 501], (2000.0, 250.0), 1800.0, 3802),
+        ] {
+            for op in [ShapeOp::Add, ShapeOp::Subtract] {
+                let mut bitmap = vec![false; size[0] * size[1]];
+                let y = center.1 as usize;
+                let index = y * size[0] + outside_x;
+                if op == ShapeOp::Subtract {
+                    bitmap[index] = true;
+                }
+                let shape = Shape::Rect {
+                    op,
+                    center,
+                    half_w: 10.0,
+                    half_h,
+                    rotation_rad: std::f32::consts::FRAC_PI_2,
+                };
+                assert!(!can_redraw_conceal_shapes(size, target, &[shape]));
+                let mut native = bitmap.clone();
+                crate::mask_db::rasterize_shapes_into(&mut native, &[shape], size[0], size[1]);
+                let expected = transfer_region(&native, size, target, true, None).unwrap();
+                let result =
+                    composite_for_image(&bitmap, &[shape], size, target, &AtomicBool::new(false))
+                        .unwrap();
+                assert_eq!(result, expected);
+                let mapped_y = y * target[1] / size[1];
+                assert_eq!(
+                    result[mapped_y * target[0] + outside_x],
+                    op == ShapeOp::Subtract
+                );
+                assert!(result.iter().any(|&bit| bit));
+            }
+        }
     }
 
     #[test]
