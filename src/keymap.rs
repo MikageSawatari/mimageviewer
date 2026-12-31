@@ -10669,10 +10669,10 @@ impl Keymap {
     }
 
     pub fn multi_window_viewer_description(&self) -> String {
-        format!(
+        crate::i18n::tr(
             "画像を開くたびに、新しいウィンドウで開きます。閲覧中心の方のためのモードです。動画/音声は 1 つのメディアウィンドウで再生します。フルスクリーンへの切り替え{}も可能です。",
-            self.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）")
         )
+        .replace("{}", &self.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）"))
     }
 
     pub fn saved_mask_slots_hint(&self, kind: &str, actions: [KeyAction; 2]) -> String {

@@ -50,14 +50,37 @@ pub fn download_bytes() -> u64 {
 }
 
 pub fn download_size_label() -> String {
+    download_size_label_for_language(crate::i18n::UiLanguage::Japanese)
+}
+
+fn download_size_label_for_language(lang: crate::i18n::UiLanguage) -> String {
     // Matches the established UI convention (MiB rounded, displayed as MB).
-    format!("約 {:.0} MB", download_bytes() as f64 / 1_048_576.0)
+    crate::i18n::translate(lang, "約 {size} MB").replace(
+        "{size}",
+        &format!("{:.0}", download_bytes() as f64 / 1_048_576.0),
+    )
 }
 
 pub fn mode_choice_label(mode: AiFeatureMode, admission: Admission) -> String {
-    let mut label = format!("{} - {}", mode.label(), mode.description());
+    mode_choice_label_for_language(mode, admission, crate::i18n::UiLanguage::Japanese)
+}
+
+pub(crate) fn mode_choice_label_for_language(
+    mode: AiFeatureMode,
+    admission: Admission,
+    lang: crate::i18n::UiLanguage,
+) -> String {
+    use crate::i18n::translate;
+    let mut label = format!(
+        "{} - {}",
+        translate(lang, mode.label()),
+        translate(lang, mode.description())
+    );
     if mode == AiFeatureMode::HighQuality && !admission.has_verified_models() {
-        label.push_str(&format!(" (追加モデル{} を取得)", download_size_label()));
+        label.push_str(
+            &translate(lang, " (追加モデル{size} を取得)")
+                .replace("{size}", &download_size_label_for_language(lang)),
+        );
     }
     label
 }
