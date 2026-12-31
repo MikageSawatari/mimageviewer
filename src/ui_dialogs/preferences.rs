@@ -4517,7 +4517,12 @@ impl App {
 
                 // Esc でキャンセル (IME 変換中はスキップ)
                 if escape_pressed {
-                    if state.showing_results || !state.search_query.is_empty() {
+                    // A download window is drawn after this one and would take
+                    // the same press as its own cancel.
+                    App::consume_dialog_key(ctx, egui::Key::Escape);
+                    if self.stem_setup.close_result() {
+                        // The result window is in front, so it goes first.
+                    } else if state.showing_results || !state.search_query.is_empty() {
                         state.search_query.clear();
                         state.showing_results = false;
                     } else {

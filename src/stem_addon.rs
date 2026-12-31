@@ -313,7 +313,7 @@ mod tests {
                 StemModelKind::Vocal
             };
             assert!(index.validate_for(other.addon()).is_err());
-            for change in 0..10 {
+            for change in 0..13 {
                 let mut bad = index.clone();
                 match change {
                     0 => {
@@ -327,6 +327,15 @@ mod tests {
                     6 => bad.files[0].bytes -= 1,
                     7 => bad.files[1].bytes -= 1,
                     8 => bad.files[0].sha256 = "0".repeat(64),
+                    9 => bad.schema = 2,
+                    10 => {
+                        bad.files[0].parts = vec![crate::addon::ModelPart {
+                            name: "part".into(),
+                            bytes: 1,
+                            sha256: "0".repeat(64),
+                        }]
+                    }
+                    11 => bad.files[1] = bad.files[0].clone(),
                     _ => bad.files[1].sha256 = "0".repeat(64),
                 }
                 assert!(bad.validate_for(kind.addon()).is_err(), "{change}");

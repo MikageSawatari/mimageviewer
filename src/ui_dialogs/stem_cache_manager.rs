@@ -4,6 +4,7 @@ use crate::stem::StemMode;
 use crate::stem::store::{StemCacheRow, StemCacheTotal, StemStore};
 use eframe::egui;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -59,8 +60,9 @@ impl Rows {
                 .name("stem-cache-source-check".into())
                 .spawn(move || {
                     for (id, path) in sources {
-                        let exists = path.is_file();
-                        if tx.send(Some((id, exists))).is_err() {
+                        let missing =
+                            source_is_missing(&path, |path| path.metadata().map(|m| m.is_file()));
+                        if tx.send(Some((id, missing))).is_err() {
                             return;
                         }
                         repaint.request_repaint();
@@ -90,8 +92,8 @@ impl Rows {
         };
         for _ in 0..256 {
             match rx.try_recv() {
-                Ok(Some((id, exists))) => {
-                    if !exists {
+                Ok(Some((id, missing))) => {
+                    if missing {
                         self.missing.insert(id);
                     }
                 }
@@ -446,7 +448,7 @@ fn draw_manager(ctx: &egui::Context, state: &mut Manager, limit: u64, escape: bo
                 match deletion {
                     Deletion::Missing(ids) => {
                         ui.label(format!("元のファイルが無い {} 件を削除しますか？", ids.len()));
-                        ui.label("外したドライブや接続されていないネットワーク上のファイルの分も削除されます。");
+                        ui.label("外したドライブや接続されていないネットワーク上のファイルの分は残ります。");
                     }
                     Deletion::All => { ui.label("分けた音のキャッシュをすべて削除しますか？"); }
                 }
@@ -463,6 +465,22 @@ fn draw_manager(ctx: &egui::Context, state: &mut Manager, limit: u64, escape: bo
         action = Action::Close;
     }
     action
+}
+
+/// Only a source that is known to be gone counts: its drive or share answers and
+/// the file is not there. A removed drive also reports "not found", so ask for
+/// the root as well. Everything that could not be checked keeps its parts.
+fn source_is_missing(path: &Path, is_file: impl Fn(&Path) -> std::io::Result<bool>) -> bool {
+    match is_file(path) {
+        Ok(is_file) => !is_file,
+        // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND. ErrorKind::NotFound also
+        // covers a network path that does not answer.
+        Err(error) if matches!(error.raw_os_error(), Some(2 | 3)) => path
+            .ancestors()
+            .last()
+            .is_some_and(|root| root.has_root() && is_file(root).is_ok()),
+        Err(_) => false,
+    }
 }
 
 /// One left-aligned cell; the header and the rows share the widths.
@@ -607,7 +625,7 @@ mod tests {
     use crate::os_theme::ResolvedTheme;
     use crate::stem::store::{SaveOutcome, StemKey};
     use egui_kittest::kittest::{NodeT, Queryable};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn receive<T>(rx: Receiver<T>) -> T {
         rx.recv_timeout(Duration::from_secs(30)).unwrap()
@@ -679,6 +697,53 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, keep);
         assert_eq!(std::fs::read(&missing).unwrap(), b"back");
+    }
+
+    #[test]
+    fn stem_1406_manager_keeps_the_parts_of_a_source_it_cannot_check() {
+        use std::io::Error;
+        const NOT_FOUND: i32 = 2;
+        const PATH_NOT_FOUND: i32 = 3;
+        for (file, source, root) in [
+            ("D:/music/a.flac", "D:/music/a.flac", "D:/"),
+            (
+                r"\\nas\music\a.flac",
+                r"\\nas\music\a.flac",
+                r"\\nas\music\",
+            ),
+        ] {
+            let path = Path::new(file);
+            let check = |source_error: Option<i32>, root_error: Option<i32>| {
+                source_is_missing(path, |asked| {
+                    let error = if asked == Path::new(source) {
+                        source_error
+                    } else {
+                        assert_eq!(asked, Path::new(root));
+                        root_error
+                    };
+                    match error {
+                        Some(code) => Err(Error::from_raw_os_error(code)),
+                        None => Ok(asked == Path::new(source)),
+                    }
+                })
+            };
+            assert!(!check(None, None));
+            assert!(check(Some(NOT_FOUND), None));
+            assert!(check(Some(PATH_NOT_FOUND), None));
+            // The drive or the share is away: 3 for the drive root, 53 and 67
+            // for the network, 21 for a drive that is not ready.
+            for root_error in [PATH_NOT_FOUND, 21, 53, 67] {
+                assert!(!check(Some(PATH_NOT_FOUND), Some(root_error)));
+            }
+            // Access denied, not ready, no network path, sharing, timeout.
+            for error in [5, 21, 32, 53, 59, 64, 67, 121, 1326] {
+                assert!(!check(Some(error), None), "{error}");
+            }
+        }
+        // A folder at the place of the file: the file itself is gone.
+        assert!(source_is_missing(Path::new("D:/music/a.flac"), |_| Ok(
+            false
+        )));
     }
 
     #[test]

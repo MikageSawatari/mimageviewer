@@ -74,6 +74,16 @@ class StemAddonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 builder.validate_assets(output)
 
+    def test_stem_1406_reject_an_index_the_app_cannot_read(self):
+        output = self.root / "release"
+        builder.build("vocal", self.model, output)
+        path = output / builder.index_name("vocal")
+        text = path.read_text(encoding="utf-8")
+        for invalid in [text.replace("{", '{"schema": 1,', 1), text + " " * builder.INDEX_LIMIT]:
+            path.write_text(invalid, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                builder.validate_assets(output)
+
     def test_stem_1406_reject_link_output_and_source(self):
         source = self.root / "linked.onnx"
         output = self.root / "linked-dir"

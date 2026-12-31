@@ -161,6 +161,18 @@ impl StemSetup {
         )
     }
 
+    /// Close the window that only reports a result, when one is shown.
+    pub(super) fn close_result(&mut self) -> bool {
+        let shown = matches!(
+            self.dialog,
+            Some((_, Phase::Done | Phase::Cancelled | Phase::Error(_)))
+        );
+        if shown {
+            self.dialog = None;
+        }
+        shown
+    }
+
     fn view(&self, kind: StemModelKind, gpu: StemGpuAvailability) -> StemPreferencesView {
         let owner = &self.model(kind).owner;
         let idle = owner.has_scanned()
@@ -591,6 +603,116 @@ mod tests {
             assert!(setup.modal_open());
             assert_eq!(setup.model(kind).owner.operation(), AddonOperation::None);
             setup.dialog = None;
+        }
+    }
+
+    #[test]
+    fn stem_1406_one_escape_closes_preferences_and_keeps_the_download_window() {
+        for dirty in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.stem_setup = fixture(false, StemGpuAvailability::Available);
+            app.stem_setup.dialog = Some((StemModelKind::Vocal, Phase::Running));
+            app.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::Startup);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(
+                    |ui, app| {
+                        app.show_preferences_dialog(ui.ctx());
+                        app.show_stem_addon_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(3);
+            if dirty {
+                let settings = &mut harness.state_mut().pref_state.as_mut().unwrap().settings;
+                settings.stem_cache_max_bytes += 1;
+            }
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(1);
+            assert_eq!(harness.state().show_preferences, dirty);
+            assert_eq!(harness.state().show_preferences_discard_confirm, dirty);
+            assert!(matches!(
+                harness.state().stem_setup.dialog,
+                Some((StemModelKind::Vocal, Phase::Running))
+            ));
+            if !dirty {
+                // On its own the window still cancels with Escape.
+                harness.key_press(egui::Key::Escape);
+                harness.run_steps(1);
+                assert!(harness.state().stem_setup.dialog.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_escape_closes_the_result_window_before_preferences() {
+        for phase in [Phase::Done, Phase::Cancelled, Phase::Error("x".into())] {
+            let mut app = crate::app::setup_app_for_test();
+            app.stem_setup = fixture(false, StemGpuAvailability::Available);
+            app.stem_setup.dialog = Some((StemModelKind::Four, phase));
+            app.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::Startup);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(
+                    |ui, app| {
+                        app.show_preferences_dialog(ui.ctx());
+                        app.show_stem_addon_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            harness.run_steps(3);
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(1);
+            assert!(harness.state().stem_setup.dialog.is_none());
+            assert!(harness.state().show_preferences);
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(1);
+            assert!(!harness.state().show_preferences);
+        }
+    }
+
+    #[test]
+    fn stem_1406_missing_model_cannot_be_downloaded_without_a_known_large_gpu() {
+        for gpu in [
+            StemGpuAvailability::Insufficient(1),
+            StemGpuAvailability::Checking,
+            StemGpuAvailability::Unavailable,
+            StemGpuAvailability::NoDedicatedMemory,
+        ] {
+            for kind in StemModelKind::ALL {
+                let mut setup = fixture(false, gpu);
+                assert!(!setup.view(kind, gpu).can_download);
+                setup.request(
+                    kind,
+                    PreferenceAction::Download,
+                    gpu,
+                    &egui::Context::default(),
+                );
+                assert!(setup.dialog.is_none());
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .build_ui(|ui| {
+                        draw_dialog(
+                            ui.ctx(),
+                            kind,
+                            &Phase::Confirm,
+                            &InstallProgress::default(),
+                            AddonOperation::None,
+                            Path::new("C:/disposable/addons"),
+                            gpu,
+                        );
+                    });
+                harness.run_steps(3);
+                assert!(
+                    harness
+                        .get_by_label("ダウンロード")
+                        .accesskit_node()
+                        .is_disabled()
+                );
+            }
         }
     }
 

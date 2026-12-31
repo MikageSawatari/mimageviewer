@@ -20,6 +20,8 @@ DOCUMENTS = {
     "four": {"LICENSE": "license", "LICENSE_PupuM2D": "license", "NOTICE": "notice"},
 }
 
+INDEX_LIMIT = 256 * 1024
+
 
 def reject_links(path: Path) -> None:
     for candidate in (path.absolute(), *path.absolute().parents):
@@ -91,6 +93,13 @@ def build(kind: str, model: Path, output: Path) -> dict:
     return validate_assets(output)
 
 
+def unique_keys(pairs: list) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Repeated key in the stem model index")
+    return result
+
+
 def validate_assets(root: Path) -> dict:
     reject_links(root)
     indexes = [root / index_name(kind) for kind in MODELS if (root / index_name(kind)).exists()]
@@ -98,7 +107,10 @@ def validate_assets(root: Path) -> dict:
         raise ValueError("Expected one stem model index")
     path = indexes[0]
     reject_links(path)
-    index = json.loads(path.read_text(encoding="utf-8"))
+    # The app refuses both of these before it looks at the contents.
+    if path.stat().st_size > INDEX_LIMIT:
+        raise ValueError("Stem model index is too large")
+    index = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
     if not isinstance(index, dict):
         raise ValueError("Invalid stem model index")
     kind = next((kind for kind in MODELS if index.get("model_id") == model_id(kind)), None)
