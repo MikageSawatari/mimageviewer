@@ -313,6 +313,9 @@
 | [test-video-generation.md](test-video-generation.md) | `testimage/movie/test_*fps_*p_sync.mp4` (FFmpeg testsrc2 + sine ビープ) の再生成手順 |
 | [ui-snapshot-policy.md](ui-snapshot-policy.md) | egui_kittest によるスナップショットテストの運用方針 |
 | [ui-review-checklist.md](ui-review-checklist.md) | UI を変えたブランチのレビューで、画像を初見で読ませる手順と、切り替え・効く範囲・重ね表示のチェックリスト |
+| [ui-rules.md](ui-rules.md) | **案 (§1.1456)**。マウスの操作・ダイアログの形 (大きさ・動かす・暗さ・Esc と Enter・ボタン)・共通の部品の決まりと、真似る手本の一覧。新しい画面を作る時・作り直す時・レビューの時に読む |
+| [ui-rules-inventory.md](ui-rules-inventory.md) | ui-rules.md の付録。2026-12-31 時点の窓 175 か所・マウスの動き・共通の部品の洗い出し (コードの読み) |
+| [ui-rules-proposal-1456.md](ui-rules-proposal-1456.md) | §1.1456 の利用者への質問の案、CLAUDE.md・指示書・レビューへの入れ方、機械で見張るもの、定期の見回りの案 |
 | [dialog-stability-test-plan.md](dialog-stability-test-plan.md) | §1.1249 ダイアログが勝手に伸びる・動くのをまとめて拾う共通の検査。決まり、ケースの書き方、安全の決まり、例外と既知の不具合の扱い |
 | [dialog-stability-fix-1277.md](dialog-stability-fix-1277.md) | §1.1277 中央の窓の配置、部品と操作行の固定、初回サイズと倍率変更時の復元の設計 |
 | [ui-snapshot-gpu-investigation.md](ui-snapshot-gpu-investigation.md) | §1.175 の GPU test executable AV / 停滞調査。WGL 初期化で捕捉した AV、CDB 採取ハーネス、共有 GPU fixture の未確定な修正候補 |
