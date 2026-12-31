@@ -515,3 +515,45 @@ fn effetune_taskbar_close_and_all_save_callers_install_normal_screen_payload() {
     app.save_effetune_gui_rect();
     assert_eq!(app.settings.effetune_gui_size, saved.effetune_gui_size);
 }
+
+#[test]
+fn session_end_1448_sound_window_only_change_saved_even_when_dsp_wait_times_out() {
+    use crate::effetune::delivery_tests::{DeliveryStage, FakeHost};
+    use crate::video::dsp::bridge::{Event, NormalScreenRect};
+    let mut app = setup_app_for_test();
+    prepare(&mut app);
+    let host = FakeHost::new(&app.effetune, DeliveryStage::Loading);
+    let ctx = egui::Context::default();
+    app.effetune.click_idle(None, None);
+    app.effetune
+        .set_test_load_bridge_completion(Arc::clone(&host.bridge));
+    app.poll_effetune(&ctx);
+    assert!(host.fence(&app.effetune).visible);
+    host.bridge.mark_enabled_without_bridge_for_test();
+    app.settings.effetune_gui_pos = Some((100, 100));
+    app.settings.effetune_gui_size = Some((640, 480));
+    app.settings.save();
+    host.publish_event(
+        &app.effetune,
+        Event::GuiNormalRect {
+            slot_id: 0,
+            container_hwnd: 1,
+            normal_rect: NormalScreenRect {
+                x: -1400,
+                y: 90,
+                outer_width: 760,
+                outer_height: 570,
+            },
+        },
+    );
+    let assert_geometry = || {
+        let saved = crate::settings::Settings::load();
+        assert_eq!(saved.effetune_gui_pos, Some((-1400, 90)));
+        assert_eq!(saved.effetune_gui_size, Some((760, 570)));
+    };
+    app.on_exit_inner_with_dsp_wait(|_, _| {
+        assert_geometry();
+        false
+    });
+    assert_geometry();
+}

@@ -757,6 +757,11 @@ commit 後は既存の索引通知・表示 cache 全消去、失敗はログと
 
 panic sinkの公開前に、今回のRunningとcurrent参照を保存する。公開後から初期化完了までのpanicも次回の参照から読める。checkpointとpanicは同じ初期QPC ticks/frequencyを保持し、準備時の時計対応付けや採取間の遅延加算を行わない。新しい同期I/O・gate待機・再試行をUIへ追加しない（初期化gateは限定libtest子processだけ）。
 
+§1.1448 では Windows の終了を受けた印を `SessionEndingHandle` で共有し、writer を起こす。
+実行中の状態判定は従来どおり `RUNNING` とし、writer は印を `SessionEnding` として直ちに保存する。
+`ABANDONED` でも未保存の印を書いてから終わり、main の `ReturnedOk` / `ReturnedError` が通常どおり終端を上書きする。
+次回起動で `SessionEnding` のままなら、同じ実行の panic または native 例外が、印の時刻以降に記録されている場合に前回終了の通知を出す。
+
 段Dは既存final AIの結果採用境界だけに通知を追加する。enqueue時のDisplay/Prefetch用途と寸法をpendingが保持し、remove/Dropより前にjob ID・取消・現在のページ/世代/item/keyを確認する。有効なDisplay Failedの失敗key初回登録だけが所有contextのError feedbackを出す。retained orphan/先読み/別contextへの配送・既存の失敗key寿命・cancel/再試行方針は維持する。自由文は詳細ログのみに保持し、固定分類/既知の数値statusから作った本文をhoverと明示コピーへ渡す。actionに不変context IDを付けて別contextでの描画/コピーを防ぎ、新しいmodal、I/O、worker待ちや終了印への書込みは追加しない。
 
 ## 本の列生成の共通境界（§1.242 G1）
@@ -1645,6 +1650,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | フルスクリーンロード | `std::thread` (使い捨て) | 1 枚ごとに spawn | フルサイズ画像デコード + アニメ展開 |
 | RAW 現像 | App 共有 `RawDevelopExecutor` | 設定 1〜10、既定 3 | High / Normal / Background の優先度付き LibRaw Full / half 現像。RAW fullscreen worker は ZIP/verified bytes を fs scheduler permit 内で解決し、permit を返してから Full の結果 channel を待つ。fs ticket の cancel flag は permit 解放後も executor job と共有し、executor ticket は context-owned `fs_pending` が保持して prefetch → displayed の High 昇格と cancel を行う。UI drop は queued job を取消し、実行中 native call は join しない |
 | 通常／perf log | `std::thread` (`log-writer`) | processごとに一つ | 全ファイルI/O・通常batch即flush・perf250ms flush、有界非blocking受付、drop summary、barrier／snapshot、終了合計2秒 |
+| Windows の終了通知 (§1.1448) | `std::thread` (`mimv-session-end`) + 非表示トップレベル窓 (`mImageViewer.SessionEnd`) | 通常 GUI の最初の process に 1 本 | `WM_QUERYENDSESSION` は即座に許可。確定した `WM_ENDSESSION` で終了の印、単一起動 shutdown event の合図、最初の受信から最大 4.5 秒の待機を行う。取消ではログのみ。通常終了時に join しない |
 | log排出確認 | `std::thread` (`log-delivery-control`) | perf有効processごとに一つ | current-user DACLとremote拒否の専用named pipe。完了ACKだけを返し、UIやRemote operationへ配送しない |
 | 診断ZIP | `std::thread` (`diagnostics-export`) | Appに一要求 | Desktop解決・barrier待ち・snapshot読取り・圧縮・ZIP flushをworkerで実施。App終了は要求をretireしjoinしない |
 | PDF ワーカー | **別プロセス** (`--pdf-worker`) + 各プロセス専用のディスパッチャースレッド | 設定 3〜10、既定 5 (うち 1 を Critical 予約) | PDFium は非スレッドセーフ → マルチプロセスで並列化。設定は App 起動時に static snapshot へ固定し、遅延初期化時には読み直さない。要求は JobQueue に enqueue。同時 open は 3 件 (背景は 2 件) に別途制限する (下表 `pdf_pool.queue` 参照) |
@@ -3376,6 +3382,15 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
   `App::on_exit` の最初で stop event を立て、待ち受けは stop を最優先 (次に activate、shutdown)
   として activate / shutdown event を閉じる。join と stop handle の解放は従来どおり App の破棄時、
   mutex の解放は main の最後。詳細は [終了中の再起動計画](exit-relaunch-1425-plan.md)。
+- **Windows の終了 (§1.1448)**: `gui_diagnostics_admitted` の条件を満たす GUI 起動だけで
+  `SetProcessShutdownParameters(0x300, 0)` を呼び、専用窓を始める。確定した終了通知は
+  診断 writer に印を渡してから `process_names().shutdown_event` を新しいハンドルで開き、
+  `SetEvent` 後に閉じる。既存の `shutdown_requested` → `WM_CLOSE` の道で終了する (K1・K5)。
+  通常ログの初期化前に生じた通知・起動失敗は起動診断ログへ記録する。
+  `on_exit_inner` は従来の書き込み元の締め、mIV Sound の窓の位置の取り込み、Remote 配信停止、
+  DSP の新規受付停止を行い、再生位置・設定・編集・sidecar を保存する。その後 DSP の停止開始から
+  2 秒の期限で既存処理の終了を待ち、静止した場合に mIV Sound の最終取得と VST3 の状態・窓位置取得、
+  変更時の設定再保存、mIV Sound の最終取得の待機を行う。詳細は [終了の設計](session-end-1448-plan.md)。
 - **ウィンドウ hide/show**: `App::maybe_intercept_close` が `viewport().close_requested()`
   を検出して `ViewportCommand::CancelClose` に差し替え、Win32 `ShowWindow(SW_HIDE)`
   で隠す。`ViewportCommand::Visible(false)` は eframe/winit の `App::update` を止め、

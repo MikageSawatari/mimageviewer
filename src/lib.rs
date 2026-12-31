@@ -54,6 +54,8 @@ mod gpu_startup_diagnostics;
 mod previous_run_diagnostics;
 mod render_failure_diagnostics;
 mod run_native_failure;
+#[cfg(windows)]
+mod session_end;
 #[cfg(all(test, windows))]
 mod startup_scale_parity_tests;
 mod ui_previous_run_notice;
@@ -1816,6 +1818,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         skip_single_instance,
     ) {
         session.diagnostics.admit(&data_dir::get());
+        #[cfg(windows)]
+        session_end::start(session.diagnostics.session_ending_handle());
     }
 
     let gpu_args: Vec<String> = std::env::args_os()
