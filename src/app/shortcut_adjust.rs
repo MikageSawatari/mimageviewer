@@ -321,8 +321,8 @@ impl App {
             "[adjust slot] load->default slot={key} idx={} target={} {}",
             anchor.idx,
             match scope {
-                AdjustmentStandardScope::Favorite(id) => format!("favorite:{id}"),
-                AdjustmentStandardScope::Global => "global".to_owned(),
+                AdjustmentStandardScope::Favorite(id) => crate::safe_format!("favorite:{id}"),
+                AdjustmentStandardScope::Global => crate::safe_format!("global"),
             },
             crate::adjustment::color_log_summary(&slot.params),
         );

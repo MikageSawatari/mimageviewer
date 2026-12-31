@@ -648,7 +648,7 @@ fn ensure_ort_initialized(requested: AiBackend) -> Result<&'static InitializedOr
                     }
                     Err(e) => {
                         let reason = format!("TensorRT pack の ort::init_from に失敗: {e}");
-                        crate::log!("[AI] {reason} — DirectML にフォールバック");
+                        crate::log!("[AI] TensorRT pack の ort::init_from に失敗: {e} — DirectML にフォールバック");
                         trt_fallback_reason = Some(reason);
                         // 下に落ちて DirectML 経路で初期化
                     }

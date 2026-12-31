@@ -1,6 +1,21 @@
 //! Application diagnostic words. Only fixed operational variants belong here.
 use mimageviewer_safe_log::register_words;
 
+pub(crate) fn texture_id(id: egui::TextureId) -> mimageviewer_safe_log::SafeText {
+    match id {
+        egui::TextureId::Managed(id) => crate::safe_format!("Managed({id})"),
+        egui::TextureId::User(id) => crate::safe_format!("User({id})"),
+    }
+}
+
+pub(crate) fn viewport_id(id: egui::ViewportId) -> mimageviewer_safe_log::SafeText {
+    if id == egui::ViewportId::ROOT {
+        crate::safe_format!("ROOT")
+    } else {
+        crate::safe_format!("{}", mimageviewer_safe_log::StableId::new(id.0.value()))
+    }
+}
+
 register_words!(crate::app::ViewerPresentation {
     crate::app::ViewerPresentation::MainWindow => "MainWindow",
     crate::app::ViewerPresentation::Fullscreen => "Fullscreen",
@@ -607,4 +622,139 @@ register_words!(crate::app::folder_pane_reclick::FolderPaneReclickRejection {
     crate::app::folder_pane_reclick::FolderPaneReclickRejection::CloseCursorNavigation => "CloseCursorNavigation",
     crate::app::folder_pane_reclick::FolderPaneReclickRejection::RequestUnavailable => "RequestUnavailable",
     crate::app::folder_pane_reclick::FolderPaneReclickRejection::WorkerAdmissionFailed => "WorkerAdmissionFailed",
+});
+
+register_words!(crate::ui_dialogs::preferences::PreferencesPage {
+    crate::ui_dialogs::preferences::PreferencesPage::General => "General",
+    crate::ui_dialogs::preferences::PreferencesPage::Font => "Font",
+    crate::ui_dialogs::preferences::PreferencesPage::Startup => "Startup",
+    crate::ui_dialogs::preferences::PreferencesPage::ExternalTools => "ExternalTools",
+    crate::ui_dialogs::preferences::PreferencesPage::ExplorerIntegration => "ExplorerIntegration",
+    crate::ui_dialogs::preferences::PreferencesPage::Thumbnail => "Thumbnail",
+    crate::ui_dialogs::preferences::PreferencesPage::Slideshow => "Slideshow",
+    crate::ui_dialogs::preferences::PreferencesPage::Capture => "Capture",
+    crate::ui_dialogs::preferences::PreferencesPage::ClipboardCapture => "ClipboardCapture",
+    crate::ui_dialogs::preferences::PreferencesPage::BrowserIntegration => "BrowserIntegration",
+    crate::ui_dialogs::preferences::PreferencesPage::BakeStage => "BakeStage",
+    crate::ui_dialogs::preferences::PreferencesPage::CreativeLut => "CreativeLut",
+    crate::ui_dialogs::preferences::PreferencesPage::MenuLayout => "MenuLayout",
+    crate::ui_dialogs::preferences::PreferencesPage::ContextMenuLayout => "ContextMenuLayout",
+    crate::ui_dialogs::preferences::PreferencesPage::Parallelism => "Parallelism",
+    crate::ui_dialogs::preferences::PreferencesPage::Prefetch => "Prefetch",
+    crate::ui_dialogs::preferences::PreferencesPage::GpuMemory => "GpuMemory",
+    crate::ui_dialogs::preferences::PreferencesPage::AiBackend => "AiBackend",
+    crate::ui_dialogs::preferences::PreferencesPage::AiCaption => "AiCaption",
+    crate::ui_dialogs::preferences::PreferencesPage::AiTagging => "AiTagging",
+    crate::ui_dialogs::preferences::PreferencesPage::DepthAddon => "DepthAddon",
+    crate::ui_dialogs::preferences::PreferencesPage::MangaAddon => "MangaAddon",
+    crate::ui_dialogs::preferences::PreferencesPage::SanaColorizeAddon => "SanaColorizeAddon",
+    crate::ui_dialogs::preferences::PreferencesPage::Cache => "Cache",
+    crate::ui_dialogs::preferences::PreferencesPage::Folder => "Folder",
+    crate::ui_dialogs::preferences::PreferencesPage::Book => "Book",
+    crate::ui_dialogs::preferences::PreferencesPage::DuplicateFiles => "DuplicateFiles",
+    crate::ui_dialogs::preferences::PreferencesPage::FileTypeVisibility => "FileTypeVisibility",
+    crate::ui_dialogs::preferences::PreferencesPage::ExifDisplay => "ExifDisplay",
+    crate::ui_dialogs::preferences::PreferencesPage::SpreadMode => "SpreadMode",
+    crate::ui_dialogs::preferences::PreferencesPage::PlaybackResume => "PlaybackResume",
+    crate::ui_dialogs::preferences::PreferencesPage::SusiePlugins => "SusiePlugins",
+    crate::ui_dialogs::preferences::PreferencesPage::RawDevelop => "RawDevelop",
+    crate::ui_dialogs::preferences::PreferencesPage::IndexerSpeed => "IndexerSpeed",
+    crate::ui_dialogs::preferences::PreferencesPage::TrayResidency => "TrayResidency",
+    crate::ui_dialogs::preferences::PreferencesPage::Rating => "Rating",
+    crate::ui_dialogs::preferences::PreferencesPage::UpdateCheck => "UpdateCheck",
+    crate::ui_dialogs::preferences::PreferencesPage::Video => "Video",
+    crate::ui_dialogs::preferences::PreferencesPage::Vst3 => "Vst3",
+    crate::ui_dialogs::preferences::PreferencesPage::EditingAddon => "EditingAddon",
+    crate::ui_dialogs::preferences::PreferencesPage::OperationScript => "OperationScript",
+    crate::ui_dialogs::preferences::PreferencesPage::Developer => "Developer",
+});
+
+register_words!(crate::rename_key_migration::StaleDestinationRange {
+    crate::rename_key_migration::StaleDestinationRange::File => "File",
+    crate::rename_key_migration::StaleDestinationRange::Folder => "Folder",
+});
+
+register_words!(crate::book_composition::PresentationRole {
+    crate::book_composition::PresentationRole::Navigation => "Navigation",
+    crate::book_composition::PresentationRole::Supplement => "Supplement",
+});
+
+register_words!(crate::book_composition::PresentationSlice {
+    crate::book_composition::PresentationSlice::Full => "Full",
+    crate::book_composition::PresentationSlice::Left => "Left",
+    crate::book_composition::PresentationSlice::Right => "Right",
+});
+
+register_words!(crate::book_composition::PresentationSlot {
+    crate::book_composition::PresentationSlot::Center => "Center",
+    crate::book_composition::PresentationSlot::Left => "Left",
+    crate::book_composition::PresentationSlot::Right => "Right",
+});
+
+register_words!(crate::app::FsNavigationPresentation {
+    crate::app::FsNavigationPresentation::Rendition => "Rendition",
+    crate::app::FsNavigationPresentation::Materialized => "Materialized",
+    crate::app::FsNavigationPresentation::Failure => "Failure",
+});
+
+register_words!(crate::app::FsPageLoadState {
+    crate::app::FsPageLoadState::NeedsLoad => "NeedsLoad",
+    crate::app::FsPageLoadState::LoadPending => "LoadPending",
+    crate::app::FsPageLoadState::UploadPending => "UploadPending",
+    crate::app::FsPageLoadState::DisplayReady(_) => "DisplayReady",
+    crate::app::FsPageLoadState::LoadFailed => "LoadFailed",
+});
+
+register_words!(crate::ui_fullscreen::FsNavNoOpReason {
+    crate::ui_fullscreen::FsNavNoOpReason::PlaneEntry(_) => "PlaneEntry",
+    crate::ui_fullscreen::FsNavNoOpReason::LocalFilterActive => "LocalFilterActive",
+    crate::ui_fullscreen::FsNavNoOpReason::SearchResultList => "SearchResultList",
+    crate::ui_fullscreen::FsNavNoOpReason::SearchSiblingUnsupported => "SearchSiblingUnsupported",
+    crate::ui_fullscreen::FsNavNoOpReason::PreviousBookLastUnavailable => "PreviousBookLastUnavailable",
+    crate::ui_fullscreen::FsNavNoOpReason::SubfolderExpansion => "SubfolderExpansion",
+    crate::ui_fullscreen::FsNavNoOpReason::SmartFolder => "SmartFolder",
+    crate::ui_fullscreen::FsNavNoOpReason::DetachedIndependent => "DetachedIndependent",
+    crate::ui_fullscreen::FsNavNoOpReason::DetachedVideoUnsupported => "DetachedVideoUnsupported",
+    crate::ui_fullscreen::FsNavNoOpReason::DetachedEditUnavailable => "DetachedEditUnavailable",
+    crate::ui_fullscreen::FsNavNoOpReason::PanoramaEditUnavailable => "PanoramaEditUnavailable",
+    crate::ui_fullscreen::FsNavNoOpReason::RawDevelopmentPending => "RawDevelopmentPending",
+    crate::ui_fullscreen::FsNavNoOpReason::RawDevelopmentUnavailable => "RawDevelopmentUnavailable",
+    crate::ui_fullscreen::FsNavNoOpReason::ContinuousReadingUnavailable(_) => "ContinuousReadingUnavailable",
+});
+
+register_words!(crate::app::FsPageDisplaySource {
+    crate::app::FsPageDisplaySource::LiveCache => "LiveCache",
+    crate::app::FsPageDisplaySource::RetainedPdfFinalAi => "RetainedPdfFinalAi",
+    crate::app::FsPageDisplaySource::ResidentFinalComposite => "ResidentFinalComposite",
+});
+
+register_words!(crate::plane_view::PlaneViewEntryBlock {
+    crate::plane_view::PlaneViewEntryBlock::NotImage => "NotImage",
+    crate::plane_view::PlaneViewEntryBlock::Animation => "Animation",
+    crate::plane_view::PlaneViewEntryBlock::SpreadNotImage => "SpreadNotImage",
+    crate::plane_view::PlaneViewEntryBlock::SpreadAnimation => "SpreadAnimation",
+    crate::plane_view::PlaneViewEntryBlock::Continuous => "Continuous",
+    crate::plane_view::PlaneViewEntryBlock::NoGpu => "NoGpu",
+    crate::plane_view::PlaneViewEntryBlock::Editing => "Editing",
+    crate::plane_view::PlaneViewEntryBlock::Trim => "Trim",
+    crate::plane_view::PlaneViewEntryBlock::Adjustment => "Adjustment",
+    crate::plane_view::PlaneViewEntryBlock::Analysis => "Analysis",
+    crate::plane_view::PlaneViewEntryBlock::Compare => "Compare",
+    crate::plane_view::PlaneViewEntryBlock::ZoomMode => "ZoomMode",
+    crate::plane_view::PlaneViewEntryBlock::PageTurn => "PageTurn",
+    crate::plane_view::PlaneViewEntryBlock::OtherProjection => "OtherProjection",
+});
+
+register_words!(crate::ui_fullscreen::FsContinuousReadingUnavailableFeature {
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::ImageAnalysis => "ImageAnalysis",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Zoom => "Zoom",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Panorama => "Panorama",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Comparison => "Comparison",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Erase => "Erase",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::LocalAdjust => "LocalAdjust",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Conceal => "Conceal",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Text => "Text",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::SnsSplit => "SnsSplit",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Export => "Export",
+    crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::CaptureRegion => "CaptureRegion",
 });

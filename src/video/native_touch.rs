@@ -15,6 +15,15 @@ pub(crate) enum NativeVideoWindowSource {
     Hud,
 }
 
+impl NativeVideoWindowSource {
+    pub(crate) fn log_word(self) -> &'static str {
+        match self {
+            Self::Presenter => "Presenter",
+            Self::Hud => "Hud",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeVideoTouchPhase {
     Start,

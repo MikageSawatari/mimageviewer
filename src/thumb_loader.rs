@@ -5484,7 +5484,7 @@ fn process_meta_only_with(
                     );
                 }
             } else {
-                crate::log!("pdf-meta-catchup: enumerate failed for {filename}: {msg}");
+                crate::log!("pdf-meta-catchup: enumerate failed for {filename}: {e}");
             }
         }
     }
@@ -5606,7 +5606,7 @@ fn process_neighbor_prefetch(
                     );
                 }
             } else {
-                crate::log!("pdf-neighbor-prefetch: render failed for {filename}: {msg}");
+                crate::log!("pdf-neighbor-prefetch: render failed for {filename}: {e}");
             }
             return;
         }

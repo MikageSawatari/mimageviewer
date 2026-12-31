@@ -5108,7 +5108,7 @@ impl App {
                     ordinal: action.operation_id.ordinal,
                 };
                 crate::key_input::trace_page_turn_operation_ingress(
-                    || format!("{operation_id:?}"),
+                    || operation_id.log_text(),
                     ctx.viewport_id(),
                     None,
                     match action.kind {
@@ -5125,7 +5125,7 @@ impl App {
                     ordinal: batch.events.len() as u32,
                 };
                 crate::key_input::trace_page_turn_operation_ingress(
-                    || format!("{operation_id:?}"),
+                    || operation_id.log_text(),
                     ctx.viewport_id(),
                     None,
                     "Continuous",

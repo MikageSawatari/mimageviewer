@@ -862,14 +862,14 @@ impl ContentIdentityIndexLoadPending {
     /// A2 の索引ロード。設定 OFF では呼び出し側がこの worker 自体を作らない。
     pub(crate) fn spawn(
         io_sem: Arc<crate::io_semaphore::GlobalIoSemaphore>,
-    ) -> Result<Self, String> {
+    ) -> std::io::Result<Self> {
         Self::spawn_at(crate::data_dir::get().join("content_identity.db"), io_sem)
     }
 
     fn spawn_at(
         db_path: PathBuf,
         io_sem: Arc<crate::io_semaphore::GlobalIoSemaphore>,
-    ) -> Result<Self, String> {
+    ) -> std::io::Result<Self> {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -890,7 +890,6 @@ impl ContentIdentityIndexLoadPending {
                 }
             })
             .map(|_| Self { cancel, rx })
-            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn try_recv(

@@ -404,8 +404,8 @@ impl WorkerHandle {
                 parent_data_dir.display(),
                 resp.data_dir
                     .as_deref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "(not reported)".to_owned()),
+                    .map(|path| crate::safe_format!("{}", path.display()))
+                    .unwrap_or_else(|| crate::safe_format!("(not reported)")),
             );
         }
         handle.data_dir = resp.data_dir;

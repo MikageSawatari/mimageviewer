@@ -233,31 +233,35 @@ mod tests {
 
     #[test]
     fn forced_termination_exit_fence_expired_with_snapshot_error() {
+        let line = format_forced_termination(
+            ForcedTerminationReason::ExitFenceExpired,
+            1234,
+            HostEnvironment::MivSound,
+            Some(5000),
+            Err(&("snapshot", std::io::Error::from_raw_os_error(5))),
+            None,
+        );
+        assert!(!line.as_str().contains(['\r', '\n']));
         assert_eq!(
-            format_forced_termination(
-                ForcedTerminationReason::ExitFenceExpired,
-                1234,
-                HostEnvironment::MivSound,
-                Some(5000),
-                Err(&("snapshot", std::io::Error::from_raw_os_error(5))),
-                None,
-            ).as_str(),
-            crate::safe_format!("[VST3] host forced termination reason=exit_fence_expired host_pid=1234 environment=miv_sound shutdown_elapsed_ms=5000 webview2=unavailable(stage=snapshot error={})", std::io::Error::from_raw_os_error(5)).as_str()
+            line.as_str(),
+            "[VST3] host forced termination reason=exit_fence_expired host_pid=1234 environment=miv_sound shutdown_elapsed_ms=5000 webview2=unavailable(stage=snapshot error=io::PermissionDenied os=5)"
         );
     }
 
     #[test]
     fn forced_termination_drop_with_try_wait_and_inventory_errors_stays_one_line() {
+        let line = format_forced_termination(
+            ForcedTerminationReason::DropWithoutShutdown,
+            42,
+            HostEnvironment::UserVst,
+            None,
+            Err(&("process_inventory", std::io::Error::from_raw_os_error(5))),
+            Some(&std::io::Error::from_raw_os_error(6)),
+        );
+        assert!(!line.as_str().contains(['\r', '\n']));
         assert_eq!(
-            format_forced_termination(
-                ForcedTerminationReason::DropWithoutShutdown,
-                42,
-                HostEnvironment::UserVst,
-                None,
-                Err(&("process_inventory", std::io::Error::from_raw_os_error(5))),
-                Some(&std::io::Error::from_raw_os_error(6)),
-            ).as_str(),
-            crate::safe_format!("[VST3] host forced termination reason=drop_without_shutdown host_pid=42 environment=user_vst shutdown_elapsed_ms=none webview2=unavailable(stage=process_inventory error={}) try_wait=unavailable({})", std::io::Error::from_raw_os_error(5), std::io::Error::from_raw_os_error(6)).as_str()
+            line.as_str(),
+            "[VST3] host forced termination reason=drop_without_shutdown host_pid=42 environment=user_vst shutdown_elapsed_ms=none webview2=unavailable(stage=process_inventory error=io::PermissionDenied os=5) try_wait=unavailable(io::Uncategorized os=6)"
         );
     }
 

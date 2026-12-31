@@ -3737,21 +3737,21 @@ impl App {
             })();
             if let Some(start) = perf_start {
                 crate::perf_event!(
-                    "collection",
-                    "export",
-                    seq = 0,
-                    {
-                        "collection_id": collection_id.as_uuid(),
-                        "revision": collection_revision,
-                        "entries": snapshot.entries.len(),
-                        "ms": start.elapsed().as_secs_f64() * 1000.0,
-                        "outcome": match &result {
-                                Ok(_) => "ok",
-                                Err(CollectionPrepareError::Cancelled) => "cancelled",
-                                Err(_) => "error",
-                            },
-                    },
-                );
+                                   "collection",
+                                   "export",
+                                   seq = 0,
+                                   {
+                                       "collection_id": collection_id.as_uuid(),
+                                       "revision": collection_revision,
+                                       "entries": snapshot.entries.len(),
+                                       "ms": start.elapsed().as_secs_f64() * 1000.0,
+                                       "outcome": match &result {
+                                               Ok(_) => crate::safe_format!("ok"),
+                Err(CollectionPrepareError::Cancelled) => crate::safe_format!("cancelled"),
+                Err(_) => crate::safe_format!("error"),
+                                           },
+                                   },
+                               );
             }
             result
         });
@@ -4257,15 +4257,15 @@ impl App {
                 {
                     let fields = crate::perf_fields!(    "collection_id": collection_id.as_uuid(),
                     "revision": expected_revision,
-                    "bytes": bytes,
+                    "bytes": mimageviewer_safe_log::RoundedBytes::new(bytes as u64),
                     "lines": result.as_ref().map_or(0, |preview| preview.lines().len()),
                     "ms": start.elapsed().as_secs_f64() * 1000.0,
                     "outcome": if cancel.load(Ordering::Acquire) {
-                                                "cancelled"
+                                                crate::safe_format!("cancelled")
                                             } else if result.is_ok() {
-                                                "ok"
+                                                crate::safe_format!("ok")
                                             } else {
-                                                "error"
+                                                crate::safe_format!("error")
                                             });
                     crate::perf_event!("collection", "import_parse", seq = 0, fields)
                 };
@@ -4333,9 +4333,9 @@ impl App {
                         "completed": prepared.len(),
                         "ms": start.elapsed().as_secs_f64() * 1000.0,
                         "outcome": if cancel.load(Ordering::Acquire) {
-                                "cancelled"
+                                crate::safe_format!("cancelled")
                             } else {
-                                "ok"
+                                crate::safe_format!("ok")
                             },
                     },
                 );

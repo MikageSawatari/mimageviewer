@@ -78,6 +78,29 @@ perf::event("ui", "frame", None, 2, &[("name", json!({(name): 1}))]);'''
         expected = 'crate::perf_event!("ui", "start", seq = 0, {"status": status});'
         self.assertEqual(self.rewrite(source)[0], expected)
 
+    def test_iterator_consumption_and_opaque_callbacks_are_not_lazy(self):
+        for expression in ("iter.count()", "iter.sum()", "iter.collect::<Vec<_>>()", "iter.last()", "iter.next()", "iter.min()", "iter.max()", "iter.fold(0, record)", "iter.any(record)", "iter.all(record)", "iter.find(record)", "iter.position(record)", "iter.map(record)", "option.map_or(0, record)"):
+            source = f'logger::log(format!("value={{}}", {expression}));'
+            rewritten, *_ = self.rewrite(source)
+            if rewritten != source:
+                self.assertIn("let __log_arg_", rewritten, expression)
+
+    def test_redacted_display_integrity_document_identity(self):
+        from analyze_perf import cmd_display_integrity
+        from contextlib import redirect_stdout
+        from io import StringIO
+        doc = "<p 1111111111111111/2222222222222222.pdf d0 n15 f5>"
+        other = "<p 1111111111111111/3333333333333333.pdf d0 n15 f5>"
+        paint = {"cat": "fs", "kind": "paint", "key": "<p 1111111111111111/4444444444444444.bin d0 n18 f5>", "doc_kind": "pdf", "doc": doc, "source": "direct", "t": 1.0}
+        draw = {"cat": "fs", "kind": "continuous_draw", "key": "<p 1111111111111111/5555555555555555.bin d0 n18 f5>", "doc_kind": "pdf", "doc": doc, "from_holdover": False, "t": 2.0}
+        with redirect_stdout(StringIO()):
+            self.assertEqual(cmd_display_integrity([paint, draw], True), 0)
+            self.assertNotEqual(cmd_display_integrity([paint, dict(draw, doc=other)], True), 0)
+            legacy_paint = {k: v for k, v in paint.items() if k not in ("doc", "doc_kind")}
+            legacy_draw = {k: v for k, v in draw.items() if k not in ("doc", "doc_kind")}
+            self.assertEqual(cmd_display_integrity([dict(legacy_paint, key="pdf::A.pdf#1"), dict(legacy_draw, key="pdf::A.pdf#2")], True), 0)
+            self.assertNotEqual(cmd_display_integrity([dict(legacy_paint, key="pdf::A.pdf#1"), dict(legacy_draw, key="pdf::B.pdf#2")], True), 0)
+
     def test_analysis_producer_contracts(self):
         root = Path(__file__).resolve().parents[1]
 

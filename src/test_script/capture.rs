@@ -485,7 +485,11 @@ impl Coordinator {
             };
             crate::log!(
                 "[capture-probe] outcome batch={id} status={} remaining={} errors={}",
-                if result.is_ok() { "ok" } else { "error" },
+                if result.is_ok() {
+                    crate::safe_format!("ok")
+                } else {
+                    crate::safe_format!("error")
+                },
                 batch.remaining,
                 batch.errors.len()
             );

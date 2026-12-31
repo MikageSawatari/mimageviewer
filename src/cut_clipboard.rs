@@ -1178,13 +1178,14 @@ pub(crate) mod windows_impl {
             let module = match GetModuleHandleW(None) {
                 Ok(module) => module,
                 Err(error) => {
+                    let hresult = error.code().0 as u32;
                     let error = format!("clipboard listener module unavailable: {error}");
                     publish_startup_failure(
                         &state,
                         ClipboardBackendComponent::Listener,
                         error.clone(),
                     );
-                    crate::log!("cut_clipboard: {error}");
+                    crate::log!("cut_clipboard: listener stage=module hresult=0x{hresult:08X}");
                     *LISTENER_STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     return;
                 }
@@ -1207,9 +1208,10 @@ pub(crate) mod windows_impl {
         let hwnd = match window {
             Ok(hwnd) => hwnd,
             Err(error) => {
+                let hresult = error.code().0 as u32;
                 let error = format!("clipboard listener window failed: {error}");
                 publish_startup_failure(&state, ClipboardBackendComponent::Listener, error.clone());
-                crate::log!("cut_clipboard: {error}");
+                crate::log!("cut_clipboard: listener stage=window hresult=0x{hresult:08X}");
                 *LISTENER_STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 return;
             }
@@ -1222,9 +1224,10 @@ pub(crate) mod windows_impl {
             return;
         }
         if let Err(error) = unsafe { AddClipboardFormatListener(hwnd) } {
+            let hresult = error.code().0 as u32;
             let error = format!("clipboard listener registration failed: {error}");
             publish_startup_failure(&state, ClipboardBackendComponent::Listener, error.clone());
-            crate::log!("cut_clipboard: {error}");
+            crate::log!("cut_clipboard: listener stage=registration hresult=0x{hresult:08X}");
             let _ = unsafe { DestroyWindow(hwnd) };
             hwnd_slot.store(0, Ordering::Release);
             *LISTENER_STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;

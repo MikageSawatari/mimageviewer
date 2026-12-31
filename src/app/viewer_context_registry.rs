@@ -930,7 +930,7 @@ impl App {
 pub(crate) struct ViewerContextId(u64);
 
 impl ViewerContextId {
-    pub(in crate::app) fn serial(self) -> u64 {
+    pub(crate) fn serial(self) -> u64 {
         self.0
     }
 

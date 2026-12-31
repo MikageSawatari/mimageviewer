@@ -327,9 +327,7 @@ fn clear_at_cache_dir_observed(
 }
 
 fn log_failure(operation: &str, key: AiColorizeKey, error: &io::Error) {
-    // Error text can contain a supplied path; keep the diagnostic to one line.
-    let detail = error.to_string().replace(['\r', '\n'], " ");
-    crate::log!("[AI colorize] disk {operation} key={}: {detail}", key.hex());
+    crate::log!("[AI colorize] disk {operation} key={}: {error}", key.hex());
 }
 
 #[cfg(test)]

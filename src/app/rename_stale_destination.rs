@@ -321,7 +321,7 @@ impl App {
             seq = 0,
             {
                 "elapsed_ms": started.elapsed().as_millis(),
-                "range": format!("{:?}", result.report.range),
+                "range": result.report.range,
                 "archives": result.report.cache_pairs.len(),
             },
         );

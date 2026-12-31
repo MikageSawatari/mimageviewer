@@ -2522,6 +2522,11 @@ class PageTurnAnimationTests(unittest.TestCase):
         self.assertEqual(group["metrics"]["retain_bytes"]["max"], 4096)
         self.assertAlmostEqual(group["metrics"]["ready_to_fully_visible_ms"]["p95"], 200)
 
+    def test_numeric_context_and_window_measurement(self):
+        report = self.analyze(self.complete_rows(context=0, window=17))
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["profiles"][0]["opportunities"], 90)
+
     def test_replay_deduplicates_receipts_and_frames(self):
         rows = self.complete_rows()
         report = self.analyze(rows + [dict(row) for row in rows])
@@ -2763,7 +2768,7 @@ class PageTurnAnimationTests(unittest.TestCase):
             if change == "visibility":
                 rows = [row for row in rows if row["kind"] != "first_visible"]
             elif change == "identity":
-                rows[0]["context"] = 1
+                rows[0]["context"] = None
             elif change == "metrics":
                 for row in rows:
                     row.pop("mesh_cpu_ms", None)

@@ -221,19 +221,35 @@ impl ModifierProbeTrigger {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ModifierProbeFrame {
-    keys: Vec<String>,
+    keys: Vec<mimageviewer_safe_log::SafeText>,
     wheel: bool,
 }
 
 impl ModifierProbeFrame {
+    fn key_values(&self) -> mimageviewer_safe_log::SafeValue {
+        mimageviewer_safe_log::SafeValue::array(self.keys.iter().map(|key| crate::perf_value!(key)))
+    }
+
     fn from_raw_input(input: &egui::RawInput) -> Self {
         let mut keys = Vec::new();
         let mut wheel = false;
         for event in &input.events {
             match event {
-                egui::Event::Key { key, pressed, .. } if keys.len() < MAX_KEYS_PER_EVENT => {
-                    keys.push(format!(
-                        "{key:?}:{}",
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                    ..
+                } if keys.len() < MAX_KEYS_PER_EVENT => {
+                    let label = if crate::focus_debug::non_printable_key(*key)
+                        || crate::focus_debug::diagnostic_chord(*key, *modifiers)
+                    {
+                        crate::focus_debug::key_label(*key)
+                    } else {
+                        crate::safe_format!("printable")
+                    };
+                    keys.push(crate::safe_format!(
+                        "{label}:{}",
                         if *pressed { "pressed" } else { "released" }
                     ));
                 }
@@ -243,6 +259,45 @@ impl ModifierProbeFrame {
         }
         Self { keys, wheel }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn printable_key_sequences_have_identical_probe_records() {
+    fn frame(keys: [egui::Key; 3]) -> ModifierProbeFrame {
+        let mut input = egui::RawInput::default();
+        for key in keys {
+            for pressed in [true, false] {
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        ModifierProbeFrame::from_raw_input(&input)
+    }
+    let aba = frame([egui::Key::A, egui::Key::B, egui::Key::A]);
+    let abc = frame([egui::Key::A, egui::Key::B, egui::Key::C]);
+    assert_eq!(aba, abc);
+    assert_eq!(aba.key_values().as_value(), abc.key_values().as_value());
+    assert_eq!(
+        aba.key_values().as_value(),
+        &serde_json::json!([
+            "printable:pressed",
+            "printable:released",
+            "printable:pressed",
+            "printable:released",
+            "printable:pressed",
+            "printable:released"
+        ])
+    );
+    assert_eq!(aba.keys[0].as_str(), "printable:pressed");
+    assert_eq!(aba.keys[1].as_str(), "printable:released");
+    let navigation = frame([egui::Key::ArrowRight, egui::Key::A, egui::Key::B]);
+    assert_eq!(navigation.keys[0].as_str(), "ArrowRight:pressed");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -362,16 +417,7 @@ pub(crate) fn record_modified_action(
 
 fn emit_modifier_probe(viewport_id: egui::ViewportId, emission: ModifierProbeEmission) {
     let mut fields = snapshot_fields(viewport_label(viewport_id), emission.snapshot);
-    fields.push((
-        "keys",
-        mimageviewer_safe_log::SafeValue::array(
-            emission
-                .frame
-                .keys
-                .iter()
-                .map(|key| crate::perf_value!(key)),
-        ),
-    ));
+    fields.push(("keys", emission.frame.key_values()));
     fields.push(("wheel", crate::perf_value!(emission.frame.wheel)));
     fields.push(("trigger", crate::perf_value!(emission.trigger.as_str())));
     crate::perf_event!(
@@ -544,7 +590,7 @@ mod tests {
                 Some(1),
                 start,
                 ModifierProbeFrame {
-                    keys: vec![String::new()],
+                    keys: vec![crate::safe_format!("printable:pressed")],
                     wheel: false,
                 },
                 snapshot(modifier_value),

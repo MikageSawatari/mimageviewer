@@ -1073,7 +1073,7 @@ impl App {
             fields.extend([
                 (
                     "colorize_context",
-                    crate::perf_value!(format!("{:?}", self.projected_viewer_context_id())),
+                    crate::perf_value!(self.projected_viewer_context_id().serial()),
                 ),
                 (
                     "items_generation",
@@ -1081,7 +1081,7 @@ impl App {
                 ),
                 (
                     "texture_id",
-                    crate::perf_value!(format!("{:?}", final_texture_id)),
+                    crate::perf_value!(crate::log_words::texture_id(final_texture_id)),
                 ),
             ]);
             if let Some(stats) = out.timing.colorize_stats {
@@ -1714,7 +1714,7 @@ impl App {
                     "items_generation": self.items_generation,
                     "source_generation": input.key.edit_key.source_gen,
                     "reservation_bytes": bytes,
-                    "unit_pages": format!("{:?}", unit.pages),
+                    "unit_pages": mimageviewer_safe_log::SafeValue::array(unit.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value())),
                 },
             );
         }

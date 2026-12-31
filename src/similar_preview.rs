@@ -202,25 +202,29 @@ pub(crate) fn log_relation_press_observed(
         || ("none", crate::safe_format!("none")),
         |candidate| (candidate.diagnostic_kind(), candidate.diagnostic_token()),
     );
-    let session_page_slice = session
-        .map(|session| format!("{:?}", session.page_slice))
-        .unwrap_or_else(|| "none".to_owned());
-    let session_layout = session
-        .map(|session| format!("{:?}", session.layout_mode))
-        .unwrap_or_else(|| "none".to_owned());
+    let session_page_slice = session.map_or_else(
+        || crate::safe_format!("none"),
+        |session| crate::safe_format!("{:?}", session.page_slice),
+    );
+    let session_layout = session.map_or_else(
+        || crate::safe_format!("none"),
+        |session| crate::safe_format!("{:?}", session.layout_mode),
+    );
     let spread = spread.map_or_else(|| crate::safe_format!("none"), diagnostic_spread);
     log_similar_preview_diagnostic(
         "relation_press_observed",
         None,
         None,
         crate::safe_format!(
-            "raw_column={raw_column} resolved_column={} response_hovered={response_hovered} response_down_on={response_down_on} target_kind={kind} target_token={token} viewport={viewport:?} items_generation={items_generation} page_idx={} page_slice={session_page_slice} layout={session_layout} strip_setting_visible={strip_setting_visible} strip_active_previous_frame={strip_active_previous_frame} spread={spread}",
-            resolved_column
-                .map(|column| column.to_string())
-                .unwrap_or_else(|| "none".to_owned()),
-            page_idx
-                .map(|page_idx| page_idx.to_string())
-                .unwrap_or_else(|| "none".to_owned()),
+            "raw_column={raw_column} resolved_column={} response_hovered={response_hovered} response_down_on={response_down_on} target_kind={kind} target_token={token} viewport={viewport:?} items_generation={items_generation} page_idx={} page_slice={session_page_slice:?} layout={session_layout:?} strip_setting_visible={strip_setting_visible} strip_active_previous_frame={strip_active_previous_frame} spread={spread}",
+            resolved_column.map_or_else(
+                || crate::safe_format!("none"),
+                |column| crate::safe_format!("{column}")
+            ),
+            page_idx.map_or_else(
+                || crate::safe_format!("none"),
+                |idx| crate::safe_format!("{idx}")
+            ),
         ),
     );
 }

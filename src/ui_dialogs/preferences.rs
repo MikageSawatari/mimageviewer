@@ -4572,7 +4572,7 @@ impl App {
                 {
                     "n": self.frame_counter,
                     "dialog": "preferences",
-                    "page": format!("{page:?}"),
+                    "page": page,
                     "search_results": search_results,
                     "dialog_ms": dialog_ms,
                 },

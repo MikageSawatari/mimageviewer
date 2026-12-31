@@ -855,7 +855,7 @@ impl App {
             {
                 let fields = crate::perf_fields!(    "context_id": self.spread_shift_context_id().serial(),
     "items_generation": self.items_generation,
-    "demand": format!("{demand:?}"));
+    "demand": mimageviewer_safe_log::SafeValue::array(demand.iter().map(|page| crate::perf_fields!("idx": page.item_index, "anchor": page.navigation_anchor, "role": page.role, "slice": page.slice, "slot": page.slot).into_safe_value())));
                 crate::perf_event!("book_composition", kind, seq = self.input_seq, fields)
             };
         }

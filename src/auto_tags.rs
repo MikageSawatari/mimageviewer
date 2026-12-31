@@ -74,8 +74,8 @@ impl AutoTagDisplayStartup {
                 result,
             },
             Err(error) => {
+                crate::log!("auto_tag dictionary failed: worker spawn: {error}");
                 let error = format!("auto_tag dictionary worker: {error}");
-                crate::log!("auto_tag dictionary failed: {error}");
                 Self::Failed(error)
             }
         }

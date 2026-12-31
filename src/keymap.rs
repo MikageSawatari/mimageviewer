@@ -11427,7 +11427,7 @@ impl Keymap {
         let operation_id = match result {
             PageTurnConsumeResult::Trigger(input)
             | PageTurnConsumeResult::DroppedReleasedRepeat(input) => {
-                Some(format!("Key({:?})", input.operation_id))
+                Some(input.operation_id.log_text())
             }
             _ => None,
         };

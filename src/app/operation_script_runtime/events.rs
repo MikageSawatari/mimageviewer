@@ -295,7 +295,7 @@ impl App {
         if let Some(started) = started {
             {
                 let fields = crate::perf_fields!(    "ms": started.elapsed().as_secs_f64() * 1000.0,
-    "events": events.iter().map(|event| event.name()).collect::<Vec<_>>());
+    "events": mimageviewer_safe_log::SafeValue::array(events.iter().map(|event| crate::perf_value!(event.name()))));
                 crate::perf_event!("script", "event_detect", seq = 0, fields)
             };
         }

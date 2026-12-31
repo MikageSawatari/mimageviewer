@@ -3066,7 +3066,11 @@ fn set_sleep_prevention(active: bool) {
     let ok = unsafe { SetThreadExecutionState(flags) }.0 != 0;
     crate::log!(
         "remote_ipc: sleep_prevention active={active} result={}",
-        if ok { "ok" } else { "error" }
+        if ok {
+            crate::safe_format!("ok")
+        } else {
+            crate::safe_format!("error")
+        }
     );
 }
 

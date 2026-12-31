@@ -55,7 +55,7 @@ pub(crate) fn start(
                 "size": size,
                 "L": steps,
                 "ms": (start.elapsed().as_secs_f64() * 1000.0),
-                "bytes": bytes,
+                "bytes": bytes.map(mimageviewer_safe_log::RoundedBytes::new),
                 "output": result.as_ref().ok().map(|(path, _)| path),
                 "skipped": result.as_ref().is_ok_and(|(_, skipped)| *skipped),
                 "success": result.is_ok(),

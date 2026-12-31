@@ -436,7 +436,9 @@ fn observe<T>(
         if let Some(reporter) = reporter {
             reporter.report(&origin, error);
         } else {
-            crate::log!("{origin} failed: {error}; detail={error:?}");
+            crate::log!(
+                "[fts-dispatcher] {context} phase={phase} failed: {error}; detail={error:?}"
+            );
         }
     }
     result

@@ -491,7 +491,7 @@ fn finish_initial(
             seq = 0,
             {
                 "index_kind": "fts",
-                "favorite_id": params.favorite_id.to_string(),
+                "favorite_id": params.favorite_id,
                 "skipped": s.initial_scan_skipped,
                 "duration_ms": s.initial_scan_duration_ms.unwrap_or_default(),
                 "metadata_bytes_read": s.initial_metadata_bytes_read,

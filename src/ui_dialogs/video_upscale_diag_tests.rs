@@ -205,7 +205,7 @@ fn task_window_diag_handler_overlap_ppp_and_read_only_observation() {
     }
     let expected_hit = crate::safe_format!(
         "center_hit=Middle:{}",
-        format!("{:016x}", egui::Id::unique("diagnostic_cover").value())
+        mimageviewer_safe_log::StableId::new(egui::Id::unique("diagnostic_cover").value())
     )
     .into_string();
     assert_eq!(count(std::slice::from_ref(&observation), &expected_hit), 1);

@@ -384,7 +384,7 @@ fn emit_duration(request: &DepthRequest, kind: &str, started: Option<std::time::
             seq = request.input_seq,
             {
                 "request_id": request.stamp.request_id,
-                "context": format!("{:?}", request.stamp.context),
+                "context": request.stamp.context.serial(),
                 "ms": started.elapsed().as_secs_f64() * 1000.0,
             },
         );

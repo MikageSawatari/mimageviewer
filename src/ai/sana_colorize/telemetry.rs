@@ -22,7 +22,7 @@ pub(super) struct PageTrace {
     id: u64,
     idx: usize,
     items_generation: u64,
-    context: String,
+    context: u64,
     composite_key: String,
     requested_at: Instant,
     state: Mutex<PageState>,
@@ -31,7 +31,7 @@ pub(super) struct PageTrace {
 struct PageState {
     request_id: u64,
     key: Option<String>,
-    texture_id: Option<String>,
+    texture_id: Option<egui::TextureId>,
     route: &'static str,
     display_since: Option<Instant>,
     completed: bool,
@@ -40,7 +40,7 @@ struct PageState {
 impl PageTrace {
     pub(super) fn new(
         idx: usize,
-        context: String,
+        context: u64,
         composite_key: String,
         items_generation: u64,
         display: bool,
@@ -72,7 +72,7 @@ impl PageTrace {
                 "items_generation",
                 crate::perf_value!(self.items_generation),
             ),
-            ("context", crate::perf_value!(self.context.as_str())),
+            ("context", crate::perf_value!(self.context)),
             (
                 "composite_key",
                 crate::perf_value!(self.composite_key.as_str()),
@@ -84,7 +84,12 @@ impl PageTrace {
             fields.push(("key", crate::perf_value!(key)));
         }
         if let Some(texture_id) = &state.texture_id {
-            fields.push(("texture_id", crate::perf_value!(texture_id)));
+            let (kind, id) = match texture_id {
+                egui::TextureId::Managed(id) => ("managed", *id),
+                egui::TextureId::User(id) => ("user", *id),
+            };
+            fields.push(("texture_id", crate::perf_value!(id)));
+            fields.push(("texture_kind", crate::perf_value!(kind)));
         }
         fields
     }
@@ -148,7 +153,7 @@ impl PageTrace {
         state.request_id = request_id;
     }
 
-    pub(super) fn adopted_texture(&self, texture_id: String) {
+    pub(super) fn adopted_texture(&self, texture_id: egui::TextureId) {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -284,6 +289,7 @@ mod tests {
     #[test]
     fn ai_colorize_page_complete_records_three_sources_failure_and_cancellation_once() {
         let now = Instant::now();
+        let mut context_number = None;
         for (route, outcome) in [
             ("infer", "applied"),
             ("disk", "applied"),
@@ -292,10 +298,10 @@ mod tests {
             ("infer", "cancelled"),
             ("unknown", "unavailable"),
         ] {
-            let trace = PageTrace::new(7, "context-A".into(), "composite".into(), 17, false, now);
+            let trace = PageTrace::new(7, 0, "composite".into(), 17, false, now);
             trace.source("sana-key".into(), route, 42);
             if outcome == "applied" {
-                trace.adopted_texture("Managed(5)".into());
+                trace.adopted_texture(egui::TextureId::Managed(5));
             }
             trace.display_with(true, now + Duration::from_millis(10), |_, _| {});
             let mut events = Vec::new();
@@ -337,15 +343,22 @@ mod tests {
             assert_eq!(fields["idx"], 7);
             assert_eq!(fields["items_generation"], 17);
             assert_eq!(fields["request_id"], 42);
-            assert_eq!(
-                fields["context"],
-                *crate::perf_value!("context-A".to_owned()).as_value()
-            );
+            assert_eq!(fields["context"], 0);
+            if let Some(previous) = &context_number {
+                assert_eq!(previous, &fields["context"]);
+            }
+            context_number = Some(fields["context"].clone());
+            let other = PageTrace::new(7, 1, "composite".into(), 17, false, now);
+            let other_context = other
+                .perf_fields()
+                .into_iter()
+                .find(|(key, _)| *key == "context")
+                .unwrap()
+                .1;
+            assert_ne!(&fields["context"], other_context.as_value());
             if outcome == "applied" {
-                assert_eq!(
-                    fields["texture_id"],
-                    *crate::perf_value!("Managed(5)".to_owned()).as_value()
-                );
+                assert_eq!(fields["texture_id"], 5);
+                assert_eq!(fields["texture_kind"], "managed");
             }
             assert_eq!(
                 fields["route"],
@@ -359,7 +372,7 @@ mod tests {
     #[test]
     fn ai_colorize_page_trace_restarts_display_interval_without_frame_duplicates() {
         let now = Instant::now();
-        let trace = PageTrace::new(9, "context-B".into(), "key".into(), 18, false, now);
+        let trace = PageTrace::new(9, 1, "key".into(), 18, false, now);
         trace.source("cached".into(), "memory", 0);
         let mut events = Vec::new();
         trace.display_with(true, now + Duration::from_millis(10), |kind, _| {

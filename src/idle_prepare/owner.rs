@@ -1224,8 +1224,9 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                     last_reason = Some(reason.clone());
                     drop(state);
                     crate::log!(
-                        "idle_prepare: waiting {} path={:?}",
+                        "idle_prepare: waiting {} {} path={:?}",
                         reason.log_word(),
+                        reason.log_detail(),
                         reason.log_path()
                     );
                     continue;

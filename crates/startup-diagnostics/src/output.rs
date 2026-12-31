@@ -939,13 +939,46 @@ mod tests {
         for marker in ["日本語", "空白", "🙂", "\u{202e}", "2024.jpg"] {
             assert!(!output.contains(marker));
         }
-        // Token numbers are 16 random hex digits and may contain "cafe" by chance.
-        assert!(
-            output
-                .split(|c: char| !c.is_ascii_hexdigit())
-                .filter(|word| word.len() != 16)
-                .all(|word| !word.contains("cafe"))
-        );
+        // Ignore only numbers inside redaction tokens.
+        let plain = output
+            .split_inclusive('>')
+            .map(|part| {
+                if let Some((_, token)) = part.rsplit_once('<') {
+                    let mut words = token.trim_end_matches('>').split_whitespace();
+                    let kind = words.next();
+                    let number = words.next().unwrap_or_default();
+                    let hex = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
+                    let valid = match kind {
+                        Some("s") => {
+                            hex(number)
+                                && words.next().is_some_and(|w| {
+                                    w.starts_with('n') && w[1..].bytes().all(|b| b.is_ascii_digit())
+                                })
+                        }
+                        Some("p") => number.split_once('/').is_some_and(|(dir, file)| {
+                            hex(dir) && file.split_once('.').is_some_and(|(id, _)| hex(id))
+                        }),
+                        _ => false,
+                    };
+                    if valid
+                        && token.ends_with('>')
+                        && token.get(2..).is_some_and(|rest| rest.starts_with(number))
+                    {
+                        let number_start = part.len() - token.len() + 2;
+                        let number_end = number_start + number.len();
+                        let mut result = part[..number_start].to_owned();
+                        if kind == Some("p") {
+                            // Keep the extension and all remaining token fields visible.
+                            result.push_str(&number[33..]);
+                        }
+                        result.push_str(&part[number_end..]);
+                        return result;
+                    }
+                }
+                part.to_owned()
+            })
+            .collect::<String>();
+        assert!(!plain.contains("cafe"));
     }
 
     #[test]

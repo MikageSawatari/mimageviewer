@@ -351,14 +351,11 @@ impl LogFile {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // The kept copy is an ordinary file that the diagnostics zip collects, so
-        // never make one from whatever a linked log path points to.
-        if truncate && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-            let mut name = path.as_os_str().to_os_string();
-            name.push(".prev");
-            let _ = std::fs::copy(path, PathBuf::from(name));
-        }
-        let file = open_log_path(path, truncate)?;
+        let file = if truncate {
+            open_truncated_log(path, true)?
+        } else {
+            open_log_path(path, false)?
+        };
         let bytes_written = if truncate { 0 } else { file.metadata()?.len() };
         Ok(Self {
             path: path.to_owned(),
@@ -444,15 +441,110 @@ pub(crate) fn remove_old_generation(path: &std::path::Path) -> std::io::Result<(
 }
 
 fn open_log_path(path: &std::path::Path, truncate: bool) -> std::io::Result<std::fs::File> {
+    if truncate {
+        return open_truncated_log(path, false);
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).write(true);
     allow_live_log_reading(&mut opts);
-    if truncate {
-        opts.truncate(true);
-    } else {
-        opts.append(true);
-    }
+    opts.append(true);
     opts.open(path)
+}
+
+pub(crate) fn no_follow_log_open(opts: &mut std::fs::OpenOptions) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x00200000 | 0x02000000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(any(windows, unix)))]
+    let _ = opts;
+}
+
+pub(crate) fn ordinary_single_link(file: &std::fs::File) -> std::io::Result<bool> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+            .map_err(std::io::Error::other)?;
+        Ok(info.nNumberOfLinks == 1 && info.dwFileAttributes & 0x400 == 0)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(metadata.nlink() == 1)
+    }
+    #[cfg(not(any(windows, unix)))]
+    Ok(false)
+}
+
+fn remove_log_name(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Remove a directory reparse point itself, without traversing it.
+        if std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.file_attributes() & (0x400 | 0x10) == (0x400 | 0x10))
+        {
+            return std::fs::remove_dir(path);
+        }
+    }
+    remove_old_generation(path)
+}
+
+fn open_truncated_log(
+    path: &std::path::Path,
+    keep_previous: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::io::{Seek, SeekFrom};
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true);
+    no_follow_log_open(&mut opts);
+    allow_live_log_reading(&mut opts);
+    match opts.open(path) {
+        Ok(mut file) if ordinary_single_link(&file)? => {
+            if keep_previous {
+                let mut name = path.as_os_str().to_os_string();
+                name.push(".prev");
+                let previous = PathBuf::from(name);
+                let _ = (|| -> std::io::Result<()> {
+                    remove_log_name(&previous)?;
+                    let mut copy = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(previous)?;
+                    std::io::copy(&mut file, &mut copy)?;
+                    Ok(())
+                })();
+            }
+            file.set_len(0)?;
+            file.seek(SeekFrom::Start(0))?;
+            return Ok(file);
+        }
+        Ok(file) => {
+            drop(file);
+            remove_log_name(path)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => remove_log_name(path)?,
+        Err(error) => return Err(error),
+    }
+    opts.create_new(true).open(path)
 }
 
 pub(crate) fn allow_live_log_reading(opts: &mut std::fs::OpenOptions) {
@@ -606,6 +698,10 @@ mod tests {
             }
             drop(LogFile::open(&path, true).unwrap());
             assert!(!previous.exists());
+            assert_eq!(
+                std::fs::read_to_string(&outside).unwrap(),
+                "private cafe 2024.jpg"
+            );
         }
     }
 

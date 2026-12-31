@@ -425,7 +425,10 @@ pub(super) fn ensure_plan(
     if loaded {
         reset_segment_files(work_dir)?;
         let message = "以前の途中データは使えないため最初から処理します".to_owned();
-        crate::log!("[VideoUpscale] {message}");
+        crate::log!(
+            "[VideoUpscale] 大きさの違うフレームが {} 枚あったため、動画の大きさに合わせて引き伸ばしました",
+            source_frames.resized_frames
+        );
         notify(message);
     }
     manifest.segments.clear();
@@ -535,7 +538,10 @@ pub(super) fn run_segmented_video_only(
             "大きさの違うフレームが {} 枚あったため、動画の大きさに合わせて引き伸ばしました",
             source_frames.resized_frames
         );
-        crate::log!("[VideoUpscale] {message}");
+        crate::log!(
+            "[VideoUpscale] resized_frames={}",
+            source_frames.resized_frames
+        );
         notify(message);
     }
     result

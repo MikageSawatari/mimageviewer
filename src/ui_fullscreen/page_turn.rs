@@ -97,6 +97,22 @@ pub(crate) enum ViewerOperationId {
     UnattributedNavigation(u64),
 }
 
+impl ViewerOperationId {
+    pub(crate) fn log_text(self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::Key(id) => id.log_text(),
+            Self::Pointer { batch, ordinal, .. } => {
+                crate::safe_format!("Pointer({batch}, {ordinal})")
+            }
+            Self::Pad { batch, ordinal } => crate::safe_format!("Pad({batch}, {ordinal})"),
+            Self::Slideshow(batch) => crate::safe_format!("Slideshow({batch})"),
+            Self::UnattributedNavigation(batch) => {
+                crate::safe_format!("UnattributedNavigation({batch})")
+            }
+        }
+    }
+}
+
 pub(crate) fn next_operation_batch() -> u64 {
     NEXT_OPERATION_BATCH.fetch_add(1, Ordering::Relaxed)
 }
@@ -260,7 +276,7 @@ fn observe_pointer_transaction(ctx: &egui::Context) {
             if let Some(fact) = fact {
                 if fact.2 != "focus_lost" && fact.0.id() == Some(operation_id) {
                     crate::key_input::trace_page_turn_operation_ingress(
-                        || format!("{operation_id:?}"),
+                        || operation_id.log_text(),
                         viewport,
                         None,
                         match fact.1 {
@@ -833,7 +849,7 @@ impl egui::Plugin for SubmissionPlugin {
                 "output_paint",
                 SafeValue::array(output_paint_diagnostics(&output.shapes)),
             ));
-            fields.push(("submitted_pages",SafeValue::array(pending.receipt.pages().iter().map(|(occurrence,source,native,area)|crate::perf_fields!("idx": occurrence.idx, "role": occurrence.role, "navigation_anchor_idx": occurrence.navigation_anchor_idx, "source_texture_id": format!("{source:?}"), "native_texture_id": format!("{native:?}"), "visible_area": area).into_safe_value()))));
+            fields.push(("submitted_pages",SafeValue::array(pending.receipt.pages().iter().map(|(occurrence,source,native,area)|crate::perf_fields!("idx": occurrence.idx, "role": occurrence.role, "navigation_anchor_idx": occurrence.navigation_anchor_idx, "source_texture_id": crate::log_words::texture_id(*source), "native_texture_id": crate::log_words::texture_id(*native), "visible_area": area).into_safe_value()))));
         }
         match (event.kind, ledger.status) {
             (SubmissionKind::Curl, SubmissionStatus::Offered) => {
@@ -1095,8 +1111,8 @@ fn material_diagnostics(resource: &crate::gpu_lanczos::FullscreenPaintPayload) -
     resource.account_material(&mut accountant);
     crate::perf_fields!(
         "kind": if resource.lanczos_output().is_some() { "native" } else { "managed" },
-        "source_texture_id": format!("{:?}", resource.source_texture_id()),
-        "paint_texture_id": format!("{:?}", resource.paint_texture_id()),
+        "source_texture_id": crate::log_words::texture_id(resource.source_texture_id()),
+        "paint_texture_id": crate::log_words::texture_id(resource.paint_texture_id()),
         "logical_size": SafeValue::array((resource.size()).into_iter().map(|value| crate::perf_value!(value))),
         "paint_size": SafeValue::array((resource.lanczos_output().map_or(resource.size(), |output| output.size())).into_iter().map(|value| crate::perf_value!(value))),
         "source_handle_retained": resource.source_texture().is_some(),
@@ -1658,8 +1674,8 @@ fn emit(
             .unwrap_or_else(|| crate::safe_format!("{reason}"));
         crate::log!(
             "[page-turn] {kind} reason={reason} sub_check={sub_check} operation={:?} context={:?}",
-            format!("{:?}", fact.operation_id),
-            format!("{:?}", fact.destination.context)
+            fact.operation_id.log_text(),
+            fact.destination.context.serial()
         );
         if reason == "source_geometry_or_binding_changed" {
             crate::log!(
@@ -1673,14 +1689,14 @@ fn emit(
     }
     let mut fields = crate::perf_fields!(
         "style": style_name(style),
-        "context": format!("{:?}", fact.destination.context),
+        "context": fact.destination.context.serial(),
         "window": match fact.destination.window {
-            Some(id) => crate::perf_value!(id.to_string()),
+            Some(id) => crate::perf_value!(id),
             None => crate::perf_value!("main"),
         },
-        "viewport": format!("{:?}", fact.destination.viewport),
-        "source_viewport": format!("{:?}", fact.source),
-        "operation_id": format!("{:?}", fact.operation_id),
+        "viewport": crate::log_words::viewport_id(fact.destination.viewport),
+        "source_viewport": crate::log_words::viewport_id(fact.source),
+        "operation_id": fact.operation_id.log_text(),
         "phase": match fact.phase {
             OperationPhase::Press => "Press",
             OperationPhase::Repeat => "Repeat",
@@ -2063,7 +2079,7 @@ impl App {
                 let id = egui::Id::unique("page_turn_slideshow_ingress");
                 if ctx.data(|d| d.get_temp::<u64>(id)) != Some(batch) {
                     crate::key_input::trace_page_turn_operation_ingress(
-                        || format!("{operation_id:?}"),
+                        || operation_id.log_text(),
                         ctx.viewport_id(),
                         None,
                         "Press",
@@ -3924,7 +3940,7 @@ fn mesh_paint_diagnostics(mesh: &egui::Mesh, clip: egui::Rect) -> SafeValue {
     };
     crate::perf_fields!(
         "kind": "mesh",
-        "texture_id": format!("{:?}",mesh.texture_id),
+        "texture_id": crate::log_words::texture_id(mesh.texture_id),
         "rect": rect_diagnostics(bounds(false)),
         "uv_rect": rect_diagnostics(bounds(true)),
         "clip_rect": rect_diagnostics(clip),
@@ -3962,7 +3978,7 @@ fn unit_diagnostics(unit: &PaintedUnit, offer: &AcceptedOffer) -> SafeValue {
         "global_pin_bytes_at_accept": offer.pin_bytes,
         "expected_sources": SafeValue::array(offer.ready_sources.0.iter().map(|s|crate::perf_fields!(
         "idx": s.occurrence.idx,
-        "source_texture_id": format!("{:?}",s.resource.source_texture_id()),
+        "source_texture_id": crate::log_words::texture_id(s.resource.source_texture_id()),
         "quality": s.quality,
         "source_generation": s.resource.source_generation().map(|g|crate::perf_fields!("items": g.items, "input": g.input).into_safe_value())
     ).into_safe_value())),
@@ -3980,8 +3996,8 @@ fn unit_diagnostics(unit: &PaintedUnit, offer: &AcceptedOffer) -> SafeValue {
                 "idx": page.occurrence.idx,
                 "role": page.occurrence.role,
                 "navigation_anchor_idx": page.occurrence.navigation_anchor_idx,
-                "source_texture_id": format!("{:?}",resource.source_texture_id()),
-                "native_texture_id": format!("{:?}",resource.paint_texture_id()),
+                "source_texture_id": crate::log_words::texture_id(resource.source_texture_id()),
+                "native_texture_id": crate::log_words::texture_id(resource.paint_texture_id()),
                 "source_size": SafeValue::array((resource.size()).into_iter().map(|value| crate::perf_value!(value))),
                 "native_size": SafeValue::array((resource.lanczos_output().map_or(resource.size(),|o|o.size())).into_iter().map(|value| crate::perf_value!(value))),
                 "source_generation": resource.source_generation().map(|g|crate::perf_fields!("items": g.items, "input": g.input).into_safe_value()),

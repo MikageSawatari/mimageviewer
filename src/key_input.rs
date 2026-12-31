@@ -1373,6 +1373,9 @@ pub struct KeyOperationId {
 }
 
 impl KeyOperationId {
+    pub(crate) fn log_text(self) -> mimageviewer_safe_log::SafeText {
+        crate::safe_format!("Key({}, {})", self.batch_id, self.ingress_ordinal)
+    }
     /// Unpublished fixture/diagnostic edge; queue ingress replaces this marker.
     pub const fn unassigned() -> Self {
         Self {
@@ -4381,7 +4384,7 @@ fn trace_key_operation_ingress(edge: KeyOperationEdge) {
         },
     };
     trace_page_turn_operation_ingress(
-        || format!("Key({:?})", edge.operation_id()),
+        || edge.operation_id().log_text(),
         viewport,
         hwnd,
         if !edge.pressed() {
@@ -4398,7 +4401,7 @@ fn trace_key_operation_ingress(edge: KeyOperationEdge) {
 /// Records the application delivery boundary in the existing perf monotonic
 /// domain. The formatter is lazy, so OFF creates no diagnostic allocation.
 pub(crate) fn trace_page_turn_operation_ingress(
-    operation_id: impl FnOnce() -> String,
+    operation_id: impl FnOnce() -> mimageviewer_safe_log::SafeText,
     viewport: egui::ViewportId,
     hwnd: Option<u64>,
     phase: &'static str,
@@ -4410,7 +4413,7 @@ pub(crate) fn trace_page_turn_operation_ingress(
     let operation_id = operation_id();
     crate::perf_event!("input", "key_edge_ingress", {
         "operation_id": operation_id,
-        "source_viewport": format!("{viewport:?}"),
+        "source_viewport": crate::log_words::viewport_id(viewport),
         "source_hwnd": hwnd,
         "ingress_stage": ingress_stage,
         "phase": phase,

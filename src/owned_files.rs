@@ -274,6 +274,10 @@ mod tests {
             error.kind(),
             error.raw_os_error()
         )));
+        let plain = crate::log_privacy_tests::without_text_numbers(&lines[0]);
+        for marker in ["日本語", "空白", "🙂", "cafe", "2024.jpg", "\u{202e}"] {
+            assert!(!plain.contains(marker));
+        }
         assert!(root.join("keep").is_file());
     }
 

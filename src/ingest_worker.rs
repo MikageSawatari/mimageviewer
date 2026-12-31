@@ -254,7 +254,7 @@ impl<'a> IngestSession<'a> {
                 {
                     "store": kind.descriptor().file,
                     "success": result.is_ok(),
-                    "text_bytes": result.as_ref().map_or(0, String::len),
+                    "has_text": result.as_ref().is_ok_and(|text| !text.is_empty()),
                     "ms": (started.elapsed().as_secs_f64() * 1000.0),
                 },
             );
@@ -601,8 +601,8 @@ impl<'a> IngestSession<'a> {
                 optional_key = Some(&cand.key),
                 seq = 0,
                 {
-                    "stored_total_bytes": stored_total_bytes as u64,
-                    "png_prompt_bytes": png_prompt_bytes as u64,
+                    "has_text": stored_total_bytes != 0,
+                    "has_png_prompt": png_prompt_bytes != 0,
                 },
             );
         }

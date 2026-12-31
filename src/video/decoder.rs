@@ -1161,8 +1161,8 @@ fn emit_demux_packet_send_wait(
     crate::log!(
         "[demux] {stream} packet send waited {wait_ms:.1}ms queue_len_before={queue_len_before}/{queue_cap} pts={}",
         packet_pts
-            .map(|pts| format!("{pts:.3}"))
-            .unwrap_or_else(|| "-".to_string())
+            .map(|pts| crate::safe_format!("{pts:.3}"))
+            .unwrap_or_else(|| crate::safe_format!("-"))
     );
     if crate::perf::is_enabled() {
         crate::perf_event!(
@@ -1191,8 +1191,8 @@ fn emit_video_packet_overflow_queued(
     crate::log!(
         "[demux] video packet overflow queued pending={pending_packets} bytes={pending_bytes} queue_len_before={queue_len_before}/{VIDEO_PACKET_QUEUE_CAP} pts={}",
         packet_pts
-            .map(|pts| format!("{pts:.3}"))
-            .unwrap_or_else(|| "-".to_string())
+            .map(|pts| crate::safe_format!("{pts:.3}"))
+            .unwrap_or_else(|| crate::safe_format!("-"))
     );
     if crate::perf::is_enabled() {
         crate::perf_event!(
@@ -3011,7 +3011,7 @@ fn run_decoder(
             crate::log!(
                 "[demux] open_video_decoder done in {:.1}ms hw_requested={effective_hw_decode_requested} codec={} (cumulative {:.1}ms)",
                 decoder_open_t0.elapsed().as_secs_f64() * 1000.0,
-                codec_id.name(),
+                mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                 open_phase_t0.elapsed().as_secs_f64() * 1000.0
             );
             let video_decoder = opened_video.decoder;
@@ -3370,7 +3370,7 @@ fn run_decoder(
                     a.input_rate as i64,
                     a.input_channels as i64,
                     a.input_layout_mask,
-                    a.input_format,
+                    Some(a.input_format),
                     a.decoder_stereo_requested,
                     a.decoder_stereo_effective,
                     a.fast_downmix.is_some(),
@@ -3384,7 +3384,7 @@ fn run_decoder(
                     0,
                     0,
                     None,
-                    "none",
+                    None,
                     false,
                     false,
                     false,
@@ -3402,7 +3402,7 @@ fn run_decoder(
                 "dst_w": dst_w as i64,
                 "dst_h": dst_h as i64,
                 "pix_fmt": pix_fmt,
-                "decode_path": decode_path,
+                "decode_path": decode_path_log(decode_path),
                 "video_codec": stream_codec_name,
                 "video_decoder": video_decoder_name,
                 "hw_decode_requested": hw_decode_requested,
@@ -4916,7 +4916,7 @@ fn run_video_decode(
                             });
                         crate::log!(
                             "[video-decode] get_format did not offer D3D11 before first frame; reopening SW decoder: codec={} send_packet_err={e} callbacks={callbacks} d3d11_offered={d3d11_offered} d3d11_refused={d3d11_refused}",
-                            codec_id.name()
+                            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id)
                         );
                         if crate::perf::is_enabled() {
                             crate::perf_event!(
@@ -4924,7 +4924,7 @@ fn run_video_decode(
                                 "hw_format_sw_retry",
                                 seq = current_seek_serial,
                                 {
-                                    "codec": codec_id.name(),
+                                    "codec": mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                                     "callbacks": callbacks as i64,
                                     "d3d11_offered": d3d11_offered as i64,
                                     "d3d11_refused": d3d11_refused as i64,
@@ -4962,7 +4962,7 @@ fn run_video_decode(
                                 pending_resend_packet = Some((current_seek_serial, packet));
                                 crate::log!(
                                     "[video-decode] SW decoder reopened after get_format refusal: codec={} decoder={decoder_name} d3d11va_supported={} d3d11va_config={}",
-                                    codec_id.name(),
+                                    mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                                     new_hw_probe.d3d11va_supported,
                                     new_hw_probe.d3d11va_config_log
                                 );
@@ -4971,7 +4971,7 @@ fn run_video_decode(
                             Err(open_err) => {
                                 crate::log!(
                                     "[video-decode] SW decoder reopen failed after get_format refusal: codec={} err={open_err}",
-                                    codec_id.name()
+                                    mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id)
                                 );
                             }
                         }
@@ -4985,7 +4985,7 @@ fn run_video_decode(
                         hw_invalid_data_sw_fallback_attempted = true;
                         crate::log!(
                             "[video-decode] HW send_packet returned InvalidData after first frame; reopening SW decoder: codec={}",
-                            codec_id.name()
+                            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id)
                         );
                         if crate::perf::is_enabled() {
                             crate::perf_event!(
@@ -4993,7 +4993,7 @@ fn run_video_decode(
                                 "hw_invalid_data_sw_retry",
                                 seq = current_seek_serial,
                                 {
-                                    "codec": codec_id.name(),
+                                    "codec": mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                                 },
                             );
                         }
@@ -5030,7 +5030,7 @@ fn run_video_decode(
                                 deinterlacer = None;
                                 crate::log!(
                                     "[video-decode] SW decoder reopened after runtime InvalidData: codec={} decoder={decoder_name} d3d11va_supported={} d3d11va_config={}",
-                                    codec_id.name(),
+                                    mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                                     new_hw_probe.d3d11va_supported,
                                     new_hw_probe.d3d11va_config_log
                                 );
@@ -5039,7 +5039,7 @@ fn run_video_decode(
                             Err(open_err) => {
                                 crate::log!(
                                     "[video-decode] SW decoder reopen failed after runtime InvalidData: codec={} err={open_err}",
-                                    codec_id.name()
+                                    mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id)
                                 );
                             }
                         }
@@ -5383,7 +5383,12 @@ fn run_video_decode(
                             current_seek_serial,
                             Some(snapshot),
                             &[
-                                ("codec", crate::perf_value!(codec_id.name())),
+                                (
+                                    "codec",
+                                    crate::perf_value!(
+                                        mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id)
+                                    ),
+                                ),
                                 (
                                     "decoder_hw_frames_ctx",
                                     crate::perf_value!(
@@ -5829,7 +5834,7 @@ fn run_video_decode(
                                         "frame_dropped_resource_pressure",
                                         seq = current_seek_serial,
                                         {
-                                            "error": format!("{e}"),
+                                            "error": "resource_pressure",
                                             "pts_secs": pts_secs,
                                             "consecutive": consecutive_resource_pressure as i64,
                                         },
@@ -6474,7 +6479,7 @@ fn run_video_decode(
     let tracking_ref_held = hwframes_tracker.is_some();
     if should_trace_hw_teardown {
         let extras = d3d11va_teardown_extras(
-            codec_id.name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             hw_device_present_before_drop,
             observed_hw_frames_ctx.len(),
             tracking_ref_held,
@@ -6501,7 +6506,7 @@ fn run_video_decode(
             .and_then(D3d11vaHwFramesRefTracker::snapshot)
             .or_else(|| teardown_snapshot.clone());
         let extras = d3d11va_teardown_extras(
-            codec_id.name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             hw_device_present_before_drop,
             observed_hw_frames_ctx.len(),
             tracking_ref_held,
@@ -6521,7 +6526,7 @@ fn run_video_decode(
             .and_then(D3d11vaHwFramesRefTracker::snapshot)
             .or_else(|| teardown_snapshot.clone());
         let extras = d3d11va_teardown_extras(
-            codec_id.name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             false,
             observed_hw_frames_ctx.len(),
             tracking_ref_held,
@@ -6538,7 +6543,7 @@ fn run_video_decode(
             .map(D3d11vaHwFramesSnapshot::without_ref_count);
         drop(hwframes_tracker);
         let extras = d3d11va_teardown_extras(
-            codec_id.name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             false,
             observed_hw_frames_ctx.len(),
             false,
@@ -6557,7 +6562,7 @@ fn run_video_decode(
                 .map(|gpu| gpu.trim_dxgi_memory())
                 .unwrap_or_else(|| Err("gpu_video_device_absent".to_string()));
             let mut trim_extras = d3d11va_teardown_extras(
-                codec_id.name(),
+                mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                 false,
                 observed_hw_frames_ctx.len(),
                 false,
@@ -7671,7 +7676,7 @@ impl FastDownmixToStereo {
         crate::log!(
             "audio fast downmix enabled: layout_mask={:?} format={} channels={} map={}",
             input_layout.mask().map(|mask| mask.bits()),
-            input_format.name(),
+            ffmpeg_the_third::ffi::AVSampleFormat::from(input_format) as i32,
             channels,
             mimageviewer_safe_log::SafeValue::array(this.entries.iter().map(|entry| {
                 crate::perf_fields!("plane": entry.plane, "left": entry.left, "right": entry.right).into_safe_value()
@@ -7886,7 +7891,7 @@ struct AudioSetup {
     input_rate: u32,
     input_channels: u32,
     input_layout_mask: Option<u64>,
-    input_format: &'static str,
+    input_format: i32,
     output_channels: u32,
     decoder_stereo_requested: bool,
     decoder_stereo_effective: bool,
@@ -7947,7 +7952,7 @@ fn build_audio_setup(
     let out_rate = target_audio_sample_rate;
     let input_channels = in_layout.channels();
     let input_layout_mask = in_layout.mask().map(|mask| mask.bits());
-    let input_format = in_fmt.name();
+    let input_format = ffmpeg_the_third::ffi::AVSampleFormat::from(in_fmt) as i32;
     let stereo_effective = input_channels <= 2;
     let fast_downmix = FastDownmixToStereo::new(in_fmt, &in_layout, input_rate, out_rate);
     crate::log!(
@@ -8304,7 +8309,7 @@ fn emit_d3d11va_hwframes_event(
 }
 
 fn d3d11va_teardown_extras(
-    codec: &str,
+    codec: mimageviewer_safe_log::FfmpegCodecName,
     hw_device_present: bool,
     observed_hw_frames_ctx_count: usize,
     tracking_ref_held: bool,
@@ -8497,6 +8502,15 @@ impl D3d11vaDecodeProbeMode {
             Self::Owned => "owned",
             Self::Software => "sw",
         }
+    }
+}
+
+pub(crate) fn decode_path_log(path: &str) -> mimageviewer_safe_log::SafeText {
+    match path {
+        "sw" => crate::safe_format!("sw"),
+        "hw_d3d11va" => crate::safe_format!("hw_d3d11va"),
+        "none" => crate::safe_format!("none"),
+        _ => crate::safe_format!("unknown"),
     }
 }
 
@@ -8812,10 +8826,10 @@ fn resolve_video_decoder_candidate(
     if codec.id() != codec_id {
         crate::log!(
             "video decoder candidate skipped: codec={} candidate={} reason={} stage=id_mismatch candidate_id={}",
-            codec_id.name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             mimageviewer_safe_log::FfmpegCodecName::from_codec(codec),
             candidate.reason,
-            codec.id().name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec.id()),
         );
         return None;
     }
@@ -8890,7 +8904,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
         // value now reports the final SW decode allowance for this candidate.
         crate::log!(
             "video decoder candidate: codec={} decoder={decoder_name} reason={} allow_sw_fallback={} hw_requested={hw_decode_requested} d3d11va_supported={} d3d11va_config={}",
-            codec_id.name(),
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             candidate.reason,
             allow_sw_decode,
             hw_probe.d3d11va_supported,
@@ -8918,7 +8932,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                     Ok(decoder) => {
                         crate::log!(
                             "video decoder selected: codec={} decoder={decoder_name} reason={} decode_path=hw_d3d11va",
-                            codec_id.name(),
+                            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                             candidate.reason
                         );
                         return Ok(OpenedVideoDecoder {
@@ -8932,7 +8946,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                     Err(e) => {
                         crate::log!(
                             "video decoder candidate failed: codec={} decoder={decoder_name} reason={} stage=open_hw err={e}",
-                            codec_id.name(),
+                            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                             candidate.reason
                         );
                         errors.push(format!("{decoder_name}: open_hw: {e}"));
@@ -8944,7 +8958,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
             } else {
                 crate::log!(
                     "video decoder candidate failed: codec={} decoder={decoder_name} reason={} stage=hw_init",
-                    codec_id.name(),
+                    mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                     candidate.reason
                 );
                 if !allow_sw_decode {
@@ -8955,7 +8969,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
         } else if hw_decode_requested && any_d3d11va_candidate {
             crate::log!(
                 "video decoder candidate skipped: codec={} decoder={decoder_name} reason={} stage=hw_probe_no_d3d11va",
-                codec_id.name(),
+                mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                 candidate.reason
             );
             continue;
@@ -8970,7 +8984,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                 Ok(decoder) => {
                     crate::log!(
                         "video decoder selected: codec={} decoder={decoder_name} reason={} decode_path=sw",
-                        codec_id.name(),
+                        mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                         candidate.reason
                     );
                     return Ok(OpenedVideoDecoder {
@@ -8984,7 +8998,7 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                 Err(e) => {
                     crate::log!(
                         "video decoder candidate failed: codec={} decoder={decoder_name} reason={} stage=open_sw err={e}",
-                        codec_id.name(),
+                        mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                         candidate.reason
                     );
                     errors.push(format!("{decoder_name}: open_sw: {e}"));
@@ -9033,14 +9047,14 @@ pub(crate) fn open_aux_video_decoder_with_sw_threads(
 
         match hw_result {
             Ok(opened) => {
-                let decode_path = if opened.hw_device.is_some() {
+                let decode_path = decode_path_log(if opened.hw_device.is_some() {
                     "hw_d3d11va"
                 } else {
                     "sw"
-                };
+                });
                 crate::log!(
                     "{log_label}: auxiliary decoder selected: codec={} decoder={} decode_path={decode_path} d3d11va_supported={} d3d11va_config={}",
-                    codec_id.name(),
+                    mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
                     opened.decoder_name,
                     opened.hw_probe.d3d11va_supported,
                     opened.hw_probe.d3d11va_config_log,
@@ -9050,7 +9064,7 @@ pub(crate) fn open_aux_video_decoder_with_sw_threads(
             Err(hw_err) => {
                 crate::log!(
                     "{log_label}: auxiliary HW decoder failed; falling back to SW: codec={} err={hw_err}",
-                    codec_id.name()
+                    mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id)
                 );
             }
         }
@@ -9073,7 +9087,7 @@ pub(crate) fn open_aux_video_decoder_with_sw_threads(
     )?;
     crate::log!(
         "{log_label}: auxiliary decoder selected: codec={} decoder={} decode_path=sw d3d11va_supported={} d3d11va_config={}",
-        codec_id.name(),
+        mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
         opened.decoder_name,
         opened.hw_probe.d3d11va_supported,
         opened.hw_probe.d3d11va_config_log,

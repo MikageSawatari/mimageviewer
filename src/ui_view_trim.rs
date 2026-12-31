@@ -986,7 +986,7 @@ impl App {
             return baked;
         }
 
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "detached_trim_bbox_fallback window_id={window_id} idx={idx} reason={reason}"
         ));
 
@@ -998,7 +998,7 @@ impl App {
         if has_static_pixels {
             self.set_detached_window_runtime_trim_bbox(window_id, idx, bbox, reason);
         } else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "detached_trim_bbox_no_bake window_id={window_id} idx={idx} \
                  reason={reason} cause=no_static_pixels"
             ));

@@ -378,6 +378,16 @@ def _animation_number(value) -> float | None:
     return float(value) if type(value) in (float, int) and math.isfinite(value) and value >= 0 else None
 
 
+def _context_or_window(value) -> str | None:
+    if type(value) is int and value >= 0:
+        return str(value)
+    return value if isinstance(value, str) and value else None
+
+
+def _animation_identity(event):
+    return (_context_or_window(event.get("context")), _context_or_window(event.get("window")), event.get("operation_id"))
+
+
 def analyze_page_turn_animation(
     events: list[dict], *, profile: str | None = None, run_id: str | None = None,
     required_profiles: tuple[str, ...] = PAGE_TURN_ANIMATION_PROFILES,
@@ -418,9 +428,9 @@ def analyze_page_turn_animation(
         if _animation_number(event.get("t")) is None:
             incomplete.append("Missing finite animation event timestamp")
             continue
-        identity = tuple(event.get(field) for field in ("context", "window", "operation_id"))
+        identity = _animation_identity(event)
         if any(not isinstance(value, str) or not value for value in identity):
-            incomplete.append("Missing string context/window/operation_id correlation")
+            incomplete.append("Missing context/window/operation_id correlation")
             continue
         style = event.get("style", "curl")
         if style not in ("curl", "slide"):
@@ -740,7 +750,7 @@ def analyze_page_turn_d3(events: list[dict]) -> dict:
             table[key].add(position(event.get("requested_position")))
     for event in events:
         if event.get("cat") == "page_turn_animation":
-            identity = tuple(event.get(field) for field in ("context", "window", "operation_id"))
+            identity = _animation_identity(event)
             if any(not isinstance(value, str) or not value for value in identity):
                 warnings.append("Animation event without context/window/operation_id")
             elif _animation_number(event.get("t")) is None:
@@ -2265,6 +2275,15 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
         value = number(event.get("t"))
         return value if value is not None else math.inf
 
+    def texture_identity(event, field="texture_id"):
+        value = event.get(field)
+        if isinstance(value, str) and value:
+            return value
+        kind = event.get("texture_kind")
+        if type(value) is int and value >= 0 and kind in ("managed", "user"):
+            return f"{kind.title()}({value})"
+        return None
+
     def observation(segment, event):
         return {"session": segment, **{key: value for key, value in event.items()
                                        if key not in ("cat", "_line")}}
@@ -2282,8 +2301,8 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
         if event.get("kind") not in page_kinds | page_auxiliary_kinds:
             continue
         trace = identity(event.get("trace_id"))
-        context = event.get("context")
-        if trace is None or not isinstance(context, str) or not context:
+        context = _context_or_window(event.get("context"))
+        if trace is None or context is None:
             if event.get("kind") in page_kinds:
                 unattributed[str(event.get("kind"))] += 1
             continue
@@ -2342,7 +2361,7 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
                 "request_ids": request_ids,
                 "requested_t": number(requests[0].get("t")) if len(requests) == 1 else None,
                 "completed_t": number(completion.get("t")),
-                "texture_id": completion.get("texture_id"),
+                "texture_id": texture_identity(completion),
                 "items_generation": completion.get("items_generation"),
                 "display_requested_t": completion_display_start if display_ms is not None else None,
                 "first_display_requested_t": next((number(event.get("t")) for event in rows
@@ -2373,8 +2392,8 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
     displayed = {}
     display_unknown = Counter()
     for segment, _, event in display_events:
-        context, idx = event.get("context"), event.get("idx")
-        texture = event.get("source_texture_id", event.get("texture_id"))
+        context, idx = _context_or_window(event.get("context")), event.get("idx")
+        texture = texture_identity(event, "source_texture_id" if "source_texture_id" in event else "texture_id")
         generation = event.get("items_generation")
         held = event.get("from_holdover") is True or event.get("source") == "holdover"
         valid_identity = (isinstance(context, str) and bool(context) and type(idx) is int and idx >= 0
@@ -2471,9 +2490,9 @@ def analyze_ai_colorize(events: list[dict]) -> dict:
                    measurement_status=measurement,
                    measurement_stage="after_colorize_before_creative_lut_and_post_filter",
                    trace_id=None, page_join_status="unknown_identity")
-        context = event.get("colorize_context", event.get("context"))
+        context = _context_or_window(event.get("colorize_context", event.get("context")))
         row["page_context"] = context
-        idx, texture = event.get("idx"), event.get("texture_id")
+        idx, texture = event.get("idx"), texture_identity(event)
         generation = event.get("items_generation")
         valid_identity = (isinstance(context, str) and bool(context) and type(idx) is int and idx >= 0
                           and isinstance(texture, str) and bool(texture)
@@ -4346,10 +4365,15 @@ def cmd_display_integrity(events: list[dict], check: bool) -> int:
         if e.get("cat") != "fs":
             continue
         key = str(e.get("key") or "")
-        if e.get("kind") == "paint" and key.startswith("pdf::"):
-            current_doc = key[len("pdf::") :].split("#")[0].lower()
-        elif e.get("kind") == "continuous_draw" and key.startswith("pdf::"):
-            doc = key[len("pdf::") :].split("#")[0].lower()
+        if "doc_kind" in e:
+            doc = e.get("doc") if e.get("doc_kind") == "pdf" else None
+        elif key.startswith("pdf::"):
+            doc = key[len("pdf::") :].rsplit("#", 1)[0].lower()
+        else:
+            continue
+        if e.get("kind") == "paint":
+            current_doc = doc
+        elif e.get("kind") == "continuous_draw" and doc is not None:
             # A holdover slot is an intended transitional source and may legitimately hold the
             # previous document for a moment.
             if current_doc and doc != current_doc and not e.get("from_holdover"):

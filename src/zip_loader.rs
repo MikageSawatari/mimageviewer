@@ -2758,7 +2758,7 @@ fn read_first_image_bytes_impl(
         crate::log!(
             "      [zip detail] zip_size={} bytes total={total_ms:.0}ms bytes={} {}  {}",
             mimageviewer_safe_log::RoundedBytes::new(file_size),
-            bytes.len(),
+            mimageviewer_safe_log::RoundedBytes::new(bytes.len() as u64),
             name,
             zip_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
         );

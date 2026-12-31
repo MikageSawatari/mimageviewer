@@ -974,7 +974,7 @@ fn delete_video_upscale_artifacts(target_path: &Path) -> VideoUpscaleDeleteResul
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 let message = format!("削除できません: {}: {e}", path.display());
-                crate::log!("[VideoUpscale] {message}");
+                crate::log!("[VideoUpscale] 削除できません: {}: {e}", path.display());
                 result.errors.push(message);
             }
         }

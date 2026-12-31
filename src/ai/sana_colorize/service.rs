@@ -222,7 +222,7 @@ impl SubscriptionPriority {
     pub(crate) fn attach_page_trace(
         &self,
         idx: usize,
-        context: String,
+        context: u64,
         composite_key: String,
         items_generation: u64,
         display: bool,
@@ -283,7 +283,7 @@ impl SubscriptionPriority {
     pub(crate) fn record_adopted_texture(&self, texture: egui::TextureId) {
         if crate::perf::is_enabled() {
             if let Some(trace) = self.0.trace.get() {
-                trace.adopted_texture(format!("{texture:?}"));
+                trace.adopted_texture(texture);
             }
         }
     }

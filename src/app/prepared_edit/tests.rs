@@ -1869,9 +1869,18 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
         disposition["composite_key"],
         serde_json::json!({
             "edit_key": disposition["edit_key"],
-            "params_hash": cancelled_key.params_hash,
+            "params_hash": disposition["params_hash"],
             "bg": cancelled_key.bg
         })
+    );
+    assert!(
+        disposition["params_hash"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("<s "))
+    );
+    assert_ne!(
+        disposition["params_hash"],
+        serde_json::json!(cancelled_key.params_hash)
     );
     let started = events
         .iter()

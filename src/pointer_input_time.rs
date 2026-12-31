@@ -27,10 +27,10 @@ impl egui::Plugin for PointerLag {
             for edge in input.pointer.button_edges() {
                 if let Some(lag) = lag_ms(edge.time) {
                     {
-                        let fields = crate::perf_fields!(    "button": format!("{:?}", edge.button),
+                        let fields = crate::perf_fields!(    "button": match edge.button { egui::PointerButton::Primary => "Primary", egui::PointerButton::Secondary => "Secondary", egui::PointerButton::Middle => "Middle", egui::PointerButton::Extra1 => "Extra1", egui::PointerButton::Extra2 => "Extra2" },
     "pressed": edge.pressed,
     "lag_ms": lag,
-    "viewport": format!("{:?}", input.raw.viewport_id),
+    "viewport": crate::log_words::viewport_id(input.raw.viewport_id),
     "fullscreen": input.viewport().fullscreen.unwrap_or(false));
                         crate::perf_event!("input", "pointer_lag", seq = 0, fields)
                     };

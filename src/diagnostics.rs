@@ -316,33 +316,12 @@ fn append_supplemental<W: Write + std::io::Seek>(
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
+    crate::logger::no_follow_log_open(&mut options);
     let Ok(mut file) = options.open(path) else {
         return Ok(());
     };
-    let Ok(metadata) = file.metadata() else {
+    if !crate::logger::ordinary_single_link(&file).unwrap_or(false) {
         return Ok(());
-    };
-    if !metadata.is_file() || is_reparse(&metadata) {
-        return Ok(());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-        };
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        if unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.is_err()
-            || info.nNumberOfLinks != 1
-        {
-            return Ok(());
-        }
     }
     let mut bytes = Vec::new();
     if file.read_to_end(&mut bytes).is_err() {
@@ -477,7 +456,10 @@ mod tests {
         assert!(!crate::safe_format!("{marker}").as_str().contains(&marker));
     }
 
-    fn read_entry(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> String {
+    fn read_entry<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>,
+        name: &str,
+    ) -> String {
         let mut text = String::new();
         archive
             .by_name(name)
@@ -688,6 +670,49 @@ mod tests {
         ] {
             assert!(!supplemental_log(name), "{name}");
         }
+    }
+
+    #[test]
+    fn linked_current_and_previous_logs_do_not_copy_external_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mimageviewer.log");
+        let previous = directory.path().join("mimageviewer.log.prev");
+        let outside = directory.path().join("outside.txt");
+        let marker = "private cafe 2024.jpg";
+        std::fs::write(&outside, marker).unwrap();
+        std::fs::hard_link(&outside, &path).unwrap();
+        drop(crate::logger::LogFile::open(&path, true).unwrap());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), marker);
+        assert!(!previous.exists());
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        append_supplemental(
+            &mut zip,
+            &previous,
+            "mimageviewer.log.prev",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(zip.finish().unwrap()).unwrap();
+        assert!(archive.by_name("logs/mimageviewer.log.prev").is_err());
+
+        std::fs::write(&path, "ordinary log").unwrap();
+        std::fs::hard_link(&outside, &previous).unwrap();
+        drop(crate::logger::LogFile::open(&path, true).unwrap());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), marker);
+        assert_eq!(std::fs::read_to_string(&previous).unwrap(), "ordinary log");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        append_supplemental(
+            &mut zip,
+            &previous,
+            "mimageviewer.log.prev",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(zip.finish().unwrap()).unwrap();
+        assert_eq!(
+            read_entry(&mut archive, "logs/mimageviewer.log.prev"),
+            "ordinary log"
+        );
     }
 
     #[test]

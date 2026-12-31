@@ -413,7 +413,7 @@ fn run_initial_scan(
             seq = 0,
             {
                 "index_kind": "name",
-                "favorite_id": favorite_id.to_string(),
+                "favorite_id": favorite_id,
                 "duration_ms": 0,
                 "skipped": true,
             },
@@ -513,7 +513,7 @@ fn run_full_scan(
             seq = 0,
             {
                 "index_kind": "name",
-                "favorite_id": favorite_id.to_string(),
+                "favorite_id": favorite_id,
                 "duration_ms": dur_ms,
                 "skipped": false,
             },

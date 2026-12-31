@@ -987,7 +987,7 @@ fn install_texture_delta_ledger() {
             seq = 0,
             {
                 "renderer": delivery.renderer,
-                "texture": format!("{:?}", delivery.texture_id),
+                "texture": crate::log_words::texture_id(delivery.texture_id),
                 "batch": delivery.batch,
                 "bytes": delivery.bytes,
                 "mipmap": delivery.mipmap,

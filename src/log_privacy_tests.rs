@@ -255,7 +255,12 @@ fn ffmpeg_name_constructors_are_fixed() {
     }
     assert_eq!(
         counts,
-        BTreeMap::from([("src/video/decoder.rs".to_owned(), (2, 4))])
+        BTreeMap::from([
+            ("src/video/decoder.rs".to_owned(), (2, 31)),
+            ("src/video/thumbnail.rs".to_owned(), (0, 1)),
+            ("src/video/seek_strip_thumbs.rs".to_owned(), (0, 1)),
+            ("src/video/tile_thumbnails.rs".to_owned(), (0, 1)),
+        ])
     );
 }
 

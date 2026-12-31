@@ -1601,7 +1601,7 @@ impl GpuVideoDevice {
                             "pool_estimated_mib": pool_stats.estimated_bytes / (1024 * 1024),
                             "evicted_estimated_bytes": evicted_estimated_bytes,
                             "evicted_estimated_mib": evicted_estimated_bytes / (1024 * 1024),
-                            "evicted_format": format!("{:?}", evicted.format),
+                            "evicted_format": evicted.format.0,
                             "requested_estimated_bytes": (w as u64).saturating_mul(h as u64).saturating_mul(4),
                             "shared_handle": evicted.shared_handle.0 as usize as u64,
                         },
@@ -1660,7 +1660,7 @@ impl GpuVideoDevice {
                         "pool_estimated_bytes": pool_stats.estimated_bytes,
                         "pool_estimated_mib": pool_stats.estimated_bytes / (1024 * 1024),
                         "slot_estimated_bytes": (w as u64).saturating_mul(h as u64).saturating_mul(4),
-                        "format": format!("{format:?}"),
+                        "format": format.0,
                         "shared_handle": shared_handle.0 as usize as u64,
                     },
                 );

@@ -386,7 +386,7 @@ impl LoopAnimGpuSet {
                 seq = 0,
                 {
                     "ms": started.elapsed().as_secs_f64() * 1000.,
-                    "unit": format!("{unit:?}"),
+                    "unit": { let (kind, slot) = match unit { UploadUnit::Mask(slot) => ("Mask", slot), UploadUnit::FlowField(slot) => ("FlowField", slot), UploadUnit::DistanceField(slot) => ("DistanceField", slot), UploadUnit::LayerUniforms(slot) => ("LayerUniforms", slot) }; match slot { SlotId::Layer(id) => crate::safe_format!("{kind}(Layer({id}))"), SlotId::Freeze => crate::safe_format!("{kind}(Freeze)") } },
                 },
             );
         }

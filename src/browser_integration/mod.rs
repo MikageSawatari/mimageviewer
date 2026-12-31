@@ -309,7 +309,7 @@ impl BrowserIntegration {
                 }
                 Err(error) => {
                     let reason = format!("連携の準備を開始できませんでした: {error}");
-                    crate::log!("browser_registration: {reason}");
+                    crate::log!("browser_registration: 連携の準備を開始できませんでした: {error}");
                     self.state = BrowserIntegrationState::Unavailable {
                         reason: reason.clone(),
                     };

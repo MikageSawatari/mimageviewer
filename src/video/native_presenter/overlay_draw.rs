@@ -1090,7 +1090,7 @@ fn draw_native_video_adjustment_body(
                     let key = crate::adjustment::slot_key_label(slot_idx);
                     let name = preset_slots.get(slot_idx).and_then(Option::as_ref);
                     let response = ui
-                        .add_enabled(name.is_some(), egui::Button::new(key.clone()).small())
+                        .add_enabled(name.is_some(), egui::Button::new(key.as_str()).small())
                         .on_hover_text(match name {
                             Some(name) => shortcut_labels.and_then(|labels| labels.adjust_slots.get(slot_idx)).and_then(|key| key.as_deref()).map(|key| format!("{name}\n{key} で読み込む")).unwrap_or_else(|| name.to_owned()),
                             None => format!("スロット{key} は空です"),
@@ -1106,7 +1106,7 @@ fn draw_native_video_adjustment_body(
                     let key = crate::adjustment::slot_key_label(slot_idx);
                     let name = preset_slots.get(slot_idx).and_then(Option::as_ref);
                     let response = ui
-                        .add(egui::Button::new(key.clone()).small())
+                        .add(egui::Button::new(key.as_str()).small())
                         .on_hover_text(match name {
                             Some(name) => {
                                 format!("現在の動画補正をスロット{key}に保存\n現在: {name}")

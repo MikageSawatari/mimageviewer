@@ -645,14 +645,8 @@ impl App {
                 {
                     let fields = crate::perf_fields!(    "context": owner.serial(),
     "requester_context": requester.context.serial(),
-    "requester_unit": format!("{:?}", requester.pages),
-    "reserved_units": format!(
-                                "{:?}",
-                                units
-                                    .iter()
-                                    .filter(|unit| unit.context == owner)
-                                    .collect::<Vec<_>>()
-                            ),
+    "requester_unit": mimageviewer_safe_log::SafeValue::array(requester.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value())),
+    "reserved_units": mimageviewer_safe_log::SafeValue::array(units.iter().filter(|unit| unit.context == owner).map(|unit| crate::perf_fields!("context": unit.context.serial(), "items_generation": unit.items_generation, "pages": mimageviewer_safe_log::SafeValue::array(unit.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value()))).into_safe_value())),
     "demand_position": "unknown",
     "requested_position": "unknown",
     "reason": "owner_visit");
@@ -1088,7 +1082,7 @@ impl App {
                             "source_generation": key.edit_key.source_gen,
                             "demand_position": requested_position,
                             "requested_position": requested_position,
-                            "unit_pages": format!("{:?}", unit.pages),
+                            "unit_pages": mimageviewer_safe_log::SafeValue::array(unit.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value())),
                             "reservation_bytes": bytes,
                         },
                     );

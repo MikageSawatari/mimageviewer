@@ -590,7 +590,7 @@ pub(in crate::app) fn prepare_collection_grid_install(
                 "stage": "pin_db",
                 "entries": videos.len(),
                 "ms": start.elapsed().as_secs_f64() * 1000.0,
-                "outcome": if pin_db_available { "ok" } else { "fallback" },
+                "outcome": if pin_db_available { crate::safe_format!("ok") } else { crate::safe_format!("fallback") },
             },
         );
     }
@@ -640,7 +640,7 @@ pub(in crate::app) fn prepare_collection_grid_install(
                 "entries": snapshot.entries.len(),
                 "videos": videos.len(),
                 "ms": start.elapsed().as_secs_f64() * 1000.0,
-                "outcome": "ok",
+                "outcome": crate::safe_format!("ok"),
             },
         );
     }
@@ -729,9 +729,9 @@ fn collection_prepare_stage_event<T>(
             "parents": parents,
             "ms": start.elapsed().as_secs_f64() * 1000.0,
             "outcome": match result {
-                    Ok(_) => "ok",
-                    Err(CollectionPrepareError::Cancelled) => "cancelled",
-                    Err(_) => "error",
+                    Ok(_) => crate::safe_format!("ok"),
+                    Err(CollectionPrepareError::Cancelled) => crate::safe_format!("cancelled"),
+                    Err(_) => crate::safe_format!("error"),
                 },
         },
     );
@@ -1994,7 +1994,7 @@ impl App {
         if let Some(start) = perf_start {
             {
                 let fields = crate::perf_fields!(    "collection_id": collection_id.as_uuid(),
-    "context": format!("{:?}", self.collection_grid_context_id()),
+    "context": self.collection_grid_context_id().serial(),
     "restore": restoring,
     "ms": start.elapsed().as_secs_f64() * 1000.0);
                 crate::perf_event!("collection", "open", seq = 0, fields)
@@ -3172,10 +3172,10 @@ impl App {
                             "operation": "load_collection",
                             "collection_id": stamp.collection_id.as_uuid(),
                             "request_generation": stamp.surface_generation,
-                            "context": format!("{:?}", stamp.context_id),
+                            "context": stamp.context_id.serial(),
                             "entries": entries,
                             "ms": start.elapsed().as_secs_f64() * 1000.0,
-                            "outcome": outcome,
+                            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
                         },
                     );
                 }
@@ -3624,7 +3624,7 @@ impl App {
                 let fields = crate::perf_fields!(    "collection_id": self.top_level_grid_view
                                 .collection_session()
                                 .map(|session| {
-                                    session.identity.collection_id.as_uuid().to_string()
+                                    session.identity.collection_id.as_uuid()
                                 }),
     "request_generation": self.top_level_grid_view.generation(),
     "entries": self.items.len(),
@@ -3962,7 +3962,7 @@ fn collection_grid_prepare_result_event(
             "collection_id": stamp.collection_id.as_uuid(),
             "request_generation": stamp.surface_generation,
             "revision": revision,
-            "outcome": outcome,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
         },
     );
 }

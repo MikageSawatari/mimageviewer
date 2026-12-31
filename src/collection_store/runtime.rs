@@ -880,9 +880,9 @@ fn actor_main(
             {
                 "ms": started.elapsed().as_secs_f64() * 1000.0,
                 "outcome": if catalog_result.is_ok() {
-            "ok"
+            crate::safe_format!("ok")
         } else {
-            "error"
+            crate::safe_format!("error")
         },
             },
         );
@@ -1104,7 +1104,7 @@ fn collection_migration_perf_event(
             "merged": merged,
             "kept": kept,
             "ms": start.elapsed().as_secs_f64() * 1000.0,
-            "outcome": outcome,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
         },
     );
 }

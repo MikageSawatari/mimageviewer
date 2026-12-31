@@ -275,7 +275,7 @@ impl AppendMetadataWriter {
 
 fn metadata_initialization_error(store: &str, error: impl std::fmt::Display) -> String {
     let error = format!("ページのメタデータを初期化できません: {store}: {error}");
-    crate::log!("[book-append-undo] {error}");
+    crate::log!("[book-append-undo] metadata initialization failed store={store} error={error}");
     error
 }
 

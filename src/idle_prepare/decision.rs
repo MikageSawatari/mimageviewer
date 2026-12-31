@@ -214,6 +214,20 @@ impl WaitReason {
         }
     }
 
+    pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::App(reason) => crate::safe_format!("detail={reason:?}"),
+            Self::SourceDriveMissing { kind, .. } => crate::safe_format!("kind={kind:?}"),
+            Self::Unavailable { kind, reason } => {
+                crate::safe_format!("kind={kind:?} detail={reason:?}")
+            }
+            Self::Failed { kind, failure } => {
+                crate::safe_format!("kind={kind:?} detail={}", failure.log_word())
+            }
+            _ => crate::safe_format!(""),
+        }
+    }
+
     pub(crate) fn log_path(&self) -> Option<&std::path::Path> {
         match self {
             Self::LowSpace(path)
@@ -222,6 +236,46 @@ impl WaitReason {
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn waiting_log_preserves_inner_reason_and_kind() {
+    assert_eq!(
+        WaitReason::App(AppReason::Playback).log_detail().as_str(),
+        "detail=Playback"
+    );
+    assert_eq!(
+        WaitReason::App(AppReason::Slideshow).log_detail().as_str(),
+        "detail=Slideshow"
+    );
+    assert_eq!(
+        WaitReason::Unavailable {
+            kind: Kind::AutoTag,
+            reason: PreparationProblem::ModelMissing
+        }
+        .log_detail()
+        .as_str(),
+        "kind=AutoTag detail=ModelMissing"
+    );
+    assert_eq!(
+        WaitReason::Unavailable {
+            kind: Kind::Caption,
+            reason: PreparationProblem::GpuIneligible
+        }
+        .log_detail()
+        .as_str(),
+        "kind=Caption detail=GpuIneligible"
+    );
+    assert_eq!(
+        WaitReason::Failed {
+            kind: Kind::Caption,
+            failure: Failure::Work("private cafe".into())
+        }
+        .log_detail()
+        .as_str(),
+        "kind=Caption detail=Work"
+    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -3463,7 +3463,7 @@ impl App {
         reason: &'static str,
     ) {
         if !Self::detached_window_runtime_placement_is_usable(placement) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "runtime_placement_rejected window_id={window_id} reason={reason} \
                  placement={placement:?}"
             ));
@@ -3484,7 +3484,7 @@ impl App {
                 placement.maximized,
             );
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "runtime_placement window_id={window_id} reason={reason} \
              from={previous:?} to={placement:?}"
         ));
@@ -3535,7 +3535,7 @@ impl App {
         let default_linked = self.detached_window_runtime_default_linked();
         self.detached_window_manager
             .set_trim_bbox(window_id, idx, item_key, bbox, default_linked);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "detached_trim_bbox_bake window_id={window_id} idx={idx} bbox={bbox_label} \
              reason={reason}"
         ));
@@ -3599,7 +3599,7 @@ impl App {
             self.log_detached_viewport_placement_event(
                 reason,
                 "builder_placement_latch",
-                format!(
+                crate::safe_format!(
                     "window_id={window_id} refresh={refresh_latch} refreshed={refreshed} \
                      previous={previous:?} live={live:?} latched={placement:?}"
                 ),
@@ -3624,7 +3624,7 @@ impl App {
             self.log_detached_viewport_placement_event(
                 reason,
                 "builder_placement_latch_active_entry",
-                format!("window_id={window_id} previous={previous:?} live={live:?}"),
+                crate::safe_format!("window_id={window_id} previous={previous:?} live={live:?}"),
             );
         }
         live
@@ -3711,7 +3711,7 @@ impl App {
             .detached_window_manager
             .reusable_session_lease(window_id)
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "hwnd_registration_dropped window_id={window_id} hwnd=0x{hwnd:x} \
                  reason={reason} runtime_state={:?}",
                 self.detached_window_state(window_id)
@@ -3855,7 +3855,7 @@ impl App {
                 transition.from,
                 DetachedWindowState::Parked | DetachedWindowState::ParkedLive
             ) && transition.to == DetachedWindowState::Resuming);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "state_transition window_id={} from={:?} to={:?} \
              reason={reason} hwnd=0x{:x} linked={}",
             transition.window_id,
@@ -3955,7 +3955,7 @@ impl App {
             .detached_window_manager
             .set_linked(window_id, linked, default_linked);
         if old_linked != linked {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "runtime_flags window_id={window_id} linked={old_linked}->{linked} reason={reason}"
             ));
         }
@@ -3972,7 +3972,7 @@ impl App {
         let (was_pending, state) = self
             .detached_window_manager
             .queue_deferred_activation(window_id, default_linked);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "deferred_activate_queued frame={frame} id={window_id} reason={reason} \
              duplicate={was_pending} state={:?}",
             state
@@ -4046,14 +4046,14 @@ impl App {
         reason: &'static str,
     ) -> bool {
         if self.remote_session_blocks_local_control() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=recognized \
                  reason=remote_session_blocks_local_control"
             ));
             return false;
         }
         let Some(viewer_identity) = self.right_drag_viewer_identity_for_window_id(window_id) else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=recognized \
                  reason=viewer_identity_unavailable"
             ));
@@ -4068,7 +4068,7 @@ impl App {
             },
             default_linked,
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "right_drag_command_recognized id={window_id} reason={reason} \
              accepted={accepted} state={state:?}"
         ));
@@ -4087,7 +4087,7 @@ impl App {
         else {
             return false;
         };
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "right_drag_command_dropped id={window_id} phase={pending:?} reason={reason}"
         ));
         true
@@ -4103,7 +4103,7 @@ impl App {
         let gesture_cancelled = self.cancel_right_drag_for_owner(owner);
         let command_discarded = self.discard_detached_right_drag_command(window_id, reason);
         if gesture_cancelled {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_cancelled id={window_id} reason={reason}"
             ));
         }
@@ -4131,7 +4131,7 @@ impl App {
                 DetachedWindowState::Opening,
                 "parked_hwnd_liveness",
             );
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_hwnd_liveness_clear window_id={window_id} hwnd=0x{hwnd:x} \
                  cleared={} frame={}",
                 cleared.is_some(),
@@ -4195,7 +4195,7 @@ impl App {
             }
         }
         let frame = self.frame_counter;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "deferred_activate_commit frame={frame} id={id} before_active_dispatch=true \
              passive_windows={} active_context={}",
             self.detached_image_windows.len(),
@@ -4219,7 +4219,7 @@ impl App {
                 self.detached_window_manager
                     .complete_activating_detached_command(id, command_activation);
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "deferred_activate_commit_succeeded frame={frame} id={id} \
                  passive_windows={} active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -4235,7 +4235,7 @@ impl App {
                 self.detached_window_manager
                     .discard_activating_detached_command(id, command_activation);
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "deferred_activate_commit_failed frame={frame} id={id} \
                  passive_windows={} active_context={}",
                 self.detached_image_windows.len(),
@@ -4312,11 +4312,12 @@ impl App {
                 }),
         };
         if !identity_matches {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=pending_execution \
                  reason=viewer_identity_changed expected={:?} \
                  mounted_items_generation={} fs_idx={fs_idx}",
-                identified_command.viewer_identity, self.items_generation
+                identified_command.viewer_identity,
+                self.items_generation
             ));
             return (false, ViewerCloseResults::default());
         }
@@ -4324,14 +4325,14 @@ impl App {
         let expected_context = command.context();
         let mounted_context = self.current_right_drag_context();
         if mounted_context != expected_context {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=pending_execution \
                  reason=viewer_context_changed expected={expected_context:?} \
                  mounted={mounted_context:?} fs_idx={fs_idx}"
             ));
             return (false, ViewerCloseResults::default());
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "right_drag_command_execute id={window_id} fs_idx={fs_idx} \
              mounted_window_id={:?}",
             self.detached_viewer_window_id()
@@ -4383,14 +4384,14 @@ impl App {
                 })
             {
                 self.settings.detached_viewer_window_physical_placement = Some(placement);
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "runtime_placement_persisted window_id={} reason={reason} \
                      placement={placement:?}",
                     runtime.window_id
                 ));
             }
             if runtime.state != DetachedWindowState::Closing {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "state_transition_unexpected window_id={} \
                      from={:?} to=Removed reason={reason} hwnd=0x{:x} linked={} \
                      placement={:?}",
@@ -4401,7 +4402,7 @@ impl App {
                     runtime.placement
                 ));
             } else {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "state_transition window_id={} from=Closing to=Removed \
                      reason={reason} hwnd=0x{:x} linked={} placement={:?}",
                     runtime.window_id,
@@ -5892,7 +5893,10 @@ impl NativeVideoPrimaryPressUse {
                 let spent = time.is_some_and(|time| ticks.contains(time));
                 crate::log!(
                     "[native-video] menu dismiss press: time={} opened={} closed={} spent={spent}",
-                    time.map_or_else(|| "none".to_owned(), |time| time.to_string()),
+                    time.map_or_else(
+                        || crate::safe_format!("none"),
+                        |time| crate::safe_format!("{time}")
+                    ),
                     ticks.opened,
                     ticks.closed,
                 );
@@ -14242,6 +14246,40 @@ impl FsNavigationSequence {
                     target.anchor_idx,
                     target.pages(),
                     target.accept_rendition,
+                )
+            }
+        }
+    }
+
+    pub(crate) fn describe_block_for_log(&self) -> mimageviewer_safe_log::SafeText {
+        match &self.target {
+            FsNavigationSequenceTarget::FolderItems {
+                accepted_generation,
+            } => crate::safe_format!("FolderItems accepted_generation={accepted_generation}"),
+            FsNavigationSequenceTarget::AwaitingPassword {
+                accepted_generation,
+            } => crate::safe_format!("AwaitingPassword accepted_generation={accepted_generation}"),
+            FsNavigationSequenceTarget::Display(target) => {
+                let phase = match &target.phase {
+                    FsNavigationTargetPhase::Awaiting { .. } => crate::safe_format!("Awaiting"),
+                    FsNavigationTargetPhase::Ready { presentation, .. } => {
+                        crate::safe_format!("Ready({presentation:?})")
+                    }
+                    FsNavigationTargetPhase::Presenting { presentation, .. } => {
+                        crate::safe_format!("Presenting({presentation:?})")
+                    }
+                    FsNavigationTargetPhase::RenditionFailed { .. } => {
+                        crate::safe_format!("RenditionFailed")
+                    }
+                };
+                crate::safe_format!(
+                    "Display items_generation={} anchor_idx={} pages={} accept_rendition={} phase={phase}",
+                    target.items_generation,
+                    target.anchor_idx,
+                    mimageviewer_safe_log::SafeValue::array(
+                        target.pages().iter().map(|page| crate::perf_value!(page))
+                    ),
+                    target.accept_rendition
                 )
             }
         }
@@ -22880,7 +22918,7 @@ impl App {
                     ),
                     Err(error) => {
                         let detail = format!("index loader thread spawn failed: {error}");
-                        crate::log!("content_identity: {detail}");
+                        crate::log!("content_identity: index loader thread spawn failed: {error}");
                         (
                             None,
                             crate::content_identity::ContentIdentityLedgerState::Unusable(detail),
@@ -49231,7 +49269,6 @@ impl App {
                     return;
                 }
                 let preserve_source = open_restore.is_some();
-                let err_msg = format!("{e}");
                 if matches!(e, crate::pdf_loader::PdfReadError::PasswordRequired)
                     && pdf_path
                         .extension()
@@ -49319,9 +49356,11 @@ impl App {
                         None,
                     );
                     self.set_empty_items_reason(
-                        crate::empty_items_reason::EmptyItemsReason::PdfEnumerateFailed {
-                            detail: err_msg,
-                        },
+                        crate::empty_items_reason::EmptyItemsReason::pdf_failure(&e),
+                    );
+                } else {
+                    crate::logger::write(
+                        crate::empty_items_reason::EmptyItemsReason::pdf_failure(&e).log_line(),
                     );
                 }
                 self.resume_retained_pdf_source(phase);
@@ -56062,7 +56101,7 @@ impl App {
                 .map(|w| w.id)
                 .collect();
             if !ids.is_empty() {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "close_for_removed_path ids={ids:?} reason={reason}"
                 ));
                 for id in &ids {
@@ -64096,14 +64135,18 @@ impl App {
                     tickets: Arc::clone(&raw_tickets),
                 },
             );
-            let tag = format!("{prefix}{worker_idx}");
+            let tag = match prefix {
+                "w" => crate::safe_format!("w{worker_idx}"),
+                "io" => crate::safe_format!("io{worker_idx}"),
+                _ => crate::safe_format!("worker{worker_idx}"),
+            };
 
             std::thread::spawn(move || {
                 let (ref mtx, ref cvar) = *queue;
                 // 固定代表が指すページの個別色調補正は UI thread で同期 DB 参照せず、
                 // worker ごとの接続から解決する。
                 let adjustment_db_w = crate::adjustment_db::AdjustmentDb::open().ok();
-                if tag == "w0" {
+                if tag.as_str() == "w0" {
                     crate::log!(
                         "  spawning {} regular + {} I/O workers",
                         regular_threads,
@@ -64472,9 +64515,9 @@ impl App {
                     if img.is_none() {
                         crate::log!(
                             "  video shell FAIL: idx={idx} retry={retries} req_sz={thumb_size} \
-                             stage={} hr={} get_ms={}  {fname}",
+                             stage={} hr=0x{:08X} get_ms={}  {fname}",
                             diag.stage_label(),
-                            diag.hresult_hex(),
+                            diag.hresult as u32,
                             diag.get_image_ms,
                         );
                     } else if let (Some((w, h)), Some(avg), Some(span)) =
@@ -67166,9 +67209,9 @@ impl App {
                         .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
                 });
                 if has_key_event {
-                    self.log_detached_image_window_debug(
-                        "main_keyboard_suppressed_active_detached_foreground".to_string(),
-                    );
+                    self.log_detached_image_window_debug(crate::safe_format!(
+                        "main_keyboard_suppressed_active_detached_foreground"
+                    ));
                 }
             }
             return None;
@@ -70115,7 +70158,7 @@ impl App {
                             if crate::path_key::eq_keep_drive(candidate, &image_path)
                     )
                 }) else {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "detached_image_open_target_missing path={} folder={}",
                         image_path.display(),
                         self.current_folder.as_deref().map_or_else(
@@ -72175,7 +72218,7 @@ impl App {
         if outer_rect.is_none() && self.last_outer_rect.is_none() {
             crate::log!(
                 "[viewport] outer_rect=None  inner_rect={:?}  pixels_per_point={pixels_per_point:.2}",
-                inner_rect.map(|r| format!(
+                inner_rect.map(|r| crate::safe_format!(
                     "pos=({:.0},{:.0}) size={:.0}x{:.0}",
                     r.min.x,
                     r.min.y,
@@ -73706,7 +73749,7 @@ impl App {
             self.ensure_detached_window_runtime_placement(window_id, "session_begin_seed");
         }
         if changed {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_begin window_id={window_id} source={source:?}"
             ));
         }
@@ -73720,7 +73763,7 @@ impl App {
             && self.detached_window_state(window_id) != Some(DetachedWindowState::Closing)
         {
             self.transition_detached_window_state(window_id, DetachedWindowState::Closing, reason);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_closing window_id={window_id} reason={reason}"
             ));
         }
@@ -73757,7 +73800,7 @@ impl App {
             self.begin_active_detached_session_close(reason);
         } else {
             self.transition_detached_window_state(window_id, DetachedWindowState::Closing, reason);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "open_terminal_before_session window_id={window_id} reason={reason}"
             ));
         }
@@ -73914,7 +73957,7 @@ impl App {
         // Retire output while the session and binding still identify its owner. The
         // mounted context may be a sibling of the active at-rest context being closed.
         let action = if let Some(session) = previous {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_finish window_id={} reason={reason}",
                 session.window_id
             ));
@@ -74014,7 +74057,7 @@ impl App {
             std::panic::Location::caller(),
         );
         if let Some(session) = taken {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_handoff window_id={} reason={reason}",
                 session.window_id
             ));
@@ -74110,7 +74153,7 @@ impl App {
                 session.content_phase = DetachedSessionContentPhase::Ready;
                 self.active_detached_session = Some(session);
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "active_detached_immediate_rendered frame={} window_id={} viewport={:?}",
                 self.frame_counter,
                 session.window_id,
@@ -74223,9 +74266,9 @@ impl App {
             Some((snapshot, before, after))
         });
         let Ok(Some((snapshot, before, after))) = result else {
-            self.log_detached_image_window_debug(
-                "pause_active_context_snapshot_or_mount_failed keep_active=true".to_string(),
-            );
+            self.log_detached_image_window_debug(crate::safe_format!(
+                "pause_active_context_snapshot_or_mount_failed keep_active=true"
+            ));
             return false;
         };
         let snapshot_id = snapshot.id;
@@ -74243,7 +74286,7 @@ impl App {
             DetachedWindowState::Parked,
             "pause_active_context",
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "pause_active_context_snapshot_pushed id={snapshot_id} \
              title={snapshot_title:?} descriptor={snapshot_descriptor} stamp={} \
              frozen_pages={snapshot_frozen_pages} image_dims={snapshot_image_dims:?} \
@@ -74340,7 +74383,7 @@ impl App {
         }
         self.detached_viewer_recreate_on_next_render = false;
         self.detached_active_viewport_rendered_frame = u64::MAX;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_viewport_handoff_to_passive reason={reason} session_before={session_before:?} \
              shown_before={shown_before} presentation_before={presentation_before:?} \
              host_before={host_before} passive_windows={} cursor_show_pending={:?}",
@@ -74609,7 +74652,7 @@ impl App {
             }
         }
 
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "mode_change_close_all begin active_context={} session={:?} fs_idx={:?} \
              presentation={:?} shown={} passive_windows={} runtimes={} pending_host_switch={}",
             self.active_detached_context_debug_state(),
@@ -74789,7 +74832,7 @@ impl App {
             self.focus_main_after_detached_close_if_idle(ctx, *owner, "mode_change_close_all");
         }
         ctx.request_repaint();
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "mode_change_close_all end active_context={} session={:?} fs_idx={:?} \
              presentation={:?} shown={} passive_windows={} runtimes={}",
             self.active_detached_context_debug_state(),
@@ -74813,9 +74856,9 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn log_detached_image_window_debug(&self, message: impl AsRef<str>) {
+    pub(crate) fn log_detached_image_window_debug(&self, message: mimageviewer_safe_log::SafeText) {
         if Self::detached_image_window_debug_enabled() {
-            crate::log!("[detached-window-debug] {}", message.as_ref());
+            crate::log!("[detached-window-debug] {message}");
         }
     }
 
@@ -74824,12 +74867,12 @@ impl App {
         &self,
         source: &'static str,
         event: &'static str,
-        detail: impl AsRef<str>,
+        detail: mimageviewer_safe_log::SafeText,
     ) {
         if !Self::detached_image_window_debug_enabled() {
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "placement_trace source={source} event={event} frame={} fs_idx={:?} \
              presentation={:?} fs_presentation={:?} session={:?} host=\"{}\" {}",
             self.frame_counter,
@@ -74838,7 +74881,7 @@ impl App {
             self.fs_viewport_output.map(|output| output.presentation()),
             self.active_detached_session,
             self.detached_viewer_host_debug_state(),
-            detail.as_ref()
+            detail
         ));
     }
 
@@ -74858,7 +74901,7 @@ impl App {
         if !self.main_flash_probe_interesting() {
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "main_flash_probe stage={stage} frame={} fs_idx={:?} presentation={:?} \
              fs_shown={} fs_viewport_presentation={:?} session={:?} active_context={} \
              passive_windows={} native_backdrop={} main_cloaked={} window_visible={} \
@@ -75052,7 +75095,19 @@ impl App {
             role,
             hwnd,
             source,
-            format!("viewport={viewport_id:?} {detail}"),
+            crate::safe_format!(
+                "viewport={} {}",
+                crate::log_words::viewport_id(viewport_id),
+                match detail {
+                    "viewport_command=Focus" => crate::safe_format!("viewport_command=Focus"),
+                    "value=true" => crate::safe_format!("value=true"),
+                    "value=false" => crate::safe_format!("value=false"),
+                    "maximized=true value=true" => crate::safe_format!("maximized=true value=true"),
+                    "maximized=false value=true" =>
+                        crate::safe_format!("maximized=false value=true"),
+                    _ => crate::safe_format!("{detail}"),
+                }
+            ),
         );
     }
 
@@ -75575,7 +75630,7 @@ impl App {
                 }
                 Err(error) => {
                     retire_failed = true;
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "media_teardown_skipped id={id:?} reason={reason} error={error:?}"
                     ));
                 }
@@ -75994,9 +76049,10 @@ impl App {
             let mut close_results = ViewerCloseResults::default();
             self.with_window_viewer_context(id, |app| {
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 600 == 0 {
-                    app.log_detached_image_window_debug(format!(
+                    app.log_detached_image_window_debug(crate::safe_format!(
                         "parked_live_poll_begin frame={} id={id} bundle_fs_idx={:?}",
-                        app.frame_counter, app.fullscreen_idx
+                        app.frame_counter,
+                        app.fullscreen_idx
                     ));
                 }
                 let saved_input_window_id = app.native_video_parked_live_input_window_id;
@@ -76106,7 +76162,7 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_close_for_new_media ids={ids:?} reason={reason}"
         ));
         for id in &ids {
@@ -76146,7 +76202,7 @@ impl App {
         } else {
             #[cfg(windows)]
             if Self::detached_image_window_debug_enabled() && self.frame_counter % 60 == 0 {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "main_poll_video_deferred_to_active_context frame={}",
                     self.frame_counter
                 ));
@@ -76280,7 +76336,7 @@ impl App {
             return false;
         }
         if !self.window_viewer_context_contains_video(id) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=no_video_bundle"
             ));
             return false;
@@ -76289,7 +76345,7 @@ impl App {
             return false;
         }
         self.ensure_detached_window_runtime_placement(id, "parked_live_activate_begin");
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_activate_begin id={id} pos={pos} active_context={} session={:?}",
             self.active_detached_context_debug_state(),
             self.active_detached_session
@@ -76300,13 +76356,13 @@ impl App {
         let Some((pos, snapshot)) =
             self.take_detached_snapshot_for_activation(ctx, source, id, true)
         else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=park_current_failed"
             ));
             return false;
         };
         let Some((context_id, residence)) = self.locate_window_context(id) else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=context_missing_after_remove"
             ));
             self.transition_detached_window_state(
@@ -76318,7 +76374,7 @@ impl App {
             return false;
         };
         if residence != ContextResidence::AtRest {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=context_not_at_rest residence={residence:?}"
             ));
             self.transition_detached_window_state(
@@ -76356,7 +76412,7 @@ impl App {
         self.begin_active_detached_session(id, source);
         self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id: id });
         self.retire_main_depth_for_independent_activation(context_id);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_activate_committed id={id} passive_remaining={} active_context=true \
              session={:?}",
             self.detached_image_windows.len(),
@@ -76386,7 +76442,7 @@ impl App {
 
     #[cfg(windows)]
     fn reset_active_detached_viewport_runtime_for_new_window(&mut self, reason: &'static str) {
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_viewport_runtime_reset_new reason={reason} standalone_generation={} \
              old_shown={} old_presentation={:?} old_host={}",
             self.fs_viewport_generation,
@@ -76427,7 +76483,7 @@ impl App {
         let seed_placement = self
             .active_detached_hwnd_window_id()
             .map(|window_id| self.ensure_detached_window_runtime_placement(window_id, reason));
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_viewport_runtime_adopt_passive reason={reason} old_shown={} \
              old_presentation={:?} old_host={} seed_placement={:?}",
             self.fs_viewport_output.is_some(),
@@ -76467,21 +76523,21 @@ impl App {
         reason: &'static str,
     ) {
         if !self.detached_image_windows.is_empty() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "main_focus_after_close_skipped reason={reason} passive_windows={}",
                 self.detached_image_windows.len()
             ));
             return;
         }
         if self.active_detached_context_is_at_rest() || self.fullscreen_idx.is_some() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "main_focus_after_close_skipped reason={reason} active_context={} fs_idx={:?}",
                 self.active_detached_context_debug_state(),
                 self.fullscreen_idx
             ));
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "main_focus_after_close reason={reason} passive_windows={}",
             self.detached_image_windows.len()
         ));
@@ -76502,7 +76558,7 @@ impl App {
         viewport_id: egui::ViewportId,
         owner: DetachedCloseOwner,
     ) {
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_close_finalize begin viewport={viewport_id:?} fs_idx={:?} shown={} \
              presentation={:?} passive_windows={} host={}",
             self.fullscreen_idx,
@@ -76524,7 +76580,7 @@ impl App {
         } else {
             self.retire_terminal_detached_viewport_identity_owned(owner, "active_close_finalize");
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_close_finalize end viewport={viewport_id:?} shown={} presentation={:?} \
              recreate_after_hide={} host={}",
             self.fs_viewport_output.is_some(),
@@ -76582,7 +76638,7 @@ impl App {
                 .unwrap_or(false)
             && self.park_detached_context_as_live_media(ctx, id, "park_active_context_live_media")
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=parked_live_active_context passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -76595,7 +76651,7 @@ impl App {
             && self.current_viewer_context_contains_video()
             && self.park_current_viewer_context_as_live_media(ctx, "park_legacy_live_media")
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=parked_live_legacy passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -76605,7 +76661,7 @@ impl App {
             return true;
         }
         if source.is_some_and(|id| self.pause_viewer_context_for_handoff(ctx, id)) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=paused passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -76614,9 +76670,9 @@ impl App {
             ));
             return true;
         } else if let Some(id) = source_at_rest {
-            self.log_detached_image_window_debug(
-                "park_current_active_detached result=close_active_context".to_string(),
-            );
+            self.log_detached_image_window_debug(crate::safe_format!(
+                "park_current_active_detached result=close_active_context"
+            ));
             return self
                 .take_and_close_context_with_cause(
                     ctx,
@@ -76652,7 +76708,7 @@ impl App {
                 self.publish_effetune_auto_fullscreen();
                 self.detached_viewer_independent_active = false;
                 self.last_viewer_sync_stamp = None;
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "park_current_active_detached result=parked_legacy_detached fs_idx={:?} \
                      independent={} passive_windows={} session={:?}",
                     self.fullscreen_idx,
@@ -76662,7 +76718,7 @@ impl App {
                 ));
                 return true;
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=close_legacy_detached fs_idx={:?} \
                  independent={} passive_windows={}",
                 self.fullscreen_idx,
@@ -76706,7 +76762,7 @@ impl App {
             .detached_image_windows
             .iter()
             .position(|window| window.id == destination)?;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "snapshot_activation_handoff source={source:?} destination={destination} pos={pos} preserve_linked_still={preserve_fullfeature_linked_still}"
         ));
         Some((pos, self.detached_image_windows.remove(pos)))
@@ -77173,7 +77229,7 @@ impl App {
                 if self.start_detached_image_folder_open(path.clone()) {
                     FolderOpenOutcome::Loaded
                 } else {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "image_reopen_no_parent_for_async_folder_scan path={}",
                         path.display()
                     ));
@@ -77268,9 +77324,9 @@ impl App {
             &descriptor,
             ViewerContextDescriptor::Image { path } if path.parent().is_none()
         ) {
-            self.log_detached_image_window_debug(
-                "image_reopen_no_parent_before_detached_build".to_string(),
-            );
+            self.log_detached_image_window_debug(crate::safe_format!(
+                "image_reopen_no_parent_before_detached_build"
+            ));
             return false;
         }
         let target = Self::detached_book_context_target(&descriptor);
@@ -77326,7 +77382,7 @@ impl App {
                     !independent,
                     "detached_book_binding",
                 );
-                app.log_detached_image_window_debug(format!(
+                app.log_detached_image_window_debug(crate::safe_format!(
                     "allocate_window_id reason=start_active_detached_book_context id={window_id} \
              resumed={} context_serial={context_serial} folder_nav_reuse_once={}",
                     resume_window_id.is_some(),
@@ -78304,7 +78360,7 @@ impl App {
                 Resume::Still(idx)
             } else {
                 let Some(descriptor) = snapshot.reopen_descriptor.clone() else {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "passive_activate_aborted id={id} reason=no_reopen_route"
                     ));
                     return DetachedResumeOutcome::Rejected;
@@ -78319,7 +78375,7 @@ impl App {
                 if let ViewerContextDescriptor::Image { path } = &descriptor
                     && !path.parent().is_some_and(|parent| parent.is_dir())
                 {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "passive_activate_aborted id={id} reason=image_parent_missing"
                     ));
                     return DetachedResumeOutcome::Rejected;
@@ -78375,7 +78431,7 @@ impl App {
             DetachedWindowState::Resuming,
             "passive_activate_begin",
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "passive_activate_begin id={id} source={source:?} pos={pos} passive_remaining={}",
             self.detached_image_windows.len()
         ));
@@ -78435,7 +78491,7 @@ impl App {
             );
             self.detached_image_windows.insert(pos, snapshot);
         } else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "passive_activate_committed id={id} active_context={} session={:?}",
                 self.active_detached_context_debug_state(),
                 self.active_detached_session
@@ -78510,7 +78566,7 @@ impl App {
                     gamepad_outcome = Some(outcome);
                 }
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 60 == 0 {
-                    app.log_detached_image_window_debug(format!(
+                    app.log_detached_image_window_debug(crate::safe_format!(
                         "active_context_state frame={} window_id={:?} fs_idx={:?} \
                          independent={} session={:?} fs_shown={} presentation={:?} \
                          current_pending={} pending={} cache={} pdf_enum={} zip_enum={} \
@@ -78887,7 +78943,7 @@ impl App {
         ctx: Option<&egui::Context>,
     ) -> Option<DetachedImageWindowSnapshot> {
         let Some(idx) = self.fullscreen_idx else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "build_active_snapshot_failed reason=no_fullscreen_idx \
                  window_id={:?} pending={} cache={}",
                 self.detached_viewer_window_id(),
@@ -78897,7 +78953,7 @@ impl App {
             return None;
         };
         if !self.viewer_session_is_detached() || !self.viewer_item_supports_detached_still(idx) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "build_active_snapshot_failed reason=unsupported_or_not_detached idx={idx} \
                  session_detached={} supported={} window_id={:?} \
                  presentation={:?} pending={} cache={}",
@@ -79029,7 +79085,7 @@ impl App {
                 DetachedBuild::NotApplicable => "none",
                 DetachedBuild::Refused(_) => "refused",
             };
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "build_active_snapshot_failed reason=no_display_texture idx={idx} \
                  window_id={:?} current_pending={} pending={} \
                  cache={} thumb_loaded={} descriptor={} stamp={}",
@@ -79174,7 +79230,7 @@ impl App {
             }
         };
         let reopen_sync_stamp = self.viewer_sync_stamp_for_idx(idx);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "build_active_snapshot_ok id={id} idx={idx} \
              tex=({:.0}x{:.0}) descriptor={} stamp={} frozen_pages={} \
              current_pending={} pending={} cache={} placement={placement:?}",
@@ -79235,7 +79291,7 @@ impl App {
         );
         let title = self.detached_image_snapshot_title_for_idx(idx);
         let location = self.top_bar_location_text(idx);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "build_parked_live_media_snapshot_ok id={id} idx={idx} title={title:?} \
              placement={placement:?}"
         ));
@@ -79347,7 +79403,7 @@ impl App {
         self.publish_effetune_auto_fullscreen();
         self.detached_viewer_independent_active = false;
         self.last_viewer_sync_stamp = None;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_media_committed id={snapshot_id} reason={reason} passive_windows={}",
             self.detached_image_windows.len()
         ));
@@ -79420,7 +79476,7 @@ impl App {
             idx,
             DetachedWindowSeed::for_adoption(viewer_adoption),
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "materialized_physical_context_promoted idx={idx} main_items={} active_context=true",
             self.items.len()
         ));
@@ -79520,7 +79576,7 @@ impl App {
         self.publish_effetune_auto_fullscreen();
         self.detached_viewer_independent_active = false;
         self.last_viewer_sync_stamp = None;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_media_committed id={snapshot_id} reason={reason} passive_windows={}",
             self.detached_image_windows.len()
         ));
@@ -79619,7 +79675,7 @@ impl App {
                 .active_detached_session
                 .map(|session| format!("{:?}", session.source))
                 .unwrap_or_else(|| "None".to_string());
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "preserve_active_detached_for_main_change skipped fs_idx={:?} \
                  session_detached={} independent={} active_context={} \
                  window_id={:?} actual_session_window={actual_session_window:?} \
@@ -79639,7 +79695,7 @@ impl App {
         let parked_as_fullfeature_linked_still =
             preserve_fullfeature_linked_still && self.fullfeature_linked_still_media_window_mode();
         let parked = self.park_active_detached_image_window();
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "preserve_active_detached_for_main_change result={parked} \
              fs_idx={:?} window_id={:?} passive_windows={} active_context={} \
              session_before_handoff={:?}",
@@ -79873,7 +79929,7 @@ impl App {
         self.detached_viewer_open_next_still_detached_once = false;
         self.detached_viewer_focus_requested = false;
         self.last_viewer_sync_stamp = None;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "promote_detached_video_for_main_context_change window_id={window_id} idx={idx}"
         ));
         true
@@ -79952,7 +80008,7 @@ impl App {
                 true,
                 "always_new_window_binding",
             );
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "allocate_window_id reason=prepare_detached_image_windows_for_open id={window_id} \
                  idx={idx} current_idx={current_idx:?} always_new={always_new} \
                  grid_intent={} folder_nav_reuse_once={} \
@@ -80357,9 +80413,9 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn win32_hwnd_debug_state(hwnd_raw: u64) -> String {
+    pub(crate) fn win32_hwnd_debug_state(hwnd_raw: u64) -> mimageviewer_safe_log::SafeText {
         if hwnd_raw == 0 {
-            return "hwnd=0".to_string();
+            return crate::safe_format!("hwnd=0");
         }
 
         use windows::Win32::Foundation::{HWND, RECT};
@@ -80375,7 +80431,7 @@ impl App {
             let mut rect = RECT::default();
             let rect_ok = alive && GetWindowRect(hwnd, &mut rect).is_ok();
             if rect_ok {
-                format!(
+                crate::safe_format!(
                     "hwnd=0x{hwnd_raw:x} alive={alive} visible={visible} iconic={iconic} \
                      rect=({},{} {}x{})",
                     rect.left,
@@ -80384,7 +80440,7 @@ impl App {
                     rect.bottom - rect.top
                 )
             } else {
-                format!(
+                crate::safe_format!(
                     "hwnd=0x{hwnd_raw:x} alive={alive} visible={visible} iconic={iconic} rect=<none>"
                 )
             }
@@ -80453,7 +80509,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn detached_viewer_host_debug_state(&self) -> String {
+    pub(crate) fn detached_viewer_host_debug_state(&self) -> mimageviewer_safe_log::SafeText {
         let hwnd = self
             .active_detached_hwnd_window_id()
             .map(|window_id| self.detached_window_hwnd_raw_for_window_id(window_id))
@@ -81263,7 +81319,7 @@ impl App {
         opening_idx: usize,
         list_change: GridOpenListChange,
     ) -> bool {
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "park_active_context_for_grid_open begin active_context={} session={:?} \
              fs_idx={:?} presentation={:?} window_id={:?} independent={} \
              passive_windows={}",
@@ -81277,7 +81333,7 @@ impl App {
         ));
         if self.active_detached_context_is_at_rest() {
             let ok = self.park_and_close_current_active_detached_viewer(ctx);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_active_context_for_grid_open result={ok} passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -81314,7 +81370,7 @@ impl App {
                 return true;
             }
             let ok = self.park_and_close_current_active_detached_viewer(ctx);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_active_context_for_grid_open result={ok} reason=unbundled_media \
                  passive_windows={} session={:?}",
                 self.detached_image_windows.len(),
@@ -81458,7 +81514,7 @@ impl App {
             .collect::<Vec<_>>();
         let [(pos, window_id)] = candidates.as_slice() else {
             if candidates.len() > 1 {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "fullfeature_linked_still_reuse_skipped reason=ambiguous candidates={candidates:?}"
                 ));
             }
@@ -81483,7 +81539,7 @@ impl App {
         );
         self.finish_detached_output_activation();
         self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "fullfeature_linked_still_reuse id={window_id} idx={idx} title={:?} passive_remaining={}",
             snapshot.title,
             self.detached_image_windows.len()
@@ -81499,7 +81555,7 @@ impl App {
         viewer_adoption: ViewerOpenAdoption,
     ) {
         if let Some(request) = viewer_adoption.request() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "presentation_open request_id={} intent={:?} idx={idx}",
                 request.id(),
                 request.intent
@@ -81535,7 +81591,7 @@ impl App {
             self.detached_viewer_no_activate_once = false;
             self.clear_pending_main_foreground_reclaim();
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "prepare_viewer_presentation_open_begin idx={idx} entering_video={entering_native_video} \
              item_kind={} resolved={presentation:?} detached_still={detached_still} \
              independent_still={independent_detached_still} fs_idx_before={:?} \
@@ -81577,7 +81633,7 @@ impl App {
             {
                 // I8 keeps the reserved binding private until commit. The build transaction owner
                 // begins this session immediately after publishing that binding.
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "defer_session_begin_until_build_commit window_id={id}"
                 ));
             } else {
@@ -81646,7 +81702,7 @@ impl App {
         // source-swap / terminal event が世代付きで完結させるため、ここでは破棄しない。
         self.video_presentation_transition
             .sync_stable(self.viewer_presentation);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "prepare_viewer_presentation_open_state idx={idx} presentation={:?} \
              fs_idx={:?} session={:?} window_id={:?} independent={} \
              focus_requested={} last_stamp={} passive_windows={}",
@@ -81853,14 +81909,14 @@ impl App {
         self.detached_viewer_folder_nav_reuse_window_once = false;
         if reuse {
             self.fs_open_intent_from_grid = false.into();
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "folder_nav_reuse_window_open idx={idx} window_id={:?} \
                  generation={} presentation={presentation:?}",
                 self.detached_viewer_window_id(),
                 self.fs_viewport_generation
             ));
         } else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "folder_nav_reuse_window_skip idx={idx} window_id={:?} \
                  presentation={presentation:?} supports_still={} grid_intent={}",
                 self.detached_viewer_window_id(),
@@ -101840,19 +101896,26 @@ impl App {
             return;
         }
         let entry_load_seq = self.fs_cache.get(&idx).map(FsCacheEntry::load_seq);
+        let key = self.perf_item_key(idx);
         let signature = format!(
             "idx={idx} state={state:?} entry_load_seq={entry_load_seq:?} \
              input_seq={} items_generation={} key={:?}",
-            self.input_seq,
-            self.items_generation,
-            self.perf_item_key(idx)
+            self.input_seq, self.items_generation, key
         );
         if self.fs_load_skip_signature.as_deref() == Some(signature.as_str()) {
             return;
         }
         self.fs_load_skip_signature = Some(signature.clone());
         crate::log!(
-            "[fs-load] page on screen considered already loaded, no load issued: {signature}"
+            "[fs-load] page on screen considered already loaded, no load issued: idx={idx} state={} entry_load_seq={entry_load_seq:?} input_seq={} items_generation={} key={:?}",
+            match state {
+                FsPageLoadState::DisplayReady(source) =>
+                    crate::safe_format!("DisplayReady({source:?})"),
+                other => crate::safe_format!("{other:?}"),
+            },
+            self.input_seq,
+            self.items_generation,
+            key
         );
     }
 
@@ -103242,15 +103305,8 @@ impl App {
                             "source_generation": key.edit_key.source_gen,
                             "speculative": speculative,
                             "shared": shared_registration,
-                            "texture": format!("{:?}", texture.id()),
-                            "options": format!(
-                                                                "{:?}",
-                                                                if pending.nearest_sampler {
-                                                                    egui::TextureOptions::NEAREST
-                                                                } else {
-                                                                    DISPLAY_IMAGE_TEXTURE_OPTIONS
-                                                                }
-                                                            ),
+                            "texture": crate::log_words::texture_id(texture.id()),
+                            "options": if pending.nearest_sampler { "nearest" } else { "display" },
                             "bytes": crate::vram_budget::rgba8_texels_to_bytes(
                                                                 crate::vram_budget::texture_size_texels(
                                                                     texture.resolution(),
@@ -103343,10 +103399,7 @@ impl App {
                         fields.extend([
                             (
                                 "colorize_context",
-                                crate::perf_value!(format!(
-                                    "{:?}",
-                                    self.projected_viewer_context_id()
-                                )),
+                                crate::perf_value!(self.projected_viewer_context_id().serial()),
                             ),
                             (
                                 "items_generation",
@@ -103354,7 +103407,7 @@ impl App {
                             ),
                             (
                                 "texture_id",
-                                crate::perf_value!(format!("{:?}", texture.id())),
+                                crate::perf_value!(crate::log_words::texture_id(texture.id())),
                             ),
                         ]);
                         if let Some(stats) = timing.colorize_stats {
@@ -104705,8 +104758,8 @@ impl App {
             "[editing pack] 被写体マットモデル: {}",
             self.subject_matte_path
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(未導入)".to_string())
+                .map(|p| crate::safe_format!("{}", p.display()))
+                .unwrap_or_else(|| crate::safe_format!("(未導入)"))
         );
     }
 
@@ -105961,7 +106014,7 @@ impl App {
                 self.finish_detached_close_owner(owner, reason);
             }
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "apply_egui_viewer_presentation idx={idx:?} target={target_presentation:?} \
              reason={reason} fs_idx={:?} presentation={:?} session={:?} \
              window_id={:?} independent={} passive_windows={}",
@@ -106016,7 +106069,7 @@ impl App {
             return;
         }
         #[cfg(windows)]
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "toggle_detached_viewer_mode_begin enabled={} fs_idx={:?} presentation={:?} \
              active_context={} session={:?} window_id={:?} independent={} \
              passive_windows={} open_next_detached_once={} grid_intent={}",
@@ -106122,7 +106175,7 @@ impl App {
         let mut depth_feedback = None;
         #[cfg(windows)]
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "toggle_detached_viewer_mode_flipped enabled={} fs_idx={:?} presentation={:?} \
                  active_context={} session={:?} window_id={:?} independent={} \
                  passive_windows={}",

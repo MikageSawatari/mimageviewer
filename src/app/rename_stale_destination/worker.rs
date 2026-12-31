@@ -384,7 +384,7 @@ fn run_parking_in_range(
         seq = 0,
         {
             "elapsed_ms": started.elapsed().as_millis(),
-            "range": format!("{range:?}"),
+            "range": range,
             "archives": report.cache_pairs.len(),
             "rows": report.migration.rows,
             "errors": report.migration.errors.len(),

@@ -1523,7 +1523,7 @@ fn preflight_candidates(
             "preflight",
             seq = 0,
             {
-                "collection_id": collection_id.as_uuid().to_string(),
+                "collection_id": collection_id.as_uuid(),
                 "request_sequence": request_sequence,
                 "candidates": candidates_count,
                 "inspected": inspected,
@@ -2387,7 +2387,7 @@ impl App {
                 "navigation_begin",
                 seq = 0,
                 {
-                    "collection_id": request.origin.collection_id.as_uuid().to_string(),
+                    "collection_id": request.origin.collection_id.as_uuid(),
                     "request_sequence": request.origin.intent_sequence,
                     "request_id": request.lease.request_id(),
                     "surface_generation": request.origin.surface_generation,
@@ -3294,22 +3294,22 @@ impl App {
                 );
                 if let Some(start) = perf_start {
                     crate::perf_event!(
-                        "collection",
-                        "navigation_prepare",
-                        seq = 0,
-                        {
-                            "collection_id": collection_id.as_uuid().to_string(),
-                            "request_sequence": request_sequence,
-                            "revision": exact_revision,
-                            "entries": snapshot.entries.len(),
-                            "ms": start.elapsed().as_secs_f64() * 1000.0,
-                            "outcome": match &result {
-                                    Ok(_) => "ok",
-                                    Err(CollectionPrepareError::Cancelled) => "cancelled",
-                                    Err(_) => "error",
-                                },
-                        },
-                    );
+                                           "collection",
+                                           "navigation_prepare",
+                                           seq = 0,
+                                           {
+                                               "collection_id": collection_id.as_uuid(),
+                                               "request_sequence": request_sequence,
+                                               "revision": exact_revision,
+                                               "entries": snapshot.entries.len(),
+                                               "ms": start.elapsed().as_secs_f64() * 1000.0,
+                                               "outcome": match &result {
+                                                       Ok(_) => crate::safe_format!("ok"),
+                    Err(CollectionPrepareError::Cancelled) => crate::safe_format!("cancelled"),
+                    Err(_) => crate::safe_format!("error"),
+                                                   },
+                                           },
+                                       );
                 }
                 let _ = sender.send(result);
             });
@@ -5280,7 +5280,7 @@ impl App {
                 "navigation_decision",
                 seq = 0,
                 {
-                    "collection_id": request.origin.collection_id.as_uuid().to_string(),
+                    "collection_id": request.origin.collection_id.as_uuid(),
                     "request_sequence": request.origin.intent_sequence,
                     "revision": prepared.collection_revision,
                     "entries": prepared.entries.len(),
@@ -5986,7 +5986,7 @@ fn collection_navigation_root_install_event(
         "navigation_root_install",
         seq = 0,
         {
-            "collection_id": request.origin.collection_id.as_uuid().to_string(),
+            "collection_id": request.origin.collection_id.as_uuid(),
             "request_sequence": request.origin.intent_sequence,
             "revision": prepared.collection_revision,
             "entries": prepared.entries.len(),

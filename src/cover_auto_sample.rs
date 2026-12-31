@@ -247,7 +247,7 @@ impl SampleMetrics {
                 "selected": self.selected,
                 "read": self.read,
                 "skipped_limit": self.skipped_limit,
-                "bytes": self.bytes,
+                "bytes": mimageviewer_safe_log::RoundedBytes::new(self.bytes as u64),
                 "list_ms": self.list_ms,
                 "read_ms": self.read_ms,
                 "outcome": outcome,

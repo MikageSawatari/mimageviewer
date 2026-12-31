@@ -206,7 +206,7 @@ fn format_modifiers(modifiers: egui::Modifiers) -> SafeValue {
     .into_safe_value()
 }
 
-fn non_printable_key(key: egui::Key) -> bool {
+pub(crate) fn non_printable_key(key: egui::Key) -> bool {
     use egui::Key;
     (Key::F1..=Key::F35).contains(&key)
         || matches!(
@@ -238,7 +238,7 @@ fn non_printable_key(key: egui::Key) -> bool {
         )
 }
 
-fn diagnostic_chord(key: egui::Key, modifiers: egui::Modifiers) -> bool {
+pub(crate) fn diagnostic_chord(key: egui::Key, modifiers: egui::Modifiers) -> bool {
     use egui::Key;
     !modifiers.alt
         && (modifiers.ctrl || modifiers.command || modifiers.mac_cmd)
@@ -248,7 +248,7 @@ fn diagnostic_chord(key: egui::Key, modifiers: egui::Modifiers) -> bool {
         )
 }
 
-fn key_label(key: egui::Key) -> SafeText {
+pub(crate) fn key_label(key: egui::Key) -> SafeText {
     match key {
         egui::Key::A => crate::safe_format!("A"),
         egui::Key::C => crate::safe_format!("C"),

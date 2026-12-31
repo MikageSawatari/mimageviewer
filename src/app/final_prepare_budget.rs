@@ -523,11 +523,13 @@ impl App {
                             ),
                             (
                                 "source_texture_id",
-                                crate::perf_value!(format!("{:?}", key.source_texture_id())),
+                                crate::perf_value!(crate::log_words::texture_id(
+                                    key.source_texture_id()
+                                )),
                             ),
                             (
                                 "output_texture_id",
-                                crate::perf_value!(format!("{output_texture_id:?}")),
+                                crate::perf_value!(crate::log_words::texture_id(output_texture_id)),
                             ),
                             ("native_key", crate::perf_value!(key.perf_key())),
                             (
@@ -536,7 +538,11 @@ impl App {
                             ),
                             (
                                 "roi",
-                                crate::perf_value!(format!("{:?}", key.visible_source_uv_rect())),
+                                crate::perf_value!(
+                                    key.visible_source_uv_rect().map(|rect| [
+                                        rect.min.x, rect.min.y, rect.max.x, rect.max.y
+                                    ])
+                                ),
                             ),
                             (
                                 "target",

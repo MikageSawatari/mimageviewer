@@ -659,8 +659,8 @@ impl Fmp4Segmenter {
         crate::log!(
             "remote-stream fMP4 muxer: codecs={codecs} output={} fragment_ticks={fragment_duration_ticks}",
             dimensions.map_or_else(
-                || "audio-only".to_owned(),
-                |(width, height)| format!("{width}x{height}")
+                || crate::safe_format!("audio-only"),
+                |(width, height)| crate::safe_format!("{width}x{height}")
             )
         );
 

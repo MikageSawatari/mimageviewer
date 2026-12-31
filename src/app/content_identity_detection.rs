@@ -41,9 +41,10 @@ impl App {
             .unwrap_or_else(|| Arc::clone(&self.content_identity_fallback_io_sem));
         match ContentIdentityIndexLoadPending::spawn(io_sem) {
             Ok(pending) => self.content_identity_index_load_pending = Some(pending),
-            Err(error) => self.mark_content_identity_ledger_unusable(format!(
-                "index loader thread spawn failed: {error}"
-            )),
+            Err(error) => self.mark_content_identity_ledger_unusable(
+                format!("index loader thread spawn failed: {error}"),
+                crate::safe_format!("index loader thread spawn failed: {error}"),
+            ),
         }
     }
 
@@ -385,14 +386,16 @@ impl App {
             }
             Some(Ok(Err(error))) => {
                 self.content_identity_index_load_pending = None;
-                self.mark_content_identity_ledger_unusable(format!(
-                    "detection index load failed: {error}"
-                ));
+                self.mark_content_identity_ledger_unusable(
+                    format!("detection index load failed: {error}"),
+                    crate::safe_format!("detection index load failed: {error}"),
+                );
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.content_identity_index_load_pending = None;
                 self.mark_content_identity_ledger_unusable(
                     "detection index loader disconnected".to_string(),
+                    crate::safe_format!("detection index loader disconnected"),
                 );
             }
             Some(Err(mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(POLL_INTERVAL),
@@ -400,11 +403,15 @@ impl App {
         }
     }
 
-    fn mark_content_identity_ledger_unusable(&mut self, detail: String) {
+    fn mark_content_identity_ledger_unusable(
+        &mut self,
+        detail: String,
+        log_detail: mimageviewer_safe_log::SafeText,
+    ) {
         self.content_identity_index = ContentIdentityIndex::default();
         self.content_identity_updates_before_load.clear();
         self.content_identity_ledger_state = ContentIdentityLedgerState::Unusable(detail.clone());
-        crate::log!("content_identity: ledger unusable: {detail}");
+        crate::log!("content_identity: ledger unusable: {log_detail}");
         self.show_feedback_warning(
             "コピー・移動したファイルの編集内容の復元を利用できません".to_string(),
         );

@@ -2060,12 +2060,8 @@ impl App {
             crate::video::normalize_types::NormalizeUiState::Scanning => "scanning",
         };
         let source_epoch = player.native_source_epoch();
-        let native_placement = source_epoch.map(|_| {
-            format!(
-                "{:?}",
-                Self::viewer_presentation_to_native_video_placement(presentation)
-            )
-        });
+        let native_placement =
+            source_epoch.map(|_| Self::viewer_presentation_to_native_video_placement(presentation));
         let scan_active = self.normalize_state.as_ref().is_some_and(|state| {
             state.owner_context_id == self.projected_viewer_context_id()
                 && state.fs_idx == fs_idx
@@ -2083,7 +2079,7 @@ impl App {
                 "window_id": self.detached_viewer_window_id(),
                 "fs_idx": fs_idx as u64,
                 "reason": reason,
-                "presentation": format!("{presentation:?}"),
+                "presentation": presentation,
                 "native_placement": native_placement,
                 "placement_generation": player
                         .native_committed_generation(),
@@ -3142,7 +3138,7 @@ impl App {
                     crate::presentation_observer::WindowRole::Host,
                     hwnd,
                     "transition_owner",
-                    format!("value=true maximized={maximized}"),
+                    crate::safe_format!("value=true maximized={maximized}"),
                 );
             }
             super::PresentationTransitionEffect::FocusHost { request, hwnd } => {
@@ -3165,7 +3161,7 @@ impl App {
                     crate::presentation_observer::WindowRole::Host,
                     hwnd,
                     "transition_owner",
-                    "viewport_command=Focus",
+                    crate::safe_format!("viewport_command=Focus"),
                 );
             }
             super::PresentationTransitionEffect::DestroyHost {
@@ -3187,7 +3183,7 @@ impl App {
                     crate::presentation_observer::WindowRole::Host,
                     hwnd,
                     "transition_owner",
-                    "desired_output=removed",
+                    crate::safe_format!("desired_output=removed"),
                 );
             }
             super::PresentationTransitionEffect::ApplyPresentation {
@@ -3384,8 +3380,8 @@ impl App {
                  reason={reason} child=0x{child_hwnd:x} child_parent={} \
                  current_host=0x{current_host_hwnd:x} host_generation={}",
                 child_parent_hwnd
-                    .map(|parent| format!("0x{parent:x}"))
-                    .unwrap_or_else(|| "none".to_string()),
+                    .map(|parent| crate::safe_format!("0x{parent:x}"))
+                    .unwrap_or_else(|| crate::safe_format!("none")),
                 self.detached_viewer_host_generation
             );
         }
@@ -4883,7 +4879,7 @@ impl App {
                         self.log_detached_viewport_placement_event(
                             "vst_overlap_clamp",
                             "native_set_window_pos",
-                            format!(
+                            crate::safe_format!(
                                 "hwnd=0x{raw:x} old=({},{} {}x{}) new_top={t} \
                                  overlaps_top={overlaps_top_band} overlaps_bottom={overlaps_bottom_band}",
                                 rect.left,
@@ -7487,7 +7483,10 @@ impl App {
             }
             crate::video::native_window::NativeVideoWindowEvent::KeyUp(key) => {
                 if crate::mouse_seek_debug::is_comparison_key(key.virtual_key) {
-                    crate::mouse_seek_debug::log_app_key(key.receipt, "release_no_action");
+                    crate::mouse_seek_debug::log_app_key(
+                        key.receipt,
+                        crate::safe_format!("release_no_action"),
+                    );
                 }
             }
             crate::video::native_window::NativeVideoWindowEvent::Text(_) => {}
@@ -10551,7 +10550,7 @@ impl App {
             .enumerate()
             .map(|(idx, slot)| NativeOverlayVst3ChainSlot {
                 idx,
-                key_label: crate::adjustment::slot_key_label(idx),
+                key_label: crate::adjustment::slot_key_label(idx).as_str().to_owned(),
                 name: slot.as_ref().map(|slot| slot.name.clone()),
                 plugin_count: slot.as_ref().map(|slot| slot.plugins.len()).unwrap_or(0),
             })
@@ -13099,7 +13098,12 @@ impl App {
         };
         let msg = format!("{count} 件をクリップボードへコピーしました ({unit_label})");
         crate::log!(
-            "video bookmark export: {msg} ({})",
+            "video bookmark export: count={count} unit={} ({})",
+            if seconds_only {
+                "seconds"
+            } else {
+                "milliseconds"
+            },
             path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
         );
         self.show_native_video_overlay_toast(msg, true);
@@ -13467,7 +13471,7 @@ impl App {
                 ) => crate::safe_format!("press_mouse_forward_routed"),
                 _ => outcome.format(),
             };
-            crate::mouse_seek_debug::log_app_key(key.receipt, route_outcome.as_str());
+            crate::mouse_seek_debug::log_app_key(key.receipt, route_outcome);
         }
         log_native_video_key_diagnostic(NativeVideoKeyDiagnosticRecord {
             seq,

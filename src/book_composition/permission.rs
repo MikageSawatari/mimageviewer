@@ -55,12 +55,13 @@ impl CompositionTrace {
     pub(crate) fn event(&self, kind: &str, key: impl FnOnce() -> String) {
         if let Some((started, id)) = self.stamp {
             {
+                let key = key();
                 let fields = crate::perf_fields!(    "trace_id": id,
     "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0));
                 crate::perf_event!(
                     "book_composition",
                     kind,
-                    optional_key = Some(&key()),
+                    optional_key = Some(&key),
                     seq = 0,
                     fields
                 )

@@ -1775,9 +1775,13 @@ fn build_launch_operation_inner(
     // (2026-09-01 利用者要望)。
     if log_plan {
         crate::log!(
-            "external_tool: plan tool={:?} selection={:?} launch={} targets={} processes={} files_per_process={:?}",
+            "external_tool: plan tool={:?} selection={} launch={} targets={} processes={} files_per_process={:?}",
             tool.display_name(),
-            tool.selection,
+            match tool.selection {
+                SelectionPolicy::Single => "Single",
+                SelectionPolicy::Each => "Each",
+                SelectionPolicy::Batch => "Batch",
+            },
             match &tool.launch {
                 ExternalToolLaunch::Executable(_) => "Executable",
                 ExternalToolLaunch::Association { .. } => "Association",
@@ -1785,10 +1789,11 @@ fn build_launch_operation_inner(
             },
             target_count,
             requests.len(),
-            requests
-                .iter()
-                .map(|request| request.files.len())
-                .collect::<Vec<_>>(),
+            mimageviewer_safe_log::SafeValue::array(
+                requests
+                    .iter()
+                    .map(|request| crate::perf_value!(request.files.len()))
+            ),
         );
     }
     Ok(ExternalLaunchOperation {

@@ -269,16 +269,20 @@ impl ShellOperationLog {
             crate::log!("{prefix}: item id={id} results lock failed");
         }
         let abort = match outcome.abort_query {
-            Ok(value) => format!("Ok({value})"),
-            Err(hr) => format!("Err(0x{hr:08X})"),
+            Ok(value) => crate::safe_format!("Ok({value})"),
+            Err(hr) => crate::safe_format!("Err(0x{hr:08X})"),
         };
         let first_failed = match outcome.counts.first_failed_hresult {
-            Some(hr) => format!("0x{hr:08X}"),
-            None => "None".to_owned(),
+            Some(hr) => crate::safe_format!("0x{hr:08X}"),
+            None => crate::safe_format!("None"),
         };
         crate::log!(
-            "{prefix}: end id={id} classification={:?} perform=0x{:08X} abort={abort} processed={} failed={} cancelled={} skipped={} pending={} merged={} first_failed_hresult={first_failed}",
-            outcome.classification(),
+            "{prefix}: end id={id} classification={} perform=0x{:08X} abort={abort} processed={} failed={} cancelled={} skipped={} pending={} merged={} first_failed_hresult={first_failed}",
+            match outcome.classification() {
+                ShellOperationClassification::Completed => "Completed",
+                ShellOperationClassification::Interrupted => "Interrupted",
+                ShellOperationClassification::Failed => "Failed",
+            },
             outcome.perform_hresult,
             outcome.counts.processed,
             outcome.counts.failed,

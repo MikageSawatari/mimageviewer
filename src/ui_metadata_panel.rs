@@ -1900,7 +1900,7 @@ impl App {
                     ("selected_by", crate::perf_value!(selected_by)),
                     (
                         "viewport",
-                        crate::perf_value!(format!("{:?}", ctx.viewport_id())),
+                        crate::perf_value!(crate::log_words::viewport_id(ctx.viewport_id())),
                     ),
                     (
                         "selected_current",

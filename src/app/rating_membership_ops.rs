@@ -68,8 +68,8 @@ impl App {
             self.rating_session_write_generation,
             self.items_generation,
             before
-                .map(|stars| stars.to_string())
-                .unwrap_or_else(|| "unknown(cache/session unavailable)".into()),
+                .map(|stars| crate::safe_format!("{stars}"))
+                .unwrap_or_else(|| crate::safe_format!("unknown(cache/session unavailable)")),
             self.settings.rating_filter,
             self.effective_rating_filter(),
             self.effective_rating_filter()[after.min(5) as usize],

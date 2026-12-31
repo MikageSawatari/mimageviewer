@@ -247,7 +247,7 @@ pub(crate) fn record_pending_disposition(
         )
         .into_safe_value();
         let mut composite_key = crate::perf_fields!(
-            "params_hash": key.params_hash,
+            "params_hash": mimageviewer_safe_log::StableId::new(key.params_hash),
             "bg": key.bg,
         );
         composite_key.insert("edit_key", edit_key.clone());
@@ -255,7 +255,7 @@ pub(crate) fn record_pending_disposition(
             "request_id": event.request_id,
             "context": event.context,
             "idx": key.edit_key.idx,
-            "params_hash": key.params_hash,
+            "params_hash": mimageviewer_safe_log::StableId::new(key.params_hash),
             "state": event.state,
             "frame": frame,
             "pass": pass,

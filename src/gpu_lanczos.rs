@@ -1527,7 +1527,7 @@ fn record_native_lookup(
     }
     {
         let fields = crate::perf_fields!(    "renderer": render_state.map(|state| state.renderer.read().diag_id()),
-    "source_texture_id": format!("{:?}", resource.source_texture_id()),
+    "source_texture_id": crate::log_words::texture_id(resource.source_texture_id()),
     "native_key": key.map(|key| key.perf_key()),
     "outcome": outcome);
         crate::perf_event!("fs", "final_prepare_native_lookup", seq = 0, fields)

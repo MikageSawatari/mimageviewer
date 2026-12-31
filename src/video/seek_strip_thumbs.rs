@@ -2135,12 +2135,16 @@ fn process_window_request(
     };
     if !unresolved.is_empty() {
         crate::log!(
-            "[video-seek-strip] window {} left cells unresolved: exit={exit_reason} planned={:?} unresolved={unresolved:?}",
+            "[video-seek-strip] window {} left cells unresolved: exit={exit_reason} planned={} unresolved={}",
             request.id,
-            planned_cells
-                .iter()
-                .map(|(index, _)| *index)
-                .collect::<Vec<_>>(),
+            mimageviewer_safe_log::SafeValue::array(
+                planned_cells
+                    .iter()
+                    .map(|(index, _)| crate::perf_value!(index))
+            ),
+            mimageviewer_safe_log::SafeValue::array(
+                unresolved.iter().map(|index| crate::perf_value!(index))
+            ),
         );
     }
     emit_decode(path, &request, runtime, &metrics, superseded);
@@ -2360,7 +2364,7 @@ fn emit_open_once(
                 "keyframe_count": keyframe_count as u64,
                 "cache_hits": cache_hits as u64,
                 "open_ms": open_ms,
-                "decode_path": decode_path,
+                "decode_path": crate::video::decoder::decode_path_log(decode_path.as_ref()),
             },
         );
     }
@@ -2395,7 +2399,7 @@ fn emit_decode(
                 "runs": metrics.runs as u64,
                 "superseded": superseded,
                 "discarded_cells": metrics.discarded_on_supersede as u64,
-                "decode_path": decode_path,
+                "decode_path": crate::video::decoder::decode_path_log(decode_path.as_ref()),
             },
         );
     }
@@ -2603,14 +2607,14 @@ impl SeekStripDecoder {
             (dst_w, dst_h)
         };
         crate::log!(
-            "video-seek-strip-thumbs decoder ready: codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation={orientation:?}",
-            codec_id.name(),
+            "video-seek-strip-thumbs decoder ready: codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation_rotation={} orientation_reflected={}",
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             decoder.decoder_log_name(),
-            if decoder.hw_decode_active() {
+            crate::video::decoder::decode_path_log(if decoder.hw_decode_active() {
                 "hw_d3d11va"
             } else {
                 "sw"
-            },
+            }),
             decoder.d3d11va_supported(),
             decoder.d3d11va_config(),
             src_w,
@@ -2619,6 +2623,8 @@ impl SeekStripDecoder {
             scaled_h,
             dst_w,
             dst_h,
+            orientation.rotation_degrees(),
+            orientation.is_reflected(),
         );
 
         Ok(Self {

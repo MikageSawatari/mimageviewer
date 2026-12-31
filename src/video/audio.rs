@@ -1206,7 +1206,7 @@ fn trace_handoff_reset(
     let latency_frames = bridge.total_latency_samples();
     crate::log!(
         "[audio-dsp] handoff_reset: pump_instance={pump_instance} stage={stage} latency_frames={} acknowledged={}",
-        bridge.total_latency_samples(),
+        latency_frames,
         result.is_ok()
     );
     if crate::perf::is_enabled() {

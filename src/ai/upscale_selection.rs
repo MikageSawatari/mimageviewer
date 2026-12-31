@@ -520,15 +520,11 @@ pub(crate) fn resolve_upscale(
             ]);
             info.selection_slot = Some(*number);
             let result = snapshot.evaluate(*number, dims, category, mode);
-            let label = snapshot
-                .slot(*number)
-                .map_or_else(|| format!("選択 {number}"), |slot| slot.label(*number));
-            crate::log!(
-                "[AI] {label} → {}",
-                result
-                    .as_ref()
-                    .map_or("拡大しない", |kind| kind.display_label())
+            let model = result.as_ref().map_or_else(
+                |_| crate::safe_format!("none"),
+                |kind| crate::safe_format!("{}", kind.log_label().as_ref()),
             );
+            crate::log!("[AI] selection={number} model={model}");
             match result {
                 Ok(kind) => Some(kind),
                 Err(reason) => {

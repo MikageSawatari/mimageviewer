@@ -1142,7 +1142,7 @@ fn emit_open_perf(timings: &OpenTimings, error: Option<&CollectionStoreError>) {
             "validate_ms": timings.validate.as_secs_f64() * 1000.0,
             "backup_ms": timings.backup.as_secs_f64() * 1000.0,
             "schema_ms": timings.schema.as_secs_f64() * 1000.0,
-            "outcome": if error.is_some() { "error" } else { "ok" },
+            "outcome": if error.is_some() { crate::safe_format!("error") } else { crate::safe_format!("ok") },
         },
     );
 }
@@ -1157,7 +1157,7 @@ fn emit_backup_perf(elapsed: Duration, outcome: &'static str) {
         seq = 0,
         {
             "trigger": "first_mutation",
-            "outcome": outcome,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
             "ms": elapsed.as_secs_f64() * 1000.0,
         },
     );

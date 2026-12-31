@@ -558,6 +558,9 @@ rhai = { version = "1", features = ["sync", "internals"] }
 regex = "1"
 mimalloc = { version = "0.1.52", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Dimension-only image fixtures; never send these images to a renderer.
 epaint = { version = "0.38.0", features = ["miv-test-metadata-image"] }

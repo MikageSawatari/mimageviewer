@@ -711,7 +711,7 @@ pub(crate) fn record_next_event(
         {
             "stage": stage,
             "idx": target.idx,
-            "key": format!("{:?}", key.texture_id),
+            "key": crate::log_words::texture_id(key.texture_id),
             "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0),
         },
     );

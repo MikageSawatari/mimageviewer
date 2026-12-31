@@ -1183,7 +1183,7 @@ impl PumpRuntime {
                     crate::presentation_observer::WindowRole::Presenter,
                     action_hwnd,
                     "native_window_pump",
-                    format!("epoch={}", action_host.unwrap().epoch.0),
+                    crate::safe_format!("epoch={}", action_host.unwrap().epoch.0),
                 );
             }
         }
@@ -1247,7 +1247,7 @@ impl PumpRuntime {
                         crate::presentation_observer::WindowRole::Presenter,
                         window.hwnd().0 as usize as u64,
                         "native_window_pump::Raise",
-                        format!("epoch={}", host.epoch.0),
+                        crate::safe_format!("epoch={}", host.epoch.0),
                     );
                 }
                 Ok(())

@@ -492,7 +492,14 @@ fn emit(inner: &CollectionReadLeaseInner, now: Instant, outcome: &'static str) {
             "wall_ms",
             crate::perf_value!(wall_elapsed(&inner.state, now).as_secs_f64() * 1000.0),
         ),
-        ("outcome", crate::perf_value!(outcome)),
+        (
+            "outcome",
+            crate::perf_value!(if outcome == "ok" {
+                crate::safe_format!("ok")
+            } else {
+                crate::safe_format!("{outcome}")
+            }),
+        ),
     ];
     if let Some(context) = inner.scope.context {
         fields.push(("context", crate::perf_value!(context)));

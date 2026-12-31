@@ -525,14 +525,14 @@ impl SeekThumbnailDecoder {
             (dst_w, dst_h)
         };
         crate::log!(
-            "video-thumb: decoder ready codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation={:?}",
-            codec_id.name(),
+            "video-thumb: decoder ready codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation_rotation={} orientation_reflected={}",
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
             decoder.decoder_log_name(),
-            if decoder.hw_decode_active() {
+            crate::video::decoder::decode_path_log(if decoder.hw_decode_active() {
                 "hw_d3d11va"
             } else {
                 "sw"
-            },
+            }),
             decoder.d3d11va_supported(),
             decoder.d3d11va_config(),
             src_w,
@@ -541,7 +541,8 @@ impl SeekThumbnailDecoder {
             scaled_h,
             dst_w,
             dst_h,
-            orientation,
+            orientation.rotation_degrees(),
+            orientation.is_reflected(),
         );
 
         Ok(Self {
@@ -701,7 +702,8 @@ impl SeekThumbnailDecoder {
         let cur_src_fmt = frame_for_scaler.format();
         if self.scaler.is_none() || self.scaler_src_fmt != Some(cur_src_fmt) {
             crate::log!(
-                "video-thumb: -> ScaleContext::get src_fmt={cur_src_fmt:?} src_size={}x{} dst_size={}x{}",
+                "video-thumb: -> ScaleContext::get src_fmt={} src_size={}x{} dst_size={}x{}",
+                crate::video::decoder::pixel_format_perf_value(cur_src_fmt.into()),
                 self.src_w,
                 self.src_h,
                 self.scaled_w,
@@ -881,7 +883,7 @@ fn run_worker(
                     "tolerance_secs": request.tolerance_secs,
                     "actual_secs": thumb.target_secs,
                     "decode_ms": decode_t0.elapsed().as_secs_f64() * 1000.0,
-                    "decode_path": decode_path,
+                    "decode_path": crate::video::decoder::decode_path_log(decode_path.as_ref()),
                 },
             );
         }

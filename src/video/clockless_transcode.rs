@@ -2748,7 +2748,10 @@ fn finish_transcode(
     crate::log!(
         "remote-stream clockless final fragment published: generation={} terminal_sequence={} generated_end_secs={:.3} ended={}",
         state.control.diagnostic_generation(),
-        terminal_sequence.map_or_else(|| "none".to_owned(), |sequence| sequence.to_string()),
+        terminal_sequence.map_or_else(
+            || crate::safe_format!("none"),
+            |sequence| crate::safe_format!("{sequence}")
+        ),
         final_metrics.generated_end_secs,
         final_metrics.ended,
     );

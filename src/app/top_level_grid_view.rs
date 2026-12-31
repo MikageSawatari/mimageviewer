@@ -1237,7 +1237,7 @@ fn log_collection_grid_pending_cancel(load: &CollectionGridLoadState) {
                 seq = 0,
                 {
                     "operation": "load_collection",
-                    "collection_id": stamp.collection_id.as_uuid().to_string(),
+                    "collection_id": stamp.collection_id.as_uuid(),
                     "request_generation": stamp.surface_generation,
                     "ms": start.elapsed().as_secs_f64() * 1000.0,
                     "outcome": "cancelled",
@@ -1254,7 +1254,7 @@ fn log_collection_grid_pending_cancel(load: &CollectionGridLoadState) {
                 "prepare_result",
                 seq = 0,
                 {
-                    "collection_id": stamp.collection_id.as_uuid().to_string(),
+                    "collection_id": stamp.collection_id.as_uuid(),
                     "request_generation": stamp.surface_generation,
                     "revision": *exact_revision,
                     "outcome": "cancelled",

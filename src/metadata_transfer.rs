@@ -1283,7 +1283,7 @@ where
                             "batch": transaction_batches as u64,
                             "entries": batch_entries as u64,
                             "applied": batch_applied as u64,
-                            "bytes": batch_bytes as u64,
+                            "bytes": mimageviewer_safe_log::RoundedBytes::new(batch_bytes as u64),
                             "commit_ms": current_commit_ms,
                         },
                     );
@@ -1361,7 +1361,7 @@ where
                         "batch": transaction_batches as u64,
                         "entries": batch_entries as u64,
                         "applied": batch_applied as u64,
-                        "bytes": batch_bytes as u64,
+                        "bytes": mimageviewer_safe_log::RoundedBytes::new(batch_bytes as u64),
                         "commit_ms": current_commit_ms,
                     },
                 );
@@ -1423,7 +1423,7 @@ where
         summary.total_entries,
         summary.applied_entries,
         applied_virtual_items,
-        applied_record_bytes,
+        mimageviewer_safe_log::RoundedBytes::new(applied_record_bytes as u64),
         summary.committed.video_pins,
     );
     if crate::perf::is_enabled() {
@@ -1436,7 +1436,7 @@ where
                 "entries": summary.total_entries as u64,
                 "applied": summary.applied_entries as u64,
                 "virtual_items": applied_virtual_items as u64,
-                "bytes": applied_record_bytes as u64,
+                "bytes": mimageviewer_safe_log::RoundedBytes::new(applied_record_bytes as u64),
                 "manifest_ms": manifest_ms,
                 "preflight_ms": preflight_ms,
                 "db_open_ms": database_open_ms,

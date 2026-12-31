@@ -2770,15 +2770,15 @@ struct VideoAudioExitKeyDiagnosticInputs {
     video_audio_mode: Option<usize>,
     action_peek: bool,
     z_press: DiagnosticChordPressSnapshot,
-    fullscreen_summary: Option<String>,
+    fullscreen_summary: Option<FullscreenShortcutSummary>,
 }
 
 #[cfg(windows)]
 impl VideoAudioExitKeyDiagnosticInputs {
     fn fullscreen_summary_saw_z_down(&self) -> bool {
         self.fullscreen_summary
-            .as_deref()
-            .is_some_and(|summary| fullscreen_summary_saw_key_down(summary, "Z"))
+            .as_ref()
+            .is_some_and(|summary| summary.z_down)
     }
 
     fn saw_z_or_action_press(&self) -> bool {
@@ -2795,6 +2795,36 @@ impl VideoAudioExitKeyDiagnosticInputs {
 struct VideoAudioExitKeyDiagnosticRecord {
     inputs: VideoAudioExitKeyDiagnosticInputs,
     outcome: VideoAudioExitKeyOutcome,
+}
+
+#[cfg(windows)]
+impl VideoAudioExitKeyDiagnosticRecord {
+    fn redact_unowned_key(&mut self) {
+        let z = &mut self.inputs.z_press;
+        if z.win32_any_key_down_source != Some(z.viewport) {
+            z.win32_any_key_down_source = None;
+        }
+        if matches!(
+            self.outcome,
+            VideoAudioExitKeyOutcome::MusicViewInactive
+                | VideoAudioExitKeyOutcome::ContextMenuOpen
+                | VideoAudioExitKeyOutcome::ImeInputActive
+                | VideoAudioExitKeyOutcome::KeyboardInputWanted
+                | VideoAudioExitKeyOutcome::BookmarkModalOpen
+                | VideoAudioExitKeyOutcome::NormalizeModalActive
+        ) {
+            self.inputs.action_peek = false;
+            z.result = false;
+            z.win32_viewport_key_down = false;
+            z.win32_viewport_chord_down = false;
+            z.win32_any_key_down_source = None;
+            z.egui_key_down = false;
+            z.egui_chord_down = false;
+            if let Some(summary) = &mut self.inputs.fullscreen_summary {
+                summary.z_down = false;
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -2872,10 +2902,11 @@ fn log_video_audio_exit_key_outcome(
     inputs: &VideoAudioExitKeyDiagnosticInputs,
     outcome: VideoAudioExitKeyOutcome,
 ) {
-    let record = VideoAudioExitKeyDiagnosticRecord {
+    let mut record = VideoAudioExitKeyDiagnosticRecord {
         inputs: inputs.clone(),
         outcome,
     };
+    record.redact_unowned_key();
     let ready = VIDEO_AUDIO_EXIT_DIAGNOSTIC_RATE_STATE
         .get_or_init(Default::default)
         .lock()
@@ -2895,7 +2926,7 @@ fn log_video_audio_exit_key_outcome(
          egui_fallback_allowed={} frame_active_blocks_egui_fallback={} \
          fs_summary_source=egui_events fs_summary={:?}",
         inputs.fs_idx,
-        z.viewport,
+        crate::log_words::viewport_id(z.viewport),
         inputs.pass,
         inputs.video_audio_mode,
         record.outcome.as_str(),
@@ -2906,12 +2937,16 @@ fn log_video_audio_exit_key_outcome(
         z.win32_viewport_key_down,
         z.win32_viewport_chord_down,
         z.win32_any_key_down_source.is_some(),
-        z.win32_any_key_down_source,
+        z.win32_any_key_down_source
+            .map(crate::log_words::viewport_id),
         z.egui_key_down,
         z.egui_chord_down,
         z.egui_fallback_allowed,
         z.frame_active_blocks_egui_fallback,
-        inputs.fullscreen_summary
+        inputs
+            .fullscreen_summary
+            .as_ref()
+            .map(|summary| &summary.text)
     );
 }
 
@@ -10748,51 +10783,68 @@ fn keymap_fullscreen_probe_matches(
         })
 }
 
-fn fullscreen_summary_saw_key_down(summary: &str, key_name: &str) -> bool {
-    summary.split(',').any(|event| {
-        event
-            .split_once(':')
-            .is_some_and(|(name, state)| name == key_name && state.starts_with("down:"))
-    })
+#[derive(Clone, Debug)]
+struct FullscreenShortcutSummary {
+    text: mimageviewer_safe_log::SafeText,
+    z_down: bool,
 }
 
 fn fullscreen_shortcut_event_summary(
     ctx: &egui::Context,
     keymap: &Keymap,
     active_scopes: &[CommandScope],
-) -> Option<String> {
-    let parts = ctx.input(|i| {
-        i.events
-            .iter()
-            .filter_map(|event| {
-                if let egui::Event::Key {
-                    key,
-                    pressed,
-                    repeat,
-                    modifiers,
-                    ..
-                } = event
-                    && (is_fullscreen_shortcut_probe_key(*key)
-                        || keymap_fullscreen_probe_matches(keymap, active_scopes, *key, *modifiers))
-                {
-                    Some(format!(
-                        "{:?}:{}{}:{:?}",
-                        key,
-                        if *pressed { "down" } else { "up" },
-                        if *repeat { ":repeat" } else { "" },
-                        modifiers
-                    ))
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-    });
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(","))
-    }
+) -> Option<FullscreenShortcutSummary> {
+    ctx.input(|input| {
+        let mut text = crate::safe_format!("");
+        let mut z_down = false;
+        for event in &input.events {
+            let egui::Event::Key {
+                key,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if !is_fullscreen_shortcut_probe_key(*key)
+                && !keymap_fullscreen_probe_matches(keymap, active_scopes, *key, *modifiers)
+            {
+                continue;
+            }
+            z_down |= *key == egui::Key::Z && *pressed;
+            if !text.is_empty() {
+                text.push(&crate::safe_format!(","));
+            }
+            let label = if crate::focus_debug::non_printable_key(*key)
+                || crate::focus_debug::diagnostic_chord(*key, *modifiers)
+            {
+                crate::focus_debug::key_label(*key)
+            } else {
+                crate::safe_format!("printable")
+            };
+            let edge = if *pressed {
+                crate::safe_format!("down")
+            } else {
+                crate::safe_format!("up")
+            };
+            let repeat_label = if *repeat {
+                crate::safe_format!(":repeat")
+            } else {
+                crate::safe_format!("")
+            };
+            text.push(&crate::safe_format!(
+                "{label}:{edge}{repeat_label}:ctrl={} shift={} alt={} command={} mac_cmd={}",
+                modifiers.ctrl,
+                modifiers.shift,
+                modifiers.alt,
+                modifiers.command,
+                modifiers.mac_cmd
+            ));
+        }
+        (!text.is_empty()).then_some(FullscreenShortcutSummary { text, z_down })
+    })
 }
 
 /// egui のキーを native 動画キーイベントの仮想キーコードへ変換する。起動直後の
@@ -12959,6 +13011,18 @@ pub(crate) enum FsNavNoOpReason {
     ContinuousReadingUnavailable(FsContinuousReadingUnavailableFeature),
 }
 
+impl FsNavNoOpReason {
+    fn log_detail(self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::PlaneEntry(reason) => crate::safe_format!("PlaneEntry({reason:?})"),
+            Self::ContinuousReadingUnavailable(feature) => {
+                crate::safe_format!("ContinuousReadingUnavailable({feature:?})")
+            }
+            other => crate::safe_format!("{other:?}"),
+        }
+    }
+}
+
 impl FsBoundaryHint {
     pub(crate) fn started_at(&self) -> std::time::Instant {
         match self {
@@ -13616,11 +13680,15 @@ impl App {
                     fields.extend([
                         (
                             "input_texture_id",
-                            crate::perf_value!(format!("{:?}", resource.source_texture_id())),
+                            crate::perf_value!(crate::log_words::texture_id(
+                                resource.source_texture_id()
+                            )),
                         ),
                         (
                             "output_texture_id",
-                            crate::perf_value!(format!("{:?}", prepared.paint_texture_id())),
+                            crate::perf_value!(crate::log_words::texture_id(
+                                prepared.paint_texture_id()
+                            )),
                         ),
                     ]);
                     crate::perf_event!(
@@ -13803,7 +13871,7 @@ impl App {
     "idx": idx.map(|idx| idx as u64),
     "items_generation": self.items_generation,
     "locked_generation": self.fs_nav_locked_gen,
-    "texture_id": format!("{:?}", texture.id()));
+    "texture_id": crate::log_words::texture_id(texture.id()));
             crate::perf_event!(
                 "fs",
                 "texture_choice",
@@ -13844,17 +13912,20 @@ impl App {
             Some(page) => page.trace_key.clone(),
             None => self.perf_item_key(idx),
         };
+        let (doc_kind, doc) = crate::grid_item::perf_document(key.as_deref());
         {
-            let fields = crate::perf_fields!(    "context": format!("{:?}", self.edit_request_owner_context()),
+            let fields = crate::perf_fields!(    "context": self.edit_request_owner_context().serial(),
+    "doc_kind": doc_kind,
+    "doc": doc,
     "idx": idx as u64,
     "items_generation": self.items_generation,
     "from_holdover": from_holdover,
     "source_texture_id": resource
-                        .map(|r| format!("{:?}", r.source_texture_id())),
+                        .map(|r| crate::log_words::texture_id(r.source_texture_id())),
     "paint_texture_id": resource
-                        .map(|r| format!("{:?}", r.paint_texture_id())),
+                        .map(|r| crate::log_words::texture_id(r.paint_texture_id())),
     "paint_path": resource.map(fs_paint_resource_path),
-    "texture_id": texture.map(|texture| format!("{:?}", texture.id())));
+    "texture_id": texture.map(|texture| crate::log_words::texture_id(texture.id())));
             crate::perf_event!(
                 "fs",
                 "continuous_draw",
@@ -15044,15 +15115,23 @@ impl App {
             // during the ordinary case of a few repeats arriving inside one page turn.
             if self.fs_nav_dropped_block_count.is_power_of_two() {
                 crate::log!(
-                    "[fs-nav] dropped {} requests against the same unresolved target: {signature}",
-                    self.fs_nav_dropped_block_count
+                    "[fs-nav] dropped {} requests against the same unresolved target: {} fs_idx={:?} items_generation={}",
+                    self.fs_nav_dropped_block_count,
+                    sequence.describe_block_for_log(),
+                    self.fullscreen_idx,
+                    self.items_generation
                 );
             }
             return;
         }
         self.fs_nav_dropped_block_signature = Some(signature.clone());
         self.fs_nav_dropped_block_count = 1;
-        crate::log!("[fs-nav] dropped request: {signature}");
+        crate::log!(
+            "[fs-nav] dropped request: {} fs_idx={:?} items_generation={}",
+            sequence.describe_block_for_log(),
+            self.fullscreen_idx,
+            self.items_generation
+        );
     }
 
     /// Called before true-close cleanup, while the currently painted unit still
@@ -15737,7 +15816,7 @@ impl App {
                 "rendition_ready": rendition_ready,
                 "materialized_failed": materialized_failed,
                 "rendition_failed": rendition_failed,
-                "pages": target_pages.iter().copied().collect::<Vec<usize>>(),
+                "pages": mimageviewer_safe_log::SafeValue::array(target_pages.iter().map(|idx| crate::perf_value!(idx))),
                 "next_phase": match &next_phase {
                                         Some(FsNavigationTargetPhase::Ready {
                                             presentation: FsNavigationPresentation::Materialized,
@@ -23841,7 +23920,7 @@ impl App {
         };
         crate::perf_event!("fs", "next_final_unit_demand", seq = self.input_seq, {
             "items_generation": self.items_generation,
-            "viewport": format!("{:?}", self.page_turn_destination().viewport),
+            "viewport": crate::log_words::viewport_id(self.page_turn_destination().viewport),
             "anchor": idx,
             "slideshow": self.slideshow_playing,
             "boundary": boundary,
@@ -24195,10 +24274,11 @@ impl App {
             .map(|(w, h)| format!("{w}x{h}"))
             .unwrap_or_else(|| "unknown".to_string());
         {
+            let reason = decision.reason();
             let __log_arg_1 = &(self.get_rotation(fs_idx));
             crate::log!(
                 "[split] idx={fs_idx} decision={} dims={dims} rotation={:?} mode={:?}",
-                decision.reason(),
+                reason,
                 __log_arg_1,
                 self.viewer_unit_mode()
             )
@@ -25096,7 +25176,7 @@ impl App {
         if !Self::detached_image_window_debug_enabled() {
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "frozen_page_bake phase={phase} window_id={window_id} idx={idx} page_ord={page_ord} \
              basis_kind=full_rect basis_source=runtime_placement basis={} media={} paint={} clip={} \
              norm={} clip_norm={} uv={} content_bbox={} ppp={:.3} placement={:?}",
@@ -25522,7 +25602,7 @@ impl App {
                     )
                 });
             let Some(transform) = transform else {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "detached_paged_frozen_fallback reason=no_singleton_transform idx={idx} \
                      page={} side={:?}",
                     page.idx(),
@@ -25605,7 +25685,7 @@ impl App {
             right_rot,
         );
         if left_size.x <= 0.0 || left_size.y <= 0.0 || right_size.x <= 0.0 || right_size.y <= 0.0 {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "detached_spread_frozen_fallback reason=invalid_size idx={idx} left={left} \
                  right={right} left_size={left_size:?} right_size={right_size:?}"
             ));
@@ -25728,7 +25808,7 @@ impl App {
         // 見開きを作らず、呼び出し側の単ページ snapshot へ渡す (他の早期 return と同じ形)。
         let (Some(left_transform), Some(right_transform)) = (left_transform, right_transform)
         else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "detached_spread_frozen_fallback reason=no_transform idx={idx} left={left} \
                  right={right}"
             ));
@@ -26574,7 +26654,7 @@ impl App {
                     );
                 }
                 if viewport_close_requested && Self::detached_image_window_debug_enabled() {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "passive_close_requested_detail id={} close_bar={} focused={} \
                          host={} initial_apply={} placement={:?} source=deferred",
                         id,
@@ -26582,7 +26662,7 @@ impl App {
                         focused,
                         self.detached_window_hwnd_alive_for_window_id(id)
                             .map(|hwnd| Self::win32_hwnd_debug_state(hwnd))
-                            .unwrap_or_else(|| "none".to_string()),
+                            .unwrap_or_else(|| crate::safe_format!("none")),
                         apply_initial_placement,
                         window_placement
                     ));
@@ -26631,7 +26711,7 @@ impl App {
         let (button_events, secondary_down, pointer_pos) = match kind {
             crate::app::DetachedRightDragEventKind::Cancel { reason } => {
                 self.cancel_detached_right_drag_owner(window_id, reason.as_str());
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "passive_right_drag_cancel id={window_id} sequence={sequence} reason={}",
                     reason.as_str()
                 ));
@@ -26781,7 +26861,7 @@ impl App {
                 RightDragMode::Disabled | RightDragMode::Unknown(_) => unreachable!(),
             }
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "passive_right_drag_sample id={window_id} sequence={sequence} \
              down={secondary_down} \
              outcome={outcome:?} mode={mode:?}"
@@ -27018,7 +27098,7 @@ impl App {
             })
             .collect::<Vec<_>>();
         let activate_ids = activate_ids.unwrap_or(&[]);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "{reason} ids={:?} passive_before={} activate_ids={:?}",
             close_ids,
             self.detached_image_windows.len(),
@@ -27032,7 +27112,7 @@ impl App {
                 reason,
             );
             if let Some(hwnd) = self.clear_detached_window_hwnd_for_window_id(*id) {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "{reason}_clear_host id={id} hwnd=0x{hwnd:x}"
                 ));
             }
@@ -27116,7 +27196,7 @@ impl App {
                 // Closing / runtime removal 済みなら同フレーム close の正常競合。Parked 等の
                 // runtime が残っていれば snapshot 登録より先に handoff した契約違反を疑える。
                 // 通常ログには出さず、detached 診断時だけ将来の順序退行を観測可能にする。
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "cursor_show_pending_dropped id={id} reason=snapshot_missing \
                      runtime_state={:?} hwnd=0x{:x} passive_windows={}",
                     self.detached_window_state(id),
@@ -27154,7 +27234,7 @@ impl App {
 
         if Self::detached_image_window_debug_enabled() && self.frame_counter % 600 == 0 {
             for window in &self.detached_image_windows {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "passive_window_state frame={} id={} can_activate={} \
                  has_bundle={} has_descriptor={} has_stamp={} tex=({:.0}x{:.0}) \
                  frozen_pages={} armed={} focused_last={} initial_placement={} \
@@ -27179,7 +27259,7 @@ impl App {
                     window.initial_placement_applied,
                     self.detached_window_hwnd_alive_for_window_id(window.id)
                         .map(|hwnd| Self::win32_hwnd_debug_state(hwnd))
-                        .unwrap_or_else(|| "none".to_string()),
+                        .unwrap_or_else(|| crate::safe_format!("none")),
                     window.title
                 ));
             }
@@ -27231,7 +27311,7 @@ impl App {
                     self.locate_window_context(window.id),
                     self.detached_window_hwnd_alive_for_window_id(window.id)
                         .map(Self::win32_hwnd_debug_state)
-                        .unwrap_or_else(|| "none".into())
+                        .unwrap_or_else(|| crate::safe_format!("none"))
                 );
             }
             let right_drag_owner = crate::ring_shortcut::RightDragOwner::DetachedWindow(window.id);
@@ -27245,10 +27325,11 @@ impl App {
                 self.log_detached_viewport_placement_event(
                     "passive_deferred",
                     "builder_with_position",
-                    format!(
+                    crate::safe_format!(
                         "window_id={} viewport={viewport_id:?} placement={window_placement:?} \
                          maximized={}",
-                        window.id, window_placement.maximized
+                        window.id,
+                        window_placement.maximized
                     ),
                 );
             }
@@ -27546,7 +27627,7 @@ impl App {
                         self.locate_window_context(window.id),
                         self.detached_window_hwnd_alive_for_window_id(window.id)
                             .map(Self::win32_hwnd_debug_state)
-                            .unwrap_or_else(|| "none".into())
+                            .unwrap_or_else(|| crate::safe_format!("none"))
                     );
                 }
             }
@@ -27576,10 +27657,11 @@ impl App {
                 self.log_detached_viewport_placement_event(
                     "passive_parked_live",
                     "builder_with_position",
-                    format!(
+                    crate::safe_format!(
                         "window_id={} viewport={viewport_id:?} placement={window_placement:?} \
                          maximized={}",
-                        window.id, window_placement.maximized
+                        window.id,
+                        window_placement.maximized
                     ),
                 );
             }
@@ -27855,7 +27937,7 @@ impl App {
                 );
             }
             if viewport_close_requested && Self::detached_image_window_debug_enabled() {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "passive_close_requested_detail id={} close_bar={} focused={} \
                      host={} initial_apply={} placement={:?}",
                     window.id,
@@ -27863,7 +27945,7 @@ impl App {
                     focused_now,
                     self.detached_window_hwnd_alive_for_window_id(window.id)
                         .map(|hwnd| Self::win32_hwnd_debug_state(hwnd))
-                        .unwrap_or_else(|| "none".to_string()),
+                        .unwrap_or_else(|| crate::safe_format!("none")),
                     apply_initial_placement,
                     window_placement
                 ));
@@ -27879,7 +27961,7 @@ impl App {
                     primary_released,
                 )
             {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "passive_activate_queued id={} via=pointer passive_windows={} active_context={}",
                     window.id,
                     self.detached_image_windows.len(),
@@ -30147,7 +30229,7 @@ impl App {
             return;
         };
         if self.active_detached_session_waiting_for_first_host() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "keepalive_backstop skip: waiting for active render to create first host \
                  window_id={:?} fs_idx={:?}",
                 self.active_detached_session.map(|s| s.window_id),
@@ -30261,12 +30343,12 @@ impl App {
         // 列挙待ち gap では holdover が在るのでこの早期 return には入らない。
         if self.fullscreen_idx.is_none() && matches!(backstop_draw, DetachedBackstopStillDraw::None)
         {
-            self.log_detached_image_window_debug(
-                "keepalive_backstop skip: no content (fs_idx=None, no holdover)".to_string(),
-            );
+            self.log_detached_image_window_debug(crate::safe_format!(
+                "keepalive_backstop skip: no content (fs_idx=None, no holdover)"
+            ));
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "keepalive_backstop window_id={:?} fs_idx={:?} has_content={} host={}",
             self.active_detached_session.map(|s| s.window_id),
             self.fullscreen_idx,
@@ -30971,7 +31053,7 @@ impl App {
         };
         #[cfg(windows)]
         if detached && !embedded && need_show && Self::detached_image_window_debug_enabled() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "open_visibility_probe stage=before_show label=active_render fs_idx={fs_idx} \
                  viewport={fs_id:?} display_ready={} cache_state={} thumb_ready={} pending={} \
                  holdover_ready={} seed_placement={} host={} frame={}",
@@ -31555,7 +31637,7 @@ impl App {
                             if input_interesting || self.frame_counter % 60 == 0 {
                                 let foreground = current_foreground_hwnd();
                                 let active_hwnd = self.detached_viewer_host_hwnd_raw() as usize;
-                                self.log_detached_image_window_debug(format!(
+                                self.log_detached_image_window_debug(crate::safe_format!(
                                     "active_input_probe stage=pre_key fs_idx={fs_idx} \
                                      window_id={:?} focused={} wants_keyboard={} \
                                      modal_keys={} foreground=0x{foreground:x} \
@@ -31588,7 +31670,7 @@ impl App {
                                 "[fs-key] source=fullscreen focused={} foreground=0x{:x} keys={}",
                                 focused,
                                 __log_arg_1,
-                                keys
+                                keys.text
                             ) };
                         }
                         let key_action = if root_overflow_frame == FsRootOverflowFrame::EditorAdopted {
@@ -33444,7 +33526,7 @@ impl App {
                         };
                         if let Some(release) = release {
                             if detached && Self::detached_image_window_debug_enabled() {
-                                self.log_detached_image_window_debug(format!(
+                                self.log_detached_image_window_debug(crate::safe_format!(
                                     "open_visibility_probe stage=visibility_release \
                                  label=active_render fs_idx={fs_idx} viewport={fs_id:?} \
                                  reason={} display_ready={} cache_state={} thumb_ready={} \
@@ -33765,7 +33847,7 @@ impl App {
         if let Some(window_id) = active_render_window_id {
             self.register_detached_window_hwnd_after_show(ctx, window_id, "active_render", fs_id);
             if need_show && Self::detached_image_window_debug_enabled() {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "open_visibility_probe stage=after_show label=active_render window_id={} \
                      fs_idx={fs_idx} viewport={fs_id:?} display_ready={} cache_state={} \
                      thumb_ready={} pending={} holdover_ready={} host={} frame={}",
@@ -33817,8 +33899,7 @@ impl App {
                 seq = self.input_seq,
                 {
                     "idx": fs_idx as i64,
-                    "viewport": format!(
-                            "{:?}",
+                    "viewport": crate::log_words::viewport_id(
                             if embedded {
                                 main_ctx.viewport_id()
                             } else {
@@ -34134,7 +34215,7 @@ impl App {
         let key_idx = last.map_or(fs_idx, |record| record.idx);
         let perf_key = self.perf_item_key(key_idx);
         {
-            let fields = crate::perf_fields!(    "viewport": format!("{viewport:?}"),
+            let fields = crate::perf_fields!(    "viewport": crate::log_words::viewport_id(viewport),
     "checks": summary.checks,
     "sequence_in_flight_checks": summary.sequence_in_flight_checks,
     "original_preview_returns": summary.original_preview_returns,
@@ -34158,7 +34239,7 @@ impl App {
     "last_blocker_frame_nr": last.map(|record| record.observation.observed_frame_nr),
     "last_blocker_pass_nr": last.map(|record| record.observation.observed_pass_nr),
     "last_blocker_call_order": last.map(|record| record.observation.observed_call_order),
-    "last_viewport": last.map(|record| format!("{:?}", record.viewport)));
+    "last_viewport": last.map(|record| crate::log_words::viewport_id(record.viewport)));
             crate::perf_event!(
                 "fs",
                 "original_preview_blocker_summary",
@@ -34902,6 +34983,7 @@ impl App {
                 Some((key, _)) => key.clone(),
                 None => self.perf_item_key(page.idx()),
             };
+            let (doc_kind, doc) = crate::grid_item::perf_document(event_key.as_deref());
             let transform = self
                 .fullscreen_page_layout
                 .page_by_occurrence(page.occurrence)
@@ -34910,15 +34992,17 @@ impl App {
             let display_size = transform
                 .map(|transform| rotated_display_size(transform.texture_size, transform.rotation));
             {
-                let fields = crate::perf_fields!(    "context": format!("{:?}", self.edit_request_owner_context()),
+                let fields = crate::perf_fields!(    "context": self.edit_request_owner_context().serial(),
+    "doc_kind": doc_kind,
+    "doc": doc,
     "idx": page.idx(),
     "items_generation": self.items_generation,
     "mode": decision.perf_label(),
     "source": page.source,
-    "source_texture_id": format!("{:?}", page.texture_id),
-    "paint_texture_id": format!("{:?}", signature.paint_texture_id),
+    "source_texture_id": crate::log_words::texture_id(page.texture_id),
+    "paint_texture_id": crate::log_words::texture_id(signature.paint_texture_id),
     "paint_path": signature.paint_path,
-    "texture_id": format!("{:?}", page.texture_id),
+    "texture_id": crate::log_words::texture_id(page.texture_id),
     "x": draw_rect.map(|rect| rect.min.x),
     "y": draw_rect.map(|rect| rect.min.y),
     "w": draw_rect.map(|rect| rect.width()),
@@ -35354,7 +35438,7 @@ impl App {
                 ("source", crate::perf_value!(page.source)),
                 (
                     "texture_id",
-                    crate::perf_value!(format!("{:?}", page.texture_id)),
+                    crate::perf_value!(crate::log_words::texture_id(page.texture_id)),
                 ),
             ];
             if let Some(hold_id) = script_hold_id {
@@ -36330,7 +36414,7 @@ impl App {
                         "[fs-key] source=native-backdrop focused={} foreground=0x{:x} keys={}",
                         focused,
                         __log_arg_1,
-                        keys
+                        keys.text
                     )
                 };
             }
@@ -36553,13 +36637,13 @@ impl App {
             self.log_detached_viewport_placement_event(
                 source,
                 "builder_with_position",
-                format!("fs_idx={fs_idx} active={active:?} borderless={borderless} placement={placement:?}"),
+                crate::safe_format!("fs_idx={fs_idx} active={active:?} borderless={borderless} placement={placement:?}"),
             );
         } else {
             self.log_detached_viewport_placement_event(
                 source,
                 "builder_no_position",
-                format!("fs_idx={fs_idx} active={active:?} borderless={borderless}"),
+                crate::safe_format!("fs_idx={fs_idx} active={active:?} borderless={borderless}"),
             );
         }
         if let Some(active) = active {
@@ -37961,8 +38045,12 @@ impl App {
             if _owner.blocks_legacy_keymap_shortcuts() {
                 return None;
             }
-            crate::test_script::probe_targeted_action(ctx, active_scopes)
-                .map(|action| format!("semantic:{}", action.ini_name()))
+            crate::test_script::probe_targeted_action(ctx, active_scopes).map(|action| {
+                FullscreenShortcutSummary {
+                    text: crate::safe_format!("semantic:{}", action.ini_name()),
+                    z_down: false,
+                }
+            })
         });
         let Some(keys) = keys else {
             return false;
@@ -37975,7 +38063,7 @@ impl App {
                 "[fs-key] source=root focused={} foreground=0x{:x} keys={}",
                 root_focused,
                 __log_arg_1,
-                keys
+                keys.text
             )
         };
 
@@ -41899,10 +41987,9 @@ impl App {
                 || key_z_event
                 || key_pressed_count > 0
             {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "fs_key_input fs_idx={} window_id={:?} focused={} foreground=0x{:x} \
-                     host={} active_context={} events={} pressed_keys={} key_v_event={} \
-                     key_z_event={} key_v_raw={} key_z_raw={} key_v_final={} key_z_final={} \
+                     host={} active_context={} events={} pressed_keys={} key_v_final={} key_z_final={} \
                      pano_active={} continuous={} spread_double={} detect_pano={}",
                     fs_idx,
                     self.detached_viewer_window_id(),
@@ -41912,10 +41999,6 @@ impl App {
                     self.active_detached_context_is_at_rest(),
                     event_count,
                     key_pressed_count,
-                    key_v_event,
-                    key_z_event,
-                    key_v_panorama_raw,
-                    key_z_raw,
                     key_v_panorama,
                     key_z,
                     pano_active_now,
@@ -47101,7 +47184,7 @@ impl App {
                 if input_interesting || self.frame_counter % 60 == 0 {
                     let foreground = current_foreground_hwnd();
                     let active_hwnd = self.detached_viewer_host_hwnd_raw() as usize;
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "active_input_probe stage=wheel_gate fs_idx={:?} focused={} \
                      foreground=0x{foreground:x} active_hwnd=0x{active_hwnd:x} \
                      foreground_matches={} prev_foreground=0x{:x} events={} \
@@ -50303,7 +50386,7 @@ impl App {
         #[cfg(windows)]
         if should_block {
             self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::DetachedVideoUnsupported, false);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "blocked_independent_still_video_navigation target_idx={idx} \
                  current_idx={:?} window_id={:?}",
                 self.fullscreen_idx,
@@ -51770,8 +51853,10 @@ impl App {
             self.fs_nav_dropped_block_count += 1;
             if self.fs_nav_dropped_block_count.is_power_of_two() {
                 crate::log!(
-                    "[fs-nav] refused {} requests for the same reason: {signature} ({})",
+                    "[fs-nav] refused {} requests for the same reason: {} native_toast={native_toast} fs_idx={:?} ({})",
                     self.fs_nav_dropped_block_count,
+                    reason.log_detail(),
+                    self.fullscreen_idx,
                     Self::nav_noop_title(&self.keymap, reason)
                 );
             }
@@ -51780,7 +51865,9 @@ impl App {
         self.fs_nav_dropped_block_signature = Some(signature.clone());
         self.fs_nav_dropped_block_count = 1;
         crate::log!(
-            "[fs-nav] refused request: {signature} ({})",
+            "[fs-nav] refused request: {} native_toast={native_toast} fs_idx={:?} ({})",
+            reason.log_detail(),
+            self.fullscreen_idx,
             Self::nav_noop_title(&self.keymap, reason)
         );
     }
@@ -77381,6 +77468,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn video_audio_exit_diagnostic_does_not_distinguish_typing_z() {
+        let mut z =
+            video_audio_exit_diagnostic_record(VideoAudioExitKeyOutcome::KeyboardInputWanted, true);
+        let mut other = video_audio_exit_diagnostic_record(
+            VideoAudioExitKeyOutcome::KeyboardInputWanted,
+            false,
+        );
+        other.inputs.z_press.frame_had_key_down = true;
+        z.redact_unowned_key();
+        other.redact_unowned_key();
+        assert_eq!(z.inputs.z_press, other.inputs.z_press);
+        assert!(!z.inputs.saw_z_or_action_press());
+        assert!(!other.inputs.saw_z_or_action_press());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn video_audio_exit_diagnostic_folds_repeats_and_preserves_rate_limited_z() {
         let start = std::time::Instant::now();
         let mut state = VideoAudioExitKeyDiagnosticRateState::default();
@@ -77431,7 +77535,10 @@ mod tests {
             video_audio_exit_diagnostic_record(VideoAudioExitKeyOutcome::ActionNotConsumed, false);
         assert!(state.observe(start, baseline.clone()).is_some());
         let mut summary_z = baseline.clone();
-        summary_z.inputs.fullscreen_summary = Some("Z:down:Modifiers".to_string());
+        summary_z.inputs.fullscreen_summary = Some(FullscreenShortcutSummary {
+            text: crate::safe_format!("printable:down"),
+            z_down: true,
+        });
         assert!(!summary_z.inputs.action_peek);
         assert!(!summary_z.inputs.z_press.win32_viewport_key_down);
         assert!(summary_z.inputs.z_press.win32_any_key_down_source.is_none());

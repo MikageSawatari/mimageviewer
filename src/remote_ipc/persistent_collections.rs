@@ -1082,16 +1082,16 @@ fn exact_prepared(
                 "remote_prepare",
                 seq = 0,
                 {
-                    "collection_id": collection_id.as_uuid().to_string(),
+                    "collection_id": collection_id.as_uuid(),
                     "revision": loaded.revision(),
                     "entries": loaded.entries.len(),
                     "ms": start.elapsed().as_secs_f64() * 1000.0,
                     "outcome": match &prepared {
-                            Ok(_) => "ok",
+                            Ok(_) => crate::safe_format!("ok"),
                             Err(crate::collection_store::CollectionPrepareError::Cancelled) => {
-                                "cancelled"
+                                crate::safe_format!("cancelled")
                             }
-                            Err(_) => "error",
+                            Err(_) => crate::safe_format!("error"),
                         },
                 },
             );
@@ -1174,10 +1174,10 @@ fn remote_actor_rtt_event<T>(
         {
             "source": "remote",
             "operation": operation,
-            "collection_id": collection_id.map(|id| id.as_uuid().to_string()),
+            "collection_id": collection_id.map(|id| id.as_uuid()),
             "entries": entries,
             "ms": start.elapsed().as_secs_f64() * 1000.0,
-            "outcome": outcome,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
         },
     );
 }
@@ -1198,10 +1198,10 @@ fn remote_exact_perf_event(
         seq = 0,
         {
             "operation": operation,
-            "collection_id": collection_id.map(|id| id.as_uuid().to_string()),
+            "collection_id": collection_id.map(|id| id.as_uuid()),
             "entries": entries,
             "revision": revision,
-            "outcome": outcome,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
         },
     );
 }

@@ -1286,7 +1286,6 @@ impl SmartPhysicalPreflight {
                         SmartPhysicalPoll::Cancelled
                     }
                     Ok(Err(error)) => {
-                        let detail = error.to_string();
                         if matches!(error, crate::pdf_loader::PdfReadError::PasswordRequired) {
                             SmartPhysicalPoll::PasswordRequired {
                                 path,
@@ -1303,9 +1302,7 @@ impl SmartPhysicalPreflight {
                             }
                         } else {
                             SmartPhysicalPoll::Ready(SmartPhysicalReady::Error(
-                                crate::empty_items_reason::EmptyItemsReason::PdfEnumerateFailed {
-                                    detail,
-                                },
+                                crate::empty_items_reason::EmptyItemsReason::pdf_failure(&error),
                             ))
                         }
                     }

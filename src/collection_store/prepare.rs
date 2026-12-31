@@ -423,9 +423,9 @@ pub(crate) fn prepare_collection_registrations(
                 "candidates": total,
                 "completed": prepared.len(),
                 "outcome": if cancel.load(Ordering::Acquire) {
-            "cancelled"
+            crate::safe_format!("cancelled")
         } else {
-            "ok"
+            crate::safe_format!("ok")
         },
             },
         );
@@ -473,9 +473,9 @@ pub(crate) fn prepare_collection_export(
                 "entries": snapshot.entries.len(),
                 "ms": start.elapsed().as_secs_f64() * 1000.0,
                 "outcome": match &result {
-                        Ok(_) => "ok",
-                        Err(CollectionPrepareError::Cancelled) => "cancelled",
-                        Err(_) => "error",
+                        Ok(_) => crate::safe_format!("ok"),
+                        Err(CollectionPrepareError::Cancelled) => crate::safe_format!("cancelled"),
+                        Err(_) => crate::safe_format!("error"),
                     },
             },
         );

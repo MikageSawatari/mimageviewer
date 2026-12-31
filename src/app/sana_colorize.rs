@@ -960,7 +960,7 @@ impl App {
         if crate::perf::is_enabled() {
             owner.attach_page_trace(
                 key.edit_key.idx,
-                format!("{:?}", self.projected_viewer_context_id()),
+                self.projected_viewer_context_id().serial(),
                 format!("{key:?}"),
                 key.edit_key.items_generation,
                 self.ai_colorize_display_unit_pages()

@@ -982,8 +982,8 @@ fn run_details_meta_load_inner(
                             "permit_wait_ms": item_permit_wait_ms,
                             "extract_ms": item_extract_ms,
                             "source": ai_source,
-                            "ext": ai_ext.as_str(),
-                            "source_size": target.source_size(),
+                            "ext": match ai_ext.as_str() { "png" => "png", "jpg" => "jpg", "jpeg" => "jpeg", "jfif" => "jfif", _ => "other" },
+                            "source_size": u64::try_from(target.source_size()).ok().map(mimageviewer_safe_log::RoundedBytes::new),
                             "priority": target.priority as u8,
                         },
                     );

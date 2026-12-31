@@ -325,7 +325,7 @@ pub(crate) fn install_perf_observer(ctx: &egui::Context) {
                 seq = 0,
                 {
                     "renderer": "painter",
-                    "viewport": format!("{:?}", event.viewport),
+                    "viewport": crate::log_words::viewport_id(event.viewport),
                     "width": event.size_in_pixels[0],
                     "height": event.size_in_pixels[1],
                     "intermediate_count": (event.intermediate_count as u64),

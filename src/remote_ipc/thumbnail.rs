@@ -979,10 +979,10 @@ impl ThumbnailEngine {
             crate::video_thumb::get_video_thumbnail(&resolved.logical, effective_target as i32);
         let Some(image) = image else {
             crate::log!(
-                "remote_ipc: video shell FAIL path={} stage={} hr={} get_ms={}",
+                "remote_ipc: video shell FAIL path={} stage={} hr=0x{:08X} get_ms={}",
                 resolved.logical.display(),
                 diag.stage_label(),
-                diag.hresult_hex(),
+                diag.hresult as u32,
                 diag.get_image_ms,
             );
             return Err(if diag.extraction_may_be_pending() {

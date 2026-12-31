@@ -373,7 +373,7 @@ fn start_install_from(
         Ok(join) => InstallWorker::Running(join),
         Err(e) => {
             let message = format!("TensorRT インストール worker を開始できません: {e}");
-            crate::log!("[TRT install] {message}");
+            crate::log!("[TRT install] TensorRT インストール worker を開始できません: {e}");
             let _ = tx_for_spawn_error.send(InstallProgress::Error {
                 message: message.clone(),
             });

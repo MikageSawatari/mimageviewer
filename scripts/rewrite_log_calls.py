@@ -139,12 +139,12 @@ def escape_format_braces(literal):
 # Only read operations whose evaluation can safely be omitted when logging is disabled.
 READ_METHODS = set('''as_ref as_deref as_str as_path as_os_str as_ptr as_bytes
     display to_string_lossy to_str to_string to_owned clone len is_empty is_some
-    is_none is_ok is_err get copied cloned unwrap_or unwrap_or_default map_or
-    min max clamp abs round floor ceil saturating_add saturating_sub saturating_mul
+    is_none is_ok is_err get unwrap_or unwrap_or_default
+    clamp abs round floor ceil saturating_add saturating_sub saturating_mul
     wrapping_add wrapping_sub as_secs as_secs_f32 as_secs_f64 as_millis as_micros
     as_nanos elapsed duration_since checked_duration_since width height x y
     size dimensions extension file_name parent exists kind raw_os_error
-    load contains starts_with ends_with trim first last iter count capacity
+    load contains starts_with ends_with trim first iter capacity
     is_finite is_nan is_null is_dir is_file to_bits to_degrees to_radians
     strong_count index name label debug_name value id
     as_uuid serial current_seek_serial is_playing is_seeking engine_state_name
@@ -154,10 +154,10 @@ READ_METHODS = set('''as_ref as_deref as_str as_path as_os_str as_ptr as_bytes
     diagnostic_generation elapsed_ms code prefix revision video_rx_len audio_rx_len
     images_len legacy_len line file err as_bool stream_id audio_stream_id
     audio_request_id native_source_epoch origin_secs saturating_duration_since
-    mul_add is_some_and and_then map map_or_else unwrap_or_else
+    mul_add
     resolution pixels allocated_bytes allocated_cpu_bytes buffer_count surface
     primary_count display_name perf_key key storage_key context_id viewport_id
-    diagnostic_id presentation position is_visible current_position
+    diagnostic_id presentation is_visible current_position
     retained_cross_session_cache_entries managed_gpu_texture_count
     stage_label device_error_category_label normalize_gain pending_frames
     audio_tx_queued_secs pending_video_pts_span_ms total_audio_buffer_secs
@@ -176,8 +176,8 @@ READ_METHODS = set('''as_ref as_deref as_str as_path as_os_str as_ptr as_bytes
     audio_preroll_suspended clamped_audio_normalize_target_lufs_milli
     last_displayed_pts_secs native_committed_generation playback_speed applied_gain_db
     is_enabled active_slot_count rejected needs_postprocessing reserved_bytes
-    source_size cached_latency_samples_value worker_count is_ok_and ok
-    canvas_size descriptor bypasses_cache scanned reused sequence filter join
+    source_size cached_latency_samples_value worker_count ok
+    canvas_size descriptor bypasses_cache scanned reused sequence
     contains_rect expand intent_playing total_bytes'''.split())
 READ_FUNCTIONS = set('''Some Ok Err from from_secs from_millis from_micros
     from_nanos from_secs_f64 from_secs_f32 from_bits try_from size_of

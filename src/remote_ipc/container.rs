@@ -415,9 +415,9 @@ impl Drop for RemotePageStageGuard {
             (
                 "outcome",
                 crate::perf_value!(if self.outcome == "ok" {
-                    "success"
+                    crate::safe_format!("ok")
                 } else {
-                    self.outcome
+                    crate::safe_format!("{}", self.outcome)
                 }),
             ),
             ("unaccounted_ms", crate::perf_value!(unaccounted_ms)),
