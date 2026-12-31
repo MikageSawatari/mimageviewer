@@ -378,6 +378,7 @@ fn worker_loop(shared: Arc<Shared>) {
 
 #[cfg(test)]
 pub(crate) fn privacy_fixture(root: &Path, path: &Path, query: &str) {
+    let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
     let mut db = crate::tags_db::TagsDb::open_at(&root.join("tags.db")).unwrap();
     let key = crate::tags_db::item_key_for_path(path);
     db.set_item_tags(&key, query.split_whitespace(), crate::tags_db::source::EDIT)

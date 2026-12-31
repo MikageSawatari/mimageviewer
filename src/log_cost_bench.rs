@@ -45,11 +45,23 @@ pub(crate) fn discarding() -> bool {
     DISCARDING.try_with(Cell::get).unwrap_or(false)
 }
 
-fn measure(name: &str, perf_enabled: bool, mut operation: impl FnMut(u64)) {
-    const ROUNDS: usize = 21;
-    const CALLS: u64 = 2_000;
-    let mut times = [0.0; ROUNDS];
-    let mut allocations = [0.0; ROUNDS];
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+/// Measures short legacy and typed runs in turn, swapping which goes first, so
+/// clock changes and other load affect both sides alike.
+fn compare(
+    name: &str,
+    perf_enabled: bool,
+    mut legacy: impl FnMut(u64),
+    mut typed: impl FnMut(u64),
+) {
+    const ROUNDS: usize = 201;
+    const CALLS: u64 = 1_000;
+    let mut times = [vec![0.0; ROUNDS], vec![0.0; ROUNDS]];
+    let mut allocations = [0.0; 2];
     crate::perf::with_enabled_for_test(perf_enabled, || {
         struct Reset;
         impl Drop for Reset {
@@ -60,28 +72,42 @@ fn measure(name: &str, perf_enabled: bool, mut operation: impl FnMut(u64)) {
         }
         let _reset = Reset;
         DISCARDING.set(true);
-        for i in 0..CALLS {
-            operation(black_box(i));
+        let mut run = |side: usize| {
+            for i in 0..CALLS {
+                if side == 0 {
+                    legacy(black_box(i));
+                } else {
+                    typed(black_box(i));
+                }
+            }
+        };
+        for side in 0..2 {
+            run(side);
+            ALLOCATIONS.set(Some(0));
+            run(side);
+            allocations[side] = ALLOCATIONS.replace(None).unwrap() as f64 / CALLS as f64;
         }
         for round in 0..ROUNDS {
-            let start = Instant::now();
-            for i in 0..CALLS {
-                operation(black_box(i));
+            for turn in 0..2 {
+                let side = (round + turn) % 2;
+                let start = Instant::now();
+                run(side);
+                times[side][round] = start.elapsed().as_secs_f64() * 1e9 / CALLS as f64;
             }
-            times[round] = start.elapsed().as_secs_f64() * 1e9 / CALLS as f64;
-            ALLOCATIONS.set(Some(0));
-            for i in 0..CALLS {
-                operation(black_box(i));
-            }
-            allocations[round] = ALLOCATIONS.replace(None).unwrap() as f64 / CALLS as f64;
         }
     });
-    times.sort_by(f64::total_cmp);
-    allocations.sort_by(f64::total_cmp);
+    let mut difference: Vec<_> = times[1]
+        .iter()
+        .zip(&times[0])
+        .map(|(typed, legacy)| typed - legacy)
+        .collect();
     println!(
-        "{name}: median_ns_per_call={:.1} median_allocations_per_call={:.3}",
-        times[ROUNDS / 2],
-        allocations[ROUNDS / 2]
+        "{name}: legacy_ns={:.0} typed_ns={:.0} difference_ns={:.0} legacy_allocations={:.1} typed_allocations={:.1}",
+        median(&mut times[0]),
+        median(&mut times[1]),
+        median(&mut difference),
+        allocations[0],
+        allocations[1]
     );
 }
 
@@ -89,25 +115,28 @@ fn measure(name: &str, perf_enabled: bool, mut operation: impl FnMut(u64)) {
 #[ignore = "caller-side log instrumentation measurement, no writer"]
 fn typed_log_entry_cost() {
     let path = std::path::Path::new(r"C:\fixture\日本語 空白🙂2024.jpg");
-    measure("legacy_normal_numeric", true, |n| {
-        black_box(format!("frame={n} count={}", n + 1));
-    });
-    measure("typed_normal_numeric", true, |n| {
-        crate::log!("frame={n} count={}", n + 1)
-    });
-    measure("legacy_normal_path", true, |n| {
-        black_box(format!("frame={n} path={}", path.display()));
-    });
-    measure("typed_normal_path", true, |n| {
-        crate::log!("frame={n} path={}", path.display())
-    });
-
+    compare(
+        "normal_numeric",
+        true,
+        |n| {
+            black_box(format!("frame={n} count={}", n + 1));
+        },
+        |n| crate::log!("frame={n} count={}", n + 1),
+    );
+    compare(
+        "normal_path",
+        true,
+        |n| {
+            black_box(format!("frame={n} path={}", path.display()));
+        },
+        |n| crate::log!("frame={n} path={}", path.display()),
+    );
     for enabled in [true, false] {
-        measure(
+        compare(
             if enabled {
-                "legacy_perf_10"
+                "perf_10_fields"
             } else {
-                "legacy_perf_off"
+                "perf_off"
             },
             enabled,
             |n| {
@@ -134,14 +163,6 @@ fn typed_log_entry_cost() {
                     black_box(row.to_string());
                 }
             },
-        );
-        measure(
-            if enabled {
-                "typed_perf_10"
-            } else {
-                "typed_perf_off"
-            },
-            enabled,
             |n| {
                 crate::perf_event!("frame", "sample", seq = n, {
                     "first":n,"second":n+1,"third":n+2,"fourth":n+3,"fifth":n+4,
