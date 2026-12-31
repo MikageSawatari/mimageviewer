@@ -349,7 +349,9 @@ impl LogFile {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if truncate && path.exists() {
+        // The kept copy is an ordinary file that the diagnostics zip collects, so
+        // never make one from whatever a linked log path points to.
+        if truncate && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
             let mut name = path.as_os_str().to_os_string();
             name.push(".prev");
             let _ = std::fs::copy(path, PathBuf::from(name));
@@ -565,6 +567,37 @@ pub fn current_thread_id_num() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previous_copy_is_made_from_an_ordinary_log_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mimageviewer.log");
+        let previous = directory.path().join("mimageviewer.log.prev");
+        std::fs::write(&path, "previous run").unwrap();
+        drop(LogFile::open(&path, true).unwrap());
+        assert_eq!(std::fs::read_to_string(&previous).unwrap(), "previous run");
+
+        #[cfg(windows)]
+        {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_file(&previous).unwrap();
+            let outside = directory.path().join("outside.txt");
+            std::fs::write(&outside, "private cafe 2024.jpg").unwrap();
+            match std::os::windows::fs::symlink_file(&outside, &path) {
+                Ok(()) => {}
+                // Creating a link needs a privilege that not every machine grants.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(1314) =>
+                {
+                    return;
+                }
+                Err(error) => panic!("symlink fixture: {error}"),
+            }
+            drop(LogFile::open(&path, true).unwrap());
+            assert!(!previous.exists());
+        }
+    }
 
     #[test]
     fn realmachine55_pointer_diagnostics_reach_normal_sink() {

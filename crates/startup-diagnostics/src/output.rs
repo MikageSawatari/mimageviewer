@@ -939,26 +939,13 @@ mod tests {
         for marker in ["日本語", "空白", "🙂", "2024.jpg"] {
             assert!(!output.contains(marker));
         }
-        let mut segments = output.split("<s ");
-        assert!(!segments.next().unwrap_or_default().contains("cafe"));
-        for part in segments {
-            let part = part
-                .split_once(' ')
-                .and_then(|(number, rest)| {
-                    (number.len() == 16
-                        && number.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        && rest
-                            .strip_prefix('n')
-                            .and_then(|rest| rest.split([' ', '>']).next())
-                            .is_some_and(|length| {
-                                !length.is_empty()
-                                    && length.bytes().all(|byte| byte.is_ascii_digit())
-                            }))
-                    .then_some(rest)
-                })
-                .unwrap_or(part);
-            assert!(!part.contains("cafe"));
-        }
+        // Token numbers are 16 random hex digits and may contain "cafe" by chance.
+        assert!(
+            output
+                .split(|c: char| !c.is_ascii_hexdigit())
+                .filter(|word| word.len() != 16)
+                .all(|word| !word.contains("cafe"))
+        );
     }
 
     #[test]
