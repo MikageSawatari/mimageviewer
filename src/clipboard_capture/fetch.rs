@@ -423,7 +423,7 @@ fn run_job(queue: &Arc<Queue>, job: Job) {
 }
 
 fn log_error(error: &str) {
-    crate::logger::log(format!("clipboard_capture: fetch: {error}"));
+    crate::log!("clipboard_capture: fetch: {error}");
 }
 
 // No reparse point is traversed, including under an otherwise owned directory.

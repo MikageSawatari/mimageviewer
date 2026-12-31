@@ -553,10 +553,10 @@ fn log_vram_trace_query_failures(dxgi_ok: bool, pdh_ok: bool, include_pdh: bool)
     use std::sync::atomic::Ordering;
 
     if !dxgi_ok && !VRAM_TRACE_DXGI_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
-        crate::logger::log("VRAM trace: DXGI QueryVideoMemoryInfo failed".to_string());
+        crate::log!("VRAM trace: DXGI QueryVideoMemoryInfo failed");
     }
     if include_pdh && !pdh_ok && !VRAM_TRACE_PDH_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
-        crate::logger::log("VRAM trace: PDH GPU Process Memory query failed".to_string());
+        crate::log!("VRAM trace: PDH GPU Process Memory query failed");
     }
 }
 

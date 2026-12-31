@@ -759,10 +759,10 @@ fn take_or_spawn_seek_strip_wave_worker(
             && crate::path_key::eq_keep_drive(&held.path, path)
         {
             held.worker.set_background_paused(false);
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-seek-strip] reused the held wave worker: {}",
                 path.display()
-            ));
+            );
             return held.worker;
         }
     }
@@ -1079,10 +1079,10 @@ fn format_video_audio_enter_result(
 
 #[cfg(windows)]
 fn log_video_audio_enter_request(source: VideoAudioEnterSource, fs_idx: usize) {
-    crate::logger::log(format!(
+    crate::log!(
         "[video-audio] enter request source={} fs_idx={fs_idx}",
         source.as_str()
-    ));
+    );
 }
 
 #[cfg(windows)]
@@ -1632,28 +1632,19 @@ pub(super) fn apply_normalize_gain_with_perf(
     // 新 gain に切り替わる。A/V offset は連続性を保つ。
     player.set_normalize_gain_for_stream(stream_index, new_gain_linear);
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "norm_apply_end",
-            None,
-            0,
-            &[
-                ("fs_idx", serde_json::Value::from(fs_idx as i64)),
-                (
-                    "stream_id",
-                    player
-                        .audio_stream_id()
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                ("request_id", player.audio_request_id().into()),
-                (
-                    "source_epoch",
-                    player
-                        .native_source_epoch()
-                        .map_or(serde_json::Value::Null, serde_json::Value::from),
-                ),
-                ("now", serde_json::Value::from(player.position())),
-            ],
+            seq = 0,
+            {
+                "fs_idx": fs_idx as i64,
+                "stream_id": player
+                        .audio_stream_id(),
+                "request_id": player.audio_request_id(),
+                "source_epoch": player
+                        .native_source_epoch(),
+                "now": player.position(),
+            },
         );
     }
 }
@@ -1742,7 +1733,7 @@ impl App {
                 wake.wake();
             });
         if let Err(error) = spawned {
-            crate::logger::log(format!("normalize lookup worker spawn failed: {error}"));
+            crate::log!("normalize lookup worker spawn failed: {error}");
             if player.resolve_normalize_lookup(request, 1.0) {
                 self.normalize_ui_states.insert(
                     key,
@@ -1841,7 +1832,7 @@ impl App {
                     let should_scan = matches!(outcome, Ok(None));
                     let lookup_failed = outcome.is_err();
                     if let Err(error) = outcome {
-                        crate::logger::log(format!("normalize lookup failed: {error}"));
+                        crate::log!("normalize lookup failed: {error}");
                     }
                     // Establish scan suspension before exposing unity to the pump.
                     let matches_request = matches!(
@@ -2221,9 +2212,7 @@ impl App {
 
     pub(in crate::app) fn clear_native_video_mouse_seek_holds(&mut self, reason: &'static str) {
         if self.native_video_mouse_seek_holds.clear() {
-            crate::logger::log(format!(
-                "[native-video] mouse seek hold cleared: reason={reason}"
-            ));
+            crate::log!("[native-video] mouse seek hold cleared: reason={reason}");
         }
     }
 
@@ -2433,11 +2422,11 @@ impl App {
     ) {
         self.load_video_adjust_slot(slot_idx);
         self.request_native_video_hud_repaint(ctx);
-        crate::logger::log(format!(
+        crate::log!(
             "[video-adjust-slot] load source={} slot={} slot_idx={slot_idx}",
             source.as_str(),
             slot_idx + 1,
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -2574,26 +2563,19 @@ impl App {
             input_seq: self.input_seq,
             owner_context_id: self.projected_viewer_context_id(),
         });
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] defer regular open: idx={idx} live_video_decode_threads={live_decoders} max={max_live_video_decode_threads}"
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_video",
                 "regular_open_deferred",
-                None,
-                self.input_seq,
-                &[
-                    ("idx", serde_json::Value::from(idx as i64)),
-                    (
-                        "live_video_decode_threads",
-                        serde_json::Value::from(live_decoders as i64),
-                    ),
-                    (
-                        "max",
-                        serde_json::Value::from(max_live_video_decode_threads as i64),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "idx": idx as i64,
+                    "live_video_decode_threads": live_decoders as i64,
+                    "max": max_live_video_decode_threads as i64,
+                },
             );
         }
         true
@@ -2623,9 +2605,7 @@ impl App {
             input_seq: self.input_seq,
             owner_context_id: self.projected_viewer_context_id(),
         });
-        crate::logger::log(format!(
-            "[native-video] defer regular open until detached host is ready: idx={idx}"
-        ));
+        crate::log!("[native-video] defer regular open until detached host is ready: idx={idx}");
         true
     }
 
@@ -2640,9 +2620,7 @@ impl App {
             return;
         }
         pending.last_declined = Some(reason);
-        crate::logger::log(format!(
-            "[native-video] deferred regular open waiting: reason={reason} {detail}"
-        ));
+        crate::log!("[native-video] deferred regular open waiting: reason={reason} {detail}");
     }
 
     /// 保留中の regular open を破棄し、**理由を残す**。破棄そのものは正常な経路が複数あるが、
@@ -2652,10 +2630,11 @@ impl App {
         let Some(pending) = self.native_video_open_pending.take() else {
             return;
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] clear deferred regular open: reason={reason} idx={} owner={:?}",
-            pending.idx, pending.owner_context_id
-        ));
+            pending.idx,
+            pending.owner_context_id
+        );
     }
 
     #[cfg(windows)]
@@ -2716,13 +2695,13 @@ impl App {
         if fullscreen_moved || item_changed || already_cached {
             // 破棄そのものは正常な経路 (別の項目へ移った / 既に開けた) だが、**どれが効いたのか**を
             // 残さないと「黒いウィンドウのまま何も起きない」を後から説明できない。
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] drop deferred regular open: idx={idx} \
                  fullscreen_moved={fullscreen_moved} item_changed={item_changed} \
                  already_cached={already_cached} fullscreen_idx={:?} items_len={}",
                 self.fullscreen_idx,
                 self.items.len()
-            ));
+            );
             self.native_video_open_pending = None;
             return;
         }
@@ -2731,10 +2710,10 @@ impl App {
         if wait_for_detached_host && !detached_host_ready(self) {
             if now >= deadline {
                 self.native_video_open_pending = None;
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] detached host wait timeout: idx={idx} waited_ms={:.1}",
                     requested_at.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 self.show_feedback_error(
                     "別ウィンドウの準備に失敗したため動画を開けませんでした".to_string(),
                 );
@@ -2771,27 +2750,20 @@ impl App {
             self.native_video_open_pending = None;
             self.fs_video_open_autoplay_override = autoplay_override;
             self.fs_video_open_ignore_resume_once = ignore_resume;
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] resume deferred regular open: idx={idx} waited_ms={:.1} live_video_decode_threads={live_decoders}",
                 requested_at.elapsed().as_secs_f64() * 1000.0
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_video",
                     "regular_open_deferred_start",
-                    None,
-                    input_seq,
-                    &[
-                        ("idx", serde_json::Value::from(idx as i64)),
-                        (
-                            "wait_ms",
-                            serde_json::Value::from(requested_at.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        (
-                            "live_video_decode_threads",
-                            serde_json::Value::from(live_decoders as i64),
-                        ),
-                    ],
+                    seq = input_seq,
+                    {
+                        "idx": idx as i64,
+                        "wait_ms": requested_at.elapsed().as_secs_f64() * 1000.0,
+                        "live_video_decode_threads": live_decoders as i64,
+                    },
                 );
             }
             resume_open(self, idx, from_grid);
@@ -2802,27 +2774,20 @@ impl App {
 
         if now >= deadline {
             self.native_video_open_pending = None;
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] deferred regular open timeout: idx={idx} waited_ms={:.1} live_video_decode_threads={live_decoders}",
                 requested_at.elapsed().as_secs_f64() * 1000.0
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_video",
                     "regular_open_deferred_timeout",
-                    None,
-                    input_seq,
-                    &[
-                        ("idx", serde_json::Value::from(idx as i64)),
-                        (
-                            "wait_ms",
-                            serde_json::Value::from(requested_at.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        (
-                            "live_video_decode_threads",
-                            serde_json::Value::from(live_decoders as i64),
-                        ),
-                    ],
+                    seq = input_seq,
+                    {
+                        "idx": idx as i64,
+                        "wait_ms": requested_at.elapsed().as_secs_f64() * 1000.0,
+                        "live_video_decode_threads": live_decoders as i64,
+                    },
                 );
             }
             self.show_feedback_error("前の動画デコード終了待ちがタイムアウトしました".to_string());
@@ -3028,9 +2993,9 @@ impl App {
         effect: &str,
         hwnd: u64,
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "[presentation-transition] id={request_id} target={target:?} effect={effect} hwnd=0x{hwnd:x}"
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -3485,7 +3450,7 @@ impl App {
         }
         let queued = self.sync_detached_video_child_presenter_rect();
         if queued {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] detached child host mismatch -> resync presenter \
                  reason={reason} child=0x{child_hwnd:x} child_parent={} \
                  current_host=0x{current_host_hwnd:x} host_generation={}",
@@ -3493,7 +3458,7 @@ impl App {
                     .map(|parent| format!("0x{parent:x}"))
                     .unwrap_or_else(|| "none".to_string()),
                 self.detached_viewer_host_generation
-            ));
+            );
         }
         queued
     }
@@ -3604,20 +3569,19 @@ impl App {
             pending
                 .native_output
                 .set_navigation_preview(navigation_preview);
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] update deferred source swap: reason={reason} target_idx={target_idx} parked_live_window_id={:?}",
                 pending.parked_live_window_id
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_video",
                     "source_swap_deferred_update",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("target_idx", serde_json::Value::from(target_idx as i64)),
-                        ("reason", serde_json::Value::from(reason)),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "target_idx": target_idx as i64,
+                        "reason": reason,
+                    },
                 );
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -3728,20 +3692,19 @@ impl App {
             parked_live_window_id,
             audio_mode_after_swap: keep_audio_mode,
         }));
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] defer source swap: reason={reason} from_idx={from_idx} -> target_idx={target_idx} parked_live_window_id={parked_live_window_id:?}"
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_video",
                 "source_swap_deferred",
-                None,
-                self.input_seq,
-                &[
-                    ("from_idx", serde_json::Value::from(from_idx as i64)),
-                    ("target_idx", serde_json::Value::from(target_idx as i64)),
-                    ("reason", serde_json::Value::from(reason)),
-                ],
+                seq = self.input_seq,
+                {
+                    "from_idx": from_idx as i64,
+                    "target_idx": target_idx as i64,
+                    "reason": reason,
+                },
             );
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -3834,10 +3797,10 @@ impl App {
                             self.reset_native_video_input_press_state();
                             pending.native_output.set_navigation_preview(None);
                         }
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[native-video] parked deferred source swap close ignored: \
                              window_id={window_id} fs_idx={fs_idx} source=window_close"
-                        ));
+                        );
                         return None;
                     }
                     return self.close_fullscreen_to_page_list_for_user();
@@ -3876,10 +3839,10 @@ impl App {
                             self.reset_native_video_input_press_state();
                             pending.native_output.set_navigation_preview(None);
                         }
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[native-video] parked deferred source swap close ignored: \
                              window_id={window_id} fs_idx={fs_idx} source=close_fullscreen"
-                        ));
+                        );
                         return None;
                     }
                     return self.close_fullscreen_to_page_list_for_user();
@@ -4158,11 +4121,12 @@ impl App {
         if let Some(pending) = self.native_video_source_swap_pending.take() {
             self.reset_native_video_input_press_state();
             pending.native_output.set_navigation_preview(None);
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] parked deferred source swap discarded: \
                  window_id={window_id} reason={reason} target_idx={} pending_reason={}",
-                pending.target_idx, pending.reason
-            ));
+                pending.target_idx,
+                pending.reason
+            );
         }
         true
     }
@@ -4281,12 +4245,12 @@ impl App {
                 .get(target_idx)
                 .map(Self::grid_item_kind_for_source_swap_log)
                 .unwrap_or("missing");
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] deferred source swap dropped: reason=context_mismatch \
                  current_fs_idx={:?} target_idx={target_idx} target_item_kind={item_kind} \
                  parked_live_window_id={parked_live_window_id:?}",
                 self.fullscreen_idx
-            ));
+            );
             return;
         }
 
@@ -4295,15 +4259,15 @@ impl App {
                 self.reset_native_video_input_press_state();
                 pending.native_output.set_navigation_preview(None);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] deferred source swap aborted: presenter closed target_idx={target_idx}"
-            ));
+            );
             self.show_feedback_warning("動画プレゼンターが閉じられました".to_string());
             if let Some(window_id) = parked_live_window_id {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] parked deferred source swap aborted; closing owner after poll: \
                      window_id={window_id} target_idx={target_idx} reason=presenter_closed"
-                ));
+                );
                 // mount 中 bundle を先に snapshot へ戻し、共通 teardown seam で owner 窓だけ閉じる。
                 // close_fullscreen は mounted main を誤って閉じるため呼ばない。
                 // (review-v2.3.0 追補7: R1 第2波 P2-1)
@@ -4336,40 +4300,31 @@ impl App {
                     self.reset_native_video_input_press_state();
                     pending.native_output.set_navigation_preview(None);
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] deferred source swap timeout: reason={reason} target_idx={target_idx} waited_ms={:.1} live_video_decode_threads={live_decoders}",
                     requested_at.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "native_video",
                         "source_swap_deferred_timeout",
-                        None,
-                        input_seq,
-                        &[
-                            ("target_idx", serde_json::Value::from(target_idx as i64)),
-                            (
-                                "wait_ms",
-                                serde_json::Value::from(
-                                    requested_at.elapsed().as_secs_f64() * 1000.0,
-                                ),
-                            ),
-                            (
-                                "live_video_decode_threads",
-                                serde_json::Value::from(live_decoders as i64),
-                            ),
-                            ("reason", serde_json::Value::from(reason)),
-                        ],
+                        seq = input_seq,
+                        {
+                            "target_idx": target_idx as i64,
+                            "wait_ms": requested_at.elapsed().as_secs_f64() * 1000.0,
+                            "live_video_decode_threads": live_decoders as i64,
+                            "reason": reason,
+                        },
                     );
                 }
                 self.show_feedback_error(
                     "前の動画デコード終了待ちがタイムアウトしました".to_string(),
                 );
                 if let Some(window_id) = parked_live_window_id {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[native-video] parked deferred source swap timed out; closing owner after poll: \
                          window_id={window_id} target_idx={target_idx} reason={reason}"
-                    ));
+                    );
                     // (review-v2.3.0 追補7: R1 第2波 P2-1)
                     self.request_parked_live_media_close_after_poll(
                         window_id,
@@ -4460,7 +4415,7 @@ impl App {
         self.maybe_start_normalize_scan_for_play_intent(target_idx);
 
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&target_idx) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-debug] post-deferred-swap state: idx={target_idx} engine_state={} seek_serial={} clock_is_playing={} pos={:.3} video_rx_len={} audio_rx_len={} pending_frames={}",
                 player.engine_state_name(),
                 player.current_seek_serial(),
@@ -4469,7 +4424,7 @@ impl App {
                 player.video_rx_len(),
                 player.audio_rx_len(),
                 player.pending_frames()
-            ));
+            );
         }
 
         if show_preparing_overlay {
@@ -4538,26 +4493,22 @@ impl App {
             });
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] deferred source swap queued: reason={reason} from={from_idx} to={target_idx} epoch={source_epoch} waited_ms={:.1}",
             requested_at.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_video",
                 "source_swap_deferred_start",
-                None,
-                input_seq,
-                &[
-                    ("from_idx", serde_json::Value::from(from_idx as i64)),
-                    ("target_idx", serde_json::Value::from(target_idx as i64)),
-                    ("source_epoch", serde_json::Value::from(source_epoch as i64)),
-                    (
-                        "wait_ms",
-                        serde_json::Value::from(requested_at.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("reason", serde_json::Value::from(reason)),
-                ],
+                seq = input_seq,
+                {
+                    "from_idx": from_idx as i64,
+                    "target_idx": target_idx as i64,
+                    "source_epoch": source_epoch as i64,
+                    "wait_ms": requested_at.elapsed().as_secs_f64() * 1000.0,
+                    "reason": reason,
+                },
             );
         }
         ctx.request_repaint();
@@ -4595,10 +4546,10 @@ impl App {
             self.video_continuous_last_eof = None;
             self.refresh_fullscreen_video_marker_cache(target_idx);
             self.record_reading_history(target_idx, history_trigger);
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] parked deferred source swap committed without open_fullscreen: \
                  window_id={window_id} target_idx={target_idx}"
-            ));
+            );
             ctx.request_repaint();
             return false;
         }
@@ -4766,10 +4717,13 @@ impl App {
                     }
                 }
                 if requested {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[native-video] request presenter recover reason={} hwnd=0x{:x} foreground=0x{:x} hud=0x{:x}",
-                        recover_reason, hwnd, foreground_hwnd, hud_hwnd
-                    ));
+                        recover_reason,
+                        hwnd,
+                        foreground_hwnd,
+                        hud_hwnd
+                    );
                     self.native_video_front_last_raise = Some(now);
                     self.native_video_front_recover_after_external_foreground = false;
                 }
@@ -4812,9 +4766,7 @@ impl App {
         // 実機修正 (2026-05-12 P1 致命的問題): cross-process SetWindowPos(VST_HWND) は
         // bridge GUI スレッドをブロックして bridge 自殺 → VST 全消失。clamp 機能完全削除。
         crate::video::native_window::log_state(hwnd, "synced");
-        crate::logger::log(format!(
-            "[native-video] synced fullscreen presenter hwnd=0x{hwnd:x}"
-        ));
+        crate::log!("[native-video] synced fullscreen presenter hwnd=0x{hwnd:x}");
     }
 
     /// 実機修正 (2026-05-12 C, Codex P1 #2/#3/#4 反映): VST GUI window が HUD top/bottom bar 帯と
@@ -4965,7 +4917,7 @@ impl App {
                 && titlebar_center_y < presenter_rect.bottom;
             if !inside_presenter {
                 if debug {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[HUD-DEBUG] vst overlap skip (off-monitor): hwnd=0x{raw:x} rect.top={} \
                          titlebar_center=({},{}) presenter=({},{} {}x{})",
                         rect.top,
@@ -4975,7 +4927,7 @@ impl App {
                         presenter_rect.top,
                         presenter_rect.right - presenter_rect.left,
                         presenter_rect.bottom - presenter_rect.top,
-                    ));
+                    );
                 }
                 continue;
             }
@@ -5027,11 +4979,11 @@ impl App {
                     }
                     .is_ok();
                     if debug {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[HUD-DEBUG] vst overlap nudge: hwnd=0x{raw:x} old_top={} new_top={t} \
                              overlaps_top={overlaps_top_band} overlaps_bottom={overlaps_bottom_band} ok={ok}",
                             rect.top
-                        ));
+                        );
                     }
                 }
             }
@@ -5141,10 +5093,10 @@ impl App {
             return;
         }
         runtime.presenter_phase = super::VideoAudioPresenterPhase::HandoffCancelled;
-        crate::logger::log(format!(
+        crate::log!(
             "[video-audio] fullscreen viewport handoff cancelled fs_idx={} reason={reason}",
             runtime.fs_idx
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -5372,23 +5324,19 @@ impl App {
             return;
         }
         let Some(hwnd_raw) = hwnd_raw else {
-            crate::logger::log(format!(
-                "[native-video] main cloak skipped cloaked={cloaked} hwnd=<none>"
-            ));
+            crate::log!("[native-video] main cloak skipped cloaked={cloaked} hwnd=<none>");
             return;
         };
         match set_cloaked(hwnd_raw, cloaked) {
             Ok(()) => {
                 self.native_video_main_cloaked = cloaked;
-                crate::logger::log(format!(
-                    "[native-video] main cloak={cloaked} hwnd=0x{hwnd_raw:x}"
-                ));
+                crate::log!("[native-video] main cloak={cloaked} hwnd=0x{hwnd_raw:x}");
             }
             Err(err) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] main cloak failed cloaked={cloaked} \
                      hwnd=0x{hwnd_raw:x} err={err:?}"
-                ));
+                );
             }
         }
     }
@@ -5488,7 +5436,7 @@ impl App {
         if presenter_destroyed {
             if let Some(hwnd_raw) = self.main_hwnd {
                 let report = claim_foreground(hwnd_raw as u64);
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] reclaim main foreground hwnd=0x{:x} \
                      foreground=0x{:x} post=0x{:x} attach={} set_foreground={} \
                      set_active={} set_focus={}",
@@ -5499,7 +5447,7 @@ impl App {
                     report.set_foreground_ok,
                     report.set_active_ok,
                     report.set_focus_ok,
-                ));
+                );
             }
             self.pending_main_foreground_reclaim = false;
             self.pending_main_foreground_reclaim_after_hwnd = 0;
@@ -5510,11 +5458,11 @@ impl App {
             } else {
                 "still alive"
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] reclaim deadline exceeded, skip claim \
                  presenter_hwnd=0x{:x} status={status}",
                 self.pending_main_foreground_reclaim_after_hwnd
-            ));
+            );
             self.pending_main_foreground_reclaim = false;
             self.pending_main_foreground_reclaim_after_hwnd = 0;
             self.pending_main_foreground_reclaim_force_at = None;
@@ -5547,9 +5495,7 @@ impl App {
 
     pub(super) fn toggle_video_window_mode(&mut self) {
         if self.viewer_session_is_detached() {
-            crate::logger::log(
-                "[native-video] detached F11 ignored by non-context toggle path".to_string(),
-            );
+            crate::log!("[native-video] detached F11 ignored by non-context toggle path");
             return;
         }
         let current_intent = self.video_presentation_transition.target();
@@ -5574,9 +5520,9 @@ impl App {
         #[cfg(windows)]
         if let Some(fs_idx) = self.video_audio_vst.as_ref().map(|s| s.fs_idx) {
             if self.fullscreen_idx == Some(fs_idx) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[video-audio-vst] window toggle -> exit VST + still-window toggle (fs_idx={fs_idx})"
-                ));
+                );
                 self.exit_video_audio_vst(ctx, fs_idx);
                 self.toggle_egui_viewer_window_mode_for_input(ctx);
                 ctx.request_repaint();
@@ -5587,9 +5533,9 @@ impl App {
         if let Some(fs_idx) = self.video_audio_mode
             && self.fullscreen_idx == Some(fs_idx)
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] window toggle while in audio mode -> egui viewer toggle (fs_idx={fs_idx})"
-            ));
+            );
             self.toggle_egui_viewer_window_mode_for_input(ctx);
             return;
         }
@@ -5675,9 +5621,7 @@ impl App {
         // フォーカスガード) を抑止するため grace を張り直す (open_fullscreen と同じ)。
         self.fs_opened_at = Some(now);
         self.fs_focus_grace_elapsed = false;
-        crate::logger::log(format!(
-            "[fs] still-image window mode toggled -> in_window={in_window}"
-        ));
+        crate::log!("[fs] still-image window mode toggled -> in_window={in_window}");
     }
 
     /// egui で描く fullscreen viewer (静止画 / 音楽ビュー / 動画→音声モードの波形) の
@@ -5744,9 +5688,7 @@ impl App {
             None
         };
         if parked_same_host {
-            crate::logger::log(
-                "[native-video] parked same-host presentation committed in owning context",
-            );
+            crate::log!("[native-video] parked same-host presentation committed in owning context");
             return;
         }
         if !matches!(presentation, ViewerPresentation::DetachedWindow)
@@ -5769,9 +5711,7 @@ impl App {
             self.dsp_bridge.set_hud_hwnd(0);
             self.vst_geometry_tracker.clear();
         }
-        crate::logger::log(format!(
-            "[native-video] presentation switch applied -> {presentation:?}"
-        ));
+        crate::log!("[native-video] presentation switch applied -> {presentation:?}");
     }
 
     /// Item departure for a host exchange. Keep the reader's still caches and queues.
@@ -5819,15 +5759,15 @@ impl App {
     ) -> bool {
         let accepted = Self::native_video_close_generation_is_current(generation, committed);
         if accepted {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] accept close source={source} \
                  generation={generation} committed={committed}"
-            ));
+            );
         } else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] reject stale close source={source} \
                  generation={generation} committed={committed}"
-            ));
+            );
         }
         accepted
     }
@@ -6231,10 +6171,10 @@ impl App {
             self.native_video_parked_live_activation_requests
                 .push(window_id);
             ctx.request_repaint();
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] parked-live activation queued: idx={fs_idx} \
                  window_id={window_id} reason={reason}"
-            ));
+            );
         }
     }
 
@@ -6389,10 +6329,10 @@ impl App {
         // 別 viewport の composition が native の明示クリック・bookmark command・pointer event を
         // 無関係に破棄するため、target/epoch だけを検証する。
         if self.fullscreen_idx != Some(fs_idx) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] stale overlay event ignored: event_idx={fs_idx} current={:?}",
                 self.fullscreen_idx
-            ));
+            );
             return None;
         }
         if let crate::video::NativeVideoOutputEvent::Window(
@@ -6425,8 +6365,8 @@ impl App {
         if self.remote_session_blocks_local_control()
             && Self::native_video_output_event_blocked_while_parked_live(&event)
         {
-            crate::logger::log(
-                "[native-video] user input ignored while remote session owns local controls",
+            crate::log!(
+                "[native-video] user input ignored while remote session owns local controls"
             );
             return None;
         }
@@ -6444,16 +6384,16 @@ impl App {
                     window_id,
                     "hud_command",
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] parked-live hud command converted to activation: \
                      idx={fs_idx} window_id={window_id} event={event:?}"
-                ));
+                );
                 return None;
             }
             if self.native_video_event_blocked_by_parked_live_filter(&event) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] parked-live passive event ignored: idx={fs_idx} window_id={window_id} event={event:?}"
-                ));
+                );
                 return None;
             }
         }
@@ -6586,9 +6526,9 @@ impl App {
             ) {
                 // fall through: NavigateItem は dispatch 続行
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] stale overlay event ignored: event_idx={fs_idx} event_epoch={source_epoch} current_epoch={current_epoch:?}"
-                ));
+                );
                 return None;
             }
         }
@@ -6633,7 +6573,7 @@ impl App {
                 completed,
                 point,
             } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] Anime4K measurement progress={}/{} variant={} source={}x{} gpu_us={}",
                     completed,
                     crate::video::anime4k_policy::VIDEO_ANIME4K_MEASUREMENT_TOTAL,
@@ -6641,34 +6581,22 @@ impl App {
                     point.source_width,
                     point.source_height,
                     point.gpu_time_us,
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "native_presenter",
                         "video_anime4k_measurement",
-                        None,
-                        0,
-                        &[
-                            ("completed", serde_json::Value::from(completed)),
-                            (
-                                "total",
-                                serde_json::Value::from(
-                                    crate::video::anime4k_policy::VIDEO_ANIME4K_MEASUREMENT_TOTAL,
-                                ),
-                            ),
-                            ("variant", serde_json::Value::from(point.variant.label())),
-                            ("source_width", serde_json::Value::from(point.source_width)),
-                            (
-                                "source_height",
-                                serde_json::Value::from(point.source_height),
-                            ),
-                            ("output_width", serde_json::Value::from(point.output_width)),
-                            (
-                                "output_height",
-                                serde_json::Value::from(point.output_height),
-                            ),
-                            ("gpu_time_us", serde_json::Value::from(point.gpu_time_us)),
-                        ],
+                        seq = 0,
+                        {
+                            "completed": completed,
+                            "total": crate::video::anime4k_policy::VIDEO_ANIME4K_MEASUREMENT_TOTAL,
+                            "variant": point.variant.label(),
+                            "source_width": point.source_width,
+                            "source_height": point.source_height,
+                            "output_width": point.output_width,
+                            "output_height": point.output_height,
+                            "gpu_time_us": point.gpu_time_us,
+                        },
                     );
                 }
                 if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
@@ -6699,9 +6627,7 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        crate::logger::log(format!(
-                            "[native-video] Anime4K measurement failed: {error}"
-                        ));
+                        crate::log!("[native-video] Anime4K measurement failed: {error}");
                         if self.settings.video_scale_filter
                             == crate::settings::VideoScaleFilter::Anime
                         {
@@ -7015,10 +6941,11 @@ impl App {
                     } => (stamp, true, window),
                 };
                 if !self.seek_strip_session_stamp_is_current(fs_idx, stamp, true) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-seek-strip] reject presented update: idx={fs_idx} session={} generation={} visible={visible}",
-                        stamp.session_id.0, stamp.generation
-                    ));
+                        stamp.session_id.0,
+                        stamp.generation
+                    );
                     return None;
                 }
                 let mut window_applied = false;
@@ -7086,14 +7013,14 @@ impl App {
                     && !window_applied
                     && let VideoSeekStripRuntime::Open(session) = &self.video_seek_strip_runtime
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-seek-strip] reject presented window: idx={fs_idx} session={} generation={} expected_revision={} reported_revision={} reported_count={}",
                         stamp.session_id.0,
                         stamp.generation,
                         session.layout_revision.0,
                         window.stamp.layout_revision.0,
                         window.visible_count
-                    ));
+                    );
                 }
                 if visible {
                     self.ensure_visible_video_seek_strip_workers(fs_idx);
@@ -7115,14 +7042,14 @@ impl App {
                         VideoSeekStripAxisState::Ready(axis) => Some(axis.cell_count()),
                         VideoSeekStripAxisState::Resolving { .. } => None,
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-seek-strip] apply presented update: idx={fs_idx} session={} generation={} revision={} visible={visible} window_applied={window_applied} visible_count={old_visible_count}->{} axis={old_axis_count:?}->{new_axis_count:?} request_id={:?}",
                         stamp.session_id.0,
                         stamp.generation,
                         session.layout_revision.0,
                         session.visible_count,
                         session.last_sent_thumbnail_request_id
-                    ));
+                    );
                 }
             }
             crate::video::NativeVideoOutputEvent::ToggleTileMode => {
@@ -7855,7 +7782,7 @@ impl App {
         }
         let did_seek = if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx)
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] tile seek command: idx={fs_idx} target={target_secs:.3} engine_state={} seek_serial={} playing={} pos={:.3} video_rx_len={} audio_rx_len={}",
                 player.engine_state_name(),
                 player.current_seek_serial(),
@@ -7863,35 +7790,22 @@ impl App {
                 player.position(),
                 player.video_rx_len(),
                 player.audio_rx_len()
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "tile_seek_command",
-                    None,
-                    0,
-                    &[
-                        ("idx", serde_json::Value::from(fs_idx as i64)),
-                        ("target", serde_json::Value::from(target_secs)),
-                        (
-                            "engine_state",
-                            serde_json::Value::from(player.engine_state_name()),
-                        ),
-                        (
-                            "seek_serial",
-                            serde_json::Value::from(player.current_seek_serial() as i64),
-                        ),
-                        ("playing", serde_json::Value::from(player.is_playing())),
-                        ("position", serde_json::Value::from(player.position())),
-                        (
-                            "video_rx_len",
-                            serde_json::Value::from(player.video_rx_len() as i64),
-                        ),
-                        (
-                            "audio_rx_len",
-                            serde_json::Value::from(player.audio_rx_len() as i64),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "idx": fs_idx as i64,
+                        "target": target_secs,
+                        "engine_state": player.engine_state_name(),
+                        "seek_serial": player.current_seek_serial() as i64,
+                        "playing": player.is_playing(),
+                        "position": player.position(),
+                        "video_rx_len": player.video_rx_len() as i64,
+                        "audio_rx_len": player.audio_rx_len() as i64,
+                    },
                 );
             }
             player.seek(
@@ -7971,9 +7885,9 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.toggle_play();
             if will_request_play && player.audio_preroll_suspended() && !modal_scan_this_video {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] resume playback after deferred normalize scan was unavailable idx={fs_idx}"
-                ));
+                );
                 player.set_audio_preroll_suspended(false);
             }
             self.mark_native_video_hud_activity(ctx);
@@ -8688,9 +8602,9 @@ impl App {
     pub(super) fn resume_deferred_normalize_playback_without_scan(&mut self, fs_idx: usize) {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             if player.audio_preroll_suspended() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] deferred normalize scan not started; resume playback idx={fs_idx}"
-                ));
+                );
             }
             player.set_playing_internal(true, crate::video::InternalContinuation::Normalize);
             player.set_audio_preroll_suspended(false);
@@ -8865,7 +8779,7 @@ impl App {
         let join = match join {
             Ok(j) => j,
             Err(e) => {
-                crate::logger::log(format!("normalize-scan thread spawn failed: {e}"));
+                crate::log!("normalize-scan thread spawn failed: {e}");
                 self.emit_normalize_scan_diagnostic(
                     fs_idx,
                     &path,
@@ -9069,7 +8983,7 @@ impl App {
             | Some(Ok(crate::app::normalize::NormalizeMessage::Error(_)))
             | Some(Err(())) => {
                 if let Some(Ok(crate::app::normalize::NormalizeMessage::Error(ref m))) = msg {
-                    crate::logger::log(format!("normalize-scan error: {m}"));
+                    crate::log!("normalize-scan error: {m}");
                 }
                 let status = match &msg {
                     Some(Ok(crate::app::normalize::NormalizeMessage::Cancelled)) => "cancelled",
@@ -9595,14 +9509,14 @@ impl App {
                             cache.pin_thumbnail = Some(cached);
                             cache.pin_thumb_current = true;
                         }
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video marker thumb cached: pin pts={pts_secs:.2}s webp={}B {}",
                             thumb_webp.len(),
                             path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                        ));
+                        );
                     }
                     Err(e) => {
-                        crate::logger::log(format!("video marker pin thumb cache failed: {e}"))
+                        crate::log!("video marker pin thumb cache failed: {e}")
                     }
                 }
             }
@@ -9623,14 +9537,14 @@ impl App {
                         {
                             cache.bookmark_thumbnails.insert(id, cached);
                         }
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video marker thumb cached: bookmark id={id} webp={}B {}",
                             thumb_webp.len(),
                             path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                        ));
+                        );
                     }
                     Err(e) => {
-                        crate::logger::log(format!("video marker bookmark thumb cache failed: {e}"))
+                        crate::log!("video marker bookmark thumb cache failed: {e}")
                     }
                 }
             }
@@ -9654,14 +9568,14 @@ impl App {
                                 cached,
                             );
                         }
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video marker thumb cached: chapter pts={pts_secs:.2}s webp={}B {}",
                             thumb_webp.len(),
                             path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                        ));
+                        );
                     }
                     Err(e) => {
-                        crate::logger::log(format!("video marker chapter thumb cache failed: {e}"))
+                        crate::log!("video marker chapter thumb cache failed: {e}")
                     }
                 }
             }
@@ -10773,10 +10687,10 @@ impl App {
         match status {
             SwapStatus::Ready => {
                 self.native_video_fast_swap_pending = None;
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] fast video swap ready: idx={target_idx} epoch={source_epoch} elapsed_ms={:.1}",
                     started_at.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 ctx.request_repaint();
             }
             SwapStatus::Pending => {
@@ -10784,22 +10698,22 @@ impl App {
             }
             SwapStatus::Timeout => {
                 self.native_video_fast_swap_pending = None;
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] fast video swap timeout: idx={target_idx} epoch={source_epoch} elapsed_ms={:.1}",
                     started_at.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 ctx.request_repaint();
             }
             SwapStatus::Error | SwapStatus::Missing => {
                 self.native_video_fast_swap_pending = None;
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] fast video swap ended before ready: idx={target_idx} epoch={source_epoch} status={}",
                     match status {
                         SwapStatus::Error => "error",
                         SwapStatus::Missing => "missing",
                         _ => "unknown",
                     }
-                ));
+                );
                 ctx.request_repaint();
             }
         }
@@ -10915,10 +10829,10 @@ impl App {
                 self.video_tile_reopen_pending = false;
                 self.video_tile_reopen_deadline = None;
                 self.sync_native_video_tile_overlay(ctx, target_idx);
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] fast tile swap ready: idx={target_idx} epoch={source_epoch} elapsed_ms={:.1}",
                     started_at.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 ctx.request_repaint();
             }
             SwapStatus::Pending => {
@@ -10935,10 +10849,10 @@ impl App {
                 self.video_tile_reopen_pending = true;
                 self.video_tile_reopen_deadline = Some(now + std::time::Duration::from_secs(3));
                 self.set_native_video_tile_preparing_overlay(target_idx);
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] fast tile swap timeout: idx={target_idx} epoch={source_epoch} elapsed_ms={:.1}",
                     started_at.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 ctx.request_repaint();
             }
             SwapStatus::Error | SwapStatus::Missing => {
@@ -10976,10 +10890,10 @@ impl App {
                         ),
                     ));
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] fast tile swap ended before ready: idx={target_idx} epoch={source_epoch} status={status_label} keep_mode=true error={}",
                     error_text.unwrap_or_default()
-                ));
+                );
                 ctx.request_repaint();
             }
         }
@@ -11008,9 +10922,7 @@ impl App {
             }
         }
         if had_pending {
-            crate::logger::log(format!(
-                "[video-tile] cancel stale reopen: reason={reason} fs_idx={fs_idx:?}"
-            ));
+            crate::log!("[video-tile] cancel stale reopen: reason={reason} fs_idx={fs_idx:?}");
         }
     }
 
@@ -11276,7 +11188,7 @@ impl App {
         }
         // 閉じるのは「埋まらないと諦めた」瞬間なので、ここが一番確実な採取点になる。
         // 待ち時間の閾値に届かないまま閉じられても、未着セルの有無だけは残す。
-        crate::logger::log(format!(
+        crate::log!(
             "[video-seek-strip] close: {cause:?} pending_since={:?} pending_reported={} last_sent_request={:?} last_requested_center={:?}",
             session
                 .visible_pending_since
@@ -11284,7 +11196,7 @@ impl App {
             session.visible_pending_reported,
             session.last_sent_thumbnail_request_id,
             session.last_requested_center,
-        ));
+        );
         true
     }
 
@@ -12722,9 +12634,7 @@ impl App {
                     crate::video::seek_strip::SeekStripMaterialAvailability::Unavailable(reason);
                 if player.seek_strip_material_availability() != unavailable {
                     player.set_seek_strip_material_availability(unavailable);
-                    crate::logger::log(format!(
-                        "[video-seek-strip] material unavailable: {reason:?}"
-                    ));
+                    crate::log!("[video-seek-strip] material unavailable: {reason:?}");
                     if showing.mode == crate::settings::VideoSeekStripMode::Thumbnails {
                         let text = reason.user_notice().to_string();
                         let resolved = crate::feedback::resolve_timing(
@@ -12752,9 +12662,7 @@ impl App {
         if let Some(error) =
             axis_failure.filter(|_| showing.mode == crate::settings::VideoSeekStripMode::Thumbnails)
         {
-            crate::logger::log(format!(
-                "[video-seek-strip] axis resolution failed: {error}"
-            ));
+            crate::log!("[video-seek-strip] axis resolution failed: {error}");
             self.close_video_seek_strip(crate::video::seek_strip::SeekStripCloseCause::Unavailable);
             return;
         }
@@ -12804,11 +12712,11 @@ impl App {
                 self.video_tile_reopen_pending = false;
                 self.video_tile_reopen_deadline = None;
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[video-tile] reopen pending: fs_idx={fs_idx} active={} remaining_ms={:.1}",
                     self.video_tile_mode_active,
                     deadline.saturating_duration_since(now).as_secs_f64() * 1000.0
-                ));
+                );
                 let screen = self.video_tile_layout_size(fs_idx, ctx);
                 self.video_tile_state = self.build_video_tile_state_for(fs_idx, screen);
                 if self.video_tile_state.is_some() {
@@ -12849,11 +12757,11 @@ impl App {
                         open_status,
                     ))
                 } else {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-tile] stale state path mismatch: fs_idx={fs_idx} old={} current={} -> keep mode and rebuild",
                         state.video_path.display(),
                         current_path.display()
-                    ));
+                    );
                     clear_state = true;
                     self.video_tile_reopen_pending = true;
                     self.video_tile_reopen_deadline =
@@ -13079,7 +12987,7 @@ impl App {
         };
         {
             if let Err(e) = db.remove(id) {
-                crate::logger::log(format!("video bookmark remove failed: {e}"));
+                crate::log!("video bookmark remove failed: {e}");
             } else {
                 self.refresh_fullscreen_video_marker_cache(fs_idx);
                 self.sync_native_video_timeline_markers(fs_idx);
@@ -13129,12 +13037,12 @@ impl App {
                     }
                     self.refresh_fullscreen_video_marker_cache(fs_idx);
                     self.sync_native_video_timeline_markers(fs_idx);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video pin removed: {}",
                         path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                    ));
+                    );
                 }
-                Err(e) => crate::logger::log(format!("video pin remove failed: {e}")),
+                Err(e) => crate::log!("video pin remove failed: {e}"),
             }
         }
         self.mark_native_video_hud_activity(ctx);
@@ -13188,7 +13096,7 @@ impl App {
         let (added, skipped_duplicates, errors) = match result {
             Ok(summary) => (summary.added, summary.skipped_duplicates, summary.errors),
             Err(e) => {
-                crate::logger::log(format!("video bookmark bulk add failed: {e}"));
+                crate::log!("video bookmark bulk add failed: {e}");
                 (0, 0, prepared.len())
             }
         };
@@ -13209,10 +13117,10 @@ impl App {
             msg_parts.push(format!("エラー {errors} 件"));
         }
         let msg = msg_parts.join(" / ");
-        crate::logger::log(format!(
+        crate::log!(
             "video bookmark bulk add: {msg} ({})",
             path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-        ));
+        );
         self.show_native_video_feedback(
             msg,
             true,
@@ -13258,10 +13166,10 @@ impl App {
             "ミリ秒精度"
         };
         let msg = format!("{count} 件をクリップボードへコピーしました ({unit_label})");
-        crate::logger::log(format!(
+        crate::log!(
             "video bookmark export: {msg} ({})",
             path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-        ));
+        );
         self.show_native_video_overlay_toast(msg, true);
         self.mark_native_video_hud_activity(ctx);
     }
@@ -13289,17 +13197,17 @@ impl App {
                 self.sync_native_video_timeline_markers(fs_idx);
                 self.apply_loop_mode_to_player(fs_idx);
                 self.notify_bookmarks_changed();
-                crate::logger::log(format!(
+                crate::log!(
                     "video bookmark cleared for {}",
                     path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                ));
+                );
                 self.show_native_video_overlay_toast(
                     "この動画のブックマークをすべて削除しました".to_string(),
                     true,
                 );
             }
             Err(e) => {
-                crate::logger::log(format!("video bookmark clear failed: {e}"));
+                crate::log!("video bookmark clear failed: {e}");
                 self.show_native_video_overlay_warning(
                     format!("ブックマーク削除に失敗: {e}"),
                     true,
@@ -13325,7 +13233,7 @@ impl App {
         };
         {
             if let Err(e) = db.update_title(id, Some(&title)) {
-                crate::logger::log(format!("video bookmark title update failed: {e}"));
+                crate::log!("video bookmark title update failed: {e}");
             } else {
                 self.refresh_fullscreen_video_marker_cache(fs_idx);
                 self.sync_native_video_timeline_markers(fs_idx);
@@ -13354,7 +13262,7 @@ impl App {
         };
         let Some((path, pts)) = snapshot else { return };
         if self.video_bookmark_db.is_none() {
-            crate::logger::log("bookmark add failed: DB not open".to_string());
+            crate::log!("bookmark add failed: DB not open");
             self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
             return;
         }
@@ -13368,17 +13276,17 @@ impl App {
                     return;
                 }
                 Err(e) => {
-                    crate::logger::log(format!("video bookmark add failed: {e}"));
+                    crate::log!("video bookmark add failed: {e}");
                     self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
                     return;
                 }
                 Ok(Some(_)) => {}
             }
             {
-                crate::logger::log(format!(
+                crate::log!(
                     "video bookmark added: pts={pts:.2}s {}",
                     path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                ));
+                );
                 self.refresh_fullscreen_video_marker_cache(fs_idx);
                 self.sync_native_video_timeline_markers(fs_idx);
                 // BM ループ中なら新 bookmark を含めて loop_target を再計算
@@ -13421,7 +13329,7 @@ impl App {
             return;
         };
         if self.video_pin_db.is_none() {
-            crate::logger::log("video pin: DB not open".to_string());
+            crate::log!("video pin: DB not open");
             return;
         }
         let webp = preencoded_webp.unwrap_or_else(|| {
@@ -13448,11 +13356,11 @@ impl App {
                 }
                 self.refresh_fullscreen_video_marker_cache(fs_idx);
                 self.sync_native_video_timeline_markers(fs_idx);
-                crate::logger::log(format!(
+                crate::log!(
                     "video pin set: pts={pts:.2}s webp={}B {}",
                     webp_len,
                     path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                ));
+                );
                 // thumb worker のキャッシュに pts のフレームがまだ無いタイミングで
                 // ピン留めされると webp が空になり、set_pin SQL の「空なら既存温存」
                 // 保護で古いサムネが残ったまま新サムネに更新されない。後続フレームで
@@ -13469,7 +13377,7 @@ impl App {
                     self.pending_pin_thumb_refresh = None;
                 }
             }
-            Err(e) => crate::logger::log(format!("video pin set failed: {e}")),
+            Err(e) => crate::log!("video pin set failed: {e}"),
         }
     }
 
@@ -13514,7 +13422,7 @@ impl App {
         // 10s タイムアウト (worker 開始から数百 ms 〜 数秒で取れるのが想定。長尺で
         // seek が遅い動画でも 10s あれば足りる)。
         if pending.started_at.elapsed() > std::time::Duration::from_secs(10) {
-            crate::logger::log(format!(
+            crate::log!(
                 "video pin thumb refresh timed out: pts={:.2}s {}",
                 pending.pts,
                 pending
@@ -13522,7 +13430,7 @@ impl App {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("?")
-            ));
+            );
             self.pending_pin_thumb_refresh = None;
             return;
         }
@@ -13573,13 +13481,13 @@ impl App {
                     self.video_thumb_overrides_dirty_paths.insert(path.clone());
                     self.refresh_fullscreen_video_marker_cache(fs_idx);
                     self.sync_native_video_timeline_markers(fs_idx);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video pin thumb refreshed: pts={pts:.2}s webp={}B {}",
                         webp.len(),
                         path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                    ));
+                    );
                 }
-                Err(e) => crate::logger::log(format!("video pin thumb refresh failed: {e}")),
+                Err(e) => crate::log!("video pin thumb refresh failed: {e}"),
             }
         }
         self.pending_pin_thumb_refresh = None;
@@ -14876,16 +14784,16 @@ impl App {
             }
             // Plain Up / Down: navigate files, matching the egui fullscreen path.
             _ if !key.repeat && resolved_action == Some(KeyAction::FsCtrlNavPrev) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[input-nav] source=native-video-key action=ctrl_nav_back fs_idx={fs_idx} keymap=FsCtrlNavPrev"
-                ));
+                );
                 self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, false, true);
                 NativeVideoKeyOutcome::Action(KeyAction::FsCtrlNavPrev)
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::FsCtrlNavNext) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[input-nav] source=native-video-key action=ctrl_nav_forward fs_idx={fs_idx} keymap=FsCtrlNavNext"
-                ));
+                );
                 self.handle_fullscreen_ctrl_nav_context(ctx, fs_idx, true, true);
                 NativeVideoKeyOutcome::Action(KeyAction::FsCtrlNavNext)
             }
@@ -15665,20 +15573,19 @@ impl App {
         let count = COUNT
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .saturating_add(1);
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] Anime4K fallback reason={} count={count}",
             reason.perf_name()
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_presenter",
                 "video_anime4k_fallback",
-                None,
-                0,
-                &[
-                    ("reason", serde_json::Value::from(reason.perf_name())),
-                    ("count", serde_json::Value::from(count)),
-                ],
+                seq = 0,
+                {
+                    "reason": reason.perf_name(),
+                    "count": count,
+                },
             );
         }
     }
@@ -15913,11 +15820,11 @@ impl App {
                 // 一時停止中の音声はアイドルで repaint が止まるので、activation に到達するよう
                 // ここで明示的に起こす (tick も pending 中は継続 repaint する、Codex Medium)。
                 ctx.request_repaint();
-                crate::logger::log(format!("[music-vst] entered VST shell for fs_idx={fs_idx}"));
+                crate::log!("[music-vst] entered VST shell for fs_idx={fs_idx}");
             }
             Err(err) => {
                 self.show_feedback_warning(format!("VST 画面を開けません: {err}"));
-                crate::logger::log(format!("[music-vst] attach failed: {err}"));
+                crate::log!("[music-vst] attach failed: {err}");
             }
         }
     }
@@ -15972,10 +15879,11 @@ impl App {
         if let Some(s) = self.music_vst_shell.as_mut() {
             s.phase = super::MusicVstShellPhase::Active;
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[music-vst] activated VST GUIs for fs_idx={} hwnd=0x{:x}",
-            shell.fs_idx, hwnd
-        ));
+            shell.fs_idx,
+            hwnd
+        );
     }
 
     /// 音声 VST シェルを抜けて egui 音楽ビューへ戻る (Inc 6 ②-3)。presenter HWND が生きて
@@ -16055,10 +15963,7 @@ impl App {
             let _ = player.take_native_output();
         }
         // clear_music_view_state は呼ばない (解析/spectrum/bookmark/normalize を保持)。
-        crate::logger::log(format!(
-            "[music-vst] exited VST shell for fs_idx={}",
-            shell.fs_idx
-        ));
+        crate::log!("[music-vst] exited VST shell for fs_idx={}", shell.fs_idx);
     }
 
     /// 音声 VST シェル中に native presenter イベントを通してよいか (Inc 6 ②-3)。再生・音量・
@@ -16211,9 +16116,7 @@ impl App {
                     .map(super::VideoAudioPhysicalTarget::from_tuple)
             });
         if !self.arm_video_audio_presenter_retirement(ctx, fs_idx, entry_target) {
-            crate::logger::log(format!(
-                "[video-audio] presenter retirement could not be re-armed fs_idx={fs_idx}"
-            ));
+            crate::log!("[video-audio] presenter retirement could not be re-armed fs_idx={fs_idx}");
         }
     }
 
@@ -16343,10 +16246,10 @@ impl App {
                 viewport_generation,
             };
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[video-audio] fullscreen music viewport focus requested fs_idx={} generation={viewport_generation}",
             runtime.fs_idx
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -16391,10 +16294,10 @@ impl App {
                 after_hidden: super::VideoAudioAfterHidden::ContinueAudio,
             };
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[video-audio] fullscreen music viewport focus acknowledged; requested presenter hide fs_idx={} generation={viewport_generation}",
             runtime.fs_idx
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -16611,17 +16514,15 @@ impl App {
     #[cfg(windows)]
     pub(crate) fn exit_video_audio_mode(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if self.video_audio_mode != Some(fs_idx) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] exit fs_idx={fs_idx} ignored reason=audio_mode_mismatch current_video_audio_mode={:?}",
                 self.video_audio_mode
-            ));
+            );
             return;
         }
         // 既に exit 進行中なら二重起動しない (ボタンが複数フレーム描かれる間の連打対策)。
         if self.video_audio_exit_pending_active() {
-            crate::logger::log(format!(
-                "[video-audio] exit fs_idx={fs_idx} ignored reason=exit_pending"
-            ));
+            crate::log!("[video-audio] exit fs_idx={fs_idx} ignored reason=exit_pending");
             return;
         }
         // 音声モードの連続再生 EOF による source-swap 進行中は exit を受け付けない (Codex P2)。
@@ -16632,9 +16533,9 @@ impl App {
         // swap 完了 (= 数百 ms) 後に再度ボタンを押せば通常経路で正しく動画表示へ戻れる。enter 側も
         // 同じ理由で swap 中は entry をブロックしている (対称)。
         if self.native_video_source_swap_pending.is_some() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] exit fs_idx={fs_idx} ignored: source-swap in flight (retry after swap)"
-            ));
+            );
             return;
         }
         let presenter_hidden = matches!(
@@ -16663,9 +16564,9 @@ impl App {
             self.video_audio_mode = None;
             self.video_audio_mode_runtime = None;
             ctx.request_repaint();
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] exit fs_idx={fs_idx}: viewport handoff cancelled before presenter hide"
-            ));
+            );
             return;
         }
         if !presenter_hidden
@@ -16683,9 +16584,9 @@ impl App {
                 };
             }
             ctx.request_repaint();
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] exit fs_idx={fs_idx}: waiting for requested hide before show"
-            ));
+            );
             return;
         }
         self.begin_video_audio_mode_exit_after_hidden(ctx, fs_idx);
@@ -16716,9 +16617,7 @@ impl App {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                 player.set_native_window_visible(true);
             }
-            crate::logger::log(format!(
-                "[video-audio] exit fs_idx={fs_idx}: fast show (placement unchanged)"
-            ));
+            crate::log!("[video-audio] exit fs_idx={fs_idx}: fast show (placement unchanged)");
             super::VideoAudioExitPending {
                 fs_idx,
                 deadline: std::time::Instant::now() + std::time::Duration::from_millis(400),
@@ -16726,18 +16625,18 @@ impl App {
             }
         } else if cur_target.is_some() {
             self.switch_native_video_viewer_presentation(self.viewer_presentation, true);
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] exit fs_idx={fs_idx}: placement changed, re-placing via SwitchPlacement"
-            ));
+            );
             super::VideoAudioExitPending {
                 fs_idx,
                 deadline: std::time::Instant::now() + std::time::Duration::from_millis(1200),
                 saw_hidden: true,
             }
         } else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] exit fs_idx={fs_idx}: target unavailable, fallback detach+attach+seek"
-            ));
+            );
             self.exit_video_audio_mode_fallback(ctx, fs_idx);
             return;
         };
@@ -16813,10 +16712,10 @@ impl App {
                 } else if let super::VideoAudioAfterHidden::ExitToVideo { deadline } = after_hidden
                 {
                     if std::time::Instant::now() >= deadline {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-audio] exit fs_idx={} timed out waiting for hide; falling back",
                             runtime.fs_idx
-                        ));
+                        );
                         self.exit_video_audio_mode_fallback(ctx, runtime.fs_idx);
                     } else {
                         ctx.request_repaint();
@@ -16834,15 +16733,15 @@ impl App {
                     self.video_audio_mode = None;
                     self.video_audio_mode_runtime = None;
                     ctx.request_repaint();
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-audio] exit fs_idx={} complete (presenter shown)",
                         pending.fs_idx
-                    ));
+                    );
                 } else if std::time::Instant::now() >= pending.deadline {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-audio] exit fs_idx={} timed out; falling back to detach+attach+seek",
                         pending.fs_idx
-                    ));
+                    );
                     self.exit_video_audio_mode_fallback(ctx, pending.fs_idx);
                 } else {
                     ctx.request_repaint();
@@ -16929,21 +16828,21 @@ impl App {
             if let Some(config) = config {
                 match player.attach_native_output_from_config(config) {
                     Ok(()) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-audio] fallback exit fs_idx={fs_idx}: re-attached presenter, seek={pos:.3}"
-                        ));
+                        );
                     }
                     Err(err) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-audio] fallback exit re-attach failed fs_idx={fs_idx}: {err}"
-                        ));
+                        );
                         self.show_feedback_warning(format!("動画表示に戻れませんでした: {err}"));
                     }
                 }
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[video-audio] fallback exit fs_idx={fs_idx}: presenter target unavailable"
-                ));
+                );
             }
         }
         ctx.request_repaint();
@@ -17035,9 +16934,7 @@ impl App {
         // owner 登録 → GUI 表示は tick_video_audio_vst が担う。一時停止中はアイドルで repaint が
         // 来ないので明示的に起こす (tick も pending 中は継続 repaint)。
         ctx.request_repaint();
-        crate::logger::log(format!(
-            "[video-audio-vst] entered VST host (un-hid presenter) for fs_idx={fs_idx}"
-        ));
+        crate::log!("[video-audio-vst] entered VST host (un-hid presenter) for fs_idx={fs_idx}");
     }
 
     /// VST ホストの per-frame 駆動 (7e)。**`ensure_native_video_front` の後**に呼ぶ。presenter HWND
@@ -17105,9 +17002,7 @@ impl App {
         if let Some(s) = self.video_audio_vst.as_mut() {
             s.phase = super::VideoAudioVstPhase::Active;
         }
-        crate::logger::log(format!(
-            "[video-audio-vst] activated VST GUIs for fs_idx={fs_idx} hwnd=0x{hwnd:x}"
-        ));
+        crate::log!("[video-audio-vst] activated VST GUIs for fs_idx={fs_idx} hwnd=0x{hwnd:x}");
     }
 
     /// VST ホストを畳んで「動画→音声モード」(波形ビュー) へ戻す (7e)。presenter は **drop せず
@@ -17129,9 +17024,9 @@ impl App {
         // 必要としないので helper 内で直ちに hide を要求する。
         self.rearm_video_audio_presenter_retirement(ctx, fs_idx);
         ctx.request_repaint();
-        crate::logger::log(format!(
+        crate::log!(
             "[video-audio-vst] exited VST host (re-armed presenter retirement) for fs_idx={fs_idx}"
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -17287,10 +17182,10 @@ impl App {
             .and_then(|idx| self.items.get(idx))
             .is_some_and(|item| matches!(item, GridItem::Video(_)));
         if native_video_toast_delivery_needs_log(result, fullscreen_item_is_video) {
-            crate::logger::log(&format!(
+            crate::log!(
                 "[native-toast] app_delivery={result:?} fullscreen_idx={:?}",
                 self.fullscreen_idx,
-            ));
+            );
         }
         result
     }
@@ -17463,7 +17358,7 @@ impl App {
             && self.fullscreen_folder_navigation_in_progress()
         {
             self.note_fullscreen_nav_request_dropped();
-            crate::logger::log("[NAV] native page input dropped during context navigation");
+            crate::log!("[NAV] native page input dropped during context navigation");
             return false;
         }
         if !self.native_video_target_admission_allowed(NativeVideoTargetAdmission::NewInput) {
@@ -17636,9 +17531,9 @@ impl App {
             return;
         }
         let was_open = self.video_tile_mode_active;
-        crate::logger::log(format!(
+        crate::log!(
             "[video-tile] adjust_columns: fs_idx={fs_idx} delta={delta} columns {current}->{next_cols} was_open={was_open}"
-        ));
+        );
         self.settings.video_tile_columns = next_cols;
         self.settings.save();
         self.video_tile_state = None;
@@ -17691,10 +17586,10 @@ impl App {
         }
 
         self.clear_native_video_mouse_seek_holds("source_swap_fast");
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] fast source swap begin: reason={reason} from_idx={from_idx} -> target_idx={target_idx} target={}",
             target_path.display()
-        ));
+        );
         self.save_all_video_resume_positions();
         // See the deferred-swap path above: retire the source-bound strip only after proving
         // that this player can actually yield the presenter, and while the old output is still
@@ -17787,7 +17682,7 @@ impl App {
         self.open_fullscreen(target_idx, history_trigger);
         self.maybe_start_normalize_scan_for_play_intent(target_idx);
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&target_idx) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-debug] post-swap state: idx={target_idx} engine_state={} seek_serial={} clock_is_playing={} pos={:.3} video_rx_len={} audio_rx_len={} pending_frames={}",
                 player.engine_state_name(),
                 player.current_seek_serial(),
@@ -17796,38 +17691,22 @@ impl App {
                 player.video_rx_len(),
                 player.audio_rx_len(),
                 player.pending_frames()
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "post_swap_state",
-                    None,
-                    0,
-                    &[
-                        ("idx", serde_json::Value::from(target_idx as i64)),
-                        (
-                            "engine_state",
-                            serde_json::Value::from(player.engine_state_name()),
-                        ),
-                        (
-                            "seek_serial",
-                            serde_json::Value::from(player.current_seek_serial() as i64),
-                        ),
-                        ("playing", serde_json::Value::from(player.is_playing())),
-                        ("position", serde_json::Value::from(player.position())),
-                        (
-                            "video_rx_len",
-                            serde_json::Value::from(player.video_rx_len() as i64),
-                        ),
-                        (
-                            "audio_rx_len",
-                            serde_json::Value::from(player.audio_rx_len() as i64),
-                        ),
-                        (
-                            "pending_frames",
-                            serde_json::Value::from(player.pending_frames() as i64),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "idx": target_idx as i64,
+                        "engine_state": player.engine_state_name(),
+                        "seek_serial": player.current_seek_serial() as i64,
+                        "playing": player.is_playing(),
+                        "position": player.position(),
+                        "video_rx_len": player.video_rx_len() as i64,
+                        "audio_rx_len": player.audio_rx_len() as i64,
+                        "pending_frames": player.pending_frames() as i64,
+                    },
                 );
             }
         }
@@ -17843,9 +17722,9 @@ impl App {
 
         // (旧 fs_cache.remove(&from_idx) はこの commit で take_native_output 直後に
         // 移動。詳細は上のコメント参照。)
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] fast source swap queued: reason={reason} from={from_idx} to={target_idx} epoch={source_epoch}"
-        ));
+        );
         ctx.request_repaint();
         Some(NativeVideoSourceSwapStarted {
             from_idx,
@@ -17909,9 +17788,9 @@ impl App {
             .load(std::sync::atomic::Ordering::Acquire);
         let max_live_video_decode_threads = crate::video::decoder::MAX_LIVE_VIDEO_DECODE_THREADS;
         if live_decoders >= max_live_video_decode_threads {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] fast tile swap throttled: live_video_decode_threads={live_decoders} max={max_live_video_decode_threads} target_idx={target_idx}"
-            ));
+            );
             return self.defer_native_video_source_swap_until_decoder_free(
                 ctx,
                 target_idx,
@@ -17952,10 +17831,12 @@ impl App {
         });
         self.video_tile_reopen_pending = false;
         self.video_tile_reopen_deadline = None;
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] fast tile swap: from={} to={} epoch={}",
-            started.from_idx, started.target_idx, started.source_epoch
-        ));
+            started.from_idx,
+            started.target_idx,
+            started.source_epoch
+        );
         true
     }
 
@@ -18034,26 +17915,19 @@ impl App {
             .load(std::sync::atomic::Ordering::Acquire);
         let max_live_video_decode_threads = crate::video::decoder::MAX_LIVE_VIDEO_DECODE_THREADS;
         if live_decoders >= max_live_video_decode_threads {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] fast video swap throttled: live_video_decode_threads={live_decoders} max={max_live_video_decode_threads} target_idx={target_idx}"
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_video",
                     "fast_swap_throttled",
-                    None,
-                    0,
-                    &[
-                        (
-                            "live_video_decode_threads",
-                            serde_json::Value::from(live_decoders as i64),
-                        ),
-                        (
-                            "max",
-                            serde_json::Value::from(max_live_video_decode_threads as i64),
-                        ),
-                        ("target_idx", serde_json::Value::from(target_idx as i64)),
-                    ],
+                    seq = 0,
+                    {
+                        "live_video_decode_threads": live_decoders as i64,
+                        "max": max_live_video_decode_threads as i64,
+                        "target_idx": target_idx as i64,
+                    },
                 );
             }
             return self.defer_native_video_source_swap_until_decoder_free(
@@ -18178,9 +18052,9 @@ impl App {
             self.video_audio_vst = None;
             self.video_audio_mode = None;
             self.video_audio_mode_runtime = None;
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio-vst] left VST host for native video nav (presenter kept visible) fs_idx={cur}"
-            ));
+            );
         }
 
         // fast-swap / tile-swap は presenter を再利用し、確定は deferred source-swap 完了時の
@@ -18206,9 +18080,9 @@ impl App {
         let from_idx = self.fullscreen_idx;
         let restore_video_tile = self.video_tile_mode_active;
         let restore_target_is_video = matches!(self.items.get(idx), Some(GridItem::Video(_)));
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] wheel navigation open: from={from_idx:?} to={idx} tile_restore={restore_video_tile} target_video={restore_target_is_video}"
-        ));
+        );
         if restore_video_tile {
             self.video_tile_state = None;
             self.video_tile_swap_pending = None;
@@ -18256,10 +18130,10 @@ impl App {
             self.video_tile_reopen_pending = false;
             self.video_tile_reopen_deadline = None;
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] wheel navigation open queued: to={idx} elapsed_ms={:.1}",
             started.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
         ctx.request_repaint();
     }
 

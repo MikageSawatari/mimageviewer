@@ -211,10 +211,10 @@ pub(crate) fn open_aac_encoder(
             .map_err(|error| AacEncoderError::new(format!("AAC resampler init: {error}")))?,
         )
     };
-    crate::logger::log(format!(
+    crate::log!(
         "remote-stream audio encoder: encoder={AUDIO_ENCODER_NAME} profile={AUDIO_PROFILE} input_rate={input_sample_rate} output_rate={output_sample_rate} bitrate_bps={effective_bitrate_bps} resample={}",
         input_sample_rate != output_sample_rate
-    ));
+    );
     Ok(OpenedAacEncoder {
         encoder,
         input_sample_rate,

@@ -178,7 +178,7 @@ fn address_id() -> Id {
 /// An egui ID is computed from names and stays the same across runs, so it goes
 /// through `String` on purpose: the log gets a number that is valid for one run.
 fn id_token(id: Id) -> SafeText {
-    safe_format!("{}", format!("0x{:016x}", id.value()))
+    safe_format!("{}", mimageviewer_safe_log::StableId::new(id.value()))
 }
 
 fn format_id(id: Option<Id>) -> Option<SafeText> {

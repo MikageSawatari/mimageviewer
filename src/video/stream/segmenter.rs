@@ -656,13 +656,13 @@ impl Fmp4Segmenter {
                 audio_source_time_base,
             )
         });
-        crate::logger::log(format!(
+        crate::log!(
             "remote-stream fMP4 muxer: codecs={codecs} output={} fragment_ticks={fragment_duration_ticks}",
             dimensions.map_or_else(
                 || "audio-only".to_owned(),
                 |(width, height)| format!("{width}x{height}")
             )
-        ));
+        );
 
         Ok(Self {
             muxer,
@@ -999,10 +999,10 @@ impl Fmp4Segmenter {
 
     fn note_delayed_idr_boundary(&mut self, nominal_boundary_dts: i64, observed_dts: i64) {
         self.stats.delayed_idr_boundaries = self.stats.delayed_idr_boundaries.saturating_add(1);
-        crate::logger::log(format!(
+        crate::log!(
             "remote-stream fMP4 boundary delayed: nominal_dts={nominal_boundary_dts} observed_dts={observed_dts} delayed_idr_boundaries={}",
             self.stats.delayed_idr_boundaries
-        ));
+        );
     }
 
     fn flush_current_segment(

@@ -10,6 +10,41 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[test]
+fn explicit_perf_arrays_preserve_nested_fields_and_evaluate_in_order() {
+    let calls = Cell::new(0);
+    let next = || {
+        calls.set(calls.get() + 1);
+        calls.get()
+    };
+    let secret = String::from("PRIVATE_NAME_1372");
+    let fields = perf_fields!("items": @array [next(), {"next": next()}, @array [secret, next()]], "empty": @array []);
+    let items = &fields.as_value()["items"];
+    assert_eq!(items[0], 1);
+    assert_eq!(items[1]["next"], 2);
+    assert!(items[2][0].as_str().unwrap().starts_with("<s "));
+    assert_eq!(items[2][1], 3);
+    assert_eq!(fields.as_value()["empty"], serde_json::json!([]));
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
+fn stable_ids_use_process_local_numbers_without_formatting_the_integer() {
+    let id = 0x1234_5678_9abc_def0u64;
+    let expected = safe_format!("{}", format!("0x{id:016x}"));
+    assert_eq!(
+        safe_format!("{:?}", mimageviewer_safe_log::StableId::new(id)),
+        expected
+    );
+    assert_eq!(
+        perf_value!(mimageviewer_safe_log::StableId::new(id))
+            .as_value()
+            .as_str(),
+        Some(expected.as_str())
+    );
+    assert!(!expected.as_str().contains("123456789abcdef0"));
+}
+
+#[test]
 fn literal_words_and_runtime_copies() {
     fn fixed_word() -> &'static str {
         "cache_miss"

@@ -63,7 +63,7 @@ impl App {
             match owner.request_reload(path, ctx.clone()) {
                 Ok(_) => {}
                 Err(error) => {
-                    crate::logger::log(format!("auto_tag dictionary reload: {error}"));
+                    crate::log!("auto_tag dictionary reload: {error}");
                     self.show_feedback_warning(format!(
                         "AI タグの辞書を読み直せませんでした: {error}"
                     ));

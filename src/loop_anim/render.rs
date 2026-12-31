@@ -380,18 +380,14 @@ impl LoopAnimGpuSet {
             _ => Err("派生データとアップロードの種類が一致しません".into()),
         };
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "loop_anim",
                 "upload",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.),
-                    ),
-                    ("unit", serde_json::json!(format!("{unit:?}"))),
-                ],
+                seq = 0,
+                {
+                    "ms": started.elapsed().as_secs_f64() * 1000.,
+                    "unit": format!("{unit:?}"),
+                },
             );
         }
         result

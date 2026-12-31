@@ -262,27 +262,23 @@ impl VideoAnime4kPipeline {
             .map(|bytes| bytes.len() as u64)
             .sum::<u64>()
             .saturating_add(bytecode.resolve.len() as u64);
-        crate::logger::log(format!(
+        crate::log!(
             "native-presenter: Anime4K bytecode loaded variant={} shaders={} bytes={} load_ms={load_ms:.3}",
             variant.label(),
             bytecode.convolution.len() + 1,
             bytecode_bytes
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_presenter",
                 "video_anime4k_bytecode_loaded",
-                None,
-                0,
-                &[
-                    ("variant", serde_json::Value::from(variant.label())),
-                    (
-                        "shader_count",
-                        serde_json::Value::from((bytecode.convolution.len() + 1) as i64),
-                    ),
-                    ("bytecode_bytes", serde_json::Value::from(bytecode_bytes)),
-                    ("load_ms", serde_json::Value::from(load_ms)),
-                ],
+                seq = 0,
+                {
+                    "variant": variant.label(),
+                    "shader_count": (bytecode.convolution.len() + 1) as i64,
+                    "bytecode_bytes": bytecode_bytes,
+                    "load_ms": load_ms,
+                },
             );
         }
         Ok(Self {
@@ -389,10 +385,10 @@ impl VideoResamplePipeline {
             match VideoAnime4kPipeline::new(device, variant) {
                 Ok(pipeline) => anime4k.push(pipeline),
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "native-presenter: Anime4K pipeline unavailable variant={} error={error}",
                         variant.label()
-                    ));
+                    );
                     anime4k_errors.push((video_variant, error));
                 }
             }
@@ -1256,26 +1252,25 @@ pub(super) fn measure_video_anime4k_on_adapter(
             let gpu_time_us = match measured {
                 Ok(value) => value,
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "native-presenter: Anime4K measurement case failed variant={} source={}x{} output={}x{} error={error}",
                         variant.label(),
                         source_width,
                         source_height,
                         output_width,
                         output_height
-                    ));
+                    );
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "native_presenter",
                             "video_anime4k_measurement_case_failed",
-                            None,
-                            0,
-                            &[
-                                ("variant", serde_json::Value::from(variant.label())),
-                                ("source_width", serde_json::Value::from(source_width)),
-                                ("source_height", serde_json::Value::from(source_height)),
-                                ("reason", serde_json::Value::from(error.clone())),
-                            ],
+                            seq = 0,
+                            {
+                                "variant": variant.label(),
+                                "source_width": source_width,
+                                "source_height": source_height,
+                                "reason": error.clone(),
+                            },
                         );
                     }
                     return Err(format!(

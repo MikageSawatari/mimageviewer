@@ -1467,10 +1467,10 @@ impl WaveWorkerRuntime {
                 emit_wave_coarse_cache(loaded_chunks, scale.chunk_count(), cache_t0.elapsed());
                 CoarseBuildState::Building(coarse)
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[wave] no coarse column: duration {duration_secs:.0}s is past the {:.0}s a column can span at {MAX_COARSE_BIN_SECS}s per bin; wide spans will decode their own window",
                     MAX_COARSE_BIN_SECS * MAX_COARSE_BINS as f64
-                ));
+                );
                 CoarseBuildState::OverBudget
             };
         }
@@ -1731,10 +1731,10 @@ fn process_next_coarse_chunk(
             persisted_bins,
         )
     {
-        crate::logger::log(format!(
+        crate::log!(
             "[wave] failed to persist coarse chunk {chunk_index} for {}: {error}",
             path.display()
-        ));
+        );
     }
     emit_wave_coarse_chunk(
         chunk_index,
@@ -2228,40 +2228,21 @@ fn emit_wave_perf(
     pixel_width: usize,
 ) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "video_strip",
             "wave_window",
-            None,
-            0,
-            &[
-                ("source", serde_json::Value::from(source)),
-                (
-                    "decode_ms",
-                    serde_json::Value::from(decode.as_secs_f64() * 1000.0),
-                ),
-                (
-                    "analyze_ms",
-                    serde_json::Value::from(analyze.as_secs_f64() * 1000.0),
-                ),
-                (
-                    "raster_ms",
-                    serde_json::Value::from(raster.as_secs_f64() * 1000.0),
-                ),
-                (
-                    "total_ms",
-                    serde_json::Value::from(total.as_secs_f64() * 1000.0),
-                ),
-                ("bin_secs", serde_json::Value::from(bin_secs)),
-                (
-                    "raster_span_secs",
-                    serde_json::Value::from(raster_span_secs),
-                ),
-                (
-                    "visible_span_secs",
-                    serde_json::Value::from(visible_span_secs),
-                ),
-                ("pixel_width", serde_json::Value::from(pixel_width as u64)),
-            ],
+            seq = 0,
+            {
+                "source": source,
+                "decode_ms": decode.as_secs_f64() * 1000.0,
+                "analyze_ms": analyze.as_secs_f64() * 1000.0,
+                "raster_ms": raster.as_secs_f64() * 1000.0,
+                "total_ms": total.as_secs_f64() * 1000.0,
+                "bin_secs": bin_secs,
+                "raster_span_secs": raster_span_secs,
+                "visible_span_secs": visible_span_secs,
+                "pixel_width": pixel_width as u64,
+            },
         );
     }
 }

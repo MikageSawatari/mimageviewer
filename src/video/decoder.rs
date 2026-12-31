@@ -80,18 +80,12 @@ pub(crate) struct VideoDecodeAliveGuard;
 impl VideoDecodeAliveGuard {
     pub(crate) fn new() -> Self {
         let prev = LIVE_VIDEO_DECODE_THREADS.fetch_add(1, Ordering::AcqRel);
-        crate::logger::log(format!(
+        crate::log!(
             "[decoder-lifecycle] video-decode thread spawn: live_count={}",
             prev + 1
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "decoder_lifecycle",
-                "video_decode_spawn",
-                None,
-                0,
-                &[("live_count", serde_json::Value::from((prev + 1) as i64))],
-            );
+            crate::perf_event!("decoder_lifecycle", "video_decode_spawn", seq = 0, {"live_count": (prev + 1) as i64});
         }
         Self
     }
@@ -100,20 +94,18 @@ impl VideoDecodeAliveGuard {
 impl Drop for VideoDecodeAliveGuard {
     fn drop(&mut self) {
         let prev = LIVE_VIDEO_DECODE_THREADS.fetch_sub(1, Ordering::AcqRel);
-        crate::logger::log(format!(
+        crate::log!(
             "[decoder-lifecycle] video-decode thread exit: live_count={}",
             prev.saturating_sub(1)
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "decoder_lifecycle",
                 "video_decode_exit",
-                None,
-                0,
-                &[(
-                    "live_count",
-                    serde_json::Value::from(prev.saturating_sub(1) as i64),
-                )],
+                seq = 0,
+                {
+                    "live_count": prev.saturating_sub(1) as i64,
+                },
             );
         }
     }
@@ -175,19 +167,15 @@ fn skip_nonref_packet(
 
 fn log_frame_step_nonref_count(serial: u64, pts: f64, requested: u64) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "frame_step_selected",
-            None,
-            0,
-            &[
-                ("serial", serde_json::Value::from(serial)),
-                ("pts", serde_json::Value::from(pts)),
-                (
-                    "nonref_skip_requested_packets",
-                    serde_json::Value::from(requested),
-                ),
-            ],
+            seq = 0,
+            {
+                "serial": serial,
+                "pts": pts,
+                "nonref_skip_requested_packets": requested,
+            },
         );
     }
 }
@@ -312,7 +300,7 @@ impl<'a> SendWaitDiagnostics<'a> {
             SendWaitNotice::Periodic => return,
         };
         let wait_ms = self.started.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
+        crate::log!(
             "[{}] {} {} {event}: state={} wait_ms={wait_ms:.1} stopped_ms={:.1} queue_len={}/{} seek_serial={} reason={reason}",
             self.prefix,
             self.stream,
@@ -322,7 +310,7 @@ impl<'a> SendWaitDiagnostics<'a> {
             self.queue_len,
             self.queue_cap,
             self.clock.current_seek_serial(),
-        ));
+        );
         if crate::perf::is_enabled() {
             crate::perf::event(
                 self.category,
@@ -415,30 +403,26 @@ fn send_demux_msg_cancel_aware<T>(
                 let waited = now.duration_since(wait_started);
                 if wait_diagnostics.periodic(tx.len()) {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "demux",
                             "control_send_waiting",
-                            None,
-                            0,
-                            &[
-                                ("stream", serde_json::Value::from(stream)),
-                                ("message", serde_json::Value::from(msg_kind)),
-                                (
-                                    "wait_ms",
-                                    serde_json::Value::from(waited.as_secs_f64() * 1000.0),
-                                ),
-                                ("queue_len", serde_json::Value::from(tx.len() as i64)),
-                                ("queue_cap", serde_json::Value::from(queue_cap as i64)),
-                            ],
+                            seq = 0,
+                            {
+                                "stream": stream,
+                                "message": msg_kind,
+                                "wait_ms": waited.as_secs_f64() * 1000.0,
+                                "queue_len": tx.len() as i64,
+                                "queue_cap": queue_cap as i64,
+                            },
                         );
                     }
                     if waited >= std::time::Duration::from_secs(1) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[demux] {stream} {msg_kind} send still waiting {:.1}ms queue_len={}/{}",
                             waited.as_secs_f64() * 1000.0,
                             tx.len(),
                             queue_cap
-                        ));
+                        );
                     }
                 }
             }
@@ -500,34 +484,27 @@ fn send_demux_packet_seek_aware<T>(
                 let waited = now.duration_since(wait_started);
                 if wait_diagnostics.periodic(tx.len()) {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "demux",
                             "packet_send_waiting",
-                            None,
-                            0,
-                            &[
-                                ("stream", serde_json::Value::from(stream)),
-                                (
-                                    "wait_ms",
-                                    serde_json::Value::from(waited.as_secs_f64() * 1000.0),
-                                ),
-                                ("queue_len", serde_json::Value::from(tx.len() as i64)),
-                                ("queue_cap", serde_json::Value::from(queue_cap as i64)),
-                                (
-                                    "seek_serial",
-                                    serde_json::Value::from(clock.current_seek_serial() as i64),
-                                ),
-                            ],
+                            seq = 0,
+                            {
+                                "stream": stream,
+                                "wait_ms": waited.as_secs_f64() * 1000.0,
+                                "queue_len": tx.len() as i64,
+                                "queue_cap": queue_cap as i64,
+                                "seek_serial": clock.current_seek_serial() as i64,
+                            },
                         );
                     }
                     if waited >= std::time::Duration::from_secs(1) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[demux] {stream} packet send still waiting {:.1}ms queue_len={}/{} seek_serial={}",
                             waited.as_secs_f64() * 1000.0,
                             tx.len(),
                             queue_cap,
                             clock.current_seek_serial()
-                        ));
+                        );
                     }
                 }
             }
@@ -600,40 +577,19 @@ fn send_audio_packet_with_video_drain(
                     }
                     let after_packets = pending_video_packets.len();
                     if after_packets < before_packets && crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "demux",
                             "audio_wait_video_drain",
-                            None,
-                            0,
-                            &[
-                                (
-                                    "drained_packets",
-                                    serde_json::Value::from(
-                                        (before_packets - after_packets) as i64,
-                                    ),
-                                ),
-                                (
-                                    "before_packets",
-                                    serde_json::Value::from(before_packets as i64),
-                                ),
-                                (
-                                    "after_packets",
-                                    serde_json::Value::from(after_packets as i64),
-                                ),
-                                ("before_bytes", serde_json::Value::from(before_bytes as i64)),
-                                (
-                                    "after_bytes",
-                                    serde_json::Value::from(*pending_video_packet_bytes as i64),
-                                ),
-                                (
-                                    "video_pkt_tx_len",
-                                    serde_json::Value::from(video_pkt_tx.len() as i64),
-                                ),
-                                (
-                                    "seek_serial",
-                                    serde_json::Value::from(clock.current_seek_serial() as i64),
-                                ),
-                            ],
+                            seq = 0,
+                            {
+                                "drained_packets": (before_packets - after_packets) as i64,
+                                "before_packets": before_packets as i64,
+                                "after_packets": after_packets as i64,
+                                "before_bytes": before_bytes as i64,
+                                "after_bytes": *pending_video_packet_bytes as i64,
+                                "video_pkt_tx_len": video_pkt_tx.len() as i64,
+                                "seek_serial": clock.current_seek_serial() as i64,
+                            },
                         );
                     }
                 }
@@ -644,40 +600,27 @@ fn send_audio_packet_with_video_drain(
                 let waited = now.duration_since(wait_started);
                 if wait_diagnostics.periodic(audio_pkt_tx.len()) {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "demux",
                             "packet_send_waiting",
-                            None,
-                            0,
-                            &[
-                                ("stream", serde_json::Value::from("audio")),
-                                (
-                                    "wait_ms",
-                                    serde_json::Value::from(waited.as_secs_f64() * 1000.0),
-                                ),
-                                (
-                                    "queue_len",
-                                    serde_json::Value::from(audio_pkt_tx.len() as i64),
-                                ),
-                                (
-                                    "queue_cap",
-                                    serde_json::Value::from(AUDIO_PACKET_QUEUE_CAP as i64),
-                                ),
-                                (
-                                    "seek_serial",
-                                    serde_json::Value::from(clock.current_seek_serial() as i64),
-                                ),
-                            ],
+                            seq = 0,
+                            {
+                                "stream": "audio",
+                                "wait_ms": waited.as_secs_f64() * 1000.0,
+                                "queue_len": audio_pkt_tx.len() as i64,
+                                "queue_cap": AUDIO_PACKET_QUEUE_CAP as i64,
+                                "seek_serial": clock.current_seek_serial() as i64,
+                            },
                         );
                     }
                     if waited >= std::time::Duration::from_secs(1) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[demux] audio packet send still waiting {:.1}ms queue_len={}/{} seek_serial={}",
                             waited.as_secs_f64() * 1000.0,
                             audio_pkt_tx.len(),
                             AUDIO_PACKET_QUEUE_CAP,
                             clock.current_seek_serial()
-                        ));
+                        );
                     }
                 }
             }
@@ -912,23 +855,22 @@ fn finish_unresolved_frame_step(
     engine_event_tx: &crate::video::EngineEventSender,
 ) {
     let label = reason.label();
-    crate::logger::log(format!(
+    crate::log!(
         "[video-decode] frame-step unresolved: serial={serial} base={base:.6} reason={label}; clearing seek override"
-    ));
+    );
     if let FrameStepUnresolvedReason::OutputFailed(_) = reason {
         clock.mark_seek_interrupted(serial);
         *abort_discard_serial = Some(serial);
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "frame_step_output_failed",
-                None,
-                0,
-                &[
-                    ("serial", serde_json::Value::from(serial as i64)),
-                    ("base", serde_json::Value::from(base)),
-                    ("reason", serde_json::Value::from(label)),
-                ],
+                seq = 0,
+                {
+                    "serial": serial as i64,
+                    "base": base,
+                    "reason": label,
+                },
             );
         }
     }
@@ -972,38 +914,25 @@ fn wait_for_post_seek_video_tx_space(
     if post_seek_tx_full_last_log
         .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(500))
     {
-        crate::logger::log(format!(
+        crate::log!(
             "[video-decode] post-seek first frame waiting for video_tx space: serial={current_seek_serial} frame_pts={pts_secs:.3} video_tx_len={} pkt_rx_len={} engine_state={} clock_seeking={clock_seeking}",
             video_tx.len(),
             video_pkt_rx.len(),
             engine_state_code_name(engine_st),
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "post_seek_video_tx_full_wait",
-                None,
-                0,
-                &[
-                    (
-                        "serial",
-                        serde_json::Value::from(current_seek_serial as i64),
-                    ),
-                    ("frame_pts", serde_json::Value::from(pts_secs)),
-                    (
-                        "video_tx_len",
-                        serde_json::Value::from(video_tx.len() as i64),
-                    ),
-                    (
-                        "pkt_rx_len",
-                        serde_json::Value::from(video_pkt_rx.len() as i64),
-                    ),
-                    (
-                        "engine_state",
-                        serde_json::Value::from(engine_state_code_name(engine_st)),
-                    ),
-                    ("clock_seeking", serde_json::Value::from(clock_seeking)),
-                ],
+                seq = 0,
+                {
+                    "serial": current_seek_serial as i64,
+                    "frame_pts": pts_secs,
+                    "video_tx_len": video_tx.len() as i64,
+                    "pkt_rx_len": video_pkt_rx.len() as i64,
+                    "engine_state": engine_state_code_name(engine_st),
+                    "clock_seeking": clock_seeking,
+                },
             );
         }
         *post_seek_tx_full_last_log = Some(now);
@@ -1073,42 +1002,29 @@ fn wait_before_gpu_output_allocation(
             if pause_park_last_log
                 .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2))
             {
-                crate::logger::log(format!(
+                crate::log!(
                     "[video-decode] pre-output pause park: serial={current_seek_serial} frame_pts={pts_secs:.3} state={} pkt_rx_len={} video_tx_len={} clock_playing={} clock_seeking={}",
                     engine_state_code_name(engine_st),
                     video_pkt_rx.len(),
                     video_tx.len(),
                     clock.is_playing(),
                     clock.is_seeking()
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "video",
                         "pause_park",
-                        None,
-                        0,
-                        &[
-                            ("stage", serde_json::Value::from("pre_output")),
-                            (
-                                "serial",
-                                serde_json::Value::from(current_seek_serial as i64),
-                            ),
-                            ("frame_pts", serde_json::Value::from(pts_secs)),
-                            (
-                                "engine_state",
-                                serde_json::Value::from(engine_state_code_name(engine_st)),
-                            ),
-                            (
-                                "pkt_rx_len",
-                                serde_json::Value::from(video_pkt_rx.len() as i64),
-                            ),
-                            (
-                                "video_tx_len",
-                                serde_json::Value::from(video_tx.len() as i64),
-                            ),
-                            ("clock_playing", serde_json::Value::from(clock.is_playing())),
-                            ("clock_seeking", serde_json::Value::from(clock.is_seeking())),
-                        ],
+                        seq = 0,
+                        {
+                            "stage": "pre_output",
+                            "serial": current_seek_serial as i64,
+                            "frame_pts": pts_secs,
+                            "engine_state": engine_state_code_name(engine_st),
+                            "pkt_rx_len": video_pkt_rx.len() as i64,
+                            "video_tx_len": video_tx.len() as i64,
+                            "clock_playing": clock.is_playing(),
+                            "clock_seeking": clock.is_seeking(),
+                        },
                     );
                 }
                 *pause_park_last_log = Some(now);
@@ -1117,14 +1033,14 @@ fn wait_before_gpu_output_allocation(
             continue;
         }
         if pause_park_last_log.take().is_some() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-decode] pre-output pause park exit: serial={current_seek_serial} frame_pts={pts_secs:.3} state={} pkt_rx_len={} video_tx_len={} clock_playing={} clock_seeking={}",
                 engine_state_code_name(engine_st),
                 video_pkt_rx.len(),
                 video_tx.len(),
                 clock.is_playing(),
                 clock.is_seeking()
-            ));
+            );
         }
         return VideoOutputReadiness::Ready;
     }
@@ -1254,12 +1170,12 @@ fn emit_demux_packet_send_wait(
     packet_pts: Option<f64>,
     seek_serial: u64,
 ) {
-    crate::logger::log(format!(
+    crate::log!(
         "[demux] {stream} packet send waited {wait_ms:.1}ms queue_len_before={queue_len_before}/{queue_cap} pts={}",
         packet_pts
             .map(|pts| format!("{pts:.3}"))
             .unwrap_or_else(|| "-".to_string())
-    ));
+    );
     if crate::perf::is_enabled() {
         crate::perf::event(
             "demux",
@@ -1293,12 +1209,12 @@ fn emit_video_packet_overflow_queued(
     packet_pts: Option<f64>,
     seek_serial: u64,
 ) {
-    crate::logger::log(format!(
+    crate::log!(
         "[demux] video packet overflow queued pending={pending_packets} bytes={pending_bytes} queue_len_before={queue_len_before}/{VIDEO_PACKET_QUEUE_CAP} pts={}",
         packet_pts
             .map(|pts| format!("{pts:.3}"))
             .unwrap_or_else(|| "-".to_string())
-    ));
+    );
     if crate::perf::is_enabled() {
         crate::perf::event(
             "demux",
@@ -1724,19 +1640,15 @@ fn drain_pending_video_packets(
         if serial != live_serial {
             *pending_video_packet_bytes = pending_video_packet_bytes.saturating_sub(size_bytes);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "demux",
                     "video_packet_overflow_stale_discarded",
-                    None,
-                    0,
-                    &[
-                        ("packet_serial", serde_json::Value::from(serial as i64)),
-                        ("live_serial", serde_json::Value::from(live_serial as i64)),
-                        (
-                            "pending_packets",
-                            serde_json::Value::from(pending_video_packets.len() as i64),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "packet_serial": serial as i64,
+                        "live_serial": live_serial as i64,
+                        "pending_packets": pending_video_packets.len() as i64,
+                    },
                 );
             }
             continue;
@@ -2878,11 +2790,11 @@ impl DemuxPriorityBoost {
             // 「AboveNormal のまま残る」だけで致命的でない。
             let prev_raw = GetThreadPriority(h);
             if prev_raw == i32::MAX {
-                crate::logger::log("[demux] GetThreadPriority failed; skipping boost");
+                crate::log!("[demux] GetThreadPriority failed; skipping boost");
                 return None;
             }
             if SetThreadPriority(h, THREAD_PRIORITY_ABOVE_NORMAL).is_err() {
-                crate::logger::log("[demux] SetThreadPriority(AboveNormal) failed");
+                crate::log!("[demux] SetThreadPriority(AboveNormal) failed");
                 return None;
             }
             Some(Self {
@@ -3004,7 +2916,7 @@ fn run_decoder(
     // のどちらか。各ステップの elapsed を log すれば次回再現でピンポイントに犯人特定可能。
     let open_phase_t0 = std::time::Instant::now();
     let path_label = path.display().to_string();
-    crate::logger::log(format!("[demux] run_decoder start: path={path_label}"));
+    crate::log!("[demux] run_decoder start: path={path_label}");
     if let Err(e) = ffmpeg::init() {
         send_video_info(
             &info_tx,
@@ -3013,10 +2925,10 @@ fn run_decoder(
         );
         return;
     }
-    crate::logger::log(format!(
+    crate::log!(
         "[demux] ffmpeg::init done in {:.1}ms",
         open_phase_t0.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
 
     // ── ファイルを開く (custom AVIO 経由で進捗 atomic を更新) ──
     //
@@ -3043,11 +2955,11 @@ fn run_decoder(
             }
         }
     };
-    crate::logger::log(format!(
+    crate::log!(
         "[demux] avformat_open_input done in {:.1}ms (cumulative {:.1}ms)",
         timings.open_input_ms,
         open_phase_t0.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
     crate::logger::log(format!(
         "[demux] avformat_find_stream_info done in {:.1}ms (cumulative {:.1}ms, bytes_read={})",
         timings.find_stream_info_ms,
@@ -3055,11 +2967,11 @@ fn run_decoder(
         prep_progress.bytes_read()
     ));
     // total を残しておく (旧フォーマットとの互換のため。後で grep / analyze script で活用可能)
-    crate::logger::log(format!(
+    crate::log!(
         "[demux] format::input done in {:.1}ms (cumulative {:.1}ms)",
         format_input_t0.elapsed().as_secs_f64() * 1000.0,
         open_phase_t0.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
 
     let timeline = MediaTimeline::from_input(&input);
     let audio_tracks = enumerate_audio_tracks_with_timeline(&input, timeline);
@@ -3175,11 +3087,11 @@ fn run_decoder(
                     return;
                 }
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "[demux] open_video_decoder done in {:.1}ms hw_requested={effective_hw_decode_requested} codec={stream_codec_name} (cumulative {:.1}ms)",
                 decoder_open_t0.elapsed().as_secs_f64() * 1000.0,
                 open_phase_t0.elapsed().as_secs_f64() * 1000.0
-            ));
+            );
             let video_decoder = opened_video.decoder;
             let video_decoder_name = opened_video.decoder_name;
             let hw_probe = opened_video.hw_probe;
@@ -3279,16 +3191,14 @@ fn run_decoder(
         } else {
             build_audio_setup(&input, stream.index(), target_audio_sample_rate, timeline)
         })
-        .inspect_err(|error| crate::logger::log(format!("audio setup failed: {error}")))
+        .inspect_err(|error| crate::log!("audio setup failed: {error}"))
         .ok()
     });
     let saved_open_failed = saved_matched && audio_setup.is_none();
     if saved_open_failed {
         audio_setup = default_audio_stream_index.and_then(|index| {
             build_audio_setup(&input, index, target_audio_sample_rate, timeline)
-                .inspect_err(|error| {
-                    crate::logger::log(format!("default audio setup failed: {error}"))
-                })
+                .inspect_err(|error| crate::log!("default audio setup failed: {error}"))
                 .ok()
         });
     }
@@ -3470,7 +3380,7 @@ fn run_decoder(
     send_video_info(&info_tx, &engine_event_tx, Ok(info));
 
     if let Some(v) = video_setup.as_ref() {
-        crate::logger::log(format!(
+        crate::log!(
             "video decoder: timeline_origin_secs={} codec={} decoder={} hw_requested={hw_decode_requested} hw_effective={hw_decode_requested} d3d11va_supported={} hw_active_initially={} gpu_path={gpu_path_active} field_order={} stream_interlaced={} sar={}/{} d3d11va_config={}",
             timeline.origin_secs(),
             v.codec_name,
@@ -3482,7 +3392,7 @@ fn run_decoder(
             v.sar_num,
             v.sar_den,
             v.hw_probe.d3d11va_config
-        ));
+        );
     }
 
     // perf: 動画特性を 1 行に記録 (解析時の最初の手がかり)。audio-only では映像特性が
@@ -3555,80 +3465,40 @@ fn run_decoder(
                     false,
                 )
             });
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "open",
-            None,
-            0,
-            &[
-                ("file", serde_json::Value::from(file_name)),
-                ("file_size", serde_json::Value::from(file_size)),
-                ("width", serde_json::Value::from(src_w as i64)),
-                ("height", serde_json::Value::from(src_h as i64)),
-                ("dst_w", serde_json::Value::from(dst_w as i64)),
-                ("dst_h", serde_json::Value::from(dst_h as i64)),
-                ("pix_fmt", serde_json::Value::from(pix_fmt)),
-                ("decode_path", serde_json::Value::from(decode_path)),
-                ("video_codec", serde_json::Value::from(stream_codec_name)),
-                ("video_decoder", serde_json::Value::from(video_decoder_name)),
-                (
-                    "hw_decode_requested",
-                    serde_json::Value::from(hw_decode_requested),
-                ),
-                (
-                    "d3d11va_supported",
-                    serde_json::Value::from(hw_probe.d3d11va_supported),
-                ),
-                (
-                    "d3d11va_config",
-                    serde_json::Value::from(hw_probe.d3d11va_config.clone()),
-                ),
-                (
-                    "field_order",
-                    serde_json::Value::from(video_field_order_dbg),
-                ),
-                (
-                    "stream_interlaced",
-                    serde_json::Value::from(video_stream_interlaced),
-                ),
-                ("avg_fps", serde_json::Value::from(video_avg_fps)),
-                ("duration_secs", serde_json::Value::from(duration_secs)),
-                (
-                    "timeline_origin_secs",
-                    serde_json::Value::from(timeline.origin_secs()),
-                ),
-                ("audio_codec", serde_json::Value::from(audio_codec)),
-                ("audio_rate", serde_json::Value::from(audio_rate)),
-                ("audio_channels", serde_json::Value::from(audio_ch)),
-                (
-                    "audio_input_rate",
-                    serde_json::Value::from(audio_input_rate),
-                ),
-                (
-                    "audio_input_channels",
-                    serde_json::Value::from(audio_input_ch),
-                ),
-                (
-                    "audio_input_layout",
-                    serde_json::Value::from(audio_input_layout),
-                ),
-                (
-                    "audio_input_format",
-                    serde_json::Value::from(audio_input_format),
-                ),
-                (
-                    "audio_decoder_stereo_requested",
-                    serde_json::Value::from(audio_decoder_stereo_requested),
-                ),
-                (
-                    "audio_decoder_stereo_effective",
-                    serde_json::Value::from(audio_decoder_stereo_effective),
-                ),
-                (
-                    "audio_fast_downmix",
-                    serde_json::Value::from(audio_fast_downmix),
-                ),
-            ],
+            seq = 0,
+            {
+                "file": file_name,
+                "file_size": u64::try_from(file_size).map_or(mimageviewer_safe_log::RoundedBytes::unknown(), mimageviewer_safe_log::RoundedBytes::new),
+                "width": src_w as i64,
+                "height": src_h as i64,
+                "dst_w": dst_w as i64,
+                "dst_h": dst_h as i64,
+                "pix_fmt": pix_fmt,
+                "decode_path": decode_path,
+                "video_codec": stream_codec_name,
+                "video_decoder": video_decoder_name,
+                "hw_decode_requested": hw_decode_requested,
+                "d3d11va_supported": hw_probe.d3d11va_supported,
+                "d3d11va_config": hw_probe.d3d11va_config.clone(),
+                "field_order": video_field_order_dbg,
+                "stream_interlaced": video_stream_interlaced,
+                "avg_fps": video_avg_fps,
+                "duration_secs": duration_secs,
+                "timeline_origin_secs": timeline.origin_secs(),
+                "audio_codec": audio_codec,
+                "audio_rate": audio_rate,
+                "audio_channels": audio_ch,
+                "audio_input_rate": audio_input_rate,
+                "audio_input_channels": audio_input_ch,
+                "audio_input_layout": audio_input_layout,
+                "audio_input_format": audio_input_format,
+                "audio_decoder_stereo_requested": audio_decoder_stereo_requested,
+                "audio_decoder_stereo_effective": audio_decoder_stereo_effective,
+                "audio_fast_downmix": audio_fast_downmix,
+            },
         );
     }
 
@@ -3873,9 +3743,9 @@ fn run_decoder(
                 ))
                 .is_ok()
             {
-                crate::logger::log(format!(
+                crate::log!(
                     "[decoder] SeekCompleted resent after full event lane serial={pending_serial}"
-                ));
+                );
                 pending_seek_completed = None;
             }
         }
@@ -3978,21 +3848,15 @@ fn run_decoder(
                         )
                     };
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "audio",
                             "audio_setup_build",
-                            None,
-                            choice.generation,
-                            &[
-                                ("stream_index", serde_json::Value::from(choice.stream_index)),
-                                (
-                                    "ms",
-                                    serde_json::Value::from(
-                                        setup_started.elapsed().as_secs_f64() * 1000.0,
-                                    ),
-                                ),
-                                ("success", serde_json::Value::from(result.is_ok())),
-                            ],
+                            seq = choice.generation,
+                            {
+                                "stream_index": choice.stream_index,
+                                "ms": setup_started.elapsed().as_secs_f64() * 1000.0,
+                                "success": result.is_ok(),
+                            },
                         );
                     }
                     match result {
@@ -4004,10 +3868,11 @@ fn run_decoder(
                             replacement_setup = Some(Box::new(setup));
                         }
                         Err(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "audio track setup failed: stream={} generation={} error={error}",
-                                choice.stream_index, choice.generation
-                            ));
+                                choice.stream_index,
+                                choice.generation
+                            );
                             audio_track_selection
                                 .as_ref()
                                 .unwrap()
@@ -4094,17 +3959,15 @@ fn run_decoder(
             // backward が失敗したら forward を retry (= EOF 近傍など、target 以前に
             // keyframe が無い場合)。
             if seek_result.is_err() && !injected_seek_failure {
-                crate::logger::log(format!(
-                    "backward seek failed at {target_secs:.3}s, retry as forward"
-                ));
+                crate::log!("backward seek failed at {target_secs:.3}s, retry as forward");
                 packet_reader.clear();
                 seek_result = input
                     .seek(target_pts, target_pts..)
                     .map(|()| super::keyframe_seek::SeekOutcome::Unverified);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "seek: target={target_secs:.3}s audio_adoption_start={audio_adoption_start_secs:.3}s serial={serial} kind={kind:?} result={seek_result:?}"
-            ));
+            );
             if seek_result.is_err() {
                 if let Some(choice) = switch_candidate.take() {
                     audio_track_selection
@@ -4119,15 +3982,14 @@ fn run_decoder(
                 clock.mark_seek_interrupted(serial);
                 clock.clear_seek_target_override(serial);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "video",
                         "seek_failure_abort",
-                        None,
-                        0,
-                        &[
-                            ("target", serde_json::Value::from(target_secs)),
-                            ("serial", serde_json::Value::from(serial as i64)),
-                        ],
+                        seq = 0,
+                        {
+                            "target": target_secs,
+                            "serial": serial as i64,
+                        },
                     );
                 }
             }
@@ -4164,28 +4026,21 @@ fn run_decoder(
             // Flush は packet queue とは別の control channel で送る。packet queue
             // が満杯でも seek 制御が古い packet の後ろに埋もれないようにする。
             if !pending_video_packets.is_empty() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[demux] discarded {} queued video packets ({} bytes) for seek serial={serial}",
                     pending_video_packets.len(),
                     pending_video_packet_bytes
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "demux",
                         "video_packet_overflow_discarded",
-                        None,
-                        0,
-                        &[
-                            (
-                                "pending_packets",
-                                serde_json::Value::from(pending_video_packets.len() as i64),
-                            ),
-                            (
-                                "pending_bytes",
-                                serde_json::Value::from(pending_video_packet_bytes as i64),
-                            ),
-                            ("seek_serial", serde_json::Value::from(serial as i64)),
-                        ],
+                        seq = 0,
+                        {
+                            "pending_packets": pending_video_packets.len() as i64,
+                            "pending_bytes": pending_video_packet_bytes as i64,
+                            "seek_serial": serial as i64,
+                        },
                     );
                 }
                 pending_video_packets.clear();
@@ -4253,7 +4108,7 @@ fn run_decoder(
                     if video_stream_idx.is_none() {
                         break 'outer;
                     }
-                    crate::logger::log("[demux] audio lane lost during Flush; continuing video");
+                    crate::log!("[demux] audio lane lost during Flush; continuing video");
                 }
                 SeekFlushResult::Terminated => break 'outer,
             }
@@ -4337,7 +4192,7 @@ fn run_decoder(
             let (stream, packet) = match item {
                 Ok(sp) => sp,
                 Err(e) => {
-                    crate::logger::log(format!("packet read error: {e}"));
+                    crate::log!("packet read error: {e}");
                     break;
                 }
             };
@@ -4527,8 +4382,8 @@ fn run_decoder(
                             if video_stream_idx.is_none() {
                                 break 'outer;
                             }
-                            crate::logger::log(
-                                "[demux] audio lane lost during packet send; continuing video",
+                            crate::log!(
+                                "[demux] audio lane lost during packet send; continuing video"
                             );
                             continue 'outer;
                         }
@@ -4599,7 +4454,7 @@ fn run_decoder(
             }
             loop {
                 if cancel.load(Ordering::Acquire) {
-                    crate::logger::log(format!("video decoder finished: {}", path.display()));
+                    crate::log!("video decoder finished: {}", path.display());
                     break 'outer;
                 }
                 if audio_stream_idx_for_demux.is_some()
@@ -4657,7 +4512,7 @@ fn run_decoder(
     drop(audio_ctl_tx);
     if let Some(handle) = audio_decode_handle {
         if let Err(e) = handle.join() {
-            crate::logger::log(format!("video-audio-decode thread panicked: {e:?}"));
+            crate::log!("video-audio-decode thread panicked: {e:?}");
         }
     }
     drop(video_pkt_tx);
@@ -4665,7 +4520,7 @@ fn run_decoder(
     // audio-only では video decode thread を spawn していない (= None)。
     if let Some(handle) = video_decode_handle {
         if let Err(e) = handle.join() {
-            crate::logger::log(format!("video-decode thread panicked: {e:?}"));
+            crate::log!("video-decode thread panicked: {e:?}");
         }
     }
 }
@@ -4844,10 +4699,7 @@ fn run_video_decode(
             &mut deinterlace_failure_logged,
         ) {
             dynamic.deinterlace_status.store(status, Ordering::Release);
-            crate::logger::log(format!(
-                "video deinterlace: mode changed to {:?}",
-                deinterlace
-            ));
+            crate::log!("video deinterlace: mode changed to {:?}", deinterlace);
         }
         if cancel.load(Ordering::Acquire) {
             break;
@@ -4868,20 +4720,18 @@ fn run_video_decode(
         // 旧 thread が `recv` で永久ブロックして `LIVE_VIDEO_DECODE_THREADS` を詰める症状の
         // 対策 (= 実機 2026-05-15 で live_count=4 まで累積した固着の根本対策)。
         if !first_frame_delivered && watchdog_start.elapsed() >= FIRST_FRAME_TIMEOUT {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-decode] first-frame watchdog timeout after {:.1}s, exiting thread",
                 watchdog_start.elapsed().as_secs_f64()
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "video_decode",
                     "first_frame_timeout",
-                    None,
-                    current_seek_serial,
-                    &[(
-                        "elapsed_secs",
-                        serde_json::Value::from(watchdog_start.elapsed().as_secs_f64()),
-                    )],
+                    seq = current_seek_serial,
+                    {
+                        "elapsed_secs": watchdog_start.elapsed().as_secs_f64(),
+                    },
                 );
             }
             clock.set_decode_failed(true);
@@ -4893,18 +4743,14 @@ fn run_video_decode(
             let live_serial = clock.current_seek_serial();
             if pending_serial != current_seek_serial || pending_serial != live_serial {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "video_decode",
                         "pending_packet_dropped_for_seek",
-                        None,
-                        current_seek_serial,
-                        &[
-                            (
-                                "pending_serial",
-                                serde_json::Value::from(pending_serial as i64),
-                            ),
-                            ("live_serial", serde_json::Value::from(live_serial as i64)),
-                        ],
+                        seq = current_seek_serial,
+                        {
+                            "pending_serial": pending_serial as i64,
+                            "live_serial": live_serial as i64,
+                        },
                     );
                 }
                 // pending は take() で既に破棄済。continue で recv 経路に流れて Flush を処理。
@@ -4930,20 +4776,20 @@ fn run_video_decode(
                     frame_step,
                 }) => {
                     if stale_drop_burst_count > 0 {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] stale packet burst drained before flush: count={stale_drop_burst_count} next_serial={serial} live_serial={}",
                             clock.current_seek_serial()
-                        ));
+                        );
                         stale_drop_burst_count = 0;
                     }
                     let prev_serial = current_seek_serial;
                     let engine_st = engine_state.load(Ordering::Acquire);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-decode] flush received: serial={serial} prev_serial={prev_serial} trim_before={trim_before_secs:?} frame_step={frame_step:?} pkt_rx_len={} video_tx_len={} engine_state={}",
                         video_pkt_rx.len(),
                         video_tx.len(),
                         engine_state_code_name(engine_st)
-                    ));
+                    );
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "video",
@@ -5018,9 +4864,7 @@ fn run_video_decode(
                     if !packet_matches_seek(serial, current_seek_serial, &clock) {
                         continue;
                     }
-                    crate::logger::log(format!(
-                        "[video-decode] EOF drain: serial={current_seek_serial}"
-                    ));
+                    crate::log!("[video-decode] EOF drain: serial={current_seek_serial}");
                     None
                 }
                 VideoDecodeInput::Packet(VideoPacketMsg::Packet { serial, packet }) => {
@@ -5033,43 +4877,36 @@ fn run_video_decode(
                             } else {
                                 "decoder_serial_mismatch"
                             };
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video",
                                 "stale_packet_drop",
-                                None,
-                                0,
-                                &[
-                                    ("reason", serde_json::Value::from(reason)),
-                                    ("packet_serial", serde_json::Value::from(serial as i64)),
-                                    (
-                                        "decoder_serial",
-                                        serde_json::Value::from(current_seek_serial as i64),
-                                    ),
-                                    (
-                                        "live_serial",
-                                        serde_json::Value::from(live_seek_serial as i64),
-                                    ),
-                                ],
+                                seq = 0,
+                                {
+                                    "reason": reason,
+                                    "packet_serial": serial as i64,
+                                    "decoder_serial": current_seek_serial as i64,
+                                    "live_serial": live_seek_serial as i64,
+                                },
                             );
                         }
                         continue;
                     }
                     if stale_drop_burst_count > 0 {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] stale packet burst ended: count={stale_drop_burst_count} serial={serial} live_serial={live_seek_serial} pkt_rx_len={}",
                             video_pkt_rx.len()
-                        ));
+                        );
                         stale_drop_burst_count = 0;
                     }
                     if first_packet_logged_for_serial != Some(serial) {
                         let packet_pts = packet_timestamp(&packet).map(|pts| {
                             timeline.raw_to_media_secs((pts as f64) * video_tb_num / video_tb_den)
                         });
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] first packet for serial={serial}: pts={packet_pts:?} pkt_rx_len={} video_tx_len={}",
                             video_pkt_rx.len(),
                             video_tx.len()
-                        ));
+                        );
                         if crate::perf::is_enabled() {
                             crate::perf::event(
                                 "video",
@@ -5153,12 +4990,10 @@ fn run_video_decode(
                     // 入り、stale な再送を防ぐ (Codex P1 2026-05-15)。
                     pending_resend_packet = Some((current_seek_serial, packet));
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "video_decode",
                             "send_packet_eagain",
-                            None,
-                            current_seek_serial,
-                            &[],
+                            seq = current_seek_serial
                         );
                     }
                     // 致命系カウンタは触らない。受信ループに進む (drain) — `packet` を
@@ -5181,28 +5016,21 @@ fn run_video_decode(
                                     probe.d3d11_refused_count(),
                                 )
                             });
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] get_format did not offer D3D11 before first frame; reopening SW decoder: codec={} send_packet_err={e} callbacks={callbacks} d3d11_offered={d3d11_offered} d3d11_refused={d3d11_refused}",
                             codec_id.name()
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video_decode",
                                 "hw_format_sw_retry",
-                                None,
-                                current_seek_serial,
-                                &[
-                                    ("codec", serde_json::Value::from(codec_id.name())),
-                                    ("callbacks", serde_json::Value::from(callbacks as i64)),
-                                    (
-                                        "d3d11_offered",
-                                        serde_json::Value::from(d3d11_offered as i64),
-                                    ),
-                                    (
-                                        "d3d11_refused",
-                                        serde_json::Value::from(d3d11_refused as i64),
-                                    ),
-                                ],
+                                seq = current_seek_serial,
+                                {
+                                    "codec": codec_id.name(),
+                                    "callbacks": callbacks as i64,
+                                    "d3d11_offered": d3d11_offered as i64,
+                                    "d3d11_refused": d3d11_refused as i64,
+                                },
                             );
                         }
                         let reopened_result = {
@@ -5234,19 +5062,19 @@ fn run_video_decode(
                                 consecutive_send_packet_errors = 0;
                                 watchdog_start = std::time::Instant::now();
                                 pending_resend_packet = Some((current_seek_serial, packet));
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[video-decode] SW decoder reopened after get_format refusal: codec={} decoder={decoder_name} d3d11va_supported={} d3d11va_config={}",
                                     codec_id.name(),
                                     new_hw_probe.d3d11va_supported,
                                     new_hw_probe.d3d11va_config
-                                ));
+                                );
                                 continue;
                             }
                             Err(open_err) => {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[video-decode] SW decoder reopen failed after get_format refusal: codec={} err={open_err}",
                                     codec_id.name()
-                                ));
+                                );
                             }
                         }
                     }
@@ -5257,17 +5085,18 @@ fn run_video_decode(
                         && !hw_invalid_data_sw_fallback_attempted
                     {
                         hw_invalid_data_sw_fallback_attempted = true;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] HW send_packet returned InvalidData after first frame; reopening SW decoder: codec={}",
                             codec_id.name()
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video_decode",
                                 "hw_invalid_data_sw_retry",
-                                None,
-                                current_seek_serial,
-                                &[("codec", serde_json::Value::from(codec_id.name()))],
+                                seq = current_seek_serial,
+                                {
+                                    "codec": codec_id.name(),
+                                },
                             );
                         }
                         let reopened_result = {
@@ -5301,19 +5130,19 @@ fn run_video_decode(
                                 scaler = None;
                                 scaler_key = None;
                                 deinterlacer = None;
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[video-decode] SW decoder reopened after runtime InvalidData: codec={} decoder={decoder_name} d3d11va_supported={} d3d11va_config={}",
                                     codec_id.name(),
                                     new_hw_probe.d3d11va_supported,
                                     new_hw_probe.d3d11va_config
-                                ));
+                                );
                                 continue;
                             }
                             Err(open_err) => {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[video-decode] SW decoder reopen failed after runtime InvalidData: codec={} err={open_err}",
                                     codec_id.name()
-                                ));
+                                );
                             }
                         }
                     }
@@ -5323,36 +5152,32 @@ fn run_video_decode(
                         if recoverable_invalid_data_packets <= 5
                             || recoverable_invalid_data_packets % 100 == 0
                         {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[video-decode] skipped InvalidData packet after first frame: count={recoverable_invalid_data_packets} pkt_rx_len={} video_tx_len={}",
                                 video_pkt_rx.len(),
                                 video_tx.len()
-                            ));
+                            );
                         }
                         if crate::perf::is_enabled()
                             && (recoverable_invalid_data_packets <= 5
                                 || recoverable_invalid_data_packets % 100 == 0)
                         {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video_decode",
                                 "invalid_data_packet_skipped",
-                                None,
-                                current_seek_serial,
-                                &[(
-                                    "count",
-                                    serde_json::Value::from(
-                                        recoverable_invalid_data_packets as i64,
-                                    ),
-                                )],
+                                seq = current_seek_serial,
+                                {
+                                    "count": recoverable_invalid_data_packets as i64,
+                                },
                             );
                         }
                         continue;
                     }
                     // 致命系: ENOSYS / EINVAL / External 等。連続失敗で thread を exit。
                     consecutive_send_packet_errors += 1;
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video send_packet: {e} (consecutive_errors={consecutive_send_packet_errors})"
-                    ));
+                    );
                     if consecutive_send_packet_errors >= MAX_CONSECUTIVE_SEND_PACKET_ERRORS {
                         // HW decode が runtime に壊れている (D3D11 は候補に出たが GPU resource
                         // pressure で内部 surface 取得が連続失敗、等) と判断して decode thread
@@ -5361,19 +5186,17 @@ fn run_video_decode(
                         // カウンタが減るので throttle が正しく機能し、他動画への navigation は
                         // 通る (= UI 全体は固まらない、Codex 解析 2026-05-15 反映)。
                         // `AvClock::set_decode_failed(true)` で上位 UI に伝える (Codex P2)。
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] send_packet exhausted: {consecutive_send_packet_errors} consecutive errors, exiting thread"
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video_decode",
                                 "send_packet_exhausted",
-                                None,
-                                current_seek_serial,
-                                &[(
-                                    "consecutive_errors",
-                                    serde_json::Value::from(consecutive_send_packet_errors as i64),
-                                )],
+                                seq = current_seek_serial,
+                                {
+                                    "consecutive_errors": consecutive_send_packet_errors as i64,
+                                },
                             );
                         }
                         clock.set_decode_failed(true);
@@ -5412,43 +5235,31 @@ fn run_video_decode(
             match video_decoder.send_eof() {
                 Ok(()) | Err(ffmpeg::Error::Eof) => codec_eof_sent = true,
                 Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN_ERRNO => {}
-                Err(error) => crate::logger::log(format!("video decoder EOF: {error}")),
+                Err(error) => crate::log!("video decoder EOF: {error}"),
             }
         }
         let send_packet_ms = send_t0.elapsed().as_secs_f64() * 1000.0;
         if send_packet_ms > 20.0 && crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video_decode",
                 "slow_send_packet",
-                None,
-                current_seek_serial,
-                &[
-                    ("ms", serde_json::Value::from(send_packet_ms)),
-                    (
-                        "pkt_rx_len",
-                        serde_json::Value::from(video_pkt_rx.len() as i64),
-                    ),
-                    (
-                        "video_tx_len",
-                        serde_json::Value::from(video_tx.len() as i64),
-                    ),
-                    (
-                        "live_decoders",
-                        serde_json::Value::from(
-                            LIVE_VIDEO_DECODE_THREADS.load(Ordering::Acquire) as i64
-                        ),
-                    ),
-                ],
+                seq = current_seek_serial,
+                {
+                    "ms": send_packet_ms,
+                    "pkt_rx_len": video_pkt_rx.len() as i64,
+                    "video_tx_len": video_tx.len() as i64,
+                    "live_decoders": LIVE_VIDEO_DECODE_THREADS.load(Ordering::Acquire) as i64,
+                },
             );
         }
         if send_packet_ms > 100.0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-decode] slow send_packet: {send_packet_ms:.1}ms serial={current_seek_serial} \
                  pkt_rx_len={} video_tx_len={} live_decoders={}",
                 video_pkt_rx.len(),
                 video_tx.len(),
                 LIVE_VIDEO_DECODE_THREADS.load(Ordering::Acquire),
-            ));
+            );
         }
         let mut draining_filter = false;
         // A backward step returns its crossing frame to this receive loop only.
@@ -5465,7 +5276,7 @@ fn run_video_decode(
                         VideoReceiveOrigin::FilterDrain
                     }
                     Some(Err(error)) => {
-                        crate::logger::log(format!("video deinterlace: EOF drain failed: {error}"));
+                        crate::log!("video deinterlace: EOF drain failed: {error}");
                         dynamic
                             .deinterlace_status
                             .store(DEINT_STATUS_FAILED, Ordering::Release);
@@ -5485,16 +5296,12 @@ fn run_video_decode(
                                     codec_eof_sent = true;
                                     continue;
                                 }
-                                Err(error) => crate::logger::log(format!(
-                                    "video decoder EOF after drain: {error}"
-                                )),
+                                Err(error) => crate::log!("video decoder EOF after drain: {error}"),
                             }
                         }
                         if let Some(filter) = deinterlacer.as_mut() {
                             if let Err(error) = filter.flush() {
-                                crate::logger::log(format!(
-                                    "video deinterlace: EOF flush failed: {error}"
-                                ));
+                                crate::log!("video deinterlace: EOF flush failed: {error}");
                                 dynamic
                                     .deinterlace_status
                                     .store(DEINT_STATUS_FAILED, Ordering::Release);
@@ -5527,10 +5334,7 @@ fn run_video_decode(
                 &mut deinterlace_failure_logged,
             ) {
                 dynamic.deinterlace_status.store(status, Ordering::Release);
-                crate::logger::log(format!(
-                    "video deinterlace: mode changed to {:?}",
-                    deinterlace
-                ));
+                crate::log!("video deinterlace: mode changed to {:?}", deinterlace);
             }
             // Temporal filtering needs every input, including the preroll and frames
             // before a frame-step target. Only its outputs may be selected/dropped.
@@ -5587,9 +5391,9 @@ fn run_video_decode(
                         });
                         pts_secs = selected_pts;
                         frame_step_selected_this_frame = true;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] frame-step selected: serial={current_seek_serial} pts={pts_secs:.6} nonref_skip_requested_packets={nonref_skip_requested_packets}"
-                        ));
+                        );
                         log_frame_step_nonref_count(
                             current_seek_serial,
                             pts_secs,
@@ -5606,64 +5410,41 @@ fn run_video_decode(
                     if crate::perf::is_enabled()
                         && (preroll_drop_count == 1 || preroll_drop_count % 30 == 0)
                     {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "video",
                             "preroll_drop",
-                            None,
-                            0,
-                            &[
-                                (
-                                    "serial",
-                                    serde_json::Value::from(current_seek_serial as i64),
-                                ),
-                                ("count", serde_json::Value::from(preroll_drop_count as i64)),
-                                ("frame_pts", serde_json::Value::from(pts_secs)),
-                                ("trim_before", serde_json::Value::from(min)),
-                                (
-                                    "pkt_rx_len",
-                                    serde_json::Value::from(video_pkt_rx.len() as i64),
-                                ),
-                            ],
+                            seq = 0,
+                            {
+                                "serial": current_seek_serial as i64,
+                                "count": preroll_drop_count as i64,
+                                "frame_pts": pts_secs,
+                                "trim_before": min,
+                                "pkt_rx_len": video_pkt_rx.len() as i64,
+                            },
                         );
                     }
                     continue;
                 } else {
                     if preroll_reached_logged_for_serial != Some(current_seek_serial) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] preroll reached target: serial={current_seek_serial} dropped={preroll_drop_count} first_pts={pts_secs:.3} trim_before={min:.3} nonref_skip_requested_packets={nonref_skip_requested_packets} pkt_rx_len={} video_tx_len={}",
                             video_pkt_rx.len(),
                             video_tx.len()
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video",
                                 "preroll_reached",
-                                None,
-                                0,
-                                &[
-                                    (
-                                        "serial",
-                                        serde_json::Value::from(current_seek_serial as i64),
-                                    ),
-                                    (
-                                        "nonref_skip_requested_packets",
-                                        serde_json::Value::from(nonref_skip_requested_packets),
-                                    ),
-                                    (
-                                        "dropped",
-                                        serde_json::Value::from(preroll_drop_count as i64),
-                                    ),
-                                    ("first_pts", serde_json::Value::from(pts_secs)),
-                                    ("trim_before", serde_json::Value::from(min)),
-                                    (
-                                        "pkt_rx_len",
-                                        serde_json::Value::from(video_pkt_rx.len() as i64),
-                                    ),
-                                    (
-                                        "video_tx_len",
-                                        serde_json::Value::from(video_tx.len() as i64),
-                                    ),
-                                ],
+                                seq = 0,
+                                {
+                                    "serial": current_seek_serial as i64,
+                                    "nonref_skip_requested_packets": nonref_skip_requested_packets,
+                                    "dropped": preroll_drop_count as i64,
+                                    "first_pts": pts_secs,
+                                    "trim_before": min,
+                                    "pkt_rx_len": video_pkt_rx.len() as i64,
+                                    "video_tx_len": video_tx.len() as i64,
+                                },
                             );
                         }
                         preroll_reached_logged_for_serial = Some(current_seek_serial);
@@ -5740,10 +5521,7 @@ fn run_video_decode(
                     );
                 if deinterlace_wants_cpu {
                     if !deinterlace_cpu_fallback_logged {
-                        crate::logger::log(
-                            "video deinterlace: using CPU bwdif path for D3D11VA frames"
-                                .to_string(),
-                        );
+                        crate::log!("video deinterlace: using CPU bwdif path for D3D11VA frames");
                         deinterlace_cpu_fallback_logged = true;
                     }
                 } else if let Some(gpu_dev) = gpu_video_device.as_ref() {
@@ -5900,58 +5678,28 @@ fn run_video_decode(
                                         now.duration_since(last)
                                             >= std::time::Duration::from_secs(2)
                                     }) {
-                                        crate::logger::log(format!(
+                                        crate::log!(
                                             "[video-decode] pause park: serial={current_seek_serial} frame_pts={pts_secs:.3} state={} pkt_rx_len={} video_tx_len={} clock_playing={} clock_seeking={}",
                                             engine_state_code_name(engine_st),
                                             video_pkt_rx.len(),
                                             video_tx.len(),
                                             clock.is_playing(),
                                             clock.is_seeking()
-                                        ));
+                                        );
                                         if crate::perf::is_enabled() {
-                                            crate::perf::event(
+                                            crate::perf_event!(
                                                 "video",
                                                 "pause_park",
-                                                None,
-                                                0,
-                                                &[
-                                                    (
-                                                        "serial",
-                                                        serde_json::Value::from(
-                                                            current_seek_serial as i64,
-                                                        ),
-                                                    ),
-                                                    (
-                                                        "frame_pts",
-                                                        serde_json::Value::from(pts_secs),
-                                                    ),
-                                                    (
-                                                        "engine_state",
-                                                        serde_json::Value::from(
-                                                            engine_state_code_name(engine_st),
-                                                        ),
-                                                    ),
-                                                    (
-                                                        "pkt_rx_len",
-                                                        serde_json::Value::from(
-                                                            video_pkt_rx.len() as i64
-                                                        ),
-                                                    ),
-                                                    (
-                                                        "video_tx_len",
-                                                        serde_json::Value::from(
-                                                            video_tx.len() as i64
-                                                        ),
-                                                    ),
-                                                    (
-                                                        "clock_playing",
-                                                        serde_json::Value::from(clock.is_playing()),
-                                                    ),
-                                                    (
-                                                        "clock_seeking",
-                                                        serde_json::Value::from(clock.is_seeking()),
-                                                    ),
-                                                ],
+                                                seq = 0,
+                                                {
+                                                    "serial": current_seek_serial as i64,
+                                                    "frame_pts": pts_secs,
+                                                    "engine_state": engine_state_code_name(engine_st),
+                                                    "pkt_rx_len": video_pkt_rx.len() as i64,
+                                                    "video_tx_len": video_tx.len() as i64,
+                                                    "clock_playing": clock.is_playing(),
+                                                    "clock_seeking": clock.is_seeking(),
+                                                },
                                             );
                                         }
                                         pause_park_last_log = Some(now);
@@ -5960,14 +5708,14 @@ fn run_video_decode(
                                     continue;
                                 }
                                 if pause_park_last_log.take().is_some() {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "[video-decode] pause park exit: serial={current_seek_serial} frame_pts={pts_secs:.3} state={} pkt_rx_len={} video_tx_len={} clock_playing={} clock_seeking={}",
                                         engine_state_code_name(engine_st),
                                         video_pkt_rx.len(),
                                         video_tx.len(),
                                         clock.is_playing(),
                                         clock.is_seeking()
-                                    ));
+                                    );
                                 }
                                 let audio_buf = clock.total_audio_buffer_secs();
                                 let audio_active = clock.is_audio_active();
@@ -6125,41 +5873,21 @@ fn run_video_decode(
                                 }
                             }
                             if crate::perf::is_enabled() {
-                                crate::perf::event(
+                                crate::perf_event!(
                                     "video",
                                     "decode",
-                                    None,
-                                    0,
-                                    &[
-                                        ("pts", serde_json::Value::from(pts_secs)),
-                                        ("path", serde_json::Value::from("gpu_blit")),
-                                        ("dropped_full", serde_json::Value::from(dropped_full)),
-                                        ("pts_gap_ms", serde_json::Value::from(pts_gap * 1000.0)),
-                                        (
-                                            "audio_buf_secs",
-                                            serde_json::Value::from(
-                                                clock.total_audio_buffer_secs(),
-                                            ),
-                                        ),
-                                        // 診断用: raw/processed/tx を分離して記録
-                                        // (Codex 助言、2026-05-01)
-                                        (
-                                            "audio_processed_secs",
-                                            serde_json::Value::from(clock.audio_processed_secs()),
-                                        ),
-                                        (
-                                            "audio_raw_pending_secs",
-                                            serde_json::Value::from(clock.audio_raw_pending_secs()),
-                                        ),
-                                        (
-                                            "audio_tx_queued_secs",
-                                            serde_json::Value::from(clock.audio_tx_queued_secs()),
-                                        ),
-                                        (
-                                            "pace_now",
-                                            serde_json::Value::from(clock.video_pacing_now_secs()),
-                                        ),
-                                    ],
+                                    seq = 0,
+                                    {
+                                        "pts": pts_secs,
+                                        "path": "gpu_blit",
+                                        "dropped_full": dropped_full,
+                                        "pts_gap_ms": pts_gap * 1000.0,
+                                        "audio_buf_secs": clock.total_audio_buffer_secs(),
+                                        "audio_processed_secs": clock.audio_processed_secs(),
+                                        "audio_raw_pending_secs": clock.audio_raw_pending_secs(),
+                                        "audio_tx_queued_secs": clock.audio_tx_queued_secs(),
+                                        "pace_now": clock.video_pacing_now_secs(),
+                                    },
                                 );
                             }
                             if dropped_full && frame_step_selected_this_frame {
@@ -6194,25 +5922,19 @@ fn run_video_decode(
                             // 通常の GPU 失敗 (= 一過性のエラー) は従来通り CPU fallback。
                             if e.is_resource_pressure() {
                                 consecutive_resource_pressure += 1;
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "GPU path failed (resource pressure, consec={consecutive_resource_pressure}), dropping frame: {e}"
-                                ));
+                                );
                                 if crate::perf::is_enabled() {
-                                    crate::perf::event(
+                                    crate::perf_event!(
                                         "video_decode",
                                         "frame_dropped_resource_pressure",
-                                        None,
-                                        current_seek_serial,
-                                        &[
-                                            ("error", serde_json::Value::from(format!("{e}"))),
-                                            ("pts_secs", serde_json::Value::from(pts_secs)),
-                                            (
-                                                "consecutive",
-                                                serde_json::Value::from(
-                                                    consecutive_resource_pressure as i64,
-                                                ),
-                                            ),
-                                        ],
+                                        seq = current_seek_serial,
+                                        {
+                                            "error": format!("{e}"),
+                                            "pts_secs": pts_secs,
+                                            "consecutive": consecutive_resource_pressure as i64,
+                                        },
                                     );
                                 }
                                 // Codex 4 助言 (2026-05-15): 連続 ResourcePressure 上限を
@@ -6223,21 +5945,17 @@ fn run_video_decode(
                                 if consecutive_resource_pressure
                                     >= MAX_CONSECUTIVE_RESOURCE_PRESSURE
                                 {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "[video-decode] resource pressure exhausted: {consecutive_resource_pressure} consecutive drops, exiting thread"
-                                    ));
+                                    );
                                     if crate::perf::is_enabled() {
-                                        crate::perf::event(
+                                        crate::perf_event!(
                                             "video_decode",
                                             "resource_pressure_exhausted",
-                                            None,
-                                            current_seek_serial,
-                                            &[(
-                                                "consecutive",
-                                                serde_json::Value::from(
-                                                    consecutive_resource_pressure as i64,
-                                                ),
-                                            )],
+                                            seq = current_seek_serial,
+                                            {
+                                                "consecutive": consecutive_resource_pressure as i64,
+                                            },
                                         );
                                     }
                                     clock.set_decode_failed(true);
@@ -6249,9 +5967,7 @@ fn run_video_decode(
                             }
                             // 一過性エラー: counter リセット (= pressure ではないので)
                             consecutive_resource_pressure = 0;
-                            crate::logger::log(format!(
-                                "GPU path failed, fallback to CPU readback: {e}"
-                            ));
+                            crate::log!("GPU path failed, fallback to CPU readback: {e}");
                             // フォールスルーして既存の CPU 経路に進む。
                         }
                     }
@@ -6270,7 +5986,7 @@ fn run_video_decode(
                         use ffmpeg_the_third::ffi::av_hwframe_transfer_data;
                         let ret = av_hwframe_transfer_data(sw.as_mut_ptr(), frame.as_ptr(), 0);
                         if ret < 0 {
-                            crate::logger::log(format!("av_hwframe_transfer_data failed: {ret}"));
+                            crate::log!("av_hwframe_transfer_data failed: {ret}");
                             if frame_step_selected_this_frame {
                                 let reason = format!("av_hwframe_transfer_data:{ret}");
                                 finish_unresolved_frame_step(
@@ -6300,9 +6016,7 @@ fn run_video_decode(
                             &engine_event_tx,
                         );
                         if ret < 0 {
-                            crate::logger::log(format!(
-                                "av_frame_copy_props after HW transfer failed: {ret}"
-                            ));
+                            crate::log!("av_frame_copy_props after HW transfer failed: {ret}");
                             continue;
                         }
                     }
@@ -6338,7 +6052,7 @@ fn run_video_decode(
                 if needs_new_graph {
                     match BwdifFilter::new(key, force_all_frames) {
                         Ok(f) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "video deinterlace: bwdif enabled mode={} fmt={:?} size={}x{}",
                                 if force_all_frames {
                                     "all"
@@ -6348,16 +6062,16 @@ fn run_video_decode(
                                 key.pix_fmt,
                                 key.width,
                                 key.height
-                            ));
+                            );
                             deinterlacer = Some(f);
                             dynamic
                                 .deinterlace_status
                                 .store(DEINT_STATUS_ACTIVE, Ordering::Release);
                         }
                         Err(e) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "video deinterlace: bwdif init failed, continuing without deinterlace: {e}"
-                            ));
+                            );
                             deinterlace_failure_logged = true;
                             deinterlacer = None;
                             dynamic
@@ -6378,9 +6092,9 @@ fn run_video_decode(
                         }
                         Ok(None) => continue,
                         Err(e) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "video deinterlace: bwdif failed, continuing without deinterlace: {e}"
-                            ));
+                            );
                             deinterlace_failure_logged = true;
                             deinterlacer = None;
                             dynamic
@@ -6419,9 +6133,9 @@ fn run_video_decode(
                                 .map(|frame| (frame, VideoReceiveOrigin::RetainedFilterOutput));
                             pts_secs_for_output = selected_pts;
                             frame_step_selected_this_frame = true;
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[video-decode] frame-step selected after bwdif: serial={current_seek_serial} pts={selected_pts:.6} nonref_skip_requested_packets={nonref_skip_requested_packets}"
-                            ));
+                            );
                             log_frame_step_nonref_count(
                                 current_seek_serial,
                                 selected_pts,
@@ -6462,29 +6176,25 @@ fn run_video_decode(
                     "sw"
                 };
                 if actual_path == "sw_fallback_after_hw_init" {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video decode_path: HW init succeeded but first frame is SW (pix_fmt={cur_fmt:?})"
-                    ));
+                    );
                 } else if actual_path == "sw_after_hw_format_refused" {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video decode_path: get_format refused D3D11, first frame is SW (pix_fmt={cur_fmt:?})"
-                    ));
+                    );
                 }
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "video",
                         "first_frame",
-                        None,
-                        0,
-                        &[
-                            ("decode_path", serde_json::Value::from(actual_path)),
-                            (
-                                "frame_pix_fmt",
-                                serde_json::Value::from(format!("{cur_fmt:?}")),
-                            ),
-                            ("frame_w", serde_json::Value::from(cur_w as i64)),
-                            ("frame_h", serde_json::Value::from(cur_h as i64)),
-                        ],
+                        seq = 0,
+                        {
+                            "decode_path": actual_path,
+                            "frame_pix_fmt": format!("{cur_fmt:?}"),
+                            "frame_w": cur_w as i64,
+                            "frame_h": cur_h as i64,
+                        },
                     );
                 }
                 first_frame_event_logged = true;
@@ -6494,17 +6204,17 @@ fn run_video_decode(
                 // で av_assert0 → abort() (`0xc0000409`, FAST_FAIL_FATAL_APP_EXIT) が出た。
                 // 入力 pix_fmt が不正な値 (= D3D11 のまま etc.) だった場合に発生する。
                 // ScaleContext::get 呼出前に入力を log + 不正 fmt なら **abort せず skip** に。
-                crate::logger::log(format!(
+                crate::log!(
                     "sws_scale init: -> ScaleContext::get cur_fmt={cur_fmt:?} cur_size={cur_w}x{cur_h} dst_size={dst_w}x{dst_h}"
-                ));
+                );
                 if matches!(cur_fmt, Pixel::D3D11 | Pixel::None) {
                     // HW download が完了していない or format 取得失敗。swscale に渡すと
                     // ネイティブ av_assert0 が abort() を呼んで FAST_FAIL する。
                     // フレーム自体をスキップして次フレームで再試行する (= 表示は 1 枚抜けるが
                     // プロセス死亡よりはるかにマシ)。
-                    crate::logger::log(format!(
+                    crate::log!(
                         "sws_scale init: SKIP — unsupported input pix_fmt {cur_fmt:?} (would crash swscale av_assert0)"
-                    ));
+                    );
                     if frame_step_selected_this_frame {
                         finish_unresolved_frame_step(
                             &clock,
@@ -6531,10 +6241,10 @@ fn run_video_decode(
                     Ok(s) => {
                         scaler = Some(s);
                         scaler_key = Some(cur_key);
-                        crate::logger::log("sws_scale init: <- ScaleContext::get ok");
+                        crate::log!("sws_scale init: <- ScaleContext::get ok");
                     }
                     Err(e) => {
-                        crate::logger::log(format!("sws_scale init: {e}"));
+                        crate::log!("sws_scale init: {e}");
                         if frame_step_selected_this_frame {
                             finish_unresolved_frame_step(
                                 &clock,
@@ -6554,7 +6264,7 @@ fn run_video_decode(
             let scaler_ref = scaler.as_mut().expect("scaler initialized above");
             let mut rgba = Video::empty();
             if let Err(e) = scaler_ref.run(frame_for_scaler, &mut rgba) {
-                crate::logger::log(format!("sws_scale: {e}"));
+                crate::log!("sws_scale: {e}");
                 if frame_step_selected_this_frame {
                     finish_unresolved_frame_step(
                         &clock,
@@ -6645,41 +6355,28 @@ fn run_video_decode(
                     if pause_park_last_log.is_none_or(|last| {
                         now.duration_since(last) >= std::time::Duration::from_secs(2)
                     }) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[video-decode] pause park: serial={current_seek_serial} frame_pts={pts_secs:.3} state={} pkt_rx_len={} video_tx_len={} clock_playing={} clock_seeking={}",
                             engine_state_code_name(engine_st),
                             video_pkt_rx.len(),
                             video_tx.len(),
                             clock.is_playing(),
                             clock.is_seeking()
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "video",
                                 "pause_park",
-                                None,
-                                0,
-                                &[
-                                    (
-                                        "serial",
-                                        serde_json::Value::from(current_seek_serial as i64),
-                                    ),
-                                    ("frame_pts", serde_json::Value::from(pts_secs)),
-                                    (
-                                        "engine_state",
-                                        serde_json::Value::from(engine_state_code_name(engine_st)),
-                                    ),
-                                    (
-                                        "pkt_rx_len",
-                                        serde_json::Value::from(video_pkt_rx.len() as i64),
-                                    ),
-                                    (
-                                        "video_tx_len",
-                                        serde_json::Value::from(video_tx.len() as i64),
-                                    ),
-                                    ("clock_playing", serde_json::Value::from(clock.is_playing())),
-                                    ("clock_seeking", serde_json::Value::from(clock.is_seeking())),
-                                ],
+                                seq = 0,
+                                {
+                                    "serial": current_seek_serial as i64,
+                                    "frame_pts": pts_secs,
+                                    "engine_state": engine_state_code_name(engine_st),
+                                    "pkt_rx_len": video_pkt_rx.len() as i64,
+                                    "video_tx_len": video_tx.len() as i64,
+                                    "clock_playing": clock.is_playing(),
+                                    "clock_seeking": clock.is_seeking(),
+                                },
                             );
                         }
                         pause_park_last_log = Some(now);
@@ -6688,14 +6385,14 @@ fn run_video_decode(
                     continue;
                 }
                 if pause_park_last_log.take().is_some() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-decode] pause park exit: serial={current_seek_serial} frame_pts={pts_secs:.3} state={} pkt_rx_len={} video_tx_len={} clock_playing={} clock_seeking={}",
                         engine_state_code_name(engine_st),
                         video_pkt_rx.len(),
                         video_tx.len(),
                         clock.is_playing(),
                         clock.is_seeking()
-                    ));
+                    );
                 }
                 let audio_buf = clock.total_audio_buffer_secs();
                 let audio_active = clock.is_audio_active();
@@ -6812,43 +6509,22 @@ fn run_video_decode(
                 post_seek_frame_sent = true;
             }
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "video",
                     "decode",
-                    None,
-                    0,
-                    &[
-                        ("pts", serde_json::Value::from(pts_secs)),
-                        (
-                            "decode_ms",
-                            serde_json::Value::from(decode_ms.round() / 1.0),
-                        ),
-                        ("scale_ms", serde_json::Value::from(scale_ms.round() / 1.0)),
-                        ("dropped_full", serde_json::Value::from(dropped_full)),
-                        ("pts_gap_ms", serde_json::Value::from(pts_gap * 1000.0)),
-                        (
-                            "audio_buf_secs",
-                            serde_json::Value::from(clock.total_audio_buffer_secs()),
-                        ),
-                        // 診断用: raw/processed/tx を分離して記録
-                        // (Codex 助言、2026-05-01)
-                        (
-                            "audio_processed_secs",
-                            serde_json::Value::from(clock.audio_processed_secs()),
-                        ),
-                        (
-                            "audio_raw_pending_secs",
-                            serde_json::Value::from(clock.audio_raw_pending_secs()),
-                        ),
-                        (
-                            "audio_tx_queued_secs",
-                            serde_json::Value::from(clock.audio_tx_queued_secs()),
-                        ),
-                        (
-                            "pace_now",
-                            serde_json::Value::from(clock.video_pacing_now_secs()),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "pts": pts_secs,
+                        "decode_ms": decode_ms.round() / 1.0,
+                        "scale_ms": scale_ms.round() / 1.0,
+                        "dropped_full": dropped_full,
+                        "pts_gap_ms": pts_gap * 1000.0,
+                        "audio_buf_secs": clock.total_audio_buffer_secs(),
+                        "audio_processed_secs": clock.audio_processed_secs(),
+                        "audio_raw_pending_secs": clock.audio_raw_pending_secs(),
+                        "audio_tx_queued_secs": clock.audio_tx_queued_secs(),
+                        "pace_now": clock.video_pacing_now_secs(),
+                    },
                 );
             }
             if send_disconnected {
@@ -7069,28 +6745,28 @@ fn run_audio_decode(
             if live_seek_serial != current_seek_serial {
                 if pause_park_last_log.take().is_some() {
                     let engine_st = engine_state.load(Ordering::Acquire);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[audio-decode] pause park exit: reason=seek_serial_changed serial={current_seek_serial} live_serial={live_seek_serial} state={} pkt_rx_len={} audio_tx_len={} clock_playing={} clock_seeking={}",
                         engine_state_code_name(engine_st),
                         audio_pkt_rx.len(),
                         audio_tx.len(),
                         clock.is_playing(),
                         clock.is_seeking()
-                    ));
+                    );
                 }
                 break;
             }
             let engine_st = engine_state.load(Ordering::Acquire);
             if !engine_state_parks_decode(engine_st) {
                 if pause_park_last_log.take().is_some() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[audio-decode] pause park exit: serial={current_seek_serial} state={} pkt_rx_len={} audio_tx_len={} clock_playing={} clock_seeking={}",
                         engine_state_code_name(engine_st),
                         audio_pkt_rx.len(),
                         audio_tx.len(),
                         clock.is_playing(),
                         clock.is_seeking()
-                    ));
+                    );
                 }
                 break;
             }
@@ -7098,40 +6774,27 @@ fn run_audio_decode(
             if pause_park_last_log
                 .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2))
             {
-                crate::logger::log(format!(
+                crate::log!(
                     "[audio-decode] pause park: serial={current_seek_serial} state={} pkt_rx_len={} audio_tx_len={} clock_playing={} clock_seeking={}",
                     engine_state_code_name(engine_st),
                     audio_pkt_rx.len(),
                     audio_tx.len(),
                     clock.is_playing(),
                     clock.is_seeking()
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "audio",
                         "pause_park",
-                        None,
-                        0,
-                        &[
-                            (
-                                "serial",
-                                serde_json::Value::from(current_seek_serial as i64),
-                            ),
-                            (
-                                "engine_state",
-                                serde_json::Value::from(engine_state_code_name(engine_st)),
-                            ),
-                            (
-                                "pkt_rx_len",
-                                serde_json::Value::from(audio_pkt_rx.len() as i64),
-                            ),
-                            (
-                                "audio_tx_len",
-                                serde_json::Value::from(audio_tx.len() as i64),
-                            ),
-                            ("clock_playing", serde_json::Value::from(clock.is_playing())),
-                            ("clock_seeking", serde_json::Value::from(clock.is_seeking())),
-                        ],
+                        seq = 0,
+                        {
+                            "serial": current_seek_serial as i64,
+                            "engine_state": engine_state_code_name(engine_st),
+                            "pkt_rx_len": audio_pkt_rx.len() as i64,
+                            "audio_tx_len": audio_tx.len() as i64,
+                            "clock_playing": clock.is_playing(),
+                            "clock_seeking": clock.is_seeking(),
+                        },
                     );
                 }
                 pause_park_last_log = Some(now);
@@ -7167,9 +6830,9 @@ fn run_audio_decode(
                 drop_before_secs = trim_before_secs;
                 current_seek_target_secs = seek_target_secs;
                 if let Err(error) = reset_audio_resampler(&mut setup) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[audio-decode] resampler seek reset failed: serial={serial} error={error}"
-                    ));
+                    );
                     break 'outer;
                 }
                 resample_timeline = AudioResampleTimeline::default();
@@ -7239,30 +6902,20 @@ fn run_audio_decode(
                 let live_seek_serial = clock.current_seek_serial();
                 if !packet_matches_seek(serial, current_seek_serial, &clock) {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "audio",
                             "stale_packet_drop",
-                            None,
-                            0,
-                            &[
-                                ("packet_serial", serde_json::Value::from(serial as i64)),
-                                (
-                                    "decoder_serial",
-                                    serde_json::Value::from(current_seek_serial as i64),
-                                ),
-                                (
-                                    "live_serial",
-                                    serde_json::Value::from(live_seek_serial as i64),
-                                ),
-                                (
-                                    "reason",
-                                    serde_json::Value::from(if serial != live_seek_serial {
-                                        "live_seek_advanced"
-                                    } else {
-                                        "decoder_serial_mismatch"
-                                    }),
-                                ),
-                            ],
+                            seq = 0,
+                            {
+                                "packet_serial": serial as i64,
+                                "decoder_serial": current_seek_serial as i64,
+                                "live_serial": live_seek_serial as i64,
+                                "reason": if serial != live_seek_serial {
+                            "live_seek_advanced"
+                        } else {
+                            "decoder_serial_mismatch"
+                        },
+                            },
                         );
                     }
                     continue;
@@ -7292,7 +6945,7 @@ fn run_audio_decode(
                 }
                 let packet_decode_t0 = std::time::Instant::now();
                 if let Err(e) = setup.decoder.send_packet(&packet) {
-                    crate::logger::log(format!("audio send_packet: {e}"));
+                    crate::log!("audio send_packet: {e}");
                     continue;
                 }
                 let mut frame = Audio::empty();
@@ -7304,22 +6957,15 @@ fn run_audio_decode(
                     }
                     if clock.current_seek_serial() != current_seek_serial {
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "audio",
                                 "stale_frame_drop",
-                                None,
-                                0,
-                                &[
-                                    (
-                                        "decoder_serial",
-                                        serde_json::Value::from(current_seek_serial as i64),
-                                    ),
-                                    (
-                                        "live_serial",
-                                        serde_json::Value::from(clock.current_seek_serial() as i64),
-                                    ),
-                                    ("reason", serde_json::Value::from("live_seek_advanced")),
-                                ],
+                                seq = 0,
+                                {
+                                    "decoder_serial": current_seek_serial as i64,
+                                    "live_serial": clock.current_seek_serial() as i64,
+                                    "reason": "live_seek_advanced",
+                                },
                             );
                         }
                         break;
@@ -7485,10 +7131,12 @@ fn log_audio_resample_boundary(
         .map(|pts| setup.timeline.raw_to_media_secs(pts));
     let input_delay = audio_resampler_delay_frames(setup, setup.input_rate);
     let output_delay = audio_resampler_delay_frames(setup, setup.out_rate);
-    crate::logger::log(format!(
+    crate::log!(
         "[audio-decode] resampler {event}: serial={serial} stream={} input_rate={} output_rate={} flushed_frames={flushed_frames} input_end={input_end:?} output_end={output_end:?} filter_delay_input_frames={input_delay} filter_delay_output_frames={output_delay}",
-        setup.stream_idx, setup.input_rate, setup.out_rate,
-    ));
+        setup.stream_idx,
+        setup.input_rate,
+        setup.out_rate,
+    );
     if crate::perf::is_enabled() {
         crate::perf::event(
             "audio",
@@ -7568,9 +7216,9 @@ fn drain_audio_resampler(
                 output.set_rate(setup.out_rate);
             }
             if let Err(error) = setup.resampler.flush(&mut output) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[audio-decode] resampler {boundary} drain failed: serial={serial} error={error}"
-                ));
+                );
                 return false;
             }
             let frames = output.samples();
@@ -7658,9 +7306,9 @@ fn emit_audio_frame(
             return false;
         }
         if let Err(error) = reset_audio_resampler(setup) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[audio-decode] resampler source-gap reset failed: serial={current_seek_serial} error={error}"
-            ));
+            );
             return false;
         }
         *resample_timeline = AudioResampleTimeline::default();
@@ -7732,7 +7380,7 @@ fn emit_audio_frame(
             resampled.set_rate(setup.out_rate);
         }
         if let Err(e) = setup.resampler.run(frame, &mut resampled) {
-            crate::logger::log(format!("swr resample: {e}"));
+            crate::log!("swr resample: {e}");
             return true; // 1 frame 失敗は致命的でない
         }
         // 1 plane (packed) の f32 を取り出す。
@@ -7875,26 +7523,16 @@ fn emit_audio_samples(
     }
     if clock.current_seek_serial() != current_seek_serial {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "audio",
                 "stale_frame_drop",
-                None,
-                0,
-                &[
-                    ("pts", serde_json::Value::from(pts_secs)),
-                    (
-                        "decoder_serial",
-                        serde_json::Value::from(current_seek_serial as i64),
-                    ),
-                    (
-                        "live_serial",
-                        serde_json::Value::from(clock.current_seek_serial() as i64),
-                    ),
-                    (
-                        "reason",
-                        serde_json::Value::from("pre_send_live_seek_advanced"),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "pts": pts_secs,
+                    "decoder_serial": current_seek_serial as i64,
+                    "live_serial": clock.current_seek_serial() as i64,
+                    "reason": "pre_send_live_seek_advanced",
+                },
             );
         }
         return true;
@@ -7936,26 +7574,16 @@ fn emit_audio_samples(
         if clock.current_seek_serial() != current_seek_serial {
             clock.add_audio_tx_queued_secs_for_epoch(-queued_wall_secs, audio_tx_accounting_epoch);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "audio",
                     "stale_frame_drop",
-                    None,
-                    0,
-                    &[
-                        ("pts", serde_json::Value::from(pts_secs)),
-                        (
-                            "decoder_serial",
-                            serde_json::Value::from(current_seek_serial as i64),
-                        ),
-                        (
-                            "live_serial",
-                            serde_json::Value::from(clock.current_seek_serial() as i64),
-                        ),
-                        (
-                            "reason",
-                            serde_json::Value::from("send_wait_live_seek_advanced"),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "pts": pts_secs,
+                        "decoder_serial": current_seek_serial as i64,
+                        "live_serial": clock.current_seek_serial() as i64,
+                        "reason": "send_wait_live_seek_advanced",
+                    },
                 );
             }
             return true;
@@ -7985,41 +7613,28 @@ fn emit_audio_samples(
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(send_t0);
                 if wait_diagnostics.periodic(audio_tx.len()) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[audio-decode] audio_tx send blocked {:.1}ms: serial={current_seek_serial} pts={pts_secs:.3} audio_tx_len={} engine_state={} clock_playing={} clock_seeking={}",
                         waited.as_secs_f64() * 1000.0,
                         audio_tx.len(),
                         engine_state_code_name(engine_st),
                         clock.is_playing(),
                         clock.is_seeking()
-                    ));
+                    );
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "audio",
                             "frame_send_waiting",
-                            None,
-                            0,
-                            &[
-                                ("pts", serde_json::Value::from(pts_secs)),
-                                (
-                                    "wait_ms",
-                                    serde_json::Value::from(waited.as_secs_f64() * 1000.0),
-                                ),
-                                (
-                                    "serial",
-                                    serde_json::Value::from(current_seek_serial as i64),
-                                ),
-                                (
-                                    "audio_tx_len",
-                                    serde_json::Value::from(audio_tx.len() as i64),
-                                ),
-                                (
-                                    "engine_state",
-                                    serde_json::Value::from(engine_state_code_name(engine_st)),
-                                ),
-                                ("clock_playing", serde_json::Value::from(clock.is_playing())),
-                                ("clock_seeking", serde_json::Value::from(clock.is_seeking())),
-                            ],
+                            seq = 0,
+                            {
+                                "pts": pts_secs,
+                                "wait_ms": waited.as_secs_f64() * 1000.0,
+                                "serial": current_seek_serial as i64,
+                                "audio_tx_len": audio_tx.len() as i64,
+                                "engine_state": engine_state_code_name(engine_st),
+                                "clock_playing": clock.is_playing(),
+                                "clock_seeking": clock.is_seeking(),
+                            },
                         );
                     }
                 }
@@ -8151,9 +7766,9 @@ fn request_stereo_audio_decoder_output(
         return false;
     }
 
-    crate::logger::log(format!(
+    crate::log!(
         "audio decoder stereo request unavailable: codec={codec_name} input_layout=\"{input_layout_desc}\" input_channels={input_channels}"
-    ));
+    );
     false
 }
 
@@ -8462,9 +8077,7 @@ fn build_audio_setup(
     let tb = stream.time_base();
     let params = stream.parameters();
     let bit_rate_bps = params.bit_rate();
-    crate::logger::log(format!(
-        "audio setup: -> Context::from_parameters (stream_idx={stream_index})"
-    ));
+    crate::log!("audio setup: -> Context::from_parameters (stream_idx={stream_index})");
     let mut ctx = ffmpeg::codec::context::Context::from_parameters(params)
         .map_err(|e| format!("audio codec context failed: {e}"))?;
     let codec_name = ctx.id().name().to_string();
@@ -8475,9 +8088,7 @@ fn build_audio_setup(
         container_channels,
         &container_layout_desc,
     );
-    crate::logger::log(format!(
-        "audio setup: -> ctx.decoder().audio() (codec={codec_name})"
-    ));
+    crate::log!("audio setup: -> ctx.decoder().audio() (codec={codec_name})");
     let mut decoder = ctx
         .decoder()
         .audio()
@@ -8499,13 +8110,13 @@ fn build_audio_setup(
     let input_format = format!("{in_fmt:?}");
     let stereo_effective = input_channels <= 2;
     let fast_downmix = FastDownmixToStereo::new(in_fmt, &in_layout, input_rate, out_rate);
-    crate::logger::log(format!(
+    crate::log!(
         "audio setup: codec={codec_name} container_layout=\"{container_layout_desc}\" container_channels={container_channels} decoder_layout=\"{input_layout_desc}\" decoder_channels={input_channels} in_fmt={input_format} in_rate={input_rate} out_layout=stereo out_rate={out_rate} request_stereo={stereo_requested} request_effective={stereo_effective} fast_downmix={}",
         fast_downmix.is_some()
-    ));
-    crate::logger::log(format!(
+    );
+    crate::log!(
         "audio setup: -> ResampleContext::get2 (in_fmt={input_format} in_rate={input_rate} out_rate={out_rate})"
-    ));
+    );
     let result = ResampleContext::get2(
         in_fmt,
         in_layout,
@@ -8514,10 +8125,10 @@ fn build_audio_setup(
         ffmpeg::ChannelLayout::STEREO,
         out_rate,
     );
-    crate::logger::log(format!(
+    crate::log!(
         "audio setup: <- ResampleContext::get2 ok={}",
         result.is_ok()
-    ));
+    );
     let resampler = result.map_err(|e| format!("audio resampler init failed: {e}"))?;
     Ok(AudioSetup {
         timeline,
@@ -9171,7 +8782,7 @@ pub fn run_d3d11va_decode_probe(
             Err(e) => {
                 report.packet_read_errors = report.packet_read_errors.saturating_add(1);
                 if report.packet_read_errors <= 5 {
-                    crate::logger::log(format!("d3d11va probe packet read error: {e}"));
+                    crate::log!("d3d11va probe packet read error: {e}");
                 }
                 continue;
             }
@@ -9194,13 +8805,13 @@ pub fn run_d3d11va_decode_probe(
                 report.first_send_packet_error_elapsed_ms =
                     Some(started.elapsed().as_secs_f64() * 1000.0);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "d3d11va probe send_packet error: {e} \
                  mode={} packets={} frames={} consecutive={consecutive_send_packet_errors}",
                 mode.label(),
                 report.packets,
                 report.frames
-            ));
+            );
             if consecutive_send_packet_errors
                 >= D3D11VA_DECODE_PROBE_MAX_CONSECUTIVE_SEND_PACKET_ERRORS
             {
@@ -9257,10 +8868,10 @@ fn drain_d3d11va_probe_frames(
         {
             report.readback_failures = report.readback_failures.saturating_add(1);
             if report.readback_failures <= 5 {
-                crate::logger::log(format!(
+                crate::log!(
                     "d3d11va probe readback failed: {e} frames={}",
                     report.frames
-                ));
+                );
             }
         }
         if max_frames.is_some_and(|limit| report.frames >= limit) {
@@ -9340,13 +8951,13 @@ fn resolve_video_decoder_candidate(
         DecoderChoice::ByName(name) => ffmpeg_the_third::codec::decoder::find_by_name(name),
     }?;
     if codec.id() != codec_id {
-        crate::logger::log(format!(
+        crate::log!(
             "video decoder candidate skipped: codec={} candidate={} reason={} stage=id_mismatch candidate_id={}",
             codec_id.name(),
             codec.name(),
             candidate.reason,
             codec.id().name(),
-        ));
+        );
         return None;
     }
     Some(codec)
@@ -9418,14 +9029,14 @@ fn open_video_decoder_with_candidates_and_sw_threads(
             candidate_allows_sw_decode(candidate, hw_decode_requested, any_d3d11va_candidate);
         // Keep the legacy log key for existing log searches and parsers; the
         // value now reports the final SW decode allowance for this candidate.
-        crate::logger::log(format!(
+        crate::log!(
             "video decoder candidate: codec={} decoder={decoder_name} reason={} allow_sw_fallback={} hw_requested={hw_decode_requested} d3d11va_supported={} d3d11va_config={}",
             codec_id.name(),
             candidate.reason,
             allow_sw_decode,
             hw_probe.d3d11va_supported,
             hw_probe.d3d11va_config,
-        ));
+        );
 
         let should_try_hw = hw_decode_requested && hw_probe.d3d11va_supported;
         if should_try_hw {
@@ -9446,11 +9057,11 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                 let hw_format_probe = hw_device.format_probe.clone();
                 match ctx.decoder().open_as(codec).and_then(|o| o.video()) {
                     Ok(decoder) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video decoder selected: codec={} decoder={decoder_name} reason={} decode_path=hw_d3d11va",
                             codec_id.name(),
                             candidate.reason
-                        ));
+                        );
                         return Ok(OpenedVideoDecoder {
                             decoder,
                             hw_format_probe,
@@ -9460,11 +9071,11 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                         });
                     }
                     Err(e) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video decoder candidate failed: codec={} decoder={decoder_name} reason={} stage=open_hw err={e}",
                             codec_id.name(),
                             candidate.reason
-                        ));
+                        );
                         errors.push(format!("{decoder_name}: open_hw: {e}"));
                         if !allow_sw_decode {
                             continue;
@@ -9472,22 +9083,22 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                     }
                 }
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "video decoder candidate failed: codec={} decoder={decoder_name} reason={} stage=hw_init",
                     codec_id.name(),
                     candidate.reason
-                ));
+                );
                 if !allow_sw_decode {
                     errors.push(format!("{decoder_name}: hw_init"));
                     continue;
                 }
             }
         } else if hw_decode_requested && any_d3d11va_candidate {
-            crate::logger::log(format!(
+            crate::log!(
                 "video decoder candidate skipped: codec={} decoder={decoder_name} reason={} stage=hw_probe_no_d3d11va",
                 codec_id.name(),
                 candidate.reason
-            ));
+            );
             continue;
         }
 
@@ -9498,11 +9109,11 @@ fn open_video_decoder_with_candidates_and_sw_threads(
             configure_aux_sw_threads(&mut ctx, sw_threads);
             match ctx.decoder().open_as(codec).and_then(|o| o.video()) {
                 Ok(decoder) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video decoder selected: codec={} decoder={decoder_name} reason={} decode_path=sw",
                         codec_id.name(),
                         candidate.reason
-                    ));
+                    );
                     return Ok(OpenedVideoDecoder {
                         decoder,
                         hw_format_probe: None,
@@ -9512,11 +9123,11 @@ fn open_video_decoder_with_candidates_and_sw_threads(
                     });
                 }
                 Err(e) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video decoder candidate failed: codec={} decoder={decoder_name} reason={} stage=open_sw err={e}",
                         codec_id.name(),
                         candidate.reason
-                    ));
+                    );
                     errors.push(format!("{decoder_name}: open_sw: {e}"));
                 }
             }
@@ -9568,20 +9179,20 @@ pub(crate) fn open_aux_video_decoder_with_sw_threads(
                 } else {
                     "sw"
                 };
-                crate::logger::log(format!(
+                crate::log!(
                     "{log_label}: auxiliary decoder selected: codec={} decoder={} decode_path={decode_path} d3d11va_supported={} d3d11va_config={}",
                     codec_id.name(),
                     opened.decoder_name,
                     opened.hw_probe.d3d11va_supported,
                     opened.hw_probe.d3d11va_config,
-                ));
+                );
                 return Ok(AuxVideoDecoder::from_opened(opened));
             }
             Err(hw_err) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "{log_label}: auxiliary HW decoder failed; falling back to SW: codec={} err={hw_err}",
                     codec_id.name()
-                ));
+                );
             }
         }
     }
@@ -9601,13 +9212,13 @@ pub(crate) fn open_aux_video_decoder_with_sw_threads(
         false,
         sw_threads,
     )?;
-    crate::logger::log(format!(
+    crate::log!(
         "{log_label}: auxiliary decoder selected: codec={} decoder={} decode_path=sw d3d11va_supported={} d3d11va_config={}",
         codec_id.name(),
         opened.decoder_name,
         opened.hw_probe.d3d11va_supported,
         opened.hw_probe.d3d11va_config,
-    ));
+    );
     Ok(AuxVideoDecoder::from_opened(opened))
 }
 
@@ -9691,9 +9302,7 @@ fn try_init_d3d11va_for_codec(
     unsafe {
         let probe = probe_d3d11va_for_codec(codec);
         if !probe.d3d11va_supported {
-            crate::logger::log(format!(
-                "HW: decoder {codec_name_for_log} does not support D3D11VA HW_DEVICE_CTX"
-            ));
+            crate::log!("HW: decoder {codec_name_for_log} does not support D3D11VA HW_DEVICE_CTX");
             return None;
         }
 
@@ -9711,16 +9320,16 @@ fn try_init_d3d11va_for_codec(
             let gpu_use = gpu_dev.begin_use();
             match crate::video::gpu_renderer::create_ffmpeg_hw_device_ctx(gpu_dev) {
                 Ok(b) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "HW: D3D11VA shared with GpuVideoDevice for decoder {codec_name_for_log}"
-                    ));
+                    );
                     (b, Some(gpu_dev), Some(gpu_use))
                 }
                 Err(e) => {
                     drop(gpu_use);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "HW: shared D3D11 setup failed ({e}), falling back to ffmpeg-owned device"
-                    ));
+                    );
                     let mut buf: *mut AVBufferRef = std::ptr::null_mut();
                     let ret = av_hwdevice_ctx_create(
                         &mut buf,
@@ -9730,9 +9339,7 @@ fn try_init_d3d11va_for_codec(
                         0,
                     );
                     if ret < 0 || buf.is_null() {
-                        crate::logger::log(format!(
-                            "HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}"
-                        ));
+                        crate::log!("HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}");
                         return None;
                     }
                     (buf, None, None)
@@ -9748,7 +9355,7 @@ fn try_init_d3d11va_for_codec(
                 0,
             );
             if ret < 0 || buf.is_null() {
-                crate::logger::log(format!("HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}"));
+                crate::log!("HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}");
                 return None;
             }
             (buf, None, None)
@@ -9764,7 +9371,7 @@ fn try_init_d3d11va_for_codec(
                 0,
             );
             if ret < 0 || buf.is_null() {
-                crate::logger::log(format!("HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}"));
+                crate::log!("HW: av_hwdevice_ctx_create(D3D11VA) failed: {ret}");
                 return None;
             }
             buf
@@ -9776,7 +9383,7 @@ fn try_init_d3d11va_for_codec(
         if new_ref.is_null() {
             let mut to_free = buf_ref;
             av_buffer_unref(&mut to_free);
-            crate::logger::log("HW: av_buffer_ref returned null".to_string());
+            crate::log!("HW: av_buffer_ref returned null");
             return None;
         }
         (*avctx).hw_device_ctx = new_ref;
@@ -9789,9 +9396,7 @@ fn try_init_d3d11va_for_codec(
         (*avctx).opaque = Arc::as_ptr(&format_probe) as *mut std::ffi::c_void;
         (*avctx).get_format = Some(get_hw_format);
 
-        crate::logger::log(format!(
-            "HW: D3D11VA initialized for decoder {codec_name_for_log}"
-        ));
+        crate::log!("HW: D3D11VA initialized for decoder {codec_name_for_log}");
         Some(HwDevice {
             #[cfg(windows)]
             _gpu_use: gpu_use,
@@ -9826,7 +9431,7 @@ unsafe extern "C" fn get_hw_format(
         if let Some(probe) = probe {
             probe.record_d3d11_refused();
         }
-        crate::logger::log("HW: get_format: null candidate list; refusing HW decode".to_string());
+        crate::log!("HW: get_format: null candidate list; refusing HW decode");
         return AVPixelFormat::AV_PIX_FMT_NONE;
     }
     let mut formats = Vec::new();
@@ -9839,17 +9444,11 @@ unsafe extern "C" fn get_hw_format(
                     probe.record_d3d11_offered();
                     #[cfg(windows)]
                     if let Err(err) = probe.attach_cached_hw_frames_ctx(ctx, *p) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "HW: get_format: cached D3D11VA hwframes unavailable; using FFmpeg auto setup: {err}"
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
-                                "hwframes_pool",
-                                "attach_fallback",
-                                None,
-                                0,
-                                &[("error", serde_json::Value::from(err))],
-                            );
+                            crate::perf_event!("hwframes_pool", "attach_fallback", seq = 0, {"error": err});
                         }
                     }
                 }
@@ -9866,17 +9465,11 @@ unsafe extern "C" fn get_hw_format(
     } else {
         formats.join(",")
     };
-    crate::logger::log(format!(
+    crate::log!(
         "HW: get_format: D3D11 not in candidate list; refusing HW decode formats={formats}"
-    ));
+    );
     if crate::perf::is_enabled() {
-        crate::perf::event(
-            "video_decode",
-            "hw_format_refused",
-            None,
-            0,
-            &[("formats", serde_json::Value::from(formats))],
-        );
+        crate::perf_event!("video_decode", "hw_format_refused", seq = 0, {"formats": formats});
     }
     AVPixelFormat::AV_PIX_FMT_NONE
 }
@@ -9925,12 +9518,13 @@ fn read_embedded_lyrics(input: &ffmpeg_the_third::format::context::Input) -> Opt
         })
         .filter(|text| !text.is_empty());
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "effetune",
             "lyrics_embedded",
-            None,
-            0,
-            &[("ms", (started.elapsed().as_secs_f64() * 1000.0).into())],
+            seq = 0,
+            {
+                "ms": (started.elapsed().as_secs_f64() * 1000.0),
+            },
         );
     }
     result
@@ -10053,24 +9647,17 @@ fn try_gpu_blit_path(
 
     // perf: 初回フレームは GPU 経路を明示
     if !*first_frame_event_logged && crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "first_frame",
-            None,
-            0,
-            &[
-                (
-                    "decode_path",
-                    serde_json::Value::from("hw_d3d11va_gpu_blit"),
-                ),
-                (
-                    "frame_pix_fmt",
-                    serde_json::Value::from(format!("{:?}", in_desc.Format)),
-                ),
-                ("frame_w", serde_json::Value::from(in_desc.Width as i64)),
-                ("frame_h", serde_json::Value::from(in_desc.Height as i64)),
-                ("hw_active", serde_json::Value::from(hw_active_initially)),
-            ],
+            seq = 0,
+            {
+                "decode_path": "hw_d3d11va_gpu_blit",
+                "frame_pix_fmt": format!("{:?}", in_desc.Format),
+                "frame_w": in_desc.Width as i64,
+                "frame_h": in_desc.Height as i64,
+                "hw_active": hw_active_initially,
+            },
         );
         *first_frame_event_logged = true;
     }

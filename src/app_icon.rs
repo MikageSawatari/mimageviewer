@@ -233,7 +233,7 @@ pub(crate) fn init_process(color: AppIconColor, relaunch: Result<RelaunchTarget,
     PROCESS.get_or_init(|| {
         let native: Arc<dyn ShellApi> = Arc::new(native::NativeShell);
         let failures = Arc::new(FailureReporter::new(|error| {
-            crate::logger::log(format!("app-icon: {error}"));
+            crate::log!("app-icon: {error}");
         }));
         let icon = Arc::new(ProcessIcon::initialize(
             color, relaunch, &*native, &failures,

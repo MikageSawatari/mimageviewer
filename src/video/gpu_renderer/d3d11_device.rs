@@ -143,25 +143,16 @@ impl D3d11Frame {
         {
             return;
         };
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "shared_output_unpresented_reset_deferred",
-            None,
-            0,
-            &[
-                (
-                    "shared_handle",
-                    serde_json::Value::from(self.shared_handle.0 as usize as u64),
-                ),
-                (
-                    "released_to_reader",
-                    serde_json::Value::from(
-                        self.shared_output_released_to_reader
+            seq = 0,
+            {
+                "shared_handle": self.shared_handle.0 as usize as u64,
+                "released_to_reader": self.shared_output_released_to_reader
                             .as_ref()
                             .is_some_and(|released| released.load(Ordering::Acquire)),
-                    ),
-                ),
-            ],
+            },
         );
     }
 }
@@ -299,9 +290,7 @@ impl Drop for SharedOutputSlotGuard {
                 // recover_shared_output_keyed_mutex で取り戻せる) のでログだけ。
                 unsafe {
                     if let Err(e) = km.ReleaseSync(0) {
-                        crate::logger::log(format!(
-                            "[shared-output] guard ReleaseSync(0) failed: {e:?}"
-                        ));
+                        crate::log!("[shared-output] guard ReleaseSync(0) failed: {e:?}");
                     }
                 }
             }
@@ -312,20 +301,18 @@ impl Drop for SharedOutputSlotGuard {
         if let Some(notify) = self.notify.as_ref() {
             notify.notify_one();
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[shared-output] slot guard released slot without handoff: holding_write_key={}",
             self.holding_write_key
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "shared_output_drop_unfinished",
-                None,
-                0,
-                &[(
-                    "holding_write_key",
-                    serde_json::Value::from(self.holding_write_key),
-                )],
+                seq = 0,
+                {
+                    "holding_write_key": self.holding_write_key,
+                },
             );
         }
     }
@@ -712,10 +699,10 @@ impl GpuVideoDevice {
                 Ok::<_, GpuVideoError>((video_device, video_context, video_context1))
             },
         )?;
-        crate::logger::log(format!(
+        crate::log!(
             "GpuVideoDevice: created (feature_level=0x{:X})",
             feature_level.0
-        ));
+        );
 
         // 共有 fence を作成。ID3D11Device5 (= D3D11.4) で初めて利用可能だが、
         // Windows 10 1809 以降の更新済み環境では存在する。失敗したら呼び出し側で
@@ -902,7 +889,7 @@ impl GpuVideoDevice {
             .estimated_bytes
             .saturating_sub(shared_after.estimated_bytes);
         if released_slots > 0 || processor_cache_cleared {
-            crate::logger::log(format!(
+            crate::log!(
                 "GpuVideoDevice: released idle pools reason={} \
                  shared_slots={} shared_estimated_mib={} processor_cache_cleared={} remaining_in_use={}",
                 reason.as_str(),
@@ -910,52 +897,24 @@ impl GpuVideoDevice {
                 released_bytes / (1024 * 1024),
                 processor_cache_cleared,
                 remaining_in_use
-            ));
+            );
         }
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "gpu_idle_pools_release",
-            None,
-            0,
-            &[
-                ("reason", serde_json::Value::from(reason.as_str())),
-                (
-                    "remaining_in_use",
-                    serde_json::Value::from(remaining_in_use as i64),
-                ),
-                (
-                    "shared_before_len",
-                    serde_json::Value::from(shared_before.len as i64),
-                ),
-                (
-                    "shared_after_len",
-                    serde_json::Value::from(shared_after.len as i64),
-                ),
-                (
-                    "shared_before_in_use",
-                    serde_json::Value::from(shared_before.in_use as i64),
-                ),
-                (
-                    "shared_after_in_use",
-                    serde_json::Value::from(shared_after.in_use as i64),
-                ),
-                (
-                    "shared_released_slots",
-                    serde_json::Value::from(released_slots as i64),
-                ),
-                (
-                    "shared_released_bytes",
-                    serde_json::Value::from(released_bytes),
-                ),
-                (
-                    "shared_released_mib",
-                    serde_json::Value::from(released_bytes / (1024 * 1024)),
-                ),
-                (
-                    "processor_cache_cleared",
-                    serde_json::Value::from(processor_cache_cleared),
-                ),
-            ],
+            seq = 0,
+            {
+                "reason": reason.as_str(),
+                "remaining_in_use": remaining_in_use as i64,
+                "shared_before_len": shared_before.len as i64,
+                "shared_after_len": shared_after.len as i64,
+                "shared_before_in_use": shared_before.in_use as i64,
+                "shared_after_in_use": shared_after.in_use as i64,
+                "shared_released_slots": released_slots as i64,
+                "shared_released_bytes": released_bytes,
+                "shared_released_mib": released_bytes / (1024 * 1024),
+                "processor_cache_cleared": processor_cache_cleared,
+            },
         );
         remaining_in_use > 0
     }
@@ -1193,7 +1152,7 @@ impl GpuVideoDevice {
             static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
             let n = FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
             if n == 0 || n % 100 == 0 {
-                crate::logger::log(format!(
+                crate::log!(
                     "VPP blit #{n} pts={pts_secs:.2}s in={active_w}x{active_h} \
                      ({:?} {}) out={out_w}x{out_h} ({:?}) fps={}/{} hint={:?}",
                     in_format,
@@ -1202,7 +1161,7 @@ impl GpuVideoDevice {
                     input_fps_num,
                     input_fps_den,
                     color_hint,
-                ));
+                );
             }
         }
 
@@ -1238,7 +1197,7 @@ impl GpuVideoDevice {
                     std::slice::from_ref(&stream.raw),
                 )
                 .map_err(|e| {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "Blt FAIL: in {}x{} {:?} array={} sub={} -> out {}x{} {:?}: err={e:?}",
                         in_w,
                         in_h,
@@ -1248,7 +1207,7 @@ impl GpuVideoDevice {
                         out_w,
                         out_h,
                         out_format,
-                    ));
+                    );
                     GpuVideoError::from_blt_hresult("Blt", e)
                 })?;
             // Blt 完了後、中間テクスチャ (NT/KM なし) の内容を NT|KM 共有テクスチャに
@@ -1271,7 +1230,7 @@ impl GpuVideoDevice {
             // テクスチャを reader へ渡さず、slot_guard に返却を任せる。
             if let Some(km) = km_acquired {
                 if let Err(e) = km.ReleaseSync(1) {
-                    crate::logger::log(format!("KeyedMutex ReleaseSync(1) failed: {e:?}"));
+                    crate::log!("KeyedMutex ReleaseSync(1) failed: {e:?}");
                     // guard armed のまま return → Drop で ReleaseSync(0) + in_use=false。
                     return Err(GpuVideoError::Blt(format!("KeyedMutex ReleaseSync: {e:?}")));
                 }
@@ -1484,25 +1443,15 @@ impl GpuVideoDevice {
             let _ = mutex.ReleaseSync(0);
         }
         released_to_reader.store(false, Ordering::Release);
-        crate::perf::event(
+        crate::perf_event!(
             "video",
             "shared_output_keyed_mutex_recovered",
-            None,
-            0,
-            &[
-                (
-                    "shared_handle",
-                    serde_json::Value::from(shared_handle.0 as usize as u64),
-                ),
-                (
-                    "recover_ms",
-                    serde_json::Value::from(recover_t0.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "expected_released_to_reader",
-                    serde_json::Value::from(expected_released_to_reader),
-                ),
-            ],
+            seq = 0,
+            {
+                "shared_handle": shared_handle.0 as usize as u64,
+                "recover_ms": recover_t0.elapsed().as_secs_f64() * 1000.0,
+                "expected_released_to_reader": expected_released_to_reader,
+            },
         );
         true
     }
@@ -1612,26 +1561,16 @@ impl GpuVideoDevice {
                         slot_gen,
                     ));
                 }
-                crate::perf::event(
+                crate::perf_event!(
                     "video",
                     "shared_output_acquire_timeout",
-                    None,
-                    0,
-                    &[
-                        ("reason", serde_json::Value::from(failure_reason)),
-                        (
-                            "shared_handle",
-                            serde_json::Value::from(slot.shared_handle.0 as usize as u64),
-                        ),
-                        (
-                            "released_to_reader",
-                            serde_json::Value::from(expected_released_to_reader),
-                        ),
-                        (
-                            "recovered_key_one",
-                            serde_json::Value::from(recovered_key_one),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "reason": failure_reason,
+                        "shared_handle": slot.shared_handle.0 as usize as u64,
+                        "released_to_reader": expected_released_to_reader,
+                        "recovered_key_one": recovered_key_one,
+                    },
                 );
                 slot.in_use.store(false, Ordering::Release);
                 self.shared_output_pool_cv.notify_one();
@@ -1647,52 +1586,25 @@ impl GpuVideoDevice {
                     let evicted_estimated_bytes =
                         Self::shared_output_slot_estimated_bytes(&evicted);
                     let pool_stats = Self::shared_output_pool_stats(&pool);
-                    crate::perf::event(
+                    crate::perf_event!(
                         "video",
                         "shared_output_pool_evict",
-                        None,
-                        0,
-                        &[
-                            ("width", serde_json::Value::from(evicted.width as i64)),
-                            ("height", serde_json::Value::from(evicted.height as i64)),
-                            ("requested_width", serde_json::Value::from(w as i64)),
-                            ("requested_height", serde_json::Value::from(h as i64)),
-                            ("pool_len", serde_json::Value::from(pool_stats.len as i64)),
-                            (
-                                "pool_in_use",
-                                serde_json::Value::from(pool_stats.in_use as i64),
-                            ),
-                            (
-                                "pool_estimated_bytes",
-                                serde_json::Value::from(pool_stats.estimated_bytes),
-                            ),
-                            (
-                                "pool_estimated_mib",
-                                serde_json::Value::from(pool_stats.estimated_bytes / (1024 * 1024)),
-                            ),
-                            (
-                                "evicted_estimated_bytes",
-                                serde_json::Value::from(evicted_estimated_bytes),
-                            ),
-                            (
-                                "evicted_estimated_mib",
-                                serde_json::Value::from(evicted_estimated_bytes / (1024 * 1024)),
-                            ),
-                            (
-                                "evicted_format",
-                                serde_json::Value::from(format!("{:?}", evicted.format)),
-                            ),
-                            (
-                                "requested_estimated_bytes",
-                                serde_json::Value::from(
-                                    (w as u64).saturating_mul(h as u64).saturating_mul(4),
-                                ),
-                            ),
-                            (
-                                "shared_handle",
-                                serde_json::Value::from(evicted.shared_handle.0 as usize as u64),
-                            ),
-                        ],
+                        seq = 0,
+                        {
+                            "width": evicted.width as i64,
+                            "height": evicted.height as i64,
+                            "requested_width": w as i64,
+                            "requested_height": h as i64,
+                            "pool_len": pool_stats.len as i64,
+                            "pool_in_use": pool_stats.in_use as i64,
+                            "pool_estimated_bytes": pool_stats.estimated_bytes,
+                            "pool_estimated_mib": pool_stats.estimated_bytes / (1024 * 1024),
+                            "evicted_estimated_bytes": evicted_estimated_bytes,
+                            "evicted_estimated_mib": evicted_estimated_bytes / (1024 * 1024),
+                            "evicted_format": format!("{:?}", evicted.format),
+                            "requested_estimated_bytes": (w as u64).saturating_mul(h as u64).saturating_mul(4),
+                            "shared_handle": evicted.shared_handle.0 as usize as u64,
+                        },
                     );
                     drop(evicted);
                 }
@@ -1721,7 +1633,7 @@ impl GpuVideoDevice {
                         }
                     }
                     Err(e) => {
-                        crate::logger::log(format!("cast IDXGIKeyedMutex failed: {e:?}"));
+                        crate::log!("cast IDXGIKeyedMutex failed: {e:?}");
                         None
                     }
                 };
@@ -1736,39 +1648,21 @@ impl GpuVideoDevice {
                     texture_gen: slot_gen,
                 });
                 let pool_stats = Self::shared_output_pool_stats(&pool);
-                crate::perf::event(
+                crate::perf_event!(
                     "video",
                     "shared_output_pool_grow",
-                    None,
-                    0,
-                    &[
-                        ("width", serde_json::Value::from(w as i64)),
-                        ("height", serde_json::Value::from(h as i64)),
-                        ("pool_len", serde_json::Value::from(pool_stats.len as i64)),
-                        (
-                            "pool_in_use",
-                            serde_json::Value::from(pool_stats.in_use as i64),
-                        ),
-                        (
-                            "pool_estimated_bytes",
-                            serde_json::Value::from(pool_stats.estimated_bytes),
-                        ),
-                        (
-                            "pool_estimated_mib",
-                            serde_json::Value::from(pool_stats.estimated_bytes / (1024 * 1024)),
-                        ),
-                        (
-                            "slot_estimated_bytes",
-                            serde_json::Value::from(
-                                (w as u64).saturating_mul(h as u64).saturating_mul(4),
-                            ),
-                        ),
-                        ("format", serde_json::Value::from(format!("{format:?}"))),
-                        (
-                            "shared_handle",
-                            serde_json::Value::from(shared_handle.0 as usize as u64),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "width": w as i64,
+                        "height": h as i64,
+                        "pool_len": pool_stats.len as i64,
+                        "pool_in_use": pool_stats.in_use as i64,
+                        "pool_estimated_bytes": pool_stats.estimated_bytes,
+                        "pool_estimated_mib": pool_stats.estimated_bytes / (1024 * 1024),
+                        "slot_estimated_bytes": (w as u64).saturating_mul(h as u64).saturating_mul(4),
+                        "format": format!("{format:?}"),
+                        "shared_handle": shared_handle.0 as usize as u64,
+                    },
                 );
                 return Ok((
                     tex,

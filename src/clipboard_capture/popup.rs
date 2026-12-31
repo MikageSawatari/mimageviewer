@@ -366,7 +366,7 @@ mod native {
                         lifetime: Lifetime::Hidden,
                     });
                     if let Err(error) = run(&worker_mailbox, &mut state) {
-                        crate::logger::log(format!("clipboard_capture popup: {error}"));
+                        crate::log!("clipboard_capture popup: {error}");
                         let _ = state.event_tx.send(CaptureEvent::StartupFailed(error));
                         (state.repaint)();
                     }
@@ -678,7 +678,7 @@ mod native {
                 // GetMonitorInfo failure is a native initialization error; report
                 // rather than placing a notification on an arbitrary screen.
                 hide(hwnd, state);
-                crate::logger::log("clipboard_capture popup: foreground work area unavailable");
+                crate::log!("clipboard_capture popup: foreground work area unavailable");
                 return;
             }
             if generation != (*state).current_generation.load(Ordering::Acquire) {
@@ -773,7 +773,7 @@ mod native {
         };
         let registered = unsafe { TrackMouseEvent(&mut tracking) }.is_ok();
         if !registered {
-            crate::logger::log("clipboard_capture popup: TrackMouseEvent failed");
+            crate::log!("clipboard_capture popup: TrackMouseEvent failed");
         }
         registered
     }

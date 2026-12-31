@@ -1003,11 +1003,11 @@ impl Bridge {
                                 &cached_latency_by_slot_for_pump, gui_signal_wake.as_ref());
                             // 通知ログ (mIV 側 audio-pump が次に total_latency_samples を
                             // 呼んだ時に拾う想定)
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[VST3 PDC] bridge LatencyChanged: latency_samples={} ({:.3}ms@assumed-48kHz)",
                                 latency_samples,
                                 latency_samples as f64 / 48000.0 * 1000.0,
-                            ));
+                            );
                             // channel には流さない (= 同期 recv() を妨げないため)
                         }
                         Ok(Event::ResetDone { reset_id }) => {
@@ -1182,7 +1182,7 @@ impl Bridge {
             self.cached_latency_samples_value()
         ));
         if let Err(e) = self.send(&Cmd::Reset { reset_id: id }) {
-            crate::logger::log(format!("[VST3] reset_sync: send failed for id={id}: {e}"));
+            crate::log!("[VST3] reset_sync: send failed for id={id}: {e}");
             return Err(format!("reset send failed: {e}"));
         }
         // ID 照合 loop (= 一致するまで old/future を drop)
@@ -1201,9 +1201,9 @@ impl Bridge {
                     return Ok(());
                 }
                 Ok(got_id) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VST3] reset_sync: ignored stale ResetDone ack id={got_id}, expected={id}"
-                    ));
+                    );
                     // 続行して expected を待つ
                 }
                 Err(e) => return Err(format!("reset ack: {e}")),
@@ -1311,9 +1311,7 @@ impl Bridge {
                 Ok(Ok(Event::PluginState { state, .. })) => return Ok(state),
                 Ok(Ok(Event::Error { detail })) => return Err(detail),
                 Ok(Ok(other)) => {
-                    crate::logger::log(format!(
-                        "[VST3] query_state: ignored unexpected event: {other:?}"
-                    ));
+                    crate::log!("[VST3] query_state: ignored unexpected event: {other:?}");
                 }
                 Ok(Err(e)) => return Err(format!("io: {e}")),
                 Err(_) => return Err("timeout".to_string()),
@@ -1348,9 +1346,9 @@ impl Bridge {
                 }
                 Ok(Ok(Event::Error { detail })) => return Err(detail),
                 Ok(Ok(other)) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VST3] query_state(slot={slot_id}): ignored unexpected event: {other:?}"
-                    ));
+                    );
                 }
                 Ok(Err(e)) => return Err(format!("io: {e}")),
                 Err(_) => return Err("timeout".to_string()),

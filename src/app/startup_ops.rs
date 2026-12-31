@@ -522,9 +522,7 @@ impl App {
                 {
                     self.foreground_browser_open_refusal(request.request.intent, ctx);
                 }
-                crate::logger::log(format!(
-                    "composition editor: rejected {rejected} activation request(s)"
-                ));
+                crate::log!("composition editor: rejected {rejected} activation request(s)");
                 self.show_feedback_warning("本の構成を編集中のため、別の本を開けません".into());
             }
             return;
@@ -556,10 +554,10 @@ impl App {
             .collect();
         if precheck == Some(ActivationOpenRefusal::SidecarRestore) {
             if !paths.is_empty() {
-                crate::logger::log(format!(
+                crate::log!(
                     "single_instance: discarded {} activation open request(s) during sidecar restore",
                     paths.len()
-                ));
+                );
             }
             return;
         }
@@ -567,10 +565,10 @@ impl App {
             return;
         };
         let path = ExplicitOpenPath::new(path.path, path.request);
-        crate::logger::log(format!(
+        crate::log!(
             "single_instance: resolving forwarded path in worker: {}",
             path.display()
-        ));
+        );
         self.start_startup_open_request_with_navigation(
             path,
             StartupOpenPathSource::Activation,
@@ -613,9 +611,9 @@ impl App {
             if let Some(intent) = browser_overlay {
                 self.foreground_browser_open_refusal(intent, ctx);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "single_instance: rejected {rejected} activation open request(s) during Remote ownership"
-            ));
+            );
             self.show_feedback_warning(
                 "リモート閲覧中のため、二重起動で渡されたパスを開けません".to_string(),
             );
@@ -672,11 +670,11 @@ impl App {
             if matches!(source, StartupOpenPathSource::Agent) {
                 return StartupOpenAdmission::Refused(ActivationOpenRefusal::Remote);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "startup open: rejected resolve while Remote owns local control source={} requested={}",
                 source.perf_tag(),
                 requested.display()
-            ));
+            );
             if matches!(source, StartupOpenPathSource::Activation) {
                 #[cfg(windows)]
                 self.foreground_browser_open_refusal(open_request.intent, ctx);
@@ -689,7 +687,7 @@ impl App {
         if self.composition_editor_modal_active() {
             #[cfg(windows)]
             self.foreground_browser_open_refusal(open_request.intent, ctx);
-            crate::logger::log("composition editor: rejected path open");
+            crate::log!("composition editor: rejected path open");
             self.show_feedback_warning("本の構成を編集中のため、別の本を開けません".into());
             return StartupOpenAdmission::Refused(ActivationOpenRefusal::CompositionEditor);
         }
@@ -725,11 +723,11 @@ impl App {
         }
         let Some(mut owner) = self.startup_open_path_owner_with_request(source, open_request)
         else {
-            crate::logger::log(format!(
+            crate::log!(
                 "startup open: reject ownerless resolve source={} requested={}",
                 source.perf_tag(),
                 requested.display()
-            ));
+            );
             return StartupOpenAdmission::Refused(ActivationOpenRefusal::Internal);
         };
         let navigation = navigation.or_else(|| match &owner {
@@ -821,10 +819,10 @@ impl App {
         {
             if defer_activation_supersede {
                 if matches!(pending.owner, StartupOpenPathOwner::Activation(_)) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "startup open: replace pending activation resolve requested={}",
                         pending.requested.display()
-                    ));
+                    );
                     self.defer_activation_bookmark_timeout_by(
                         pending.elapsed(),
                         pending.held_resolve_for_activation_admission.as_deref(),
@@ -833,22 +831,22 @@ impl App {
                         pending.held_resolve_for_activation_admission.take();
                     drop(pending);
                 } else {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "startup open: hold pending resolve for activation admission source={} requested={}",
                         pending.owner.perf_tag(),
                         pending.requested.display()
-                    ));
+                    );
                     if let Some(watch) = pending.diagnostic.as_ref().and_then(|trace| trace.watch) {
                         watch.suspend();
                     }
                     held_resolve_for_activation_admission = Some(pending);
                 }
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "startup open: cancel pending resolve source={} requested={}",
                     pending.owner.perf_tag(),
                     pending.requested.display()
-                ));
+                );
                 self.finish_replaced_startup_open_pending(*pending, "resolver_replaced");
             }
         }
@@ -1006,9 +1004,7 @@ impl App {
                 StartupOpenAdmission::Admitted
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "startup open: resolve worker spawn failed: {error}"
-                ));
+                crate::log!("startup open: resolve worker spawn failed: {error}");
                 self.fail_startup_resolver(pending, "resolve_spawn_failed");
                 StartupOpenAdmission::Refused(ActivationOpenRefusal::Internal)
             }
@@ -1189,11 +1185,11 @@ impl App {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 let pending = self.startup_open_path_resolve_pending.take().unwrap();
-                crate::logger::log(format!(
+                crate::log!(
                     "startup open: resolve worker disconnected source={} requested={}",
                     pending.owner.perf_tag(),
                     pending.requested.display()
-                ));
+                );
                 self.fail_startup_resolver(*pending, "resolve_disconnected");
                 ctx.request_repaint();
             }
@@ -1285,9 +1281,7 @@ impl App {
         match spawn_startup_worker(worker) {
             Ok(_) => pending.rx = rx,
             Err(error) => {
-                crate::logger::log(format!(
-                    "startup open: scan continuation spawn failed: {error}"
-                ));
+                crate::log!("startup open: scan continuation spawn failed: {error}");
                 let pending = self.startup_open_path_resolve_pending.take().unwrap();
                 self.fail_startup_resolver(*pending, "scan_spawn_failed");
             }
@@ -1325,11 +1319,11 @@ impl App {
         ctx: &egui::Context,
     ) {
         if !self.startup_open_path_owner_is_current(&owner) {
-            crate::logger::log(format!(
+            crate::log!(
                 "startup open: discard stale completion source={} requested={}",
                 owner.perf_tag(),
                 result.requested.display()
-            ));
+            );
             return;
         }
         #[cfg(windows)]
@@ -1356,9 +1350,9 @@ impl App {
                 );
             });
             if let Err(error) = routed {
-                crate::logger::log(format!(
+                crate::log!(
                     "startup open: detached owner mount failed window_id={window_id} error={error:?}"
-                ));
+                );
                 self.cancel_bookmark_open_request(request_id, "detached_resolve_owner_missing");
             }
             return;
@@ -1411,11 +1405,11 @@ impl App {
                         &owner.open_request_owner(),
                     ) =>
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "startup open: activation refused before supersede requested={} resolved={}",
                         result.requested.display(),
                         resolution.path.display()
-                    ));
+                    );
                     self.resume_activation_held_open(held, held_duration);
                     #[cfg(windows)]
                     if let Some(request) = owner.viewer_open_adoption().request() {
@@ -1440,9 +1434,7 @@ impl App {
         if let StartupOpenPathOwner::Bookmark(bookmark_owner) = &owner
             && result.bookmark_relative_page_openable == Some(false)
         {
-            crate::logger::log(
-                "[bookmark-open] relative page rejected by usage-time containment check",
-            );
+            crate::log!("[bookmark-open] relative page rejected by usage-time containment check");
             self.cancel_bookmark_open_request(
                 bookmark_owner.request_id,
                 "relative_page_missing_or_unsafe",
@@ -1485,11 +1477,11 @@ impl App {
                 if let StartupOpenPathOwner::Bookmark(bookmark_owner) = &owner {
                     self.cancel_bookmark_open_request(bookmark_owner.request_id, "epub_ignored");
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "startup open: refused source={} requested={} reason={reason:?}",
                     source.perf_tag(),
                     requested_display
-                ));
+                );
                 if matches!(source, StartupOpenPathSource::InitialStartup) && !is_default {
                     self.open_default_startup_target();
                 }
@@ -1513,9 +1505,7 @@ impl App {
             if let StartupOpenPathOwner::Bookmark(bookmark_owner) = owner {
                 self.cancel_bookmark_open_request(bookmark_owner.request_id, "not_openable");
             }
-            crate::logger::log(format!(
-                "startup open: activation open failed for {requested_display}"
-            ));
+            crate::log!("startup open: activation open failed for {requested_display}");
             self.show_feedback_warning("開けるパスが見つかりませんでした".to_string());
         }
     }
@@ -1541,11 +1531,11 @@ impl App {
         if let Some(watch) = held.diagnostic.as_ref().and_then(|trace| trace.watch) {
             watch.resume();
         }
-        crate::logger::log(format!(
+        crate::log!(
             "startup open: resume held resolve after activation refusal source={} requested={}",
             held.owner.perf_tag(),
             held.requested.display()
-        ));
+        );
         debug_assert!(self.startup_open_path_resolve_pending.is_none());
         self.startup_open_path_resolve_pending = Some(held);
     }
@@ -1826,11 +1816,11 @@ impl App {
         // Detach the held chain before finishing this owner: replacement of main cannot
         // recursively cancel a bookmark resolver owned by an independent reader lease.
         // Same line as `cancel_unresolved_open`, so a dropped late result is explainable.
-        crate::logger::log(format!(
+        crate::log!(
             "startup open: cancel resolve reason=normal_navigation source={} requested={}",
             pending.owner.perf_tag(),
             pending.requested.display()
-        ));
+        );
         self.finish_replaced_startup_open_pending(*pending, "normal_navigation");
         held
     }
@@ -1866,11 +1856,11 @@ impl App {
         let Some(pending) = self.startup_open_path_resolve_pending.take() else {
             return;
         };
-        crate::logger::log(format!(
+        crate::log!(
             "startup open: cancel resolve reason={reason} source={} requested={}",
             pending.owner.perf_tag(),
             pending.requested.display()
-        ));
+        );
         self.finish_replaced_startup_open_pending(*pending, reason);
     }
 
@@ -2064,10 +2054,10 @@ impl App {
             || pending_matches;
         if pending_matches {
             self.retire_book_identity_permission(request_id.0);
-            crate::logger::log(format!(
+            crate::log!(
                 "[bookmark-open] finish request id={} reason={reason}",
                 request_id.0
-            ));
+            );
             self.bookmark_open_pending = None;
             #[cfg(windows)]
             let retain_detached_target_for_close = detached_lease.is_some_and(|lease| {
@@ -2126,10 +2116,10 @@ impl App {
             None => None,
         };
         let Some(resolution) = result.resolved else {
-            crate::logger::log(format!(
+            crate::log!(
                 "startup open: no openable path for {}",
                 result.requested.display()
-            ));
+            );
             return StartupOpenApplyOutcome::NotOpenable;
         };
 
@@ -2137,10 +2127,10 @@ impl App {
         let pre_scan = match result.folder_scan.take() {
             Some(Ok(scan)) => Some(scan),
             Some(Err(error)) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "load_folder scan failed path={} error={error}",
                     openable.display()
-                ));
+                );
                 self.pending_auto_fs_open = false;
                 self.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
                 self.release_fs_nav_lock();
@@ -2230,12 +2220,12 @@ impl App {
                 FolderOpenOutcome::Refused(reason) => StartupOpenApplyOutcome::Refused(reason),
             };
         }
-        crate::logger::log(format!(
+        crate::log!(
             "startup open: requested={} resolved={} resolve_ms={:.1}",
             result.requested.display(),
             openable.display(),
             result.elapsed_ms
-        ));
+        );
 
         self.capture_main_list_restore_cursor();
         let select_requested_file = resolution.requested_is_file
@@ -2644,9 +2634,9 @@ impl App {
             return true;
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "[bookmark-open] park detached media before full-feature book open active_context={active_media} mounted={mounted_media}"
-        ));
+        );
         self.park_and_close_current_active_detached_viewer(ctx)
     }
 
@@ -2695,15 +2685,13 @@ impl App {
                 if let Some((pending, _)) = request {
                     self.bookmark_open_pending = Some(pending);
                 }
-                crate::logger::log(format!(
-                    "[bookmark-open] retarget mount failed id={id:?} error={error:?}"
-                ));
+                crate::log!("[bookmark-open] retarget mount failed id={id:?} error={error:?}");
                 return false;
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "[bookmark-open] reuse detached media context path={}",
                 requested.display()
-            ));
+            );
             self.bookmark_view_state = None;
             return true;
         }
@@ -2771,11 +2759,11 @@ impl App {
             return false;
         }
         self.bookmark_view_state = None;
-        crate::logger::log(format!(
+        crate::log!(
             "[bookmark-open] detached media context started path={} main_bookmarks={}",
             requested.display(),
             self.items_are_bookmark_view
-        ));
+        );
         ctx.request_repaint();
         true
     }
@@ -3128,7 +3116,7 @@ impl App {
             "startup_open_file",
             viewer_adoption,
         ) {
-            crate::logger::log(format!("startup open: {error}"));
+            crate::log!("startup open: {error}");
         }
     }
 
@@ -3168,10 +3156,10 @@ impl App {
         let viewer_adoption = viewer_adoption.explicit_file();
         self.move_grid_cursor(Some(idx), crate::app::GridCursorIntent::Automatic);
         self.grid_scroll.set_reveal_requested(true);
-        crate::logger::log(format!(
+        crate::log!(
             "{input_reason}: opening requested file through the loaded-folder viewer path: {}",
             requested.display()
-        ));
+        );
         self.bump_input_seq_for_item(input_reason, idx);
         self.fs_open_intent_from_grid = true.into();
         self.open_fullscreen_with_adoption(
@@ -3434,16 +3422,15 @@ fn resolve_startup_open_path(
         .flatten();
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "startup",
             "open_path_resolve",
-            None,
-            0,
-            &[
-                ("ms", serde_json::Value::from(elapsed_ms)),
-                ("resolved", serde_json::Value::from(resolved.is_some())),
-                ("source", serde_json::Value::from(source.perf_tag())),
-            ],
+            seq = 0,
+            {
+                "ms": elapsed_ms,
+                "resolved": resolved.is_some(),
+                "source": source.perf_tag(),
+            },
         );
     }
     StartupOpenPathResolveResult {
@@ -3633,26 +3620,22 @@ fn scan_startup_resolved_target(
         } else {
             "not_directory"
         };
-        crate::perf::event(
+        crate::perf_event!(
             "nav",
             "startup_resolve_scan",
-            None,
-            seq,
-            &[
-                ("resolve_ms", serde_json::Value::from(resolve_ms)),
-                (
-                    "scan_ms",
-                    serde_json::Value::from(if directory {
+            seq = seq,
+            {
+                "resolve_ms": resolve_ms,
+                "scan_ms": if directory {
                         scan_started.elapsed().as_secs_f64() * 1000.0
                     } else {
                         0.0
-                    }),
-                ),
-                ("folders", serde_json::Value::from(folders)),
-                ("media", serde_json::Value::from(media)),
-                ("outcome", serde_json::Value::from(outcome)),
-                ("source", serde_json::Value::from(source)),
-            ],
+                    },
+                "folders": folders,
+                "media": media,
+                "outcome": outcome,
+                "source": source,
+            },
         );
     }
 }

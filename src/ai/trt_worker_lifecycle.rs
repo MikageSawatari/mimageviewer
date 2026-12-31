@@ -694,7 +694,7 @@ impl TrtWorkerLifecycleOwner {
                 match result {
                     Ok(engines) => owner.publish_builtin_engine_set(epoch, engines),
                     Err(_) => {
-                        crate::logger::log("[AI] TRT engine set computation panicked");
+                        crate::log!("[AI] TRT engine set computation panicked");
                         owner.publish_builtin_engine_set(epoch, BuiltinEngineSet::default());
                     }
                 }
@@ -709,7 +709,7 @@ impl TrtWorkerLifecycleOwner {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .background_pending = false;
-            crate::logger::log(format!("[AI] TRT engine set task failed: {error}"));
+            crate::log!("[AI] TRT engine set task failed: {error}");
             self.publish_builtin_engine_set(epoch, BuiltinEngineSet::default());
         }
     }
@@ -1409,10 +1409,12 @@ impl TrtWorkerLifecycleOwner {
         if !self.ticket_is_current(ticket) {
             return None;
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[AI] TRT worker lifecycle start cause={:?} revision={} attempt={}",
-            ticket.cause, ticket.revision.0, ticket.attempt_id
-        ));
+            ticket.cause,
+            ticket.revision.0,
+            ticket.attempt_id
+        );
         self.compute_builtin_engine_set();
         match self.factory.pack_status() {
             PackStatus::Valid => {}
@@ -1525,19 +1527,18 @@ impl TrtWorkerLifecycleOwner {
                         pool: TrtAttachedPool::new(pool, activity, retire_tx),
                         budget,
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[AI] TRT worker attached revision={} pool={}",
-                        ticket.revision.0, pool_id.0
-                    ));
+                        ticket.revision.0,
+                        pool_id.0
+                    );
                 }
                 TrtStartOutcome::PackUnavailable(status) => {
                     inner.state = TrtWorkerState::Disabled {
                         revision: ticket.revision,
                         reason: TrtDisabledReason::PackUnavailable(status.clone()),
                     };
-                    crate::logger::log(format!(
-                        "[AI] TensorRT pack unavailable ({status:?}); DirectML で動作"
-                    ));
+                    crate::log!("[AI] TensorRT pack unavailable ({status:?}); DirectML で動作");
                 }
                 TrtStartOutcome::StartFailed(error)
                     if error.kind.is_automatic_retry_allowed()
@@ -1552,24 +1553,25 @@ impl TrtWorkerLifecycleOwner {
                         budget,
                         resume_pool_id,
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[AI] TRT worker transient start failure; retry #{} / {}: {}",
-                        budget.start_retries_used, MAX_START_RETRIES, error.detail
-                    ));
+                        budget.start_retries_used,
+                        MAX_START_RETRIES,
+                        error.detail
+                    );
                     retry = Some(next);
                 }
                 TrtStartOutcome::StartFailed(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[AI] TRT worker spawn failed ({:?}): {}",
-                        error.kind, error.detail
-                    ));
+                        error.kind,
+                        error.detail
+                    );
                     let failure = TrtLifecycleFailure::Start(error);
                     Self::publish_failed(&mut inner, ticket.revision, failure);
                 }
                 TrtStartOutcome::Internal { kind, detail } => {
-                    crate::logger::log(format!(
-                        "[AI] TRT worker lifecycle internal failure ({kind:?}): {detail}"
-                    ));
+                    crate::log!("[AI] TRT worker lifecycle internal failure ({kind:?}): {detail}");
                     let failure = TrtLifecycleFailure::Internal { kind, detail };
                     Self::publish_failed(&mut inner, ticket.revision, failure);
                 }
@@ -1645,13 +1647,13 @@ impl TrtWorkerLifecycleOwner {
                             budget,
                             resume_pool_id: None,
                         };
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] TRT worker death pool={} recovery #{} / {}: {}",
                             pool_id.0,
                             budget.infer_death_recoveries_used,
                             MAX_INFER_DEATH_RECOVERIES,
                             detail
-                        ));
+                        );
                         launch = Some(ticket);
                     } else {
                         let failure = TrtLifecycleFailure::DiedDuringInfer { pool_id, detail };
@@ -1660,10 +1662,7 @@ impl TrtWorkerLifecycleOwner {
                 }
                 state => {
                     inner.state = state;
-                    crate::logger::log(format!(
-                        "[AI] stale TRT worker death ignored pool={}",
-                        pool_id.0
-                    ));
+                    crate::log!("[AI] stale TRT worker death ignored pool={}", pool_id.0);
                 }
             }
         }
@@ -1747,7 +1746,7 @@ fn retain_stranded_retire_job(job: TrtRetireJob) {
     // An attached pool can only exist after the reaper was created. If its receiver dies,
     // process-lifetime retention is safer than running a blocking Child::drop on a UI/request
     // caller. The retirement barrier intentionally remains closed in this internal-failure case.
-    crate::logger::log("[AI] TRT worker reaper unavailable; retaining orphan until exit");
+    crate::log!("[AI] TRT worker reaper unavailable; retaining orphan until exit");
     static STRANDED_JOBS: OnceLock<Mutex<Vec<TrtRetireJob>>> = OnceLock::new();
     STRANDED_JOBS
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -1903,7 +1902,7 @@ impl TrtInferenceRoute {
 impl TrtWorkerLease {
     fn report_failure(&self, detail: String) {
         if matches!(self.source, TrtModelSource::MangaJaNai { .. }) {
-            crate::logger::log(format!("[AI] MangaJaNai TensorRT fallback: {detail}"));
+            crate::log!("[AI] MangaJaNai TensorRT fallback: {detail}");
             if let Some(owner) = self.owner.upgrade() {
                 let mut inner = owner
                     .inner
@@ -1923,10 +1922,12 @@ impl TrtWorkerLease {
             return;
         }
         if let Some(owner) = self.owner.upgrade() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] TRT worker died during infer revision={} pool={}: {}",
-                self.revision.0, self.pool_id.0, detail
-            ));
+                self.revision.0,
+                self.pool_id.0,
+                detail
+            );
             owner.report_worker_died(self.pool_id, detail);
         }
     }

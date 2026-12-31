@@ -3108,23 +3108,19 @@ impl App {
             RawPresentationEvent::Preview { request_id } => ("preview_presented", request_id),
             RawPresentationEvent::Developed { request_id } => ("develop_presented", request_id),
         };
-        crate::perf::event(
+        crate::perf_event!(
             "raw",
             name,
-            Some(&page.source.item_key),
-            request_id,
-            &[
-                ("context", context.into()),
-                ("request_id", request_id.into()),
-                (
-                    "ms",
-                    started_at
+            optional_key = Some(&page.source.item_key),
+            seq = request_id,
+            {
+                "context": context,
+                "request_id": request_id,
+                "ms": started_at
                         .elapsed()
                         .as_secs_f64()
-                        .mul_add(1000.0, 0.0)
-                        .into(),
-                ),
-            ],
+                        .mul_add(1000.0, 0.0),
+            },
         );
         page.presented = RawPresentation::Presented;
     }

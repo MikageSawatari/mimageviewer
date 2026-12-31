@@ -423,9 +423,7 @@ impl Materializer {
                     ready_changed.notify_all();
                 })
                 .unwrap_or_else(|error| {
-                    crate::logger::log(format!(
-                        "materializer: orphan cleanup worker start failed: {error}"
-                    ));
+                    crate::log!("materializer: orphan cleanup worker start failed: {error}");
                     let (ready, ready_changed) = &inner.startup_cleanup_ready;
                     *ready.lock().unwrap_or_else(|error| error.into_inner()) = true;
                     ready_changed.notify_all();
@@ -476,9 +474,7 @@ impl Materializer {
             Ok(handle) => {
                 let _ = handle.join();
             }
-            Err(error) => crate::logger::log(format!(
-                "materializer: exit cleanup worker start failed: {error}"
-            )),
+            Err(error) => crate::log!("materializer: exit cleanup worker start failed: {error}"),
         }
     }
 }
@@ -1099,9 +1095,9 @@ impl EditRenderer {
                     {
                         crate::ai::runtime::AiRuntimeInitWait::Ready(runtime) => Some(runtime),
                         crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "materializer: erase AI runtime unavailable; using diffusion fallback: {error}"
-                            ));
+                            );
                             None
                         }
                         crate::ai::runtime::AiRuntimeInitWait::Cancelled => {
@@ -2065,10 +2061,10 @@ fn cleanup_own_process_directory(inner: &MaterializerInner) {
         state.keep_paths.clone()
     };
     if let Err(error) = validate_real_directory(&inner.process_dir, "一時フォルダー") {
-        crate::logger::log(format!(
+        crate::log!(
             "materializer: exit cleanup refused process directory path={} error={error}",
             inner.process_dir.display()
-        ));
+        );
         return;
     }
     let Ok(entries) = std::fs::read_dir(&inner.process_dir) else {
@@ -2081,10 +2077,10 @@ fn cleanup_own_process_directory(inner: &MaterializerInner) {
         }
         let result = remove_tree_without_following_links(&path);
         if let Err(error) = result {
-            crate::logger::log(format!(
+            crate::log!(
                 "materializer: exit cleanup failed path={} error={error}",
                 path.display()
-            ));
+            );
         }
     }
     let _ = std::fs::remove_dir(&inner.process_dir);
@@ -2146,10 +2142,10 @@ where
 fn cleanup_startup_directories(root: &Path, current_pid: u32, alive: impl FnMut(u32) -> bool) {
     if let Err(error) = validate_real_directory(root, "一時ファイルの親フォルダー") {
         if root.exists() {
-            crate::logger::log(format!(
+            crate::log!(
                 "materializer: orphan cleanup refused root path={} error={error}",
                 root.display()
-            ));
+            );
         }
         return;
     }
@@ -2162,10 +2158,10 @@ fn cleanup_startup_directories(root: &Path, current_pid: u32, alive: impl FnMut(
         .map(|entry| entry.path());
     for path in startup_cleanup_candidates(paths, current_pid, alive) {
         if let Err(error) = remove_tree_without_following_links(&path) {
-            crate::logger::log(format!(
+            crate::log!(
                 "materializer: orphan cleanup failed path={} error={error}",
                 path.display()
-            ));
+            );
         }
     }
 }

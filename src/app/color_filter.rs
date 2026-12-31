@@ -135,9 +135,7 @@ fn color_representative_catalog_cache(
     let entry = match catalog?.load_one(key.as_ref()) {
         Ok(entry) => entry.filter(fresh)?,
         Err(error) => {
-            crate::logger::log(format!(
-                "color_scan: representative catalog read failed: {error}"
-            ));
+            crate::log!("color_scan: representative catalog read failed: {error}");
             return None;
         }
     };
@@ -296,24 +294,16 @@ impl App {
         let t0 = std::time::Instant::now();
         let palette = crate::color_search::extract_palette_from_color_image(&pixels);
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "color",
                 "fullscreen_palette",
-                Some(&key),
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("colors", serde_json::Value::from(palette.colors.len())),
-                    (
-                        "pixels",
-                        serde_json::Value::from(
-                            pixels.resolution()[0].saturating_mul(pixels.resolution()[1]) as u64,
-                        ),
-                    ),
-                ],
+                optional_key = Some(&key),
+                seq = 0,
+                {
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                    "colors": palette.colors.len(),
+                    "pixels": pixels.resolution()[0].saturating_mul(pixels.resolution()[1]) as u64,
+                },
             );
         }
         self.color_filter.palettes.insert(
@@ -407,17 +397,16 @@ impl App {
                     self.color_filter.applied_scope_signature = None;
                     self.rebuild_visible_indices_with_selection(selection_policy);
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "color",
                             "scan_cancelled",
-                            None,
-                            0,
-                            &[
-                                ("scan_id", serde_json::Value::from(scan_id)),
-                                ("done", serde_json::Value::from(pending.done)),
-                                ("total", serde_json::Value::from(pending.total)),
-                                ("ms", serde_json::Value::from(elapsed_ms)),
-                            ],
+                            seq = 0,
+                            {
+                                "scan_id": scan_id,
+                                "done": pending.done,
+                                "total": pending.total,
+                                "ms": elapsed_ms,
+                            },
                         );
                     }
                     return;
@@ -427,33 +416,31 @@ impl App {
                     self.color_filter.palettes.last_scope_signature = Some(scope_signature);
                     self.rebuild_visible_indices_with_selection(selection_policy);
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "color",
                             "scan_applied",
-                            None,
-                            0,
-                            &[
-                                ("scan_id", serde_json::Value::from(scan_id)),
-                                ("done", serde_json::Value::from(pending.done)),
-                                ("total", serde_json::Value::from(pending.total)),
-                                ("ms", serde_json::Value::from(elapsed_ms)),
-                            ],
+                            seq = 0,
+                            {
+                                "scan_id": scan_id,
+                                "done": pending.done,
+                                "total": pending.total,
+                                "ms": elapsed_ms,
+                            },
                         );
                     }
                 }
                 crate::color_search::ScanDisposition::Restart => {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "color",
                             "scan_stale_scope",
-                            None,
-                            0,
-                            &[
-                                ("scan_id", serde_json::Value::from(scan_id)),
-                                ("done", serde_json::Value::from(pending.done)),
-                                ("total", serde_json::Value::from(pending.total)),
-                                ("ms", serde_json::Value::from(elapsed_ms)),
-                            ],
+                            seq = 0,
+                            {
+                                "scan_id": scan_id,
+                                "done": pending.done,
+                                "total": pending.total,
+                                "ms": elapsed_ms,
+                            },
                         );
                     }
                     self.ensure_color_scan_for_current_scope_with_selection(ctx, selection_policy);
@@ -464,21 +451,15 @@ impl App {
             self.color_filter.applied_scope_signature = None;
             self.rebuild_visible_indices_with_selection(selection_policy);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "color",
                     "scan_disconnected",
-                    None,
-                    0,
-                    &[
-                        ("done", serde_json::Value::from(pending.done)),
-                        ("total", serde_json::Value::from(pending.total)),
-                        (
-                            "ms",
-                            serde_json::Value::from(
-                                pending.started_at.elapsed().as_secs_f64() * 1000.0,
-                            ),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "done": pending.done,
+                        "total": pending.total,
+                        "ms": pending.started_at.elapsed().as_secs_f64() * 1000.0,
+                    },
                 );
             }
         } else if hit_frame_limit {
@@ -538,13 +519,7 @@ impl App {
             self.color_filter.applied_scope_signature = Some(scope_signature);
             self.color_filter.palettes.last_scope_signature = Some(scope_signature);
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "color",
-                    "scan_reuse_all",
-                    None,
-                    0,
-                    &[("scope", serde_json::Value::from(scope_signature))],
-                );
+                crate::perf_event!("color", "scan_reuse_all", seq = 0, {"scope": scope_signature});
             }
             self.rebuild_visible_indices_with_selection(selection_policy);
             return;
@@ -573,15 +548,14 @@ impl App {
                     work_items.len()
                 ));
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "color",
                         "scan_confirmation",
-                        None,
-                        0,
-                        &[
-                            ("missing", serde_json::Value::from(work_items.len())),
-                            ("scope", serde_json::Value::from(scope_signature)),
-                        ],
+                        seq = 0,
+                        {
+                            "missing": work_items.len(),
+                            "scope": scope_signature,
+                        },
                     );
                 }
             }
@@ -636,16 +610,15 @@ impl App {
         let total = pending.total;
 
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "color",
                 "scan_start",
-                None,
-                0,
-                &[
-                    ("scan_id", serde_json::Value::from(scan_id)),
-                    ("total", serde_json::Value::from(total)),
-                    ("scope", serde_json::Value::from(scope_signature)),
-                ],
+                seq = 0,
+                {
+                    "scan_id": scan_id,
+                    "total": total,
+                    "scope": scope_signature,
+                },
             );
         }
 
@@ -674,17 +647,11 @@ impl App {
                 ctx.request_repaint();
             }
             Err(e) => {
-                crate::logger::log(format!("color_scan: failed to spawn worker: {e}"));
+                crate::log!("color_scan: failed to spawn worker: {e}");
                 self.color_filter.applied_scope_signature = None;
                 self.rebuild_visible_indices_with_selection(selection_policy);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
-                        "color",
-                        "scan_spawn_failed",
-                        None,
-                        0,
-                        &[("total", serde_json::Value::from(total))],
-                    );
+                    crate::perf_event!("color", "scan_spawn_failed", seq = 0, {"total": total});
                 }
             }
         }

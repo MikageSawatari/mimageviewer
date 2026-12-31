@@ -149,7 +149,7 @@ impl LocalAdjustWriteHandle {
             Err(error) => {
                 // スレッドを作れない状態で `expect` すると UI ごと落ちる。生きていない
                 // 印を立てて返し、以後の保存は `submit` がその場で失敗として返す。
-                crate::logger::log(format!("[local-adjust-write] worker spawn failed: {error}"));
+                crate::log!("[local-adjust-write] worker spawn failed: {error}");
                 shared.alive.store(false, Ordering::Release);
                 None
             }
@@ -441,10 +441,10 @@ fn write_layers(
         match LocalAdjustDb::open_for_writer(db_path) {
             Ok(db) => *slot = Some(db),
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[local-adjust-write] cannot open {}: {error}",
                     db_path.display()
-                ));
+                );
                 return EditStoreOutcome::Unavailable;
             }
         }

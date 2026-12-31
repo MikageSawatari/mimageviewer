@@ -682,10 +682,13 @@ impl App {
             .as_ref()
             .map(|cursor| format!("{cursor:?}"))
             .unwrap_or_else(|| "Absent".into());
-        crate::logger::log(format!(
+        crate::log!(
             "[RATING] projection context={} write_generation={} items_generation={}->{} page={page:?} cursor={cursor}",
-            old.owner, self.rating_session_write_generation, old.generation, self.items_generation
-        ));
+            old.owner,
+            self.rating_session_write_generation,
+            old.generation,
+            self.items_generation
+        );
     }
 
     pub(crate) fn cancel_rating_membership_restore(&mut self) {

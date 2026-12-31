@@ -150,7 +150,7 @@ impl App {
                     || std::sync::Arc::strong_count(&worker_hold) == 1,
                 )
                 .unwrap_or_else(|error| {
-                    crate::logger::log(format!("idle caption deletion notice: {error:?}"));
+                    crate::log!("idle caption deletion notice: {error:?}");
                     false
                 });
             }
@@ -225,7 +225,7 @@ impl App {
     }
 
     fn caption_deletion_failed(&mut self, error: String) {
-        crate::logger::log(format!("[VLM] caption deletion: {error}"));
+        crate::log!("[VLM] caption deletion: {error}");
         self.show_feedback_result(
             "AI 説明文を削除できませんでした".into(),
             FeedbackKind::Error,

@@ -26,16 +26,7 @@ impl OrderPerf {
 impl Drop for OrderPerf {
     fn drop(&mut self) {
         if let Some(started) = self.1 {
-            crate::perf::event(
-                "book",
-                self.0,
-                None,
-                0,
-                &[(
-                    "elapsed_ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                )],
-            );
+            crate::perf_event!("book", self.0, seq = 0, {"elapsed_ms": started.elapsed().as_secs_f64() * 1000.0});
         }
     }
 }
@@ -231,7 +222,7 @@ pub(crate) fn finish_observed_mutation(
         .err()
         .map(|error| format!("本の操作は完了しましたが、本の順序を保存できませんでした: {error}"));
     if let Some(warning) = &warning {
-        crate::logger::log(format!("[book-order] {warning}"));
+        crate::log!("[book-order] {warning}");
     }
     BookShelfCompletion {
         snapshot: read_snapshot_with_prior(root, previous_presence),
@@ -459,7 +450,7 @@ pub(crate) fn observe_order(root: &Path) -> Result<BookOrderObservation, String>
             }),
         ),
         Err(error) => {
-            crate::logger::log(format!("[book-order] {error}"));
+            crate::log!("[book-order] {error}");
             (
                 BookOrderPolicy::Name,
                 directories,
@@ -512,7 +503,7 @@ pub fn read_snapshot_with_prior(
     let (policy, rows, read) = match loaded {
         Ok((policy, rows, token)) => (policy, rows, BookOrderReadState::Writable(token)),
         Err(error) => {
-            crate::logger::log(format!("[book-order] {error}"));
+            crate::log!("[book-order] {error}");
             (
                 BookOrderPolicy::Name,
                 rows,

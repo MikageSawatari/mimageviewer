@@ -65,10 +65,10 @@ impl RequestCatalog {
                 work,
             },
             None => {
-                crate::logger::log(format!(
+                crate::log!(
                     "collection thumbnail: invalid source parent: {}",
                     source.display()
-                ));
+                );
                 Self::default()
             }
         }
@@ -350,20 +350,16 @@ impl ThumbnailCatalogProvider {
             self.lazy.open(kind, identity, source_parent, work, false)
         };
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "thumb_catalog_open",
-                None,
-                req.input_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("catalog_kind", serde_json::json!(kind.label())),
-                    ("writable", serde_json::json!(false)),
-                    ("opened", serde_json::json!(db.is_some())),
-                ],
+                seq = req.input_seq,
+                {
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "catalog_kind": kind.label(),
+                    "writable": false,
+                    "opened": db.is_some(),
+                },
             );
         }
         db
@@ -419,11 +415,11 @@ impl LazyCatalogs {
                     access
                         .record_cache_error(format!("{} thumbnail catalog: {error}", kind.label()));
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "{} thumbnail catalog open failed: {}: {error}",
                     kind.label(),
                     identity.display()
-                ));
+                );
                 None
             }
         }

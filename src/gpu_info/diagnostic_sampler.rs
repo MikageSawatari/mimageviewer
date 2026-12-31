@@ -205,7 +205,7 @@ impl DiagnosticSampler {
             sample_with_reader_timed(descriptor, &mut self.reader, stamp);
         if sample.cpu_private_bytes.is_none() && !self.cpu_failure_logged {
             self.cpu_failure_logged = true;
-            crate::logger::log("Previous-run diagnostics: CPU private memory unavailable");
+            crate::log!("Previous-run diagnostics: CPU private memory unavailable");
         }
         if matches!(
             sample.rendering.status,
@@ -215,7 +215,7 @@ impl DiagnosticSampler {
         ) && !self.gpu_failure_logged
         {
             self.gpu_failure_logged = true;
-            crate::logger::log("Previous-run diagnostics: rendering adapter memory unavailable");
+            crate::log!("Previous-run diagnostics: rendering adapter memory unavailable");
         }
         (sample, cpu_stamp, gpu_stamp)
     }

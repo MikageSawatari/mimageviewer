@@ -208,7 +208,7 @@ impl App {
         ctx.request_repaint();
     }
     fn manga_error(&mut self, error: String) {
-        crate::logger::log(format!("[MangaJaNai addon] {error}"));
+        crate::log!("[MangaJaNai addon] {error}");
         self.show_feedback_warning(format!("白黒漫画モデルの処理に失敗しました: {error}"));
         self.mangajanai_setup.phase(Phase::Error(error));
     }
@@ -677,7 +677,7 @@ impl App {
                 if owns_dialog {
                     self.manga_error(message);
                 } else {
-                    crate::logger::log(format!("[MangaJaNai addon {target:?}] {message}"));
+                    crate::log!("[MangaJaNai addon {target:?}] {message}");
                     self.show_feedback_warning(format!(
                         "白黒漫画モデルの処理に失敗しました: {message}"
                     ));

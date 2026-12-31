@@ -178,7 +178,7 @@ pub(crate) fn begin_transition(id: u64, target: TransitionTarget, w: KnownWindow
     register(WindowRole::Hud, w.hud);
     ACTIVE_TARGET.store(target.as_u8(), Ordering::Release);
     ACTIVE_ID.store(id, Ordering::Release);
-    crate::logger::log(format!(
+    crate::log!(
         "[presentation-window] t_us={} transition={} target={} phase=begin main={} host={} presenter={} backdrop={} hud={}",
         crate::logger::elapsed_micros(),
         id,
@@ -188,7 +188,7 @@ pub(crate) fn begin_transition(id: u64, target: TransitionTarget, w: KnownWindow
         fmt_hwnd(w.presenter),
         fmt_hwnd(w.backdrop),
         fmt_hwnd(w.hud),
-    ));
+    );
 }
 
 pub(crate) fn finish_transition() {
@@ -197,12 +197,12 @@ pub(crate) fn finish_transition() {
         return;
     }
     let target = TransitionTarget::from_u8(ACTIVE_TARGET.swap(0, Ordering::AcqRel));
-    crate::logger::log(format!(
+    crate::log!(
         "[presentation-window] t_us={} transition={} target={} phase=end",
         crate::logger::elapsed_micros(),
         id,
         target.label(),
-    ));
+    );
 }
 
 pub(crate) fn active_transition_id() -> Option<u64> {

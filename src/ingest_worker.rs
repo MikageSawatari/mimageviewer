@@ -179,7 +179,7 @@ impl<'a> IngestSession<'a> {
         if !matches!(entry.1, Ok(Some(_))) {
             entry.1 = crate::derived_text::Reader::open(kind, self.derived_text_paths.path(kind))
                 .map_err(|error| {
-                    crate::logger::log(format!("ingest: opening {kind:?} failed: {error}"));
+                    crate::log!("ingest: opening {kind:?} failed: {error}");
                     error.to_string()
                 });
         }
@@ -260,9 +260,7 @@ impl<'a> IngestSession<'a> {
             );
         }
         result.unwrap_or_else(|error| {
-            crate::logger::log(format!(
-                "ingest: reading {kind:?} for {key} failed: {error}"
-            ));
+            crate::log!("ingest: reading {kind:?} for {key} failed: {error}");
             self.derived_text_read_errors
                 .set(self.derived_text_read_errors.get() + 1);
             String::new()
@@ -460,7 +458,7 @@ impl<'a> IngestSession<'a> {
                     stats.ingested_ok += 1;
                 }
                 Err(e) => {
-                    crate::logger::log(format!("ingest: {:?} build failed: {e}", cand.abs_path));
+                    crate::log!("ingest: {:?} build failed: {e}", cand.abs_path);
                     // build 失敗時は Tantivy 投入も SQLite 書き込みも行わない。
                     // 次回起動の walker が「DB に無い」として再 ingest 候補に乗せる。
                     // 同じファイルが毎回失敗する場合は毎回再試行されるが、abusive な
@@ -563,9 +561,9 @@ impl<'a> IngestSession<'a> {
         let info_text = match crate::pdf_loader::get_document_info(&cand.abs_path, None) {
             Ok(info) => info.as_search_text(),
             Err(e) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "build_doc_for_pdf: get_document_info failed (falling back to name-only): {e}"
-                ));
+                );
                 String::new()
             }
         };
@@ -597,21 +595,15 @@ impl<'a> IngestSession<'a> {
         }
         if crate::perf::is_enabled() {
             let (stored_total_bytes, png_prompt_bytes) = norms.stored_text_byte_sizes();
-            crate::perf::event(
+            crate::perf_event!(
                 "index",
                 "stored_text_bytes",
-                Some(&cand.key),
-                0,
-                &[
-                    (
-                        "stored_total_bytes",
-                        serde_json::Value::from(stored_total_bytes as u64),
-                    ),
-                    (
-                        "png_prompt_bytes",
-                        serde_json::Value::from(png_prompt_bytes as u64),
-                    ),
-                ],
+                optional_key = Some(&cand.key),
+                seq = 0,
+                {
+                    "stored_total_bytes": stored_total_bytes as u64,
+                    "png_prompt_bytes": png_prompt_bytes as u64,
+                },
             );
         }
         Ok(IndexDoc {

@@ -386,9 +386,9 @@ mod windows_impl {
         miv_count: usize,
     ) {
         if ms >= SLOW_NATIVE_MENU_STAGE_LOG_MS {
-            crate::logger::log(format!(
+            crate::log!(
                 "native_context_menu: slow {kind} {ms:.1}ms target={key} paths={path_count} miv_items={miv_count}"
-            ));
+            );
         }
     }
 
@@ -573,9 +573,9 @@ mod windows_impl {
             ) {
                 Ok(menu) => Some(menu),
                 Err(reason) if can_keep_miv_menu_after_shell_failure(miv_count) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "native_context_menu: Windows menu unavailable; showing mIV-only menu: {reason}"
-                    ));
+                    );
                     None
                 }
                 Err(reason) => return NativeContextMenuResult::Fallback { reason },
@@ -591,9 +591,9 @@ mod windows_impl {
             ) {
                 Ok(menu) => Some(menu),
                 Err(reason) if can_keep_miv_menu_after_shell_failure(miv_count) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "native_context_menu: Windows menu unavailable; showing mIV-only menu: {reason}"
-                    ));
+                    );
                     None
                 }
                 Err(reason) => return NativeContextMenuResult::Fallback { reason },
@@ -653,9 +653,9 @@ mod windows_impl {
             match TrackedMenuTooltip::new(hwnd, disabled_reasons) {
                 Ok(tooltip) => Some(RefCell::new(tooltip)),
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "native_context_menu: disabled reason tooltip unavailable: {error}"
-                    ));
+                    );
                     None
                 }
             }
@@ -683,9 +683,7 @@ mod windows_impl {
                 if unsafe { ClientToScreen(hwnd, &mut point) }.as_bool() {
                     Some((point.x, point.y))
                 } else {
-                    crate::logger::log(
-                        "native_context_menu: ClientToScreen failed; using OS cursor",
-                    );
+                    crate::log!("native_context_menu: ClientToScreen failed; using OS cursor");
                     None
                 }
             })
@@ -929,9 +927,9 @@ mod windows_impl {
             Err(error) => {
                 // This format is observational only. Registration failure must not turn a
                 // pre-existing Shell Cut operation into an error.
-                crate::logger::log(format!(
+                crate::log!(
                     "cut_clipboard: private owner format unavailable; continuing Cut: {error}"
-                ));
+                );
                 None
             }
         }
@@ -1662,9 +1660,7 @@ mod windows_impl {
                 )
             })();
             if let Err(reason) = result {
-                crate::logger::log(format!(
-                    "native_context_menu: lazy Windows submenu failed: {reason}"
-                ));
+                crate::log!("native_context_menu: lazy Windows submenu failed: {reason}");
                 let _ = append_menu_string(
                     self.handle,
                     0,
@@ -1892,9 +1888,7 @@ mod windows_impl {
                 )
             };
             if added.0 == 0 {
-                crate::logger::log(
-                    "menu_tooltip: TTM_ADDTOOLW failed; no tooltip will be shown".to_string(),
-                );
+                crate::log!("menu_tooltip: TTM_ADDTOOLW failed; no tooltip will be shown");
                 self.text.clear();
                 return;
             }

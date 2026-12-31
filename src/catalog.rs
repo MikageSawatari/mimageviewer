@@ -807,7 +807,7 @@ impl CatalogDeletion {
                 CatalogAccessState::Accepting(_) => return,
             }
         };
-        crate::logger::log(format!("catalog maintenance retire operation={operation}"));
+        crate::log!("catalog maintenance retire operation={operation}");
         let connections = {
             let mut inner = self.owner.inner.lock().unwrap();
             while inner.active != 0 {
@@ -3686,10 +3686,7 @@ fn delete_catalog_files(
         }
     }
     for (path, error) in &report.failures {
-        crate::logger::log(format!(
-            "catalog delete failed: {}: {error}",
-            path.display()
-        ));
+        crate::log!("catalog delete failed: {}: {error}", path.display());
     }
     report
 }

@@ -176,7 +176,7 @@ impl App {
             if result.added { "登録" } else { "変更" }
         );
         if crate::settings::save_generation() == saved_generation {
-            crate::logger::log("agent_ipc: set_favorite: favorite settings could not be saved");
+            crate::log!("agent_ipc: set_favorite: favorite settings could not be saved");
             self.show_feedback_warning("AI によるお気に入り変更を保存できませんでした".into());
             notice.push_str("\nお気に入り変更を保存できませんでした");
         }

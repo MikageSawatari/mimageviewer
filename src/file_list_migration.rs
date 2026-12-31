@@ -261,7 +261,7 @@ fn migrate_from_connection_inner(
                 if complete { handoffs.push((place.root.clone(),fingerprint(&place.root))); }
             }
         }
-        if skipped > 0 {crate::logger::log(format!("file_list migration: skipped {skipped} invalid path rows"));}
+        if skipped > 0 {crate::log!("file_list migration: skipped {skipped} invalid path rows");}
         Ok(Migration {copied,handoffs})
     });
     #[cfg(test)]

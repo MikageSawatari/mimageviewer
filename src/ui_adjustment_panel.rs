@@ -14154,15 +14154,13 @@ impl App {
                 effective_local_mask_edit_target(layer, self.local_adjust_mask_edit_target),
                 &mut self.local_adjust_mask_preview_texture,
             );
-            crate::perf::event(
+            crate::perf_event!(
                 "local_adjust",
                 "mask_preview_rebuild",
-                None,
-                0,
-                &[(
-                    "ms",
-                    serde_json::Value::from(preview_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = 0,
+                {
+                    "ms": preview_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
             if matches!(&layer.mask, local_adjust_core::LocalMask::Segmentation(_)) {
                 ui.ctx()

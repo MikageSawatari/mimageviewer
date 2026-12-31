@@ -463,21 +463,21 @@ impl App {
         );
         match state {
             SettingsFamilyOperationState::Running { action, task, .. } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[settings_restore] draining action worker for exit: {}",
                     describe_pending(&action)
-                ));
+                );
                 match task.finish_for_exit() {
-                    Ok(completed) => crate::logger::log(format!(
+                    Ok(completed) => crate::log!(
                         "[settings_restore] exit drain completed: {} reader_release={:?} mutation={:?}",
                         describe_pending(&action),
                         completed.reader_release,
                         completed.mutation,
-                    )),
-                    Err(error) => crate::logger::log(format!(
+                    ),
+                    Err(error) => crate::log!(
                         "[settings_restore] exit drain failed: {}: {error}",
                         describe_pending(&action)
-                    )),
+                    ),
                 }
             }
             SettingsFamilyOperationState::RemoteUnavailable {
@@ -485,11 +485,11 @@ impl App {
                 ..
             } => match task.finish_for_exit() {
                 Ok(Ok(())) => {
-                    crate::logger::log("[settings_restore] remote reader retry drained for exit")
+                    crate::log!("[settings_restore] remote reader retry drained for exit")
                 }
-                Ok(Err(error)) | Err(error) => crate::logger::log(format!(
-                    "[settings_restore] remote reader retry exit drain failed: {error}"
-                )),
+                Ok(Err(error)) | Err(error) => {
+                    crate::log!("[settings_restore] remote reader retry exit drain failed: {error}")
+                }
             },
             SettingsFamilyOperationState::Idle
             | SettingsFamilyOperationState::RemoteUnavailable {
@@ -638,10 +638,10 @@ impl App {
             Some(self.idle_file_activity()),
         ) {
             Ok(task) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[settings_restore] action worker started: {}",
                     describe_pending(&pending)
-                ));
+                );
                 self.settings_restore_state.family_operation =
                     SettingsFamilyOperationState::Running {
                         action: pending,

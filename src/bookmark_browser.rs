@@ -610,16 +610,17 @@ pub fn spawn_build(settings: crate::settings::Settings) -> BookmarkBrowserPendin
                             )
                             .ok_or_else(|| "cancelled".to_string())?;
                         if sidecars.skipped_parents > 0 {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "bookmark sidecar discovery capped: scanned={} skipped={}",
-                                sidecars.scanned_parents, sidecars.skipped_parents
-                            ));
+                                sidecars.scanned_parents,
+                                sidecars.skipped_parents
+                            );
                         }
                         for (parent, error) in &sidecars.scan_errors {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "bookmark sidecar discovery failed {}: {error}",
                                 parent.display()
-                            ));
+                            );
                         }
                         result.video_thumb_overrides = sidecars.by_video_path;
                         Ok(result)

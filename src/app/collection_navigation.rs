@@ -1518,37 +1518,24 @@ fn preflight_candidates(
         }))
     })();
     if let Some(start) = perf_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "preflight",
-            None,
-            0,
-            &[
-                (
-                    "collection_id",
-                    serde_json::Value::from(collection_id.as_uuid().to_string()),
-                ),
-                (
-                    "request_sequence",
-                    serde_json::Value::from(request_sequence),
-                ),
-                ("candidates", serde_json::Value::from(candidates_count)),
-                ("inspected", serde_json::Value::from(inspected)),
-                ("required", serde_json::Value::from(required_matches)),
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "outcome",
-                    serde_json::Value::from(match &result {
+            seq = 0,
+            {
+                "collection_id": collection_id.as_uuid().to_string(),
+                "request_sequence": request_sequence,
+                "candidates": candidates_count,
+                "inspected": inspected,
+                "required": required_matches,
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "outcome": match &result {
                         Ok(Some(_)) => "ready",
                         Ok(None) => "exhausted",
                         Err(CollectionPrepareError::Cancelled) => "cancelled",
                         Err(_) => "error",
-                    }),
-                ),
-            ],
+                    },
+            },
         );
     }
     result
@@ -2395,29 +2382,16 @@ impl App {
             }
         };
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "collection",
                 "navigation_begin",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(request.origin.collection_id.as_uuid().to_string()),
-                    ),
-                    (
-                        "request_sequence",
-                        serde_json::Value::from(request.origin.intent_sequence),
-                    ),
-                    (
-                        "request_id",
-                        serde_json::Value::from(request.lease.request_id()),
-                    ),
-                    (
-                        "surface_generation",
-                        serde_json::Value::from(request.origin.surface_generation),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "collection_id": request.origin.collection_id.as_uuid().to_string(),
+                    "request_sequence": request.origin.intent_sequence,
+                    "request_id": request.lease.request_id(),
+                    "surface_generation": request.origin.surface_generation,
+                },
             );
         }
         request.lease.phase_progress(now, "snapshot");
@@ -2476,9 +2450,7 @@ impl App {
         request: &CollectionNavigationRequest,
         error: &CollectionStoreError,
     ) {
-        crate::logger::log(format!(
-            "[collection-nav] terminal store read failed: {error}"
-        ));
+        crate::log!("[collection-nav] terminal store read failed: {error}");
         self.finish_collection_navigation_read_error(ctx, request, &error.user_message());
     }
 
@@ -3321,35 +3293,22 @@ impl App {
                     page_edit_revision,
                 );
                 if let Some(start) = perf_start {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "collection",
                         "navigation_prepare",
-                        None,
-                        0,
-                        &[
-                            (
-                                "collection_id",
-                                serde_json::Value::from(collection_id.as_uuid().to_string()),
-                            ),
-                            (
-                                "request_sequence",
-                                serde_json::Value::from(request_sequence),
-                            ),
-                            ("revision", serde_json::Value::from(exact_revision)),
-                            ("entries", serde_json::Value::from(snapshot.entries.len())),
-                            (
-                                "ms",
-                                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            (
-                                "outcome",
-                                serde_json::Value::from(match &result {
+                        seq = 0,
+                        {
+                            "collection_id": collection_id.as_uuid().to_string(),
+                            "request_sequence": request_sequence,
+                            "revision": exact_revision,
+                            "entries": snapshot.entries.len(),
+                            "ms": start.elapsed().as_secs_f64() * 1000.0,
+                            "outcome": match &result {
                                     Ok(_) => "ok",
                                     Err(CollectionPrepareError::Cancelled) => "cancelled",
                                     Err(_) => "error",
-                                }),
-                            ),
-                        ],
+                                },
+                        },
                     );
                 }
                 let _ = sender.send(result);
@@ -5278,10 +5237,10 @@ impl App {
             return;
         }
         for entry_id in &ready.rejected {
-            crate::logger::log(format!(
+            crate::log!(
                 "[collection-nav] preflight rejected entry_id={entry_id} revision={}",
                 prepared.collection_revision
-            ));
+            );
         }
         let payload_description = match &ready.payload {
             CollectionNavigationPreflightPayload::InspectedArchive(_) => {
@@ -5309,39 +5268,26 @@ impl App {
                 "convertible-password".into()
             }
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[collection-nav] commit collection={} revision={} target={} payload={payload_description}",
             request.origin.collection_id,
             prepared.collection_revision,
             ready.target.source_path.display()
-        ));
+        );
         if let Some(start) = request.perf_started_at {
-            crate::perf::event(
+            crate::perf_event!(
                 "collection",
                 "navigation_decision",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(request.origin.collection_id.as_uuid().to_string()),
-                    ),
-                    (
-                        "request_sequence",
-                        serde_json::Value::from(request.origin.intent_sequence),
-                    ),
-                    (
-                        "revision",
-                        serde_json::Value::from(prepared.collection_revision),
-                    ),
-                    ("entries", serde_json::Value::from(prepared.entries.len())),
-                    ("rejected", serde_json::Value::from(ready.rejected.len())),
-                    (
-                        "ms",
-                        serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("outcome", serde_json::Value::from("eligible")),
-                ],
+                seq = 0,
+                {
+                    "collection_id": request.origin.collection_id.as_uuid().to_string(),
+                    "request_sequence": request.origin.intent_sequence,
+                    "revision": prepared.collection_revision,
+                    "entries": prepared.entries.len(),
+                    "rejected": ready.rejected.len(),
+                    "ms": start.elapsed().as_secs_f64() * 1000.0,
+                    "outcome": "eligible",
+                },
             );
         }
 
@@ -6035,32 +5981,19 @@ fn collection_navigation_root_install_event(
     let Some(start) = request.perf_started_at else {
         return;
     };
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "navigation_root_install",
-        None,
-        0,
-        &[
-            (
-                "collection_id",
-                serde_json::Value::from(request.origin.collection_id.as_uuid().to_string()),
-            ),
-            (
-                "request_sequence",
-                serde_json::Value::from(request.origin.intent_sequence),
-            ),
-            (
-                "revision",
-                serde_json::Value::from(prepared.collection_revision),
-            ),
-            ("entries", serde_json::Value::from(prepared.entries.len())),
-            ("reused", serde_json::Value::from(reused)),
-            (
-                "ms",
-                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-            ),
-            ("outcome", serde_json::Value::from("installed")),
-        ],
+        seq = 0,
+        {
+            "collection_id": request.origin.collection_id.as_uuid().to_string(),
+            "request_sequence": request.origin.intent_sequence,
+            "revision": prepared.collection_revision,
+            "entries": prepared.entries.len(),
+            "reused": reused,
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+            "outcome": "installed",
+        },
     );
 }
 

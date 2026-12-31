@@ -42,6 +42,7 @@ sensitive!(windows::Win32::Foundation::WIN32_ERROR, value => format!("windows::W
 sensitive!(rusqlite::Error, value => sqlite_error(value));
 sensitive!(rusqlite::ffi::Error, value => sqlite_code(value));
 sensitive!(uuid::Uuid, value => redact::text(&value.to_string()));
+sensitive!(crate::StableId, value => redact::stable_id(value.0));
 impl sealed::Sealed for RoundedBytes {
 impl Known for RoundedBytes {
 sensitive!(crate::ScriptMarker<'_>, value => value.0.to_owned());

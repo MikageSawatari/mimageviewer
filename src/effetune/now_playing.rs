@@ -326,7 +326,7 @@ impl Core {
         }
     }
     pub(super) fn warn(&self, message: String) {
-        crate::logger::log(format!("[EffeTune Now Playing] {message}"));
+        crate::log!("[EffeTune Now Playing] {message}");
         if !self.warned.swap(true, Ordering::AcqRel) {
             *self.warning.lock().unwrap() = Some(message);
             super::wake_ui(&self.repaint);
@@ -427,7 +427,7 @@ impl Core {
             self.warn(format!("画像を読み込めませんでした: {error}"));
         }
         if let Some(error) = lyrics_warning {
-            crate::logger::log(format!("[EffeTune lyrics] {error}"));
+            crate::log!("[EffeTune lyrics] {error}");
         }
     }
 }

@@ -498,16 +498,14 @@ pub(crate) fn spawn_tag_view_search(
                 )
                 .ok_or_else(|| "cancelled".to_string())?;
                 if sidecars.skipped_parents > 0 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "tag sidecar discovery capped: scanned={} skipped={}",
-                        sidecars.scanned_parents, sidecars.skipped_parents
-                    ));
+                        sidecars.scanned_parents,
+                        sidecars.skipped_parents
+                    );
                 }
                 for (parent, error) in &sidecars.scan_errors {
-                    crate::logger::log(format!(
-                        "tag sidecar discovery failed {}: {error}",
-                        parent.display()
-                    ));
+                    crate::log!("tag sidecar discovery failed {}: {error}", parent.display());
                 }
                 result.video_thumb_overrides = sidecars.by_video_path;
                 Ok(PreparedTagViewResult::prepare(result, &settings))
@@ -687,7 +685,7 @@ fn run_tag_view_search_indexed_at_stages(
         );
         check_search_stopped(&|| stopped(Match))?;
         selected.unwrap_or_else(|error| {
-            crate::logger::log(format!("tag view query failed: {error}"));
+            crate::log!("tag view query failed: {error}");
             Vec::new()
         })
     };
@@ -824,7 +822,7 @@ pub(crate) fn select_tag_view_matches_with_context(
         )
     });
     result.unwrap_or_else(|error| {
-        crate::logger::log(format!("tag view query failed: {error}"));
+        crate::log!("tag view query failed: {error}");
         Vec::new()
     })
 }

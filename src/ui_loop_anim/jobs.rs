@@ -237,7 +237,7 @@ impl App {
                 ctx.request_repaint();
             }
             Err(message) => {
-                crate::logger::log(format!("loop_anim: {message}"));
+                crate::log!("loop_anim: {message}");
                 self.show_feedback_error(message);
             }
         }

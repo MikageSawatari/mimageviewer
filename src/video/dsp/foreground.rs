@@ -26,10 +26,13 @@ pub(super) fn allow_host(pid: u32) {
     let before = foreground();
     let result = unsafe { AllowSetForegroundWindow(pid) };
     let after = foreground();
-    crate::logger::log(format!(
+    crate::log!(
         "[VST3 GUI] AllowSetForegroundWindow target_pid={pid} result={result:?} before_hwnd={:#x} before_pid={} after_hwnd={:#x} after_pid={}",
-        before.hwnd, before.pid, after.hwnd, after.pid,
-    ));
+        before.hwnd,
+        before.pid,
+        after.hwnd,
+        after.pid,
+    );
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -63,10 +66,13 @@ pub(crate) fn activate_visible_editor(raw: u64, expected_pid: u32) -> bool {
     let before = foreground();
     let result = unsafe { SetForegroundWindow(hwnd) }.as_bool();
     let after = foreground();
-    crate::logger::log(format!(
+    crate::log!(
         "[EffeTune GUI] SetForegroundWindow target_hwnd={raw:#x} target_pid={pid} result={result} before_hwnd={:#x} before_pid={} after_hwnd={:#x} after_pid={}",
-        before.hwnd, before.pid, after.hwnd, after.pid,
-    ));
+        before.hwnd,
+        before.pid,
+        after.hwnd,
+        after.pid,
+    );
     true
 }
 

@@ -420,7 +420,7 @@ impl crate::app::App {
     }
 
     pub(crate) fn report_startup_registration_error(&mut self, error: String) {
-        crate::logger::log(format!("[tray-start] registration: {error}"));
+        crate::log!("[tray-start] registration: {error}");
         self.show_feedback_warning(format!("起動時の登録を確認・変更できませんでした: {error}"));
     }
 }

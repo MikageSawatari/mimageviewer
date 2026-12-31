@@ -240,9 +240,9 @@ impl ShellOperationLog {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQUENCE: AtomicU64 = AtomicU64::new(1);
         let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        crate::logger::log(format!(
+        crate::log!(
             "{prefix}: start id={id} requested={requested} resolved={resolved} sources={sources} destination={destination:?}"
-        ));
+        );
         Self { prefix, id }
     }
 
@@ -251,7 +251,7 @@ impl ShellOperationLog {
         if let Ok(items) = items.lock() {
             // Buffered item lines have the end-time log timestamp, not callback times.
             for item in &items.details {
-                crate::logger::log(format!(
+                crate::log!(
                     "{prefix}: item id={id} kind={} source={:?} destination={:?} new_name={:?} hr=0x{:08X} created={:?}",
                     item.kind,
                     item.source,
@@ -259,14 +259,14 @@ impl ShellOperationLog {
                     item.new_name,
                     item.hresult,
                     item.created,
-                ));
+                );
             }
             let omitted = items.omitted();
             if omitted > 0 {
-                crate::logger::log(format!("{prefix}: item id={id} ... and {omitted} more"));
+                crate::log!("{prefix}: item id={id} ... and {omitted} more");
             }
         } else {
-            crate::logger::log(format!("{prefix}: item id={id} results lock failed"));
+            crate::log!("{prefix}: item id={id} results lock failed");
         }
         let abort = match outcome.abort_query {
             Ok(value) => format!("Ok({value})"),
@@ -307,9 +307,7 @@ fn perform_and_query(
     let counts = match items.lock() {
         Ok(items) => items.counts,
         Err(_) => {
-            crate::logger::log(format!(
-                "{prefix}: results lock failed after Shell operation"
-            ));
+            crate::log!("{prefix}: results lock failed after Shell operation");
             ShellItemCounts::default()
         }
     };
@@ -357,14 +355,14 @@ impl ShellResultSink_Impl {
         let has_created = created.as_ref().is_some();
         {
             let Ok(mut items) = self.items.lock() else {
-                crate::logger::log(format!(
+                crate::log!(
                     "shell_{}: callback results lock failed",
                     if kind == "Rename" {
                         "rename"
                     } else {
                         "transfer"
                     }
-                ));
+                );
                 return;
             };
             items.count(hr.0, has_created);
@@ -394,14 +392,14 @@ impl ShellResultSink_Impl {
         if let Ok(mut items) = self.items.lock() {
             items.record(item);
         } else {
-            crate::logger::log(format!(
+            crate::log!(
                 "shell_{}: callback results lock failed",
                 if kind == "Rename" {
                     "rename"
                 } else {
                     "transfer"
                 }
-            ));
+            );
         }
     }
 }
@@ -987,7 +985,7 @@ fn rename_item_async_with(
     if let Some(reason) = crate::grid_item::structural_file_operation_path_refusal(&target) {
         let (tx, rx) = mpsc::channel();
         let message = reason.message("名前の変更");
-        crate::logger::log(format!("shell_rename: rejected: {message}"));
+        crate::log!("shell_rename: rejected: {message}");
         let _ = tx.send(Err(message));
         return rx;
     }
@@ -1111,9 +1109,7 @@ fn run_rename_item(hwnd: isize, target: PathBuf, new_name: String) -> ShellRenam
         Ok(_) => Vec::new(),
         Err(error) => {
             classification_failed = true;
-            crate::logger::log(format!(
-                "mutation_fence: cannot classify {target:?}: {error}"
-            ));
+            crate::log!("mutation_fence: cannot classify {target:?}: {error}");
             Vec::new()
         }
     };

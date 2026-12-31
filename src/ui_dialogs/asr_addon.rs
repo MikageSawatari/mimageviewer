@@ -160,7 +160,7 @@ impl App {
                 }
                 AddonEvent::Cancelled => self.asr_setup.dialog = Some(Dialog::Cancelled),
                 AddonEvent::Error { message } => {
-                    crate::logger::log(format!("[ASR] addon: {message}"));
+                    crate::log!("[ASR] addon: {message}");
                     self.asr_setup.dialog = Some(Dialog::Error(message));
                 }
                 AddonEvent::Removed | AddonEvent::StatusChanged => {}

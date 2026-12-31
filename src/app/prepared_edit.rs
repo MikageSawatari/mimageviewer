@@ -141,26 +141,21 @@ struct WorkerTrace {
 impl Drop for WorkerTrace {
     fn drop(&mut self) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "final_prepare_worker_finished",
-                None,
-                0,
-                &[
-                    ("request_id", self.request_id.into()),
-                    ("context", self.context.into()),
-                    ("idx", self.idx.into()),
-                    ("pipeline", "edit".into()),
-                    ("requested_position", "next".into()),
-                    ("demand_position", "unknown".into()),
-                    ("cancelled", self.cancel.load(Ordering::Relaxed).into()),
-                    (
-                        "worker_ms",
-                        self.started
-                            .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0)
-                            .into(),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "request_id": self.request_id,
+                    "context": self.context,
+                    "idx": self.idx,
+                    "pipeline": "edit",
+                    "requested_position": "next",
+                    "demand_position": "unknown",
+                    "cancelled": self.cancel.load(Ordering::Relaxed),
+                    "worker_ms": self.started
+                            .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
+                },
             );
         }
     }
@@ -471,7 +466,7 @@ impl App {
                 .map_or("unknown", crate::ui_fullscreen::FinalUnitPosition::as_str),
             "renderer": self.wgpu_render_state.as_ref().map(|state| state.renderer.read().diag_id()),
 
-            "params_hash": key.params_hash,
+
             "items_generation": pending.items_generation,
             "source_generation": key.edit_key.source_gen,
             "origin": "speculative",
@@ -655,7 +650,7 @@ impl App {
                 {
                     owner.record_page_complete("failed", Some(error));
                 }
-                crate::logger::log(format!("[edit-prepare] idx={}: {error}", key.edit_key.idx));
+                crate::log!("[edit-prepare] idx={}: {error}", key.edit_key.idx);
                 self.cancel_final_effect_key(key, PreparedEditCancel::WorkerFailed);
                 self.show_feedback_toast("編集画像の先読みを完了できませんでした".to_owned());
                 return true;
@@ -1650,27 +1645,25 @@ impl App {
                         elapsed_ms,
                     });
                     if sent.is_ok() && crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "final_prepare_cpu_ready",
-                            None,
-                            0,
-                            &[
-                                ("request_id", request_id.into()),
-                                ("context", context.into()),
-                                ("idx", idx.into()),
-                                ("pipeline", "edit".into()),
-                                ("requested_position", "next".into()),
-                                ("demand_position", "unknown".into()),
-                                ("items_generation", key.edit_key.items_generation.into()),
-                                ("source_generation", key.edit_key.source_gen.into()),
-                                ("params_hash", key.params_hash.into()),
-                                ("worker_ms", elapsed_ms.into()),
-                                ("clamp_ms", clamp_ms.into()),
-                                ("w", size[0].into()),
-                                ("h", size[1].into()),
-                                ("reservation_bytes", bytes.into()),
-                            ],
+                            seq = 0,
+                            {
+                                "request_id": request_id,
+                                "context": context,
+                                "idx": idx,
+                                "pipeline": "edit",
+                                "requested_position": "next",
+                                "demand_position": "unknown",
+                                "items_generation": key.edit_key.items_generation,
+                                "source_generation": key.edit_key.source_gen,
+                                "worker_ms": elapsed_ms,
+                                "clamp_ms": clamp_ms,
+                                "w": size[0],
+                                "h": size[1],
+                                "reservation_bytes": bytes,
+                            },
                         );
                     }
                 }
@@ -1682,7 +1675,7 @@ impl App {
             {
                 owner.record_page_complete("failed", Some("prepared_edit_worker_spawn_failed"));
             }
-            crate::logger::log(format!("[edit-prepare] spawn failed idx={idx}: {error}"));
+            crate::log!("[edit-prepare] spawn failed idx={idx}: {error}");
             self.show_feedback_toast("編集画像の先読みを開始できませんでした".to_owned());
             return false;
         }
@@ -1690,24 +1683,22 @@ impl App {
         // existing ownership boundary; its worker keeps any execution leases.
         self.cancel_prepared_edit_for_idx(idx, PreparedEditCancel::RequestSuperseded);
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "final_prepare_cpu_started",
-                None,
-                self.input_seq,
-                &[
-                    ("request_id", request_id.into()),
-                    ("context", context.into()),
-                    ("idx", idx.into()),
-                    ("pipeline", "edit".into()),
-                    ("requested_position", "next".into()),
-                    ("demand_position", "next".into()),
-                    ("items_generation", self.items_generation.into()),
-                    ("params_hash", input.key.params_hash.into()),
-                    ("source_generation", input.key.edit_key.source_gen.into()),
-                    ("reservation_bytes", bytes.into()),
-                    ("unit_pages", format!("{:?}", unit.pages).into()),
-                ],
+                seq = self.input_seq,
+                {
+                    "request_id": request_id,
+                    "context": context,
+                    "idx": idx,
+                    "pipeline": "edit",
+                    "requested_position": "next",
+                    "demand_position": "next",
+                    "items_generation": self.items_generation,
+                    "source_generation": input.key.edit_key.source_gen,
+                    "reservation_bytes": bytes,
+                    "unit_pages": format!("{:?}", unit.pages),
+                },
             );
         }
         self.final_effect_pending.insert(

@@ -599,7 +599,7 @@ fn run_batch_export_with_decoder(
         Ok(assets) => assets,
         Err(message) => {
             for item in &request.items {
-                crate::logger::log(format!("batch export {}: {message}", item.filename));
+                crate::log!("batch export {}: {message}", item.filename);
                 let _ = tx.send(ExportEvent::Failed(ExportFailure {
                     label: item.filename.clone(),
                     message: message.clone(),
@@ -609,15 +609,13 @@ fn run_batch_export_with_decoder(
             return;
         }
     };
-    crate::perf::event(
+    crate::perf_event!(
         "export_batch/prepare",
         "complete",
-        None,
-        0,
-        &[(
-            "ms",
-            serde_json::json!(prepared.elapsed().as_secs_f64() * 1000.0),
-        )],
+        seq = 0,
+        {
+            "ms": prepared.elapsed().as_secs_f64() * 1000.0,
+        },
     );
     let mut resolver = crate::book_composition::CompositionOutputResolver::default();
     let mut materializer = crate::export_material::ExportMaterializer::new(None);

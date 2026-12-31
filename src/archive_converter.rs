@@ -591,9 +591,7 @@ pub fn convert_to_zip_with_password(
         match std::fs::metadata(src).and_then(|metadata| metadata.modified()) {
             Ok(modified) => Some(modified),
             Err(error) => {
-                crate::logger::log(format!(
-                    "archive_converter: cannot read source mtime src={src:?}: {error}"
-                ));
+                crate::log!("archive_converter: cannot read source mtime src={src:?}: {error}");
                 None
             }
         }
@@ -651,9 +649,9 @@ pub fn convert_to_zip_with_password(
             .open(&tmp_path)
             .and_then(|file| file.set_modified(modified))
     {
-        crate::logger::log(format!(
+        crate::log!(
             "archive_converter: cannot set cache ZIP mtime src={src:?} tmp={tmp_path:?}: {error}"
-        ));
+        );
     }
 
     // publish 直前の最終キャンセルチェック。検証中 / 検証後にキャンセルされたのに
@@ -1147,9 +1145,7 @@ fn expand_nested_guarded(
         // TooLarge は展開爆弾なので skip せず伝播 (Cancelled / Io と同じ扱い)。
         Err(e @ (ConvertError::Cancelled | ConvertError::Io(_) | ConvertError::TooLarge)) => Err(e),
         Err(e) => {
-            crate::logger::log(format!(
-                "archive_converter: 入れ子アーカイブ {prefix} の展開に失敗、skip: {e}"
-            ));
+            crate::log!("archive_converter: 入れ子アーカイブ {prefix} の展開に失敗、skip: {e}");
             Ok(())
         }
     }
@@ -1221,9 +1217,9 @@ fn expand_zip<R: Read + Seek>(
                         "入れ子深さ上限 {MAX_NESTED_ARCHIVE_DEPTH} を超えました: {prefix}{name}"
                     )));
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "archive_converter: 入れ子深さ上限 {MAX_NESTED_ARCHIVE_DEPTH} 超過、skip: {prefix}{name}"
-                ));
+                );
                 continue;
             }
             let tmp = write_reader_to_temp(&mut entry, kind)?;
@@ -1308,9 +1304,9 @@ fn expand_rar(
                     )));
                 }
                 Some(name) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "archive_converter: 入れ子深さ上限 {MAX_NESTED_ARCHIVE_DEPTH} 超過、skip: {prefix}{name}"
-                    ));
+                    );
                     RarEntryAction::Skip
                 }
                 None if ctx.strict => {
@@ -1439,9 +1435,9 @@ fn expand_7z(
                     )));
                     return Ok(false);
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "archive_converter: 入れ子深さ上限 {MAX_NESTED_ARCHIVE_DEPTH} 超過、skip: {prefix}{name}"
-                ));
+                );
                 std::io::copy(r, &mut std::io::sink())?;
                 return Ok(true);
             }
@@ -1567,9 +1563,7 @@ fn expand_lzh(
                             "LZH エントリの CRC 検証に失敗しました: {raw_name}: {e}"
                         )));
                     }
-                    crate::logger::log(format!(
-                        "archive_converter: LZH CRC mismatch for {raw_name}: {e}"
-                    ));
+                    crate::log!("archive_converter: LZH CRC mismatch for {raw_name}: {e}");
                 }
             } else if let Some(kind) = nested_kind {
                 let Some(name) = normalize_entry_name(&raw_name) else {
@@ -1589,9 +1583,9 @@ fn expand_lzh(
                             "入れ子深さ上限 {MAX_NESTED_ARCHIVE_DEPTH} を超えました: {prefix}{name}"
                         )));
                     }
-                    crate::logger::log(format!(
+                    crate::log!(
                         "archive_converter: 入れ子深さ上限 {MAX_NESTED_ARCHIVE_DEPTH} 超過、skip: {prefix}{name}"
-                    ));
+                    );
                 } else {
                     let tmp = write_reader_to_temp(&mut reader, kind)?;
                     if let Err(e) = reader.crc_check() {
@@ -1600,9 +1594,7 @@ fn expand_lzh(
                                 "LZH エントリの CRC 検証に失敗しました: {raw_name}: {e}"
                             )));
                         }
-                        crate::logger::log(format!(
-                            "archive_converter: LZH CRC mismatch for {raw_name}: {e}"
-                        ));
+                        crate::log!("archive_converter: LZH CRC mismatch for {raw_name}: {e}");
                     }
                     expand_nested_guarded(
                         ctx,

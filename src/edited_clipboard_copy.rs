@@ -219,7 +219,7 @@ fn run_copy_with_writer(
         Err(ExportRenderError::Failed(message)) => ClipboardImageWriteResult::Failed(message),
     };
     if let ClipboardImageWriteResult::Failed(message) = &result {
-        crate::logger::log(format!("Edited clipboard copy failed: {message}"));
+        crate::log!("Edited clipboard copy failed: {message}");
     }
     if crate::perf::is_enabled() {
         crate::perf::event(
@@ -258,7 +258,7 @@ impl App {
         let mut pages = match self.prepare_edited_clipboard_pages(idx, fullscreen) {
             Ok(pages) => pages,
             Err(message) => {
-                crate::logger::log(format!("Edited clipboard snapshot failed: {message}"));
+                crate::log!("Edited clipboard snapshot failed: {message}");
                 self.show_feedback_error(message);
                 return;
             }
@@ -301,7 +301,7 @@ impl App {
         }) {
             Ok(pending) => self.edited_clipboard_copy = Some(pending),
             Err(message) => {
-                crate::logger::log(&message);
+                crate::log!("{message}");
                 self.show_feedback_error(message);
             }
         }
@@ -316,7 +316,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 let message = "画像コピーの処理が中断されました".to_string();
-                crate::logger::log(&message);
+                crate::log!("画像コピーの処理が中断されました");
                 ClipboardImageWriteResult::Failed(message).into()
             }
         };

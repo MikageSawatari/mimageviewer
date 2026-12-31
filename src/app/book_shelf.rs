@@ -206,7 +206,7 @@ impl App {
                 snapshot.epoch = self.book_shelf.epoch;
                 snapshot.revision = self.book_shelf.revision;
                 if let BookOrderReadState::ReadOnly(error) = &snapshot.read {
-                    crate::logger::log(format!("[book-order] read: {error}"));
+                    crate::log!("[book-order] read: {error}");
                     self.show_feedback_warning(
                         "本の順序を読み込めないため名前順で表示しています".into(),
                     );
@@ -220,7 +220,7 @@ impl App {
                 self.book_shelf.phase = Phase::Idle;
             }
             Err(error) => {
-                crate::logger::log(format!("[book-order] list: {error}"));
+                crate::log!("[book-order] list: {error}");
                 self.show_feedback_warning(format!("本棚一覧を読み込めません: {error}"));
                 self.book_shelf.phase = Phase::ReadFailed;
             }
@@ -461,7 +461,7 @@ impl App {
                 self.request_book_list_refresh();
             }
             Err(BookOrderWriteError::Failed(error)) => {
-                crate::logger::log(format!("[book-order] save: {error}"));
+                crate::log!("[book-order] save: {error}");
                 self.show_feedback_warning(format!("本の順序を保存できませんでした: {error}"));
                 self.book_shelf.phase = Phase::Unsaved;
             }

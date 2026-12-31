@@ -156,16 +156,15 @@ impl TagDictionary {
                 (Self::bundled(version), Some(warning))
             }
         };
-        crate::perf::event(
+        crate::perf_event!(
             "auto_tags",
             "dictionary_load",
-            None,
-            version,
-            &[
-                ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ("override_failed", warning.is_some().into()),
-                ("entries", dictionary.entries.len().into()),
-            ],
+            seq = version,
+            {
+                "ms": (start.elapsed().as_secs_f64() * 1000.0),
+                "override_failed": warning.is_some(),
+                "entries": dictionary.entries.len(),
+            },
         );
         DictionaryLoad {
             dictionary: Arc::new(dictionary),

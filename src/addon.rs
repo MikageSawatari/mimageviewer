@@ -1623,10 +1623,10 @@ pub(crate) fn remove_empty_root(kind: AddonKind, root: &Path) {
             Err(error) => Err(error.to_string()),
         });
     if let Err(error) = result {
-        crate::logger::log(format!(
+        crate::log!(
             "[{label} addon] Keeping root {} after removal: {error}",
             root.display()
-        ));
+        );
     }
 }
 

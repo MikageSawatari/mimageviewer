@@ -181,7 +181,7 @@ pub(crate) fn start(
                 Err(error) => (None, LoopAnimExportOutcome::Failed(error)),
             };
             if let LoopAnimExportOutcome::Failed(ExportFailure::Failed(reason)) = &terminal.1 {
-                crate::logger::log(format!("[LoopAnimExport] {reason}"));
+                crate::log!("[LoopAnimExport] {reason}");
             }
             log_export(&request, &terminal.1, started);
             terminal
@@ -462,7 +462,7 @@ fn save_published_recipe(
             RecipeSave::Saved { effects }
         }
         Err(reason) => {
-            crate::logger::log(format!("[LoopAnimExport] 構成を保存できません: {reason}"));
+            crate::log!("[LoopAnimExport] 構成を保存できません: {reason}");
             RecipeSave::Failed { reason }
         }
     };

@@ -89,34 +89,18 @@ unsafe extern "C" fn d3d11va_lock(lock_ctx: *mut c_void) {
     // 5ms 超の競合のみ perf event に上げる (= 短い競合は集計値で十分)。
     let wait_ms = (wait_ns as f64) / 1_000_000.0;
     if wait_ms > 5.0 && crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "video_decode",
             "d3d11va_lock_contended",
-            None,
-            0,
-            &[
-                ("wait_ms", serde_json::Value::from(wait_ms)),
-                (
-                    "lock_calls_total",
-                    serde_json::Value::from(
-                        D3D11VA_LOCK_CALLS.load(std::sync::atomic::Ordering::Relaxed) as i64,
-                    ),
-                ),
-                (
-                    "lock_contended_total",
-                    serde_json::Value::from(
-                        D3D11VA_LOCK_CONTENDED.load(std::sync::atomic::Ordering::Relaxed) as i64,
-                    ),
-                ),
-                (
-                    "live_decoders",
-                    serde_json::Value::from(
-                        crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
+            seq = 0,
+            {
+                "wait_ms": wait_ms,
+                "lock_calls_total": D3D11VA_LOCK_CALLS.load(std::sync::atomic::Ordering::Relaxed) as i64,
+                "lock_contended_total": D3D11VA_LOCK_CONTENDED.load(std::sync::atomic::Ordering::Relaxed) as i64,
+                "live_decoders": crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
                             .load(std::sync::atomic::Ordering::Acquire)
                             as i64,
-                    ),
-                ),
-            ],
+            },
         );
     }
 }
@@ -410,15 +394,14 @@ impl HwFramesPool {
         };
         if ret < 0 || params_ref.is_null() {
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "hwframes_pool",
                     "acquire",
-                    None,
-                    0,
-                    &[
-                        ("result", serde_json::Value::from("parameters_failed")),
-                        ("ret", serde_json::Value::from(ret as i64)),
-                    ],
+                    seq = 0,
+                    {
+                        "result": "parameters_failed",
+                        "ret": ret as i64,
+                    },
                 );
             }
             return Err(format!("avcodec_get_hw_frames_parameters failed: {ret}"));
@@ -426,19 +409,16 @@ impl HwFramesPool {
 
         let pool_size_adjustment = unsafe { expand_pool_for_shared_hw_frames(params_ref) };
         if let Some((before, after)) = pool_size_adjustment {
-            crate::logger::log(format!(
-                "HW: expanded shared D3D11VA frames pool: {before}->{after}"
-            ));
+            crate::log!("HW: expanded shared D3D11VA frames pool: {before}->{after}");
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "hwframes_pool",
                     "pool_size_adjusted",
-                    None,
-                    0,
-                    &[
-                        ("before", serde_json::Value::from(before as i64)),
-                        ("after", serde_json::Value::from(after as i64)),
-                    ],
+                    seq = 0,
+                    {
+                        "before": before as i64,
+                        "after": after as i64,
+                    },
                 );
             }
         }

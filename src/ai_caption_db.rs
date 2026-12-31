@@ -107,9 +107,7 @@ impl Drop for CommitBusyGuard<'_> {
         // Restore the store's normal busy timeout on success, cancellation,
         // SQLite failure, and unwinding. The callback retains no borrowed data.
         if let Err(error) = self.conn.busy_timeout(BUSY_TIMEOUT) {
-            crate::logger::log(format!(
-                "ai_caption: restoring busy timeout failed: {error}"
-            ));
+            crate::log!("ai_caption: restoring busy timeout failed: {error}");
         }
         COMMIT_WAIT.with(|slot| *slot.borrow_mut() = self.previous.take());
     }

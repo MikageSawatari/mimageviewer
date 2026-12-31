@@ -466,12 +466,12 @@ pub fn extract_embedded_file(path: &Path, bytes: &[u8], label: &str) -> std::io:
     if needs_write {
         write_atomic(path, bytes)?;
         write_atomic(&hash_path, expected_hash.as_bytes())?;
-        crate::logger::log(format!(
+        crate::log!(
             "{} extracted to {} ({} bytes)",
             label,
             path.display(),
             bytes.len()
-        ));
+        );
     }
     Ok(())
 }

@@ -374,7 +374,7 @@ fn start_owned_process(
     match RemoteServiceProcess::start(paths, status.clone()) {
         Ok(child) => *process = Some(child),
         Err(error) => {
-            crate::logger::log(format!("remote_service: startup failed: {error}"));
+            crate::log!("remote_service: startup failed: {error}");
             status.set_error(error);
         }
     }
@@ -398,7 +398,7 @@ impl RemoteServiceProcess {
             Ok(Some(_)) => true,
             Ok(None) => false,
             Err(error) => {
-                crate::logger::log(format!("remote_service: status check failed: {error}"));
+                crate::log!("remote_service: status check failed: {error}");
                 true
             }
         }

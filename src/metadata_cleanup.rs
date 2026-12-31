@@ -225,7 +225,7 @@ pub(crate) fn journal_failed_delete_purge(
     let mut entries = match load_delete_purge_journal_unlocked(data_dir) {
         Ok(entries) => entries,
         Err(error) => {
-            crate::logger::log(format!("[delete-purge] journal load failed: {error}"));
+            crate::log!("[delete-purge] journal load failed: {error}");
             return false;
         }
     };
@@ -249,7 +249,7 @@ pub(crate) fn journal_failed_delete_purge(
     match save_delete_purge_journal_unlocked(data_dir, &entries) {
         Ok(()) => true,
         Err(error) => {
-            crate::logger::log(format!("[delete-purge] journal save failed: {error}"));
+            crate::log!("[delete-purge] journal save failed: {error}");
             false
         }
     }
@@ -310,9 +310,7 @@ fn retry_delete_purge_journal_at(
         match crate::rename_key_migration::acquire_delete_epub_guard(data_dir, &retry_scopes) {
             Ok(guard) => guard,
             Err(error) => {
-                crate::logger::log(format!(
-                    "delete purge maintenance acquisition failed: {error}"
-                ));
+                crate::log!("delete purge maintenance acquisition failed: {error}");
                 report.errors.push(format!("spread_shift: {error}"));
                 return report;
             }
@@ -1065,7 +1063,7 @@ where
         &mut sidecar_report,
     );
     for error in &sidecar_report.errors {
-        crate::logger::log(format!("[metadata-cleanup] {error}"));
+        crate::log!("[metadata-cleanup] {error}");
     }
     report.errors.extend(sidecar_report.errors);
     drop(rating_write);

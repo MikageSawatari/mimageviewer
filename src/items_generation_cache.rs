@@ -10,10 +10,10 @@ struct Entry<T> {
 fn ignore_discard<T>(_: &mut T) {}
 
 fn log_stale(cache_name: &str, idx: usize, expected: u64, actual: u64) {
-    let message = format!(
+    let message = crate::safe_format!(
         "[fs-generation] stale entry discarded cache={cache_name} idx={idx} expected_generation={expected} actual_generation={actual}"
     );
-    crate::logger::log(message);
+    crate::logger::write(message);
 }
 
 /// 1 つの viewer context が所有する idx 状態を世代付きで保持する map。

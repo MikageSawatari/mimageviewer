@@ -193,7 +193,7 @@ pub(crate) fn spawn_transcript_worker_with_activity(
                 result
             };
             if let Err(error) = &result {
-                crate::logger::log(format!("transcript_job: {error}"));
+                crate::log!("transcript_job: {error}");
             }
             send(&tx, &repaint, TranscriptWorkerEvent::Finished(result));
         })?;
@@ -355,7 +355,7 @@ fn process_item(
         Some(signature) => signature,
         None => {
             // 読めない署名を捏造して保存しない。既存okもそのまま残す。
-            crate::logger::log("transcript_job: unavailable input signature");
+            crate::log!("transcript_job: unavailable input signature");
             return Ok(TranscriptItemOutcome::Failed);
         }
     };
@@ -371,7 +371,7 @@ fn process_item(
         Ok(Some(prepared)) => prepared,
         Ok(None) => return Ok(TranscriptItemOutcome::NoAudio),
         Err(error) => {
-            crate::logger::log(format!("transcript_job: audio prepare: {error}"));
+            crate::log!("transcript_job: audio prepare: {error}");
             return save(
                 config,
                 db,
@@ -428,7 +428,7 @@ fn process_item(
     // wire/process/GPU失敗は型付きclient失敗のままジョブを終える。
     let inferred = inferred?;
     if let Some(error) = inferred.extraction_error {
-        crate::logger::log(format!("transcript_job: audio extraction: {error}"));
+        crate::log!("transcript_job: audio extraction: {error}");
         return save(
             config,
             db,
@@ -572,25 +572,18 @@ fn infer(
                             },
                         );
                     }
-                    crate::logger::log(format!(
+                    crate::log!(
                         "transcript_job: request={request_id} utf8_discarded_bytes={utf8_discarded_bytes} utf8_discarded_fragments={utf8_discarded_fragments}"
-                    ));
-                    crate::perf::event(
+                    );
+                    crate::perf_event!(
                         "transcript",
                         "utf8_discarded",
-                        None,
-                        0,
-                        &[
-                            ("request_id", serde_json::json!(request_id)),
-                            (
-                                "utf8_discarded_bytes",
-                                serde_json::json!(utf8_discarded_bytes),
-                            ),
-                            (
-                                "utf8_discarded_fragments",
-                                serde_json::json!(utf8_discarded_fragments),
-                            ),
-                        ],
+                        seq = 0,
+                        {
+                            "request_id": request_id,
+                            "utf8_discarded_bytes": utf8_discarded_bytes,
+                            "utf8_discarded_fragments": utf8_discarded_fragments,
+                        },
                     );
                     break Ok(duration_ms);
                 }

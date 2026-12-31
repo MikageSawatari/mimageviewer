@@ -60,10 +60,10 @@ pub(crate) fn mark_missing_origin_manifest_for_reconversion(cache_path: &Path) -
         })
         .unwrap_or(false);
     if expected {
-        crate::logger::log(format!(
+        crate::log!(
             "archive_cache: missing origin manifest: {}. Reconvert on next visibility-aware open.",
             cache_path.display()
-        ));
+        );
         if let Ok(db) = ArchiveCacheDb::open()
             && let Ok(conn) = db.conn.lock()
             && let Err(error) = conn.execute(
@@ -71,7 +71,7 @@ pub(crate) fn mark_missing_origin_manifest_for_reconversion(cache_path: &Path) -
                 [cache_path.to_string_lossy().as_ref()],
             )
         {
-            crate::logger::log(format!("archive_cache: could not mark missing manifest for reconversion: {error}"));
+            crate::log!("archive_cache: could not mark missing manifest for reconversion: {error}");
         }
     }
     expected

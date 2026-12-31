@@ -3,19 +3,15 @@ use super::*;
 fn emit_visible_thumb_all_ready(state: &mut ScrollSettleState, latency_ms: f64) {
     state.all_ready_emitted = true;
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "ui",
             "visible_thumb_all_ready",
-            None,
-            0,
-            &[
-                ("settle_seq", serde_json::Value::from(state.seq)),
-                ("latency_ms", serde_json::Value::from(latency_ms)),
-                (
-                    "target_count",
-                    serde_json::Value::from(state.visible_target.len()),
-                ),
-            ],
+            seq = 0,
+            {
+                "settle_seq": state.seq,
+                "latency_ms": latency_ms,
+                "target_count": state.visible_target.len(),
+            },
         );
     }
 }
@@ -434,24 +430,17 @@ impl App {
             state.first_ready_emitted = true;
             if crate::perf::is_enabled() {
                 let latency_ms = state.settled_at.elapsed().as_secs_f64() * 1000.0;
-                crate::perf::event(
+                crate::perf_event!(
                     "ui",
                     "visible_thumb_first_ready",
-                    None,
-                    0, // input correlation 不要、settle_seq で join
-                    &[
-                        ("settle_seq", serde_json::Value::from(state.seq)),
-                        ("latency_ms", serde_json::Value::from(latency_ms)),
-                        ("idx", serde_json::Value::from(*newly.first().unwrap_or(&0))),
-                        (
-                            "already_loaded_at_settle",
-                            serde_json::Value::from(state.loaded_at_settle.len()),
-                        ),
-                        (
-                            "target_count",
-                            serde_json::Value::from(state.visible_target.len()),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "settle_seq": state.seq,
+                        "latency_ms": latency_ms,
+                        "idx": *newly.first().unwrap_or(&0),
+                        "already_loaded_at_settle": state.loaded_at_settle.len(),
+                        "target_count": state.visible_target.len(),
+                    },
                 );
             }
         }
@@ -481,57 +470,34 @@ impl App {
             return;
         };
         self.last_pdf_pool_snapshot_at = Some(now);
-        crate::perf::event(
+        crate::perf_event!(
             "pdf",
             "pool_queue_snapshot",
-            None,
-            0,
-            &[
-                ("critical", serde_json::Value::from(snap.critical)),
-                ("high_normal", serde_json::Value::from(snap.high_normal)),
-                ("normal", serde_json::Value::from(snap.normal)),
-                ("in_flight", serde_json::Value::from(snap.in_flight)),
-                (
-                    "in_flight_age_max_ms",
-                    serde_json::Value::from(snap.in_flight_age_ms_max),
-                ),
-                (
-                    "in_flight_age_p95_ms",
-                    serde_json::Value::from(snap.in_flight_age_ms_p95),
-                ),
-                (
-                    "in_flight_age_p50_ms",
-                    serde_json::Value::from(snap.in_flight_age_ms_p50),
-                ),
-            ],
+            seq = 0,
+            {
+                "critical": snap.critical,
+                "high_normal": snap.high_normal,
+                "normal": snap.normal,
+                "in_flight": snap.in_flight,
+                "in_flight_age_max_ms": snap.in_flight_age_ms_max,
+                "in_flight_age_p95_ms": snap.in_flight_age_ms_p95,
+                "in_flight_age_p50_ms": snap.in_flight_age_ms_p50,
+            },
         );
         if let Some(deferred) = crate::pdf_loader::take_pool_open_deferred_stats()
             && !deferred.is_empty()
         {
-            crate::perf::event(
+            crate::perf_event!(
                 "pdf",
                 "pool_open_deferred",
-                None,
-                0,
-                &[
-                    (
-                        "critical_cap",
-                        serde_json::Value::from(deferred.critical_cap),
-                    ),
-                    (
-                        "high_normal_cap",
-                        serde_json::Value::from(deferred.high_normal_cap),
-                    ),
-                    (
-                        "high_normal_higher_priority_pending",
-                        serde_json::Value::from(deferred.high_normal_higher_priority_pending),
-                    ),
-                    ("normal_cap", serde_json::Value::from(deferred.normal_cap)),
-                    (
-                        "normal_higher_priority_pending",
-                        serde_json::Value::from(deferred.normal_higher_priority_pending),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "critical_cap": deferred.critical_cap,
+                    "high_normal_cap": deferred.high_normal_cap,
+                    "high_normal_higher_priority_pending": deferred.high_normal_higher_priority_pending,
+                    "normal_cap": deferred.normal_cap,
+                    "normal_higher_priority_pending": deferred.normal_higher_priority_pending,
+                },
             );
         }
     }
@@ -585,8 +551,8 @@ impl App {
                 }
                 self.effetune.finish_for_exit(effetune_exit);
             } else {
-                crate::logger::log(
-                    "DSP exit quiescence timed out; retaining previously saved plugin states",
+                crate::log!(
+                    "DSP exit quiescence timed out; retaining previously saved plugin states"
                 );
             }
         }
@@ -605,9 +571,7 @@ impl App {
         // Normal frames only enqueue latest-value journal snapshots. Exit is the one boundary
         // that waits for the writer so the next startup can recover every unfinished rename.
         if let Err(error) = self.flush_rename_migration_journal() {
-            crate::logger::log(format!(
-                "[RENAME-MIG] exit journal flush remained unsaved: {error}"
-            ));
+            crate::log!("[RENAME-MIG] exit journal flush remained unsaved: {error}");
         }
     }
 }

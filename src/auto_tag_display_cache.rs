@@ -166,7 +166,7 @@ fn read_value(
     let (item, warning) = match read {
         Ok(item) => (item, None),
         Err(error) => {
-            crate::logger::log(format!("auto_tag display: {key}: {error}"));
+            crate::log!("auto_tag display: {key}: {error}");
             (None, Some(error))
         }
     };
@@ -224,18 +224,17 @@ fn read_value(
         crate::edit_source::read_caption_rotation(Some(&db), rotation_key.as_deref())
     })()
     .unwrap_or_else(|error| {
-        crate::logger::log(format!("auto_tag display rotation: {key}: {error}"));
+        crate::log!("auto_tag display rotation: {key}: {error}");
         Rotation::None
     });
-    crate::perf::event(
+    crate::perf_event!(
         "auto_tag",
         "display_read",
-        Some(key),
-        context.settings_version,
-        &[(
-            "ms",
-            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-        )],
+        optional_key = Some(key),
+        seq = context.settings_version,
+        {
+            "ms": started.elapsed().as_secs_f64() * 1000.0,
+        },
     );
     (
         AutoTagDisplayValue {

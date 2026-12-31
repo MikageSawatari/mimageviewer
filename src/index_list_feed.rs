@@ -443,7 +443,7 @@ fn compare(
                 writer.report_file_list_failure();
             }
             e.report(writer);
-            crate::logger::log(format!("index comparison: {e}"));
+            crate::log!("index comparison: {e}");
             FullScanOutcome::Failed
         }
         Ok(result) => {
@@ -485,22 +485,18 @@ fn finish_initial(
     if initial {
         s.initial_scan_done = true;
         s.initial_scan_duration_ms = s.last_scan_duration_ms;
-        crate::perf::event(
+        crate::perf_event!(
             "index",
             "initial_scan_done",
-            None,
-            0,
-            &[
-                ("index_kind", "fts".into()),
-                ("favorite_id", params.favorite_id.to_string().into()),
-                ("skipped", s.initial_scan_skipped.into()),
-                (
-                    "duration_ms",
-                    s.initial_scan_duration_ms.unwrap_or_default().into(),
-                ),
-                ("metadata_bytes_read", s.initial_metadata_bytes_read.into()),
-                ("metadata_files_read", s.initial_metadata_files_read.into()),
-            ],
+            seq = 0,
+            {
+                "index_kind": "fts",
+                "favorite_id": params.favorite_id.to_string(),
+                "skipped": s.initial_scan_skipped,
+                "duration_ms": s.initial_scan_duration_ms.unwrap_or_default(),
+                "metadata_bytes_read": s.initial_metadata_bytes_read,
+                "metadata_files_read": s.initial_metadata_files_read,
+            },
         );
     }
 }

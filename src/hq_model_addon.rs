@@ -319,7 +319,7 @@ pub fn prepare_startup(root: &Path, local: &Path) -> StartupCheck {
         crate::vlm_addon_download::sha256_file_for_kind(KIND, path, &AtomicBool::new(false))
     });
     if let StartupCheck::Incomplete(message) = &check {
-        crate::logger::log(format!("[HQ models] Verification incomplete: {message}"));
+        crate::log!("[HQ models] Verification incomplete: {message}");
     }
     check
 }
@@ -359,7 +359,7 @@ fn prepare_startup_with_io(
         }
         Ok(None) => {}
         Err(crate::addon::PackScanError::Invalid(message)) => {
-            crate::logger::log(format!("[HQ models] Installed pack: {message}"));
+            crate::log!("[HQ models] Installed pack: {message}");
         }
         Err(crate::addon::PackScanError::Unreadable(message)) => {
             return StartupCheck::Incomplete(message);
@@ -401,7 +401,7 @@ fn prepare_startup_with_io(
             }
         };
         if !matches {
-            crate::logger::log(format!("[HQ models] Local model differs: {}", model.name));
+            crate::log!("[HQ models] Local model differs: {}", model.name);
         }
         files.push(VerifiedFile {
             name: model.name.into(),

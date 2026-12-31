@@ -158,12 +158,12 @@ impl SanaSessions {
                 crate::ai::runtime::directml::create_session_directml_only_typed(environment, path)
             }
             .map_err(SessionLoadError::from);
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI Sana] session {}: {:.1}ms, success={}",
                 path.display(),
                 started.elapsed().as_secs_f64() * 1000.,
                 result.is_ok()
-            ));
+            );
             result
         };
         finish_loading(

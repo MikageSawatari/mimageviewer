@@ -254,15 +254,15 @@ impl LogRetention {
         }
     }
 
-    fn description(self) -> String {
+    fn description(self) -> SafeText {
         if let Some(env) = self.debug_env {
-            format!(
+            safe_format!(
                 "logger: debug retention mode ({}MB x{} generations) via {env}",
                 self.max_bytes / 1024 / 1024,
                 self.rotated_generations
             )
         } else {
-            format!(
+            safe_format!(
                 "logger: normal retention mode ({}MB x{} generation)",
                 self.max_bytes / 1024 / 1024,
                 self.rotated_generations
@@ -341,7 +341,9 @@ fn init_inner(file_name: &str, truncate: bool) {
     if log::set_logger(&PRODUCT_DIAGNOSTICS).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
-    log(LogRetention::from_environment().description());
+    write(crate::__log_format!(
+        LogRetention::from_environment().description()
+    ));
 }
 
 impl LogFile {
@@ -829,14 +831,14 @@ mod tests {
         crate::log_writer::test_support::install_global(&writer);
         let enqueue = writer.pause_dequeue();
         let stalled_sink = writer.pause_write();
-        log("reach stalled write");
+        crate::log!("reach stalled write");
         drop(enqueue);
         stalled_sink.entered();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
         let producer = std::thread::spawn(move || {
             entered_tx.send(()).unwrap();
-            log("facade producer while sink is stalled");
+            crate::log!("facade producer while sink is stalled");
             for (target, level, message) in [
                 (
                     "egui_wgpu::surface_window_limit",
@@ -868,13 +870,7 @@ mod tests {
                         .build(),
                 );
             }
-            crate::perf::event(
-                "test",
-                "facade",
-                None,
-                17,
-                &[("kind", serde_json::json!("cannot_override_reserved_field"))],
-            );
+            crate::perf_event!("test", "facade", seq = 17, {"kind": "cannot_override_reserved_field"});
             flush();
             crate::perf::flush();
             finished_tx.send(()).unwrap();

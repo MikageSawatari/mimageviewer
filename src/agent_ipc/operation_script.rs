@@ -168,7 +168,7 @@ pub(super) fn complete_write(
         Err(message) => {
             publish(changes, client, None);
             // Compiler diagnostics can contain source fragments; log only the category.
-            crate::logger::log("agent_ipc: tool=operation_script write_failed");
+            crate::log!("agent_ipc: tool=operation_script write_failed");
             return Err(bad(&message));
         }
     };
@@ -186,10 +186,11 @@ pub(super) fn complete_write(
         client,
         Some((result.before_lines, result.after_lines)),
     );
-    crate::logger::log(format!(
+    crate::log!(
         "agent_ipc: tool=operation_script lines={}->{}",
-        result.before_lines, result.after_lines
-    ));
+        result.before_lines,
+        result.after_lines
+    );
     Ok(Payload::OperationScript(OperationScriptResult::Write(
         result,
     )))

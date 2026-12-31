@@ -90,7 +90,7 @@ impl LoopAnimDraftProcessOwner {
         self.writer.retire();
         if let Some(thread) = self.thread.take() {
             if thread.join().is_err() {
-                crate::logger::log("loop_anim: draft writer panicked");
+                crate::log!("loop_anim: draft writer panicked");
             }
         }
     }
@@ -201,7 +201,7 @@ impl LoopAnimDraftWriter {
                         Mutation::Delete => store::delete_draft(&data, &key),
                     };
                     if let Err(error) = result {
-                        crate::logger::log(format!("loop_anim: draft write failed: {error}"));
+                        crate::log!("loop_anim: draft write failed: {error}");
                         if let Mutation::Save(_, once) = value {
                             if !once.swap(true, Ordering::Relaxed) {
                                 let _ = errors.send(SAVE_FAILURE.into());

@@ -386,7 +386,7 @@ fn mask_detect_margin_visibility(
 struct DetectorCatalogReport {
     readable: usize,
     unreadable: usize,
-    lines: Vec<String>,
+    lines: Vec<mimageviewer_safe_log::SafeText>,
 }
 
 /// Pure formatting keeps the completion diagnostics testable without installing
@@ -399,15 +399,14 @@ fn detector_catalog_report(
         Ok(entries) => {
             let readable = entries.iter().filter(|entry| entry.result.is_ok()).count();
             let unreadable = entries.len() - readable;
-            let mut lines = vec![format!(
+            let mut lines = vec![crate::safe_format!(
                 "mask_detect/catalog folder={folder:?} readable={readable} unreadable={unreadable}"
             )];
             for entry in entries {
-                if let Err(error) = &entry.result {
-                    lines.push(format!(
-                        "mask_detect/catalog unreadable name={:?} reason={error:?} detail={:?}",
-                        entry.name,
-                        error.to_string()
+                if entry.result.is_err() {
+                    lines.push(crate::safe_format!(
+                        "mask_detect/catalog unreadable name={:?}",
+                        entry.name
                     ));
                 }
             }
@@ -420,7 +419,7 @@ fn detector_catalog_report(
         Err(error) => DetectorCatalogReport {
             readable: 0,
             unreadable: 0,
-            lines: vec![format!(
+            lines: vec![crate::safe_format!(
                 "mask_detect/catalog folder={folder:?} readable=0 unreadable=0 error={error:?}"
             )],
         },
@@ -630,18 +629,17 @@ impl App {
                 let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
                 let report = detector_catalog_report(&folder, &result);
                 for line in report.lines {
-                    crate::logger::log(line);
+                    crate::logger::write(line);
                 }
-                crate::perf::event(
+                crate::perf_event!(
                     "mask_detect",
                     "catalog",
-                    None,
-                    0,
-                    &[
-                        ("readable", report.readable.into()),
-                        ("unreadable", report.unreadable.into()),
-                        ("ms", elapsed_ms.into()),
-                    ],
+                    seq = 0,
+                    {
+                        "readable": report.readable,
+                        "unreadable": report.unreadable,
+                        "ms": elapsed_ms,
+                    },
                 );
                 let _ = tx.send(result);
             }) {
@@ -689,7 +687,7 @@ impl App {
                         }
                     });
                 if let Err(error) = result {
-                    crate::logger::log(format!("検出器フォルダを開けません: {error}"));
+                    crate::log!("検出器フォルダを開けません: {error}");
                     let _ =
                         failure_tx.send(crate::external_links::ExternalOpenFailure::DetectorFolder);
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -990,16 +988,15 @@ impl App {
                 self.show_mask_detect_error(format!("検出を開始できませんでした: {error}"))
             }
         }
-        crate::perf::event(
+        crate::perf_event!(
             "mask_detect",
             "start",
-            None,
-            0,
-            &[
-                ("tool", tool.name().into()),
-                ("trace_label", tool.name().into()),
-                ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-            ],
+            seq = 0,
+            {
+                "tool": tool.name(),
+                "trace_label": tool.name(),
+                "ms": (start.elapsed().as_secs_f64() * 1000.0),
+            },
         );
     }
 
@@ -1086,19 +1083,18 @@ impl App {
                 );
             }
         }
-        crate::perf::event(
+        crate::perf_event!(
             "mask_detect",
             "apply",
-            None,
-            0,
-            &[
-                ("tool", tool.name().into()),
-                ("trace_label", tool.name().into()),
-                ("count", count.into()),
-                ("width", request.mask_size[0].into()),
-                ("height", request.mask_size[1].into()),
-                ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-            ],
+            seq = 0,
+            {
+                "tool": tool.name(),
+                "trace_label": tool.name(),
+                "count": count,
+                "width": request.mask_size[0],
+                "height": request.mask_size[1],
+                "ms": (start.elapsed().as_secs_f64() * 1000.0),
+            },
         );
         self.show_feedback_toast_on(summary, ActionSurface::Viewer);
     }
@@ -1156,11 +1152,11 @@ impl App {
                             }
                             _ => unreachable!(),
                         };
-                        crate::logger::log(format!("mask_detect: {error}"));
+                        crate::log!("mask_detect: {error}");
                         message.into()
                     }
                 };
-                crate::logger::log(format!("mask_detect: {message}"));
+                crate::log!("mask_detect: {message}");
                 self.show_mask_detect_error(message);
             }
         }

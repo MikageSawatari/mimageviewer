@@ -74,22 +74,15 @@ pub(crate) fn collect_converted_archive_rels(new_root: &Path) -> ConvertedArchiv
         }
     }
     result.converted_archive_rels.sort();
-    crate::perf::event(
+    crate::perf_event!(
         "rename",
         "converted_archive_enumeration",
-        None,
-        0,
-        &[
-            (
-                "count",
-                serde_json::json!(result.converted_archive_rels.len()),
-            ),
-            (
-                "elapsed_ms",
-                serde_json::json!(started.elapsed().as_millis()),
-            ),
-            ("incomplete", serde_json::json!(result.incomplete)),
-        ],
+        seq = 0,
+        {
+            "count": result.converted_archive_rels.len(),
+            "elapsed_ms": started.elapsed().as_millis(),
+            "incomplete": result.incomplete,
+        },
     );
     result
 }
@@ -100,10 +93,10 @@ fn enumeration_error(
     error: &std::io::Error,
 ) {
     result.incomplete = true;
-    crate::logger::log(format!(
+    crate::log!(
         "rename converted archive enumeration: {}: {error}",
         path.display()
-    ));
+    );
 }
 
 /// Pure prediction, safe on the UI thread. Journal input is lexical relative

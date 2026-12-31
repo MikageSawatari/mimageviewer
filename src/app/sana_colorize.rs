@@ -787,7 +787,7 @@ impl App {
                 })
                 .map_err(|error| {
                     let message = error.to_string();
-                    crate::logger::log(format!("[AI colorize] worker start failed: {message}"));
+                    crate::log!("[AI colorize] worker start failed: {message}");
                     message
                 })
             })
@@ -853,7 +853,7 @@ impl App {
             })
             .map_err(|error| {
                 let message = error.to_string();
-                crate::logger::log(format!("[V6 colorize] worker start failed: {message}"));
+                crate::log!("[V6 colorize] worker start failed: {message}");
                 message
             })
         });
@@ -1208,17 +1208,16 @@ impl App {
         if let Some(started) = started {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             if changed > 0 || ms >= 2.0 {
-                crate::perf::event(
+                crate::perf_event!(
                     "ai_colorize",
                     "priority_reconcile",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("pending", self.final_effect_pending.len().into()),
-                        ("entries", self.final_composite_cache.len().into()),
-                        ("changed", changed.into()),
-                        ("ms", ms.into()),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "pending": self.final_effect_pending.len(),
+                        "entries": self.final_composite_cache.len(),
+                        "changed": changed,
+                        "ms": ms,
+                    },
                 );
             }
         }
@@ -1684,17 +1683,16 @@ impl App {
             // Same slow-frame gate as finish_update_perf; successful work is
             // also recorded so an ordinary finish has its scan cost attached.
             if ms > 8.0 || counts.started > 0 {
-                crate::perf::event(
+                crate::perf_event!(
                     "ai_colorize",
                     "finish_scan",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("entries", counts.entries.into()),
-                        ("key_checks", counts.key_checks.into()),
-                        ("started", counts.started.into()),
-                        ("ms", ms.into()),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "entries": counts.entries,
+                        "key_checks": counts.key_checks,
+                        "started": counts.started,
+                        "ms": ms,
+                    },
                 );
             }
         }

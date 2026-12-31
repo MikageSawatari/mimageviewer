@@ -17,11 +17,11 @@ impl Drop for ExportTempDir {
         // Encoder partials are owned by mvexport::PartialOutput (TempPath),
         // which removes them on failure/unwind. Never enumerate and delete here.
         if let Err(error) = std::fs::remove_dir(&self.0) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[{}] 一時フォルダが残っています: {}: {error}",
                 self.1,
                 self.0.display()
-            ));
+            );
         }
     }
 }
@@ -35,11 +35,11 @@ pub(crate) struct ExportTempFile {
 impl ExportTempFile {
     pub(crate) fn capture(path: PathBuf, tool: &'static str) -> Result<Self, ExportFailure> {
         let identity = BookFileIdentity::read(&path).map_err(|error| {
-            crate::logger::log(format!(
+            crate::log!(
                 "[{}] 一時ファイルの所有を確認できないため残します: {}: {error}",
                 tool,
                 path.display()
-            ));
+            );
             error
         })?;
         Ok(Self {
@@ -54,16 +54,16 @@ impl Drop for ExportTempFile {
     fn drop(&mut self) {
         match remove_file_if_identity(&self.path, &self.identity) {
             Ok(IdentityRemoval::Missing | IdentityRemoval::Removed) => {}
-            Ok(IdentityRemoval::Mismatch) => crate::logger::log(format!(
+            Ok(IdentityRemoval::Mismatch) => crate::log!(
                 "[{}] 一時ファイルが差し替わっているため残します: {}",
                 self.tool,
                 self.path.display()
-            )),
-            Err(error) => crate::logger::log(format!(
+            ),
+            Err(error) => crate::log!(
                 "[{}] 一時ファイルの所有を確認して削除できないため残します: {}: {error}",
                 self.tool,
                 self.path.display()
-            )),
+            ),
         }
     }
 }

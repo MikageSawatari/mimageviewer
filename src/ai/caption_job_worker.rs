@@ -174,7 +174,7 @@ pub(crate) fn spawn_caption_worker_with_activity(
             };
             drop(hold);
             if let Err(error) = &result {
-                crate::logger::log(format!("caption_job: {error}"));
+                crate::log!("caption_job: {error}");
             }
             // run_worker has stopped the child process. Release the activity
             // before reporting completion, even if no UI frame adopts it.
@@ -316,7 +316,7 @@ fn run_started_worker(
         }
     }
     if discarded != 0 {
-        crate::logger::log(format!("caption_job: discarded={discarded}"));
+        crate::log!("caption_job: discarded={discarded}");
     }
     timing.finish();
     Ok(())
@@ -435,7 +435,7 @@ fn process_book_cover(
             keywords: result.keywords,
         },
         CaptionOutcome::ImageFailure { message } => {
-            crate::logger::log(format!("caption_job: book inference: {message}"));
+            crate::log!("caption_job: book inference: {message}");
             CaptionResult::Failed
         }
     };
@@ -479,7 +479,7 @@ fn decode_book_input_with_pdf(
         ReadLocation::File(path) => {
             return decode_input_at_rotation(config, angle, path, cancel).map(|result| {
                 result.map_err(|message| {
-                    crate::logger::log(format!("caption_job: book image decode: {message}"));
+                    crate::log!("caption_job: book image decode: {message}");
                     CaptionItemOutcome::Failed
                 })
             });
@@ -505,7 +505,7 @@ fn decode_book_input_with_pdf(
         ReadLocation::PdfPage { .. } => match render_pdf(cover) {
             Ok(image) => Ok(image),
             Err(error) => {
-                crate::logger::log(format!("caption_job: book PDF render: {error}"));
+                crate::log!("caption_job: book PDF render: {error}");
                 return Ok(Err(pdf_failure_outcome(&error)));
             }
         },
@@ -517,7 +517,7 @@ fn decode_book_input_with_pdf(
     Ok(decoded
         .map(|image| resize_rgb(&crate::capture::rotate_dynamic_image(image, angle)))
         .map_err(|message| {
-            crate::logger::log(format!("caption_job: book cover decode: {message}"));
+            crate::log!("caption_job: book cover decode: {message}");
             CaptionItemOutcome::Failed
         }))
 }
@@ -587,12 +587,12 @@ fn process_item(
             return Ok(CaptionItemOutcome::Missing);
         }
         Err(error) => {
-            crate::logger::log(format!("caption_job: input metadata: {error}"));
+            crate::log!("caption_job: input metadata: {error}");
             return Ok(CaptionItemOutcome::Failed);
         }
     };
     let Some(signature) = FileSignature::from_metadata(&metadata) else {
-        crate::logger::log("caption_job: unavailable input signature");
+        crate::log!("caption_job: unavailable input signature");
         return Ok(CaptionItemOutcome::Failed);
     };
     let key = crate::edit_source::caption_rotation_key(
@@ -648,13 +648,13 @@ pub(crate) fn process_prepared_image(
                     keywords: result.keywords,
                 },
                 CaptionOutcome::ImageFailure { message } => {
-                    crate::logger::log(format!("caption_job: image inference: {message}"));
+                    crate::log!("caption_job: image inference: {message}");
                     CaptionResult::Failed
                 }
             }
         }
         Err(message) => {
-            crate::logger::log(format!("caption_job: image decode: {message}"));
+            crate::log!("caption_job: image decode: {message}");
             CaptionResult::Failed
         }
     };
@@ -758,18 +758,14 @@ fn stage_event(stage: &str, started: Instant, success: bool) {
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "caption",
         stage,
-        None,
-        0,
-        &[
-            (
-                "elapsed_ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            ),
-            ("success", serde_json::json!(success)),
-        ],
+        seq = 0,
+        {
+            "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
+            "success": success,
+        },
     );
 }
 

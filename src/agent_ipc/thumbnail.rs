@@ -221,7 +221,7 @@ fn edit_keys(paths: &[std::path::PathBuf], item: EditItem<'_>) -> Result<Vec<Str
 fn edit_read_error() -> AgentError {
     // SQLite errors can contain the private path or item key. Only a bounded
     // category belongs in diagnostics for this agent lane.
-    crate::logger::log("agent thumbnail edit metadata read failed");
+    crate::log!("agent thumbnail edit metadata read failed");
     internal()
 }
 

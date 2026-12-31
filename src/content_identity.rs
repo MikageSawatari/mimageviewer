@@ -963,9 +963,7 @@ impl ContentIdentityProducer {
         self.pending.fetch_add(1, Ordering::AcqRel);
         if self.tx.as_ref().is_none_or(|tx| tx.send(request).is_err()) {
             self.pending.fetch_sub(1, Ordering::AcqRel);
-            crate::logger::log(format!(
-                "content_identity: recorder unavailable for {display}"
-            ));
+            crate::log!("content_identity: recorder unavailable for {display}");
         }
     }
 }
@@ -1033,9 +1031,7 @@ impl ContentIdentityRecorder {
                 shutdown,
             }),
             Err(error) => {
-                crate::logger::log(format!(
-                    "content_identity: recorder thread spawn failed: {error}"
-                ));
+                crate::log!("content_identity: recorder thread spawn failed: {error}");
                 None
             }
         }
@@ -1069,7 +1065,7 @@ impl Drop for ContentIdentityRecorder {
         if let Some(handle) = self.handle.take()
             && handle.join().is_err()
         {
-            crate::logger::log("content_identity: recorder thread panicked".to_string());
+            crate::log!("content_identity: recorder thread panicked");
         }
     }
 }
@@ -1097,12 +1093,14 @@ impl ContentIdentityDetectionPending {
             .name("content-identity-detect".into())
             .spawn(move || {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "content_identity",
                         "detect_begin",
-                        Some(&worker_folder_key),
-                        input_seq,
-                        &[("targets", serde_json::Value::from(targets.len()))],
+                        optional_key = Some(&worker_folder_key),
+                        seq = input_seq,
+                        {
+                            "targets": targets.len(),
+                        },
                     );
                 }
                 let started = std::time::Instant::now();
@@ -1117,23 +1115,15 @@ impl ContentIdentityDetectionPending {
                 ) {
                     Ok(Some(result)) => {
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "content_identity",
                                 "detect_end",
-                                Some(&worker_folder_key),
-                                input_seq,
-                                &[
-                                    (
-                                        "ms",
-                                        serde_json::Value::from(
-                                            started.elapsed().as_secs_f64() * 1000.0,
-                                        ),
-                                    ),
-                                    (
-                                        "candidates",
-                                        serde_json::Value::from(result.candidates.len()),
-                                    ),
-                                ],
+                                optional_key = Some(&worker_folder_key),
+                                seq = input_seq,
+                                {
+                                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                                    "candidates": result.candidates.len(),
+                                },
                             );
                         }
                         if !worker_cancel.load(Ordering::Acquire) {
@@ -1141,16 +1131,14 @@ impl ContentIdentityDetectionPending {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => crate::logger::log(format!(
+                    Err(error) => crate::log!(
                         "content_identity: detection failed for {worker_folder_key}: {error}"
-                    )),
+                    ),
                 }
             }) {
             Ok(_) => Some(Self { cancel, rx }),
             Err(error) => {
-                crate::logger::log(format!(
-                    "content_identity: detector thread spawn failed: {error}"
-                ));
+                crate::log!("content_identity: detector thread spawn failed: {error}");
                 None
             }
         }
@@ -1219,12 +1207,14 @@ impl ContentIdentityBackfillPending {
             .name("content-identity-backfill".into())
             .spawn(move || {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "content_identity",
                         "backfill_begin",
-                        Some(&folder_key),
-                        input_seq,
-                        &[("targets", serde_json::Value::from(requested_sources))],
+                        optional_key = Some(&folder_key),
+                        seq = input_seq,
+                        {
+                            "targets": requested_sources,
+                        },
                     );
                 }
                 let started = std::time::Instant::now();
@@ -1237,24 +1227,16 @@ impl ContentIdentityBackfillPending {
                 ) {
                     Ok(Some(result)) => {
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "content_identity",
                                 "backfill_end",
-                                Some(&folder_key),
-                                input_seq,
-                                &[
-                                    (
-                                        "ms",
-                                        serde_json::Value::from(
-                                            started.elapsed().as_secs_f64() * 1000.0,
-                                        ),
-                                    ),
-                                    (
-                                        "recorded",
-                                        serde_json::Value::from(result.ledger_updates.len()),
-                                    ),
-                                    ("errors", serde_json::Value::from(result.errors)),
-                                ],
+                                optional_key = Some(&folder_key),
+                                seq = input_seq,
+                                {
+                                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                                    "recorded": result.ledger_updates.len(),
+                                    "errors": result.errors,
+                                },
                             );
                         }
                         if !worker_cancel.load(Ordering::Acquire) {
@@ -1262,9 +1244,9 @@ impl ContentIdentityBackfillPending {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => crate::logger::log(format!(
-                        "content_identity: backfill failed for {folder_key}: {error}"
-                    )),
+                    Err(error) => {
+                        crate::log!("content_identity: backfill failed for {folder_key}: {error}")
+                    }
                 }
             }) {
             Ok(_) => Some(Self {
@@ -1274,9 +1256,7 @@ impl ContentIdentityBackfillPending {
                 requested_sources,
             }),
             Err(error) => {
-                crate::logger::log(format!(
-                    "content_identity: backfill thread spawn failed: {error}"
-                ));
+                crate::log!("content_identity: backfill thread spawn failed: {error}");
                 None
             }
         }
@@ -1368,9 +1348,7 @@ fn run_backfill_at(
                 Some(Ok(provenance)) => Some(provenance),
                 Some(Err(error)) => {
                     errors += 1;
-                    crate::logger::log(format!(
-                        "content_identity: EPUB backfill branch failed: {error}"
-                    ));
+                    crate::log!("content_identity: EPUB backfill branch failed: {error}");
                     continue;
                 }
                 None => None,
@@ -1386,10 +1364,10 @@ fn run_backfill_at(
             Ok(None) => return Ok(None),
             Err(error) => {
                 errors += 1;
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: backfill recording failed for {}: {error}",
                     request.source.path.display()
-                ));
+                );
             }
         }
     }
@@ -1541,7 +1519,7 @@ fn run_detection_at_with_updates(
             Ok(None) => {}
             Err(_error) if cancel.load(Ordering::Acquire) => return Ok(None),
             Err(error) => {
-                crate::logger::log(format!("content_identity: candidate check failed: {error}"))
+                crate::log!("content_identity: candidate check failed: {error}")
             }
         }
     }
@@ -1591,16 +1569,12 @@ fn drop_sources_with_nothing_to_restore(
             crate::rename_key_migration::ledger_keys_with_restorable_rows_at(data_dir, file_keys)
         });
     for file_key in &outcome.cleared {
-        crate::logger::log(format!(
-            "content_identity: dropped empty restore origin {file_key}"
-        ));
+        crate::log!("content_identity: dropped empty restore origin {file_key}");
     }
     for file_key in &outcome.restored {
         // 「編集された」とは言い切らない。2 回目の probe で行が見えた、が観測したこと。
         // store が読めなかった回も同じ経路を通る (読めない = 不在の証拠にしない)。
-        crate::logger::log(format!(
-            "content_identity: restored origin {file_key} (rows present on re-probe)"
-        ));
+        crate::log!("content_identity: restored origin {file_key} (rows present on re-probe)");
     }
 }
 
@@ -1699,9 +1673,7 @@ fn drop_sources_with_nothing_to_restore_with_probe(
             Ok(Some(entry)) => Some((file_key.clone(), entry.last_edit_at)),
             Ok(None) => None,
             Err(error) => {
-                crate::logger::log(format!(
-                    "content_identity: could not read ledger for {file_key}: {error}"
-                ));
+                crate::log!("content_identity: could not read ledger for {file_key}: {error}");
                 None
             }
         })
@@ -1725,9 +1697,9 @@ fn drop_sources_with_nothing_to_restore_with_probe(
         match db.clear_restorable_if_unchanged(file_key, expected) {
             Ok(true) => outcome.cleared.push(file_key.clone()),
             Ok(false) => {}
-            Err(error) => crate::logger::log(format!(
-                "content_identity: could not clear empty origin {file_key}: {error}"
-            )),
+            Err(error) => {
+                crate::log!("content_identity: could not clear empty origin {file_key}: {error}")
+            }
         }
     }
     // clear の後にもう一度 store を読む。probe と clear の間に書かれた行はここで見つかる。
@@ -1750,9 +1722,9 @@ fn drop_sources_with_nothing_to_restore_with_probe(
     {
         match db.restore_restorable_flag(&file_key) {
             Ok(()) => outcome.restored.push(file_key.clone()),
-            Err(error) => crate::logger::log(format!(
-                "content_identity: could not restore origin {file_key}: {error}"
-            )),
+            Err(error) => {
+                crate::log!("content_identity: could not restore origin {file_key}: {error}")
+            }
         }
     }
     for candidate in candidates.iter_mut() {
@@ -1945,7 +1917,7 @@ fn run_worker(
     let db = match ContentIdentityDb::open_at(db_path) {
         Ok(db) => db,
         Err(error) => {
-            crate::logger::log(format!("content_identity: DB open failed: {error}"));
+            crate::log!("content_identity: DB open failed: {error}");
             return;
         }
     };
@@ -1973,10 +1945,10 @@ fn run_worker(
                 request.source = source;
                 true
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: source archive unavailable for view trim: {}",
                     request.source.path.display()
-                ));
+                );
                 false
             }
         });
@@ -1988,10 +1960,10 @@ fn run_worker(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "content_identity: recording failed for {}: {error}",
                         request.source.path.display()
-                    ));
+                    );
                 }
             }
         });

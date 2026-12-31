@@ -58,7 +58,7 @@ impl App {
             .is_some_and(|prompt| !self.quick_folder_missing_prompt_is_current(prompt))
         {
             self.quick_folder_missing_prompt = None;
-            crate::logger::log("[quick-folder] closed stale missing-location prompt");
+            crate::log!("[quick-folder] closed stale missing-location prompt");
         }
     }
 
@@ -74,7 +74,7 @@ impl App {
                 .quick_folder_target(prompt.slot)
                 .is_none_or(|target| !crate::folder_tree::path_eq(target, &prompt.remembered))
         {
-            crate::logger::log("[quick-folder] rejected stale missing-location confirmation");
+            crate::log!("[quick-folder] rejected stale missing-location confirmation");
             return false;
         }
         // Capture the new request's source only after the one existing retirement boundary.

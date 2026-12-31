@@ -240,7 +240,7 @@ impl GridPreviewPlayer {
                 Err(OpenError::Other(error)) => Err(error),
             };
             if let Err(error) = outcome {
-                crate::logger::log(format!("grid preview: {}: {error}", path.display()));
+                crate::log!("grid preview: {}: {error}", path.display());
                 worker_shared.lock().unwrap().open = PreviewOpenState::Failed;
                 if crate::perf::is_enabled() {
                     perf(&path, "failed", &[("reason", "failed".into())]);
@@ -252,7 +252,7 @@ impl GridPreviewPlayer {
             }
         }));
         if let Err(error) = result {
-            crate::logger::log(format!("grid preview spawn failed: {error}"));
+            crate::log!("grid preview spawn failed: {error}");
             shared.lock().unwrap().open = PreviewOpenState::Failed;
             wake.wake();
         }
@@ -540,7 +540,7 @@ fn play<S: PreviewSource, C: PreviewClock>(
                 Ok(true) => pacing = Pacing::default(),
                 Ok(false) => return Ok(()),
                 Err(error) => {
-                    crate::logger::log(format!("grid preview loop seek failed: {error}"));
+                    crate::log!("grid preview loop seek failed: {error}");
                     return Ok(());
                 }
             }
@@ -553,7 +553,7 @@ fn play<S: PreviewSource, C: PreviewClock>(
         let (time, invalid) = pacing.timestamp(timestamp, source.frame_duration());
         if invalid && !warned {
             warned = true;
-            crate::logger::log("grid preview: invalid/regressing timestamp replaced");
+            crate::log!("grid preview: invalid/regressing timestamp replaced");
         }
         let Some(deadline) = pacing.deadline(time, clock.now()) else {
             continue;

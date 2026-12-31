@@ -248,10 +248,10 @@ pub(crate) fn try_spawn_with_startup_policy(
     let thread = std::thread::Builder::new()
         .name(format!("name-index-{}", favorite_id.as_simple()))
         .spawn(move || {
-            crate::logger::log(format!(
+            crate::log!(
                 "name_index[{favorite_id}]: supervisor starting for {}",
                 root_cl.display()
-            ));
+            );
             supervisor_loop(
                 favorite_id,
                 root_cl,
@@ -297,9 +297,9 @@ fn supervisor_loop(
     //    (初期 bulk 中に変更が起きても change_rx にたまる)
     let watcher = FsWatcher::start(favorite_id, &favorite_root, change_tx.clone()).ok();
     if watcher.is_none() {
-        crate::logger::log(format!(
+        crate::log!(
             "name_index[{favorite_id}]: FsWatcher start failed (will still run initial bulk)"
-        ));
+        );
     }
 
     // 2. 初期バルク
@@ -345,9 +345,9 @@ fn supervisor_loop(
                         if fid != favorite_id { continue; }
                         if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
                             // overflow → フル再スキャン
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "name_index[{favorite_id}]: watcher overflow, running full rescan"
-                            ));
+                            );
                             run_full_scan(
                                 favorite_id,
                                 &favorite_root,
@@ -379,7 +379,7 @@ fn supervisor_loop(
     }
 
     drop(watcher);
-    crate::logger::log(format!("name_index[{favorite_id}]: supervisor exiting"));
+    crate::log!("name_index[{favorite_id}]: supervisor exiting");
 }
 
 /// watcher 開始後の初回だけを省略する。手動・overflow は run_full_scan へ直行する。
@@ -400,29 +400,23 @@ fn run_initial_scan(
         && match db.can_reuse_initial_scan(favorite_root, &fingerprint) {
             Ok(reuse) => reuse,
             Err(error) => {
-                crate::logger::log(format!(
-                    "name_index[{favorite_id}]: scan marker read failed: {error}"
-                ));
+                crate::log!("name_index[{favorite_id}]: scan marker read failed: {error}");
                 false
             }
         };
     if reuse {
         stats.lock().unwrap().initial_scan_done = true;
-        crate::logger::log(format!("name_index[{favorite_id}]: initial scan skipped"));
-        crate::perf::event(
+        crate::log!("name_index[{favorite_id}]: initial scan skipped");
+        crate::perf_event!(
             "index",
             "initial_scan_done",
-            None,
-            0,
-            &[
-                ("index_kind", serde_json::Value::from("name")),
-                (
-                    "favorite_id",
-                    serde_json::Value::from(favorite_id.to_string()),
-                ),
-                ("duration_ms", serde_json::Value::from(0)),
-                ("skipped", serde_json::Value::from(true)),
-            ],
+            seq = 0,
+            {
+                "index_kind": "name",
+                "favorite_id": favorite_id.to_string(),
+                "duration_ms": 0,
+                "skipped": true,
+            },
         );
         return;
     }
@@ -458,10 +452,10 @@ fn run_full_scan(
     }
     let t0 = Instant::now();
 
-    crate::logger::log(format!(
+    crate::log!(
         "name_index[{favorite_id}]: {} scan starting",
         if is_initial { "initial" } else { "rescan" }
-    ));
+    );
 
     // 全入口 (initial / manual / overflow) で、別構成の行へ変更する前に
     // 旧構成の印を失効させる。途中終了後に旧設定へ戻しても省略させない。
@@ -487,13 +481,13 @@ fn run_full_scan(
     };
 
     let dur_ms = t0.elapsed().as_millis() as u64;
-    crate::logger::log(format!(
+    crate::log!(
         "name_index[{favorite_id}]: {} scan done in {dur_ms} ms (folders={}, entries={}, cancelled={})",
         if is_initial { "initial" } else { "rescan" },
         summary.folders_visited,
         summary.entries_written,
         summary.cancelled,
-    ));
+    );
 
     let outcome = record_full_scan_outcome(
         favorite_id,
@@ -513,20 +507,16 @@ fn run_full_scan(
         }
     }
     if is_initial {
-        crate::perf::event(
+        crate::perf_event!(
             "index",
             "initial_scan_done",
-            None,
-            0,
-            &[
-                ("index_kind", serde_json::Value::from("name")),
-                (
-                    "favorite_id",
-                    serde_json::Value::from(favorite_id.to_string()),
-                ),
-                ("duration_ms", serde_json::Value::from(dur_ms)),
-                ("skipped", serde_json::Value::from(false)),
-            ],
+            seq = 0,
+            {
+                "index_kind": "name",
+                "favorite_id": favorite_id.to_string(),
+                "duration_ms": dur_ms,
+                "skipped": false,
+            },
         );
     }
     progress.clear();
@@ -637,11 +627,11 @@ fn apply_single_change(
             excluded_roots,
         ),
         Err(e) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "name_index: try_exists failed for {} (kind={:?}): {e}",
                 changed_path.display(),
                 kind
-            ));
+            );
             // destructive cleanup なし
             SubtreeScanOutcome::Errored
         }
@@ -702,10 +692,10 @@ fn handle_missing_path(
                 }
                 Ok(true) => break, // favorite root は存在 → 現在の highest_missing で確定
                 Err(e) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "name_index: try_exists ambiguous for favorite_root {}: {e}",
                         favorite_root.display()
-                    ));
+                    );
                     break;
                 }
             }
@@ -719,10 +709,10 @@ fn handle_missing_path(
             }
             Ok(true) => break,
             Err(e) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "name_index: try_exists ambiguous for ancestor {}: {e}",
                     parent_path.display()
-                ));
+                );
                 break;
             }
         }
@@ -793,10 +783,10 @@ fn handle_existing_path(
         if parent_refresh_ok {
             match db.prune_stale_under_subtree(favorite_root, changed_path, scan_start) {
                 Ok(0) => {}
-                Ok(n) => crate::logger::log(format!(
+                Ok(n) => crate::log!(
                     "name_index: pruned {n} stale rows under {}",
                     changed_path.display()
-                )),
+                ),
                 Err(e) => {
                     db.report_write_failure("watcher prune_stale_under_subtree", changed_path, &e);
                     return SubtreeScanOutcome::Errored;
@@ -837,10 +827,7 @@ fn refresh_parent_listing(
     let entries = match std::fs::read_dir(parent) {
         Ok(e) => e,
         Err(e) => {
-            crate::logger::log(format!(
-                "name_index: read_dir failed for {}: {e}",
-                parent.display()
-            ));
+            crate::log!("name_index: read_dir failed for {}: {e}", parent.display());
             // parent が消えているかも → try_exists で再判定
             match parent.try_exists() {
                 Ok(false) => {
@@ -868,10 +855,10 @@ fn refresh_parent_listing(
         // 不完全 children で `upsert_children` を呼ぶと、観測できなかった legit 子エントリが
         // 親直下 DELETE で消える。upsert 自体を skip して既存行を保護する。
         // caller (`handle_existing_path`) は false を見て subtree prune も skip する。
-        crate::logger::log(format!(
+        crate::log!(
             "name_index: skipping upsert_children for parent {} (per-entry error: incomplete observation)",
             parent.display()
-        ));
+        );
         return false;
     }
     // **upsert 直前 cancel race ガード** (Codex P2 第 17 ラウンド指摘):
@@ -917,10 +904,10 @@ fn run_subtree_scan(
         },
         &mut |p, e| {
             had_error = true;
-            crate::logger::log(format!(
+            crate::log!(
                 "name_index: read_dir failed for {} (subtree scan Pass 1): {e}",
                 p.display()
-            ));
+            );
         },
         // huge folder の entries ループ内でも 64 件ごとに ActivityGate を見る。
         activity_gate,
@@ -940,10 +927,10 @@ fn run_subtree_scan(
             Ok(e) => e,
             Err(e) => {
                 had_error = true;
-                crate::logger::log(format!(
+                crate::log!(
                     "name_index: read_dir failed for {} (subtree scan Pass 2): {e}",
                     folder.display()
-                ));
+                );
                 continue;
             }
         };
@@ -963,10 +950,10 @@ fn run_subtree_scan(
             // 消える。upsert 自体を skip して既存行を保護する。subtree 全体は
             // `Errored` 返却で post-scan prune が skip される。
             had_error = true;
-            crate::logger::log(format!(
+            crate::log!(
                 "name_index: skipping upsert_children for {} (per-entry error: incomplete observation)",
                 folder.display()
-            ));
+            );
             continue;
         }
         // **upsert 直前 cancel race ガード** (Codex P2 第 17 ラウンド指摘):

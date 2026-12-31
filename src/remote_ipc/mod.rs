@@ -320,18 +320,18 @@ impl RemoteThumbnailSources {
             keep_running,
         )?;
         for (parent, error) in &discovered.scan_errors {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: aggregate sidecar scan failed parent={} error={error}",
                 parent.display()
-            ));
+            );
         }
         if discovered.skipped_parents > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: aggregate sidecar parent scan capped limit={} scanned={} skipped_parents={}",
                 MAX_REMOTE_AGGREGATE_SIDECAR_PARENT_SCANS,
                 discovered.scanned_parents,
                 discovered.skipped_parents
-            ));
+            );
         }
         Some(Self {
             video_sidecars: discovered.by_video_path,

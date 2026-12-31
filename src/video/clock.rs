@@ -1203,20 +1203,15 @@ impl AvClock {
             kind: SeekRequestKind::Precise,
         });
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "seek_override_set",
-                None,
-                0,
-                &[
-                    ("target", serde_json::Value::from(clamped)),
-                    ("serial", serde_json::Value::from(new_serial as i64)),
-                    // **field name は `seek_kind`** (Codex P3 助言): perf JSON の top-level
-                    // `kind` (= イベント種別 = "seek_override_set") と衝突するため、
-                    // 単に "kind" にすると JSON シリアライザでどちらかが上書きされ、
-                    // ログに残らないケースがあった (実ログで kind=seek_override_set 固定)。
-                    ("seek_kind", serde_json::Value::from("precise")),
-                ],
+                seq = 0,
+                {
+                    "target": clamped,
+                    "serial": new_serial as i64,
+                    "seek_kind": "precise",
+                },
             );
         }
     }
@@ -1258,18 +1253,17 @@ impl AvClock {
             },
         });
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "seek_override_set",
-                None,
-                0,
-                &[
-                    ("target", serde_json::Value::from(base)),
-                    ("seek_start", serde_json::Value::from(seek_start)),
-                    ("serial", serde_json::Value::from(new_serial as i64)),
-                    ("seek_kind", serde_json::Value::from("frame_step")),
-                    ("direction", serde_json::Value::from(direction as i64)),
-                ],
+                seq = 0,
+                {
+                    "target": base,
+                    "seek_start": seek_start,
+                    "serial": new_serial as i64,
+                    "seek_kind": "frame_step",
+                    "direction": direction as i64,
+                },
             );
         }
     }

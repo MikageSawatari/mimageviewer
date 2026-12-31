@@ -182,10 +182,10 @@ impl App {
         // tags_cache 更新だけ行い undo push をスキップする。boundary を跨いだ操作の
         // 結果が古いコンテキストの Undo として残らないようにするのが目的。
         if !self.pending_tag_undos.is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[UNDO] clear_meta_undo: drop {} pending_tag_undos",
                 self.pending_tag_undos.len()
-            ));
+            );
             self.pending_tag_undos.clear();
         }
     }
@@ -267,7 +267,7 @@ impl App {
         };
         let is_adjustment = matches!(&entry, UndoEntry::Adjustment { .. });
         let summary = entry.summary().to_string();
-        crate::logger::log(format!("[UNDO] applying undo: {summary}"));
+        crate::log!("[UNDO] applying undo: {summary}");
         let mut notice = None;
         match &mut entry {
             UndoEntry::Rating {
@@ -280,7 +280,7 @@ impl App {
                 ) {
                     Ok(origin_notice) => notice = origin_notice,
                     Err(error) => {
-                        crate::logger::log(format!("[UNDO] rating undo failed: {error}"));
+                        crate::log!("[UNDO] rating undo failed: {error}");
                         self.report_rating_write_error(&error);
                         // The entry was only borrowed, not applied. Restore it to
                         // the same side; Redo must remain untouched.
@@ -358,7 +358,7 @@ impl App {
         };
         let is_adjustment = matches!(&entry, UndoEntry::Adjustment { .. });
         let summary = entry.summary().to_string();
-        crate::logger::log(format!("[UNDO] applying redo: {summary}"));
+        crate::log!("[UNDO] applying redo: {summary}");
         let mut notice = None;
         match &mut entry {
             UndoEntry::Rating {
@@ -371,7 +371,7 @@ impl App {
                 ) {
                     Ok(origin_notice) => notice = origin_notice,
                     Err(error) => {
-                        crate::logger::log(format!("[UNDO] rating redo failed: {error}"));
+                        crate::log!("[UNDO] rating redo failed: {error}");
                         self.report_rating_write_error(&error);
                         // Keep the failed operation retryable on the Redo side.
                         self.meta_undo.push_redo(entry);
@@ -475,8 +475,8 @@ impl App {
                 .is_some_and(|h| h.has_unconsumed_batch())
                 || !self.pending_tag_undos.is_empty();
             if tag_busy {
-                crate::logger::log(
-                    "[UNDO] suppressed: tag-write worker in flight (pending tag op not yet finalized)",
+                crate::log!(
+                    "[UNDO] suppressed: tag-write worker in flight (pending tag op not yet finalized)"
                 );
                 return;
             }
@@ -1062,18 +1062,14 @@ fn adjust_scope_priority(scope: &AdjustUndoScope) -> u8 {
 
 fn record_adjust_history_perf(operation: &'static str, started: Option<std::time::Instant>) {
     if let Some(started) = started {
-        crate::perf::event(
+        crate::perf_event!(
             "adjust",
             "history_apply",
-            None,
-            0,
-            &[
-                ("operation", serde_json::json!(operation)),
-                (
-                    "total_ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-            ],
+            seq = 0,
+            {
+                "operation": operation,
+                "total_ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
     }
 }

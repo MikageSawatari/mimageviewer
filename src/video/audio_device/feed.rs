@@ -89,7 +89,7 @@ impl EndedSource {
                     request.lost(OutputFailure::DeviceLost(error));
                 }
             }
-            State::Silence => crate::logger::log(format!("audio standby device lost: {error}")),
+            State::Silence => crate::log!("audio standby device lost: {error}"),
             State::Ended => {}
         }
     }

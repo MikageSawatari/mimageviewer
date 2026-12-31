@@ -1626,15 +1626,11 @@ impl App {
     fn notify_composition_permission_fallback(&mut self, error: CandidatePermissionError) {
         match error {
             CandidatePermissionError::UnsupportedSource(error) => {
-                crate::logger::log(format!(
-                    "book_composition: unsupported candidate source: {error}"
-                ));
+                crate::log!("book_composition: unsupported candidate source: {error}");
                 self.show_feedback_warning(UNSUPPORTED_COMPOSITION_NOTICE.into());
             }
             CandidatePermissionError::Unavailable(error) => {
-                crate::logger::log(format!(
-                    "book_composition: candidate permission unavailable: {error}"
-                ));
+                crate::log!("book_composition: candidate permission unavailable: {error}");
                 self.show_feedback_warning("本の構成を確認できませんでした".into());
             }
         }

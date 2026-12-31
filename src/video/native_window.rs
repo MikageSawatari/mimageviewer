@@ -1044,13 +1044,16 @@ unsafe extern "system" fn in_window_resize_subclass_proc(
                         let w = (rc.right - rc.left).max(1);
                         let h = (rc.bottom - rc.top).max(1);
                         if detached_window_debug_enabled() {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[detached-window-debug] placement_trace \
                                  source=in_window_resize_subclass \
                                  event=native_set_window_pos hwnd=0x{:x} parent=0x{:x} \
                                  pos=(0,0) size={}x{}",
-                                child_hwnd.0 as usize, hwnd.0 as usize, w, h
-                            ));
+                                child_hwnd.0 as usize,
+                                hwnd.0 as usize,
+                                w,
+                                h
+                            );
                         }
                         let _ = crate::presentation_observer::set_window_pos(
                             child_hwnd,
@@ -1289,10 +1292,10 @@ impl NativeVideoWindow {
         let raise_t0 = std::time::Instant::now();
         let raised = bring_hwnd_to_front(self.hwnd);
         let raise_ms = raise_t0.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] show_and_raise dwm={dwm_ms:.1}ms show_window={show_ms:.1} \
              set_window_pos={raise_ms:.1}"
-        ));
+        );
         log_window_state("shown", self.hwnd);
         raised
     }
@@ -1334,11 +1337,11 @@ impl NativeVideoWindow {
                 "NativeVideoWindow::show_no_activate",
             );
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] show_no_activate dwm={dwm_ms:.1}ms show_window={show_ms:.1} \
              set_window_pos={:.1}",
             swp_t0.elapsed().as_secs_f64() * 1000.0,
-        ));
+        );
         log_window_state("shown-noactivate", self.hwnd);
         true
     }
@@ -1940,7 +1943,7 @@ fn log_window_state(label: &str, hwnd: HWND) {
         let foreground = GetForegroundWindow();
         #[cfg(test)]
         let foreground = HWND(crate::test_native_focus::foreground_hwnd() as *mut _);
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] window {label}: hwnd=0x{:x} visible={} rect_ok={} rect=({},{} {}x{}) foreground=0x{:x}",
             hwnd.0 as usize,
             visible,
@@ -1950,26 +1953,22 @@ fn log_window_state(label: &str, hwnd: HWND) {
             rect.right - rect.left,
             rect.bottom - rect.top,
             foreground.0 as usize
-        ));
-        crate::perf::event(
+        );
+        crate::perf_event!(
             "native_presenter",
             "window_state",
-            None,
-            0,
-            &[
-                ("label", serde_json::Value::from(label)),
-                ("hwnd", serde_json::Value::from(hwnd.0 as usize as u64)),
-                ("visible", serde_json::Value::from(visible)),
-                ("rect_ok", serde_json::Value::from(rect_ok)),
-                ("left", serde_json::Value::from(rect.left)),
-                ("top", serde_json::Value::from(rect.top)),
-                ("width", serde_json::Value::from(rect.right - rect.left)),
-                ("height", serde_json::Value::from(rect.bottom - rect.top)),
-                (
-                    "foreground",
-                    serde_json::Value::from(foreground.0 as usize as u64),
-                ),
-            ],
+            seq = 0,
+            {
+                "label": label,
+                "hwnd": hwnd.0 as usize as u64,
+                "visible": visible,
+                "rect_ok": rect_ok,
+                "left": rect.left,
+                "top": rect.top,
+                "width": rect.right - rect.left,
+                "height": rect.bottom - rect.top,
+                "foreground": foreground.0 as usize as u64,
+            },
         );
     }
 }
@@ -2816,10 +2815,7 @@ unsafe extern "system" fn wnd_proc(
                     if now_ms - last >= 100 {
                         LAST_LOG_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
                         let evt = native_mouse_event(wparam, lparam);
-                        crate::logger::log(format!(
-                            "[HUD-DEBUG] presenter WM_MOUSEMOVE x={} y={}",
-                            evt.x, evt.y
-                        ));
+                        crate::log!("[HUD-DEBUG] presenter WM_MOUSEMOVE x={} y={}", evt.x, evt.y);
                     }
                 }
                 let event = NativeVideoWindowEvent::MouseMove(native_mouse_event(wparam, lparam));
@@ -3332,7 +3328,7 @@ fn mouse_ctrl(wparam: WPARAM) -> bool {
 
 fn rearm_mouse_leave_after_capture_release(hwnd: HWND, sink: &NativeVideoWindowEventSink) {
     if !track_mouse_leave(hwnd) {
-        crate::logger::log("[CURSOR] presenter release tracking failed".to_string());
+        crate::log!("[CURSOR] presenter release tracking failed");
         sink.send(NativeVideoWindowEvent::CursorOwnership(
             NativeCursorOwnershipEdge::TrackingFailed,
         ));

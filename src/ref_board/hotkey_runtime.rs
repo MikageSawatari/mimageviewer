@@ -59,17 +59,15 @@ impl Registrations {
                         let result = registrar.register(id, modifiers, vk);
                         if let Err(error) = result {
                             error_code = Some(error);
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[RefBoard] RegisterHotKey {action:?} {key}: GetLastError={error}"
-                            ));
+                            );
                             notices.push(RefBoardNotification::HotkeyFailed { action, key });
                         }
                         Some(result.is_ok())
                     }
                     Err(error) => {
-                        crate::logger::log(format!(
-                            "[RefBoard] invalid hotkey {action:?}: {error:?}"
-                        ));
+                        crate::log!("[RefBoard] invalid hotkey {action:?}: {error:?}");
                         notices.push(RefBoardNotification::HotkeyFailed { action, key });
                         Some(false)
                     }

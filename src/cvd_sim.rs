@@ -319,26 +319,19 @@ pub(crate) fn install_perf_observer(ctx: &egui::Context) {
                 egui_wgpu::DisplayColorEventKind::Released => "intermediate_release",
                 egui_wgpu::DisplayColorEventKind::Encoded => "encode",
             };
-            crate::perf::event(
+            crate::perf_event!(
                 "cvd_display",
                 kind,
-                None,
-                0,
-                &[
-                    ("renderer", serde_json::Value::from("painter")),
-                    (
-                        "viewport",
-                        serde_json::Value::from(format!("{:?}", event.viewport)),
-                    ),
-                    ("width", event.size_in_pixels[0].into()),
-                    ("height", event.size_in_pixels[1].into()),
-                    (
-                        "intermediate_count",
-                        (event.intermediate_count as u64).into(),
-                    ),
-                    ("intermediate_bytes", event.intermediate_bytes.into()),
-                    ("cpu_ms", event.cpu_ms.into()),
-                ],
+                seq = 0,
+                {
+                    "renderer": "painter",
+                    "viewport": format!("{:?}", event.viewport),
+                    "width": event.size_in_pixels[0],
+                    "height": event.size_in_pixels[1],
+                    "intermediate_count": (event.intermediate_count as u64),
+                    "intermediate_bytes": event.intermediate_bytes,
+                    "cpu_ms": event.cpu_ms,
+                },
             );
         })
     });

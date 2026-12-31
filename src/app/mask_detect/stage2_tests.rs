@@ -986,7 +986,7 @@ fn mask_detect_margin_sliders_do_not_infer_detector_kinds_before_catalog_ready()
 }
 
 #[test]
-fn mask_detect_catalog_report_includes_counts_typed_reasons_and_error_details_on_single_lines() {
+fn mask_detect_catalog_report_includes_counts_and_unreadable_models_in_order() {
     let folder = PathBuf::from("test-data").join("detectors");
     let report = detector_catalog_report(
         &folder,
@@ -1006,19 +1006,25 @@ fn mask_detect_catalog_report_includes_counts_typed_reasons_and_error_details_on
     );
     assert_eq!((report.readable, report.unreadable), (1, 2));
     assert_eq!(report.lines.len(), 3);
-    assert!(report.lines[0].contains(&format!("folder={folder:?}")));
-    assert!(report.lines[0].contains("readable=1 unreadable=2"));
-    assert!(report.lines[1].contains("broken\\nname"));
-    assert!(report.lines[1].contains("reason=Json("));
-    assert!(report.lines[1].contains("JSON を読めません"));
-    assert!(report.lines[1].contains("threshold.json: invalid value\\nline 2"));
-    assert!(report.lines[2].contains("name=\"shape\" reason=OutputShape"));
-    assert!(report.lines[2].contains("出力の形式を読めません"));
+    assert_eq!(
+        report.lines,
+        [
+            crate::safe_format!("mask_detect/catalog folder={folder:?} readable=1 unreadable=2"),
+            crate::safe_format!(
+                "mask_detect/catalog unreadable name={:?}",
+                "broken\nname".to_owned()
+            ),
+            crate::safe_format!(
+                "mask_detect/catalog unreadable name={:?}",
+                "shape".to_owned()
+            ),
+        ]
+    );
     assert!(
         report
             .lines
             .iter()
-            .all(|line| !line.contains('\r') && !line.contains('\n'))
+            .all(|line| !line.as_str().contains('\r') && !line.as_str().contains('\n'))
     );
 }
 
@@ -1028,16 +1034,28 @@ fn mask_detect_catalog_report_empty_missing_and_failed_reads_each_have_one_summa
         let report = detector_catalog_report(std::path::Path::new(folder), &Ok(Vec::new()));
         assert_eq!((report.readable, report.unreadable), (0, 0));
         assert_eq!(report.lines.len(), 1);
-        assert!(report.lines[0].contains("readable=0 unreadable=0"));
-        assert!(report.lines[0].contains(folder));
+        assert_eq!(
+            report.lines[0],
+            crate::safe_format!(
+                "mask_detect/catalog folder={:?} readable=0 unreadable=0",
+                std::path::Path::new(folder)
+            )
+        );
     }
     let report = detector_catalog_report(
         std::path::Path::new("detectors"),
         &Err("read_dir failed\naccess denied".into()),
     );
     assert_eq!(report.lines.len(), 1);
-    assert!(report.lines[0].contains("read_dir failed\\naccess denied"));
-    assert!(!report.lines[0].contains('\n'));
+    assert_eq!(
+        report.lines[0],
+        crate::safe_format!(
+            "mask_detect/catalog folder={:?} readable=0 unreadable=0 error={:?}",
+            std::path::Path::new("detectors"),
+            "read_dir failed\naccess denied".to_owned()
+        )
+    );
+    assert!(!report.lines[0].as_str().contains('\n'));
 }
 
 #[test]

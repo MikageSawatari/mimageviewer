@@ -549,7 +549,7 @@ impl AudioDeviceService {
         self.resolution_sent.get_or_init(|| {
             if self.tx.send(Command::ResolveRunningRate(resolve)).is_err() {
                 self.rate.publish(Default::default());
-                crate::logger::log("audio rate service unavailable; using 48000 Hz");
+                crate::log!("audio rate service unavailable; using 48000 Hz");
             }
         });
     }
@@ -613,7 +613,7 @@ impl AudioDeviceService {
                                         ledger.warm_up(stream, format, keep_alive)
                                     }
                                     Err(reason) => {
-                                        crate::logger::log(format!("audio warm-up: {reason}"))
+                                        crate::log!("audio warm-up: {reason}")
                                     }
                                 },
                                 Command::Release => {}
@@ -726,7 +726,7 @@ impl AudioDeviceService {
             });
         if spawned.is_err() {
             rate.publish(Default::default());
-            crate::logger::log("audio-device thread unavailable; using 48000 Hz");
+            crate::log!("audio-device thread unavailable; using 48000 Hz");
         }
         Arc::new(Self {
             #[cfg(test)]

@@ -495,7 +495,7 @@ impl VlmWorkerClient {
             WaitForSingleObject(HANDLE(self._child.process_handle().as_raw_handle()), 5000)
         } != WAIT_OBJECT_0
         {
-            crate::logger::log("idle_prepare: caption process did not exit within 5 seconds");
+            crate::log!("idle_prepare: caption process did not exit within 5 seconds");
         }
     }
 }

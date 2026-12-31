@@ -574,9 +574,7 @@ fn record_details_meta_worker_exit(
         DetailsMetaWorkerExit::Completed | DetailsMetaWorkerExit::Stale => {}
         DetailsMetaWorkerExit::Cancelled(reason) => {
             let reason = format!("{reason:?}");
-            crate::logger::log(format!(
-                "details-meta-load: cancelled generation={generation} reason={reason}"
-            ));
+            crate::log!("details-meta-load: cancelled generation={generation} reason={reason}");
             if crate::perf::is_enabled() {
                 crate::perf::event(
                     "details_meta",
@@ -591,9 +589,9 @@ fn record_details_meta_worker_exit(
             }
         }
         DetailsMetaWorkerExit::ReceiverDisconnected(event) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "details-meta-load: receiver disconnected generation={generation} event={event:?}"
-            ));
+            );
         }
     }
 }
@@ -775,16 +773,15 @@ fn run_details_meta_load_inner(
                     page_perf.failed += 1;
                 }
                 if ms >= 200.0 {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "details_meta",
                         "page_count_slow",
-                        None,
-                        generation,
-                        &[
-                            ("kind", PAGE_COUNT_KINDS[kind].into()),
-                            ("ms", ms.into()),
-                            ("cache", trace.cache_hit.into()),
-                        ],
+                        seq = generation,
+                        {
+                            "kind": PAGE_COUNT_KINDS[kind],
+                            "ms": ms,
+                            "cache": trace.cache_hit,
+                        },
                     );
                 }
             }
@@ -2487,7 +2484,7 @@ fn metadata_search_derived_text(
             Ok(Some(reader)) => reader,
             Ok(None) => continue,
             Err(error) => {
-                crate::logger::log(format!("metadata search: opening {kind:?} failed: {error}"));
+                crate::log!("metadata search: opening {kind:?} failed: {error}");
                 continue;
             }
         };
@@ -2522,7 +2519,7 @@ fn metadata_search_derived_text(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    crate::logger::log(format!("metadata search: reading {kind:?} failed: {error}"))
+                    crate::log!("metadata search: reading {kind:?} failed: {error}")
                 }
             }
         }
@@ -2761,9 +2758,9 @@ fn run_metadata_search_at(
                 })
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "metadata search: failed to build dedicated rayon pool; running sequentially: {error}"
-                ));
+                );
                 items
                     .iter()
                     .enumerate()
@@ -2813,30 +2810,23 @@ fn run_metadata_search_at(
     let pass2_ms = pass2_started.elapsed().as_secs_f64() * 1000.0;
     let cancelled = cancel.load(Ordering::Relaxed);
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "search",
             "metadata_filter_done",
-            None,
-            0,
-            &[
-                ("pass1_ms", serde_json::Value::from(pass1_ms)),
-                ("pass2_ms", serde_json::Value::from(pass2_ms)),
-                (
-                    "total_ms",
-                    serde_json::Value::from(total_started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("items_total", serde_json::Value::from(eligible_total)),
-                ("items_scanned", serde_json::Value::from(scanned_items)),
-                ("pass2_items", serde_json::Value::from(pass2_items)),
-                ("pass2_file_reads", serde_json::Value::from(read_keys.len())),
-                ("bytes_read", serde_json::Value::from(bytes_read)),
-                ("matches", serde_json::Value::from(matches.len())),
-                ("cancelled", serde_json::Value::from(cancelled)),
-                (
-                    "unmeasured_video_reads",
-                    serde_json::Value::from(unmeasured_video_reads),
-                ),
-            ],
+            seq = 0,
+            {
+                "pass1_ms": pass1_ms,
+                "pass2_ms": pass2_ms,
+                "total_ms": total_started.elapsed().as_secs_f64() * 1000.0,
+                "items_total": eligible_total,
+                "items_scanned": scanned_items,
+                "pass2_items": pass2_items,
+                "pass2_file_reads": read_keys.len(),
+                "bytes_read": bytes_read,
+                "matches": matches.len(),
+                "cancelled": cancelled,
+                "unmeasured_video_reads": unmeasured_video_reads,
+            },
         );
     }
 

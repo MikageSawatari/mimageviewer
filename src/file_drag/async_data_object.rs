@@ -136,7 +136,7 @@ impl Drop for AsyncDataObject {
     fn drop(&mut self) {
         #[cfg(test)]
         tests::observe_lifecycle_event("released", self.id);
-        crate::logger::log(format!("file_drag: object released drag_id={}", self.id));
+        crate::log!("file_drag: object released drag_id={}", self.id);
     }
 }
 
@@ -243,10 +243,10 @@ impl AsyncDataObject_Impl {
     }
 
     fn invalid_transition(&self, method: &str) -> windows::core::Error {
-        crate::logger::log(format!(
+        crate::log!(
             "file_drag: invalid async transition drag_id={} method={method}",
             self.id
-        ));
+        );
         windows::core::Error::from_hresult(E_UNEXPECTED)
     }
 }

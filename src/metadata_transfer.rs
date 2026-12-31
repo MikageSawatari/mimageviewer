@@ -994,7 +994,7 @@ where
 {
     let started = std::time::Instant::now();
     if crate::perf::is_enabled() {
-        crate::perf::event("metadata_import", "begin", None, 0, &[]);
+        crate::perf_event!("metadata_import", "begin", seq = 0);
     }
     let result = import_at_batched(data_dir, root, cancel, progress, batch_now);
     let outcome = match &result {
@@ -1007,25 +1007,14 @@ where
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     if crate::perf::is_enabled() {
-        crate::perf::event(
-            "metadata_import",
-            "end",
-            None,
-            0,
-            &[
-                ("outcome", serde_json::Value::from(outcome)),
-                ("ms", serde_json::Value::from(elapsed_ms)),
-            ],
-        );
+        crate::perf_event!("metadata_import", "end", seq = 0, {"outcome": outcome, "ms": elapsed_ms});
     }
     let error_suffix = result
         .as_ref()
         .err()
         .map(|error| format!(" error={error}"))
         .unwrap_or_default();
-    crate::logger::log(format!(
-        "metadata import end: outcome={outcome} total_ms={elapsed_ms:.1}{error_suffix}"
-    ));
+    crate::log!("metadata import end: outcome={outcome} total_ms={elapsed_ms:.1}{error_suffix}");
     result
 }
 
@@ -1212,10 +1201,11 @@ where
                             let video_pin_changed = outcome.video_pin_changed;
                             let folder_pin_changed = outcome.folder_pin_changed;
                             for failure in outcome.skipped_folder_pins {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "metadata import: partially applied {}: {}",
-                                    failure.path, failure.reason
-                                ));
+                                    failure.path,
+                                    failure.reason
+                                );
                                 summary.failed_entries = summary.failed_entries.saturating_add(1);
                                 if summary.failed_items.len() < MAX_REPORTED_PATHS {
                                     summary.failed_items.push(failure);
@@ -1251,10 +1241,7 @@ where
                                 "ROLLBACK TO metadata_import_item; RELEASE metadata_import_item",
                             )
                             .map_err(db_error)?;
-                            crate::logger::log(format!(
-                                "metadata import: failed to apply {}: {error}",
-                                entry.path
-                            ));
+                            crate::log!("metadata import: failed to apply {}: {error}", entry.path);
                             summary.failed_entries = summary.failed_entries.saturating_add(1);
                             if summary.failed_items.len() < MAX_REPORTED_PATHS {
                                 summary.failed_items.push(ImportFailure {
@@ -1288,18 +1275,17 @@ where
                 max_commit_ms = max_commit_ms.max(current_commit_ms);
                 transaction_batches = transaction_batches.saturating_add(1);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "metadata_import",
                         "batch_commit",
-                        None,
-                        0,
-                        &[
-                            ("batch", serde_json::Value::from(transaction_batches as u64)),
-                            ("entries", serde_json::Value::from(batch_entries as u64)),
-                            ("applied", serde_json::Value::from(batch_applied as u64)),
-                            ("bytes", serde_json::Value::from(batch_bytes as u64)),
-                            ("commit_ms", serde_json::Value::from(current_commit_ms)),
-                        ],
+                        seq = 0,
+                        {
+                            "batch": transaction_batches as u64,
+                            "entries": batch_entries as u64,
+                            "applied": batch_applied as u64,
+                            "bytes": batch_bytes as u64,
+                            "commit_ms": current_commit_ms,
+                        },
                     );
                 }
                 summary.applied_entries = summary.applied_entries.saturating_add(batch_applied);
@@ -1367,18 +1353,17 @@ where
         if result.is_ok() {
             transaction_batches = transaction_batches.saturating_add(1);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "metadata_import",
                     "batch_commit",
-                    None,
-                    0,
-                    &[
-                        ("batch", serde_json::Value::from(transaction_batches as u64)),
-                        ("entries", serde_json::Value::from(batch_entries as u64)),
-                        ("applied", serde_json::Value::from(batch_applied as u64)),
-                        ("bytes", serde_json::Value::from(batch_bytes as u64)),
-                        ("commit_ms", serde_json::Value::from(current_commit_ms)),
-                    ],
+                    seq = 0,
+                    {
+                        "batch": transaction_batches as u64,
+                        "entries": batch_entries as u64,
+                        "applied": batch_applied as u64,
+                        "bytes": batch_bytes as u64,
+                        "commit_ms": current_commit_ms,
+                    },
                 );
             }
         }
@@ -1429,7 +1414,7 @@ where
     } else {
         "success"
     };
-    crate::logger::log(format!(
+    crate::log!(
         "metadata import: outcome={outcome} entries={} applied={} virtual={} bytes={} \
          manifest_ms={manifest_ms:.1} preflight_ms={preflight_ms:.1} db_open_ms={database_open_ms:.1} \
          apply_ms={apply_ms:.1} target_verify_ms={target_verify_ms:.1} sql_apply_ms={sql_apply_ms:.1} \
@@ -1440,47 +1425,28 @@ where
         applied_virtual_items,
         applied_record_bytes,
         summary.committed.video_pins,
-    ));
+    );
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "metadata_import",
             "apply_summary",
-            None,
-            0,
-            &[
-                ("outcome", serde_json::Value::from(outcome)),
-                (
-                    "entries",
-                    serde_json::Value::from(summary.total_entries as u64),
-                ),
-                (
-                    "applied",
-                    serde_json::Value::from(summary.applied_entries as u64),
-                ),
-                (
-                    "virtual_items",
-                    serde_json::Value::from(applied_virtual_items as u64),
-                ),
-                (
-                    "bytes",
-                    serde_json::Value::from(applied_record_bytes as u64),
-                ),
-                ("manifest_ms", serde_json::Value::from(manifest_ms)),
-                ("preflight_ms", serde_json::Value::from(preflight_ms)),
-                ("db_open_ms", serde_json::Value::from(database_open_ms)),
-                ("apply_ms", serde_json::Value::from(apply_ms)),
-                (
-                    "target_verify_ms",
-                    serde_json::Value::from(target_verify_ms),
-                ),
-                ("sql_apply_ms", serde_json::Value::from(sql_apply_ms)),
-                (
-                    "commits",
-                    serde_json::Value::from(transaction_batches as u64),
-                ),
-                ("commit_ms", serde_json::Value::from(commit_ms)),
-                ("max_commit_ms", serde_json::Value::from(max_commit_ms)),
-            ],
+            seq = 0,
+            {
+                "outcome": outcome,
+                "entries": summary.total_entries as u64,
+                "applied": summary.applied_entries as u64,
+                "virtual_items": applied_virtual_items as u64,
+                "bytes": applied_record_bytes as u64,
+                "manifest_ms": manifest_ms,
+                "preflight_ms": preflight_ms,
+                "db_open_ms": database_open_ms,
+                "apply_ms": apply_ms,
+                "target_verify_ms": target_verify_ms,
+                "sql_apply_ms": sql_apply_ms,
+                "commits": transaction_batches as u64,
+                "commit_ms": commit_ms,
+                "max_commit_ms": max_commit_ms,
+            },
         );
     }
     Ok(summary)
@@ -5011,10 +4977,10 @@ fn validate_container_state(
             }
         }
         if !folder_pin_source_kind_is_known(&pin.source_kind) {
-            crate::logger::log(format!(
-                "metadata import preflight: unsupported folder thumbnail source_kind={} at {} will be skipped",
-                pin.source_kind, entry_path
-            ));
+            crate::log!(
+                "metadata import preflight: unsupported folder thumbnail source at {} will be skipped",
+                entry_path
+            );
             return Ok(());
         }
         let source = portable_folder_pin_source(pin).ok_or_else(|| {
@@ -5576,9 +5542,9 @@ fn switch_tags_to_rollback_journal(conn: &Connection) -> Result<(), TransferErro
                         }
                         TagsRollbackJournalFailure::QueryError(error) => error.clone(),
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "metadata import: tags.db journal mode switch failed ({attempt}/{ATTEMPTS}): {detail}"
-                    ));
+                    );
                     last_failure = Some(failure);
                     if attempt < ATTEMPTS {
                         std::thread::sleep(RETRY_DELAY);
@@ -5605,9 +5571,9 @@ fn switch_tags_to_rollback_journal(conn: &Connection) -> Result<(), TransferErro
         (Ok(()), Err(restore_error)) => Err(restore_error),
         (Err(switch_error), Ok(())) => Err(switch_error),
         (Err(switch_error), Err(restore_error)) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "metadata import: tags.db busy timeout restore failed after journal mode switch failure: {restore_error}"
-            ));
+            );
             Err(switch_error)
         }
     }
@@ -6574,9 +6540,7 @@ fn insert_folder_pin(
             "未対応の代表サムネ種別「{}」をスキップしました",
             pin.source_kind
         );
-        crate::logger::log(format!(
-            "metadata import: skipping folder thumbnail pin at {key}: {reason}"
-        ));
+        crate::log!("metadata import: skipping folder thumbnail pin at {key}: {reason}");
         return Ok(Some(reason));
     }
     let source = portable_folder_pin_source(pin)
@@ -6633,7 +6597,7 @@ fn insert_folder_pin(
     )
     .map_err(db_error)?;
     if let Some(reason) = &skipped {
-        crate::logger::log(format!("metadata import: {key}: {reason}"));
+        crate::log!("metadata import: {key}: {reason}");
     }
     Ok(skipped)
 }
@@ -7101,10 +7065,10 @@ fn cleanup_bundle_generations(bundle_dir: &Path, keep: &str) {
             .ok()
             .is_some_and(|metadata| metadata.is_dir() && !metadata_is_reparse(&metadata));
         if removable && let Err(error) = fs::remove_dir_all(&path) {
-            crate::logger::log(format!(
+            crate::log!(
                 "metadata export: unpublished generation cleanup failed {}: {error}",
                 path.display()
-            ));
+            );
         }
     }
 }

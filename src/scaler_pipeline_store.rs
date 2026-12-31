@@ -158,7 +158,7 @@ impl ScalerPipelineStore {
         if self.device == *device {
             return true;
         }
-        crate::logger::log("scaler pipeline store: different GPU device; using context creation");
+        crate::log!("scaler pipeline store: different GPU device; using context creation");
         false
     }
 
@@ -184,10 +184,10 @@ impl ScalerPipelineStore {
                     let result = match result {
                         Ok(result) => result,
                         Err(_) => {
-                            crate::logger::log(&format!(
+                            crate::log!(
                                 "scaler pipeline prebuild {}: worker panicked",
                                 kind.as_str()
-                            ));
+                            );
                             "failed"
                         }
                     };
@@ -199,10 +199,10 @@ impl ScalerPipelineStore {
                     );
                 })
             {
-                crate::logger::log(&format!(
+                crate::log!(
                     "scaler pipeline prebuild {}: could not start worker: {error}",
                     kind.as_str()
-                ));
+                );
             }
         };
         match kind {
@@ -274,10 +274,10 @@ fn build_with_scopes<T>(
     }) {
         Ok(value) => Some(value),
         Err(errors) => {
-            crate::logger::log(&format!(
+            crate::log!(
                 "scaler pipeline creation {} failed: {errors:?}",
                 kind.as_str()
-            ));
+            );
             None
         }
     }

@@ -75,7 +75,7 @@ pub fn model_path() -> Option<PathBuf> {
     match crate::addon::scan_for_kind(AddonKind::Asr, &addon_root(), &AtomicBool::new(false)) {
         AddonStatus::Valid { model_path, .. } => Some(model_path),
         AddonStatus::Corrupt(error) => {
-            crate::logger::log(format!("[ASR addon] {error}"));
+            crate::log!("[ASR addon] {error}");
             None
         }
         AddonStatus::Missing => None,

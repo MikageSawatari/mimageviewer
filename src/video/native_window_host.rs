@@ -464,9 +464,9 @@ impl NativeWindowHost {
                         regions,
                     },
                     Err(error) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "native-presenter: HUD overlay HWND creation failed, fallback: {error}"
-                        ));
+                        );
                         NativeOwnedWindows::PresenterOnly { presenter }
                     }
                 }
@@ -875,11 +875,11 @@ impl NativeWindowHost {
         } else {
             super::native_window::set_in_window_video_child(0);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] show_for_placement placement={} activate={activate_on_show} \
              show={show_ms:.1}ms set_focus={focus_ms:.1}",
             placement.label(),
-        ));
+        );
         shown
     }
 
@@ -898,43 +898,21 @@ impl NativeWindowHost {
                     let report =
                         super::native_window::claim_foreground(self.hwnd().0 as usize as u64);
                     let post_thread_focus_hwnd = super::native_window::thread_focus_hwnd();
-                    crate::perf::event(
+                    crate::perf_event!(
                         "native_presenter",
                         "text_input_focus_claim",
-                        None,
-                        0,
-                        &[
-                            (
-                                "target_hwnd",
-                                serde_json::Value::from(focus_state.target_id),
-                            ),
-                            ("foreground_hwnd", serde_json::Value::from(foreground_hwnd)),
-                            (
-                                "thread_focus_hwnd",
-                                serde_json::Value::from(focus_state.thread_focus_id),
-                            ),
-                            (
-                                "post_foreground_hwnd",
-                                serde_json::Value::from(report.post_foreground_hwnd),
-                            ),
-                            (
-                                "post_thread_focus_hwnd",
-                                serde_json::Value::from(post_thread_focus_hwnd),
-                            ),
-                            (
-                                "attach_thread_input_ok",
-                                serde_json::Value::from(report.attach_thread_input_ok),
-                            ),
-                            (
-                                "set_foreground_ok",
-                                serde_json::Value::from(report.set_foreground_ok),
-                            ),
-                            (
-                                "set_active_ok",
-                                serde_json::Value::from(report.set_active_ok),
-                            ),
-                            ("set_focus_ok", serde_json::Value::from(report.set_focus_ok)),
-                        ],
+                        seq = 0,
+                        {
+                            "target_hwnd": focus_state.target_id,
+                            "foreground_hwnd": foreground_hwnd,
+                            "thread_focus_hwnd": focus_state.thread_focus_id,
+                            "post_foreground_hwnd": report.post_foreground_hwnd,
+                            "post_thread_focus_hwnd": post_thread_focus_hwnd,
+                            "attach_thread_input_ok": report.attach_thread_input_ok,
+                            "set_foreground_ok": report.set_foreground_ok,
+                            "set_active_ok": report.set_active_ok,
+                            "set_focus_ok": report.set_focus_ok,
+                        },
                     );
                 }
                 NativeWindowIntent::MoveSeekCursor { delta, bounds } => {
@@ -974,7 +952,7 @@ impl NativeWindowHost {
             let himc = ImmGetContext(hwnd);
             if !himc.0.is_null() {
                 if !ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0).as_bool() {
-                    crate::logger::log("native IME composition interrupt failed");
+                    crate::log!("native IME composition interrupt failed");
                 }
                 let _ = ImmReleaseContext(hwnd, himc);
             }
@@ -1312,26 +1290,19 @@ impl NativeWindowHost {
         if self.last_region_hash != Some(new_hash) {
             if crate::perf::is_enabled() {
                 let (output_id, window_epoch) = self.diagnostics.correlation_key();
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "hud_region_publish",
-                    None,
-                    0,
-                    &[
-                        ("output_id", serde_json::Value::from(output_id)),
-                        ("window_epoch", serde_json::Value::from(window_epoch)),
-                        ("region_hash", serde_json::Value::from(new_hash)),
-                        (
-                            "region_count",
-                            serde_json::Value::from(regions.len() as i64),
-                        ),
-                        ("regions_empty", serde_json::Value::from(regions.is_empty())),
-                        (
-                            "was_empty",
-                            serde_json::Value::from(self.last_regions_empty),
-                        ),
-                        ("toast_active", serde_json::Value::from(toast_active)),
-                    ],
+                    seq = 0,
+                    {
+                        "output_id": output_id,
+                        "window_epoch": window_epoch,
+                        "region_hash": new_hash,
+                        "region_count": regions.len() as i64,
+                        "regions_empty": regions.is_empty(),
+                        "was_empty": self.last_regions_empty,
+                        "toast_active": toast_active,
+                    },
                 );
             }
             self.last_region_hash = Some(new_hash);
@@ -1568,12 +1539,12 @@ fn log_detached_native_set_window_pos(
     if !detached_window_debug_enabled() {
         return;
     }
-    crate::logger::log(format!(
+    crate::log!(
         "[detached-window-debug] placement_trace source={source} \
          event=native_set_window_pos hwnd=0x{:x} pos=({x},{y}) size={width}x{height} {}",
         hwnd.0 as usize,
         detail.as_ref()
-    ));
+    );
 }
 
 #[cfg(test)]

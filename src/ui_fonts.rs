@@ -273,15 +273,14 @@ fn build_font_definitions(
 
 fn emit_font_definitions_build(started: Instant, cache: &str) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "ui_fonts",
             "font_definitions_build",
-            None,
-            0,
-            &[
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("cache", cache.into()),
-            ],
+            seq = 0,
+            {
+                "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                "cache": cache,
+            },
         );
     }
 }
@@ -505,17 +504,17 @@ fn install_primary_fonts(
         } => match load_selected_font(path, *face_index) {
             Ok(file) if selected_face_is_eligible(file.bytes(), file.font.index) => Some(file),
             Ok(_) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "ui_fonts: selected face is not an eligible Japanese upright font path={} index={face_index}; using default",
                     path.display()
-                ));
+                );
                 None
             }
             Err(err) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "ui_fonts: selected font unavailable path={} index={face_index}: {err}; using default",
                     path.display()
-                ));
+                );
                 None
             }
         },
@@ -648,10 +647,10 @@ fn legacy_037_fallback_y_offset_factor(
     // selected-primary target and clamp stage. Conversion is a separate step.
     match fallback.y_offset {
         FallbackYOffset::Fixed(value) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "ui_fonts: {} legacy037 alignment fixed scale={:.3} factor={:.4}",
                 fallback.name, fallback.scale, value
-            ));
+            );
             value
         }
         FallbackYOffset::AlignGlyphCenter {
@@ -667,7 +666,7 @@ fn legacy_037_fallback_y_offset_factor(
                 //     == -target_center * size
                 let factor = (fallback_center - target.center_y / scale)
                     .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
-                crate::logger::log(format!(
+                crate::log!(
                     "ui_fonts: {} legacy037 alignment derived target_center={:.4} fallback_center={:.4} scale={:.3} factor={:.4} samples={}",
                     fallback.name,
                     target.center_y,
@@ -675,7 +674,7 @@ fn legacy_037_fallback_y_offset_factor(
                     scale,
                     factor,
                     samples.iter().collect::<String>()
-                ));
+                );
                 Some(factor)
             })
             .unwrap_or(fallback_offset),
@@ -703,7 +702,7 @@ fn legacy_037_fallback_y_offset_factor(
                             - fallback_center);
                 let factor = ((target_visual_center - fallback_visual_center) / scale)
                     .clamp(-DERIVED_Y_OFFSET_CLAMP, DERIVED_Y_OFFSET_CLAMP);
-                crate::logger::log(format!(
+                crate::log!(
                     "ui_fonts: {} legacy037 row alignment target_center={:.4} fallback_center={:.4} target_ascent={:.4} fallback_ascent={:.4} target_row={:.4} fallback_row={:.4} scale={:.3} factor={:.4} samples={}",
                     fallback.name,
                     target.center_y,
@@ -715,7 +714,7 @@ fn legacy_037_fallback_y_offset_factor(
                     scale,
                     factor,
                     samples.iter().collect::<String>()
-                ));
+                );
                 Some(factor)
             })
             .unwrap_or(fallback_offset),

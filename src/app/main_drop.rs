@@ -274,7 +274,7 @@ impl App {
             &request.destination,
             resolve_books_root,
         ) {
-            crate::logger::log(format!("shell_transfer: rejected: {reason}"));
+            crate::log!("shell_transfer: rejected: {reason}");
             self.show_feedback_warning(reason);
             return;
         }
@@ -327,10 +327,10 @@ impl App {
                     self.notify_detached_viewer_editing_grid_input_blocked(ctx);
                 }
                 DropRequest::GridFiles(paths) if self.sidecar_restore_active() => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "file_drop: discarded {} path(s) during sidecar restore",
                         paths.len()
-                    ));
+                    );
                 }
                 DropRequest::GridFiles(paths) => grid(self, paths),
                 DropRequest::FolderTransfer(_, DropPlace::Grid)
@@ -342,7 +342,7 @@ impl App {
                 }
                 DropRequest::FolderTransfer(request, _) => self.submit_shell_transfer(ctx, request),
                 DropRequest::Failed(message) => {
-                    crate::logger::log(format!("main_drop: {message}"));
+                    crate::log!("main_drop: {message}");
                     self.show_feedback_warning(message);
                 }
             }
@@ -487,7 +487,7 @@ impl App {
             && let Err(reason) =
                 self.shell_transfer_submission_admission_with(ctx, &folder, resolve_books_root)
         {
-            crate::logger::log(format!("shell_transfer: rejected: {reason}"));
+            crate::log!("shell_transfer: rejected: {reason}");
             self.show_feedback_warning(reason);
             return;
         }
@@ -504,13 +504,7 @@ impl App {
         let started_at = std::time::Instant::now();
         let perf_seq = self.input_seq;
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "shell_paste",
-                "submit",
-                None,
-                perf_seq,
-                &[("origin", serde_json::Value::from(origin.perf_tag()))],
-            );
+            crate::perf_event!("shell_paste", "submit", seq = perf_seq, {"origin": origin.perf_tag()});
         }
         let activity = self.idle_file_activity();
         match self.shell_paste_service.submit_with_activity(
@@ -530,9 +524,7 @@ impl App {
                 self.refresh_main_drop_admission(ctx);
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "shell_paste: invocation submission failed: {error}"
-                ));
+                crate::log!("shell_paste: invocation submission failed: {error}");
                 self.finish_shell_paste_invocation(
                     ctx,
                     selection_id,
@@ -556,7 +548,7 @@ impl App {
                 return;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                crate::logger::log("shell_paste: invocation worker disconnected");
+                crate::log!("shell_paste: invocation worker disconnected");
                 None
             }
             Ok(completion) => Some(completion),
@@ -568,16 +560,14 @@ impl App {
             ),
             Some(Ok(())) => (ShellPasteOutcome::Invoked, None),
             Some(Err(ShellPasteError::Start(error))) => {
-                crate::logger::log(format!(
-                    "shell_paste: invocation worker unavailable: {error}"
-                ));
+                crate::log!("shell_paste: invocation worker unavailable: {error}");
                 (
                     ShellPasteOutcome::StartFailed,
                     Some(SHELL_PASTE_START_FAILURE),
                 )
             }
             Some(Err(ShellPasteError::Invocation(error))) => {
-                crate::logger::log(format!("shell_paste: invocation failed: {error}"));
+                crate::log!("shell_paste: invocation failed: {error}");
                 (ShellPasteOutcome::Failed, None)
             }
         };

@@ -44,18 +44,24 @@ impl EmptyItemsReason {
     }
 
     /// ログ 1 行。利用者から送られたログはここを起点に切り分ける。
-    pub(crate) fn log_line(&self) -> String {
+    pub(crate) fn log_line(&self) -> mimageviewer_safe_log::SafeText {
         match self {
-            Self::PdfWorkerLost => "empty items: pdf enumerate worker disconnected".to_string(),
+            Self::PdfWorkerLost => {
+                crate::safe_format!("empty items: pdf enumerate worker disconnected")
+            }
             Self::PdfEnumerateFailed { detail } => {
-                format!("empty items: pdf enumerate failed: {detail}")
+                crate::safe_format!("empty items: pdf enumerate failed: {detail}")
             }
             Self::PdfPasswordRequired => {
-                "empty items: pdf password required, placeholder pages withdrawn".to_string()
+                crate::safe_format!(
+                    "empty items: pdf password required, placeholder pages withdrawn"
+                )
             }
-            Self::ZipWorkerLost => "empty items: zip enumerate worker disconnected".to_string(),
+            Self::ZipWorkerLost => {
+                crate::safe_format!("empty items: zip enumerate worker disconnected")
+            }
             Self::ZipEnumerateFailed { detail } => {
-                format!("empty items: zip enumerate failed: {detail}")
+                crate::safe_format!("empty items: zip enumerate failed: {detail}")
             }
         }
     }
@@ -72,10 +78,12 @@ mod tests {
             detail: "PdfiumLibraryInternalError(Unknown)".to_string(),
         };
         assert!(!reason.message().contains("Pdfium"));
-        assert!(
-            reason
-                .log_line()
-                .contains("PdfiumLibraryInternalError(Unknown)")
+        assert_eq!(
+            reason.log_line(),
+            crate::safe_format!(
+                "empty items: pdf enumerate failed: {}",
+                "PdfiumLibraryInternalError(Unknown)".to_string()
+            )
         );
     }
 

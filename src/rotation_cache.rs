@@ -231,24 +231,18 @@ impl RotationCache {
                     return;
                 }
                 if let Some(error) = &error {
-                    crate::logger::log(format!(
-                        "still-seek rotation read failed; using no rotation: {error}"
-                    ));
+                    crate::log!("still-seek rotation read failed; using no rotation: {error}");
                 }
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "still_seek",
                         "rotation_read",
-                        None,
-                        generation,
-                        &[
-                            (
-                                "ms",
-                                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("items", serde_json::json!(result.len())),
-                            ("failed", serde_json::json!(error.is_some())),
-                        ],
+                        seq = generation,
+                        {
+                            "ms": started.elapsed().as_secs_f64() * 1000.0,
+                            "items": result.len(),
+                            "failed": error.is_some(),
+                        },
                     );
                 }
                 if tx.send(result).is_ok() {

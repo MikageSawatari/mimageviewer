@@ -370,7 +370,7 @@ impl BookResumeDb {
         let (position, status) = match result {
             Ok(position) => (position, writer_status),
             Err(e) => {
-                crate::logger::log(format!("book-resume: proven position read failed: {e}"));
+                crate::log!("book-resume: proven position read failed: {e}");
                 (None, Err(e))
             }
         };
@@ -624,7 +624,7 @@ impl BookResumeWriter {
                 let mut db = match BookResumeDb::open_at(&path) {
                     Ok(db) => db,
                     Err(e) => {
-                        crate::logger::log(format!("book-resume writer: DB open failed: {e}"));
+                        crate::log!("book-resume writer: DB open failed: {e}");
                         // Receiverを閉じると後続要求もDisconnectedとして完了する。
                         return;
                     }
@@ -632,18 +632,14 @@ impl BookResumeWriter {
                 let meter_ready = match db.migrate_meter_columns() {
                     Ok(()) => true,
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "book-resume writer: meter migration failed: {e}"
-                        ));
+                        crate::log!("book-resume writer: meter migration failed: {e}");
                         false
                     }
                 };
                 let (values, status) = match db.read_positions() {
                     Ok(values) => (values, Ok(())),
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "book-resume writer: positions read failed: {e}"
-                        ));
+                        crate::log!("book-resume writer: positions read failed: {e}");
                         (HashMap::new(), Err(e))
                     }
                 };
@@ -671,7 +667,7 @@ impl BookResumeWriter {
                                 meter_ready,
                             );
                             if let Err(e) = &result {
-                                crate::logger::log(format!("book-resume writer: set failed: {e}"));
+                                crate::log!("book-resume writer: set failed: {e}");
                             }
                             let seq =
                                 position_fence_seq.expect("Record advances the position fence");
@@ -738,9 +734,9 @@ impl BookResumeWriter {
                             match positions {
                                 Ok(values) => snapshot.values = values,
                                 Err(e) => {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "book-resume writer: positions refresh failed: {e}"
-                                    ));
+                                    );
                                     snapshot.status = Err(e);
                                 }
                             }
@@ -764,9 +760,7 @@ impl BookResumeWriter {
                             let position = match db.read_position(&key) {
                                 Ok(position) => position,
                                 Err(e) => {
-                                    crate::logger::log(format!(
-                                        "book-resume writer: position read failed: {e}"
-                                    ));
+                                    crate::log!("book-resume writer: position read failed: {e}");
                                     status = Err(e);
                                     None
                                 }
@@ -781,9 +775,7 @@ impl BookResumeWriter {
                         Command::Clear(tx) => {
                             let result = db.clear_all().map_err(|e| e.to_string());
                             if let Err(e) = &result {
-                                crate::logger::log(format!(
-                                    "book-resume writer: clear failed: {e}"
-                                ));
+                                crate::log!("book-resume writer: clear failed: {e}");
                             }
                             {
                                 let seq =
@@ -830,7 +822,7 @@ impl BookResumeWriter {
                 state,
             }),
             Err(e) => {
-                crate::logger::log(format!("book-resume writer: thread spawn failed: {e}"));
+                crate::log!("book-resume writer: thread spawn failed: {e}");
                 None
             }
         }

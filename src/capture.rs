@@ -272,10 +272,10 @@ pub fn open_output_dir_async(output_dir: PathBuf) {
         .name("capture-open-dir".into())
         .spawn(move || {
             if let Err(err) = std::fs::create_dir_all(&output_dir) {
-                crate::logger::log(format!(
+                crate::log!(
                     "capture output dir create failed: {}: {err}",
                     output_dir.display()
-                ));
+                );
                 return;
             }
             #[cfg(windows)]
@@ -284,10 +284,10 @@ pub fn open_output_dir_async(output_dir: PathBuf) {
                     .arg(&output_dir)
                     .spawn()
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "capture output dir open failed: {}: {err}",
                         output_dir.display()
-                    ));
+                    );
                 }
             }
             #[cfg(not(windows))]
@@ -305,11 +305,11 @@ pub fn reveal_path_async(path: PathBuf) {
             #[cfg(windows)]
             {
                 if let Err(err) = reveal_path_in_shell(&path) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "capture reveal failed: {}: HRESULT=0x{:08X}: {err}",
                         path.display(),
                         err.code().0
-                    ));
+                    );
                     if let Some(parent) = path.parent() {
                         let _ = std::process::Command::new("explorer.exe")
                             .arg(parent)

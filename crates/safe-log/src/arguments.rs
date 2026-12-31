@@ -399,6 +399,8 @@ sensitive!(rusqlite::ffi::Error, value => sqlite_code(value));
 #[cfg(feature = "uuid")]
 sensitive!(uuid::Uuid, value => redact::text(&value.to_string()));
 
+sensitive!(crate::StableId, value => redact::stable_id(value.0));
+
 impl sealed::Sealed for RoundedBytes {}
 impl Known for RoundedBytes {
     fn render(&self, spec: Spec<'_>) -> SafeText {

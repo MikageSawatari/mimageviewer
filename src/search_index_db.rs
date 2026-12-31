@@ -154,17 +154,17 @@ impl SearchIndexDb {
     /// connection lock before this call. Every error is logged, but reservation
     /// and notification are admitted only once for this DB, across all roots.
     pub(crate) fn report_write_failure(&self, origin: &str, path: &Path, error: &rusqlite::Error) {
-        crate::logger::log(format!(
+        crate::log!(
             "name-index: {origin} failed for {}: {error}; detail={error:?}",
             path.display()
-        ));
+        );
         self.failure_notices.update.call_once(|| {
             let notice = match self.request_rebuild_on_next_start() {
                 Ok(()) => NAME_UPDATE_FAILURE_NOTICE,
                 Err(marker_error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "name-index: rebuild reservation failed: {marker_error}; detail={marker_error:?}"
-                    ));
+                    );
                     NAME_REBUILD_REQUEST_FAILURE_NOTICE
                 }
             };
@@ -174,10 +174,10 @@ impl SearchIndexDb {
 
     /// A completed scan's marker is bookkeeping, not damaged index rows.
     pub(crate) fn report_scan_marker_failure(&self, root: &Path, error: &rusqlite::Error) {
-        crate::logger::log(format!(
+        crate::log!(
             "name-index: scan marker write failed for {}: {error}; detail={error:?}",
             root.display()
-        ));
+        );
         self.failure_notices.scan_marker.call_once(|| {
             self.failure_notices
                 .pending
@@ -956,9 +956,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     if has_obsolete_col > 0 {
         conn.execute("ALTER TABLE entries DROP COLUMN favorite_root_display", [])?;
-        crate::logger::log(
-            "search_index_db: migrated — dropped obsolete favorite_root_display column",
-        );
+        crate::log!("search_index_db: migrated — dropped obsolete favorite_root_display column");
     }
 
     // Migration 2 (2026-04 Codex P2 #2): PRIMARY KEY を `path` 単独から
@@ -983,7 +981,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     };
     if old_pk_is_path_only {
         conn.execute("DELETE FROM scanned_once", [])?;
-        crate::logger::log("search_index_db: migrating PRIMARY KEY (path) → (favorite_root, path)");
+        crate::log!("search_index_db: migrating PRIMARY KEY (path) → (favorite_root, path)");
         conn.execute_batch(
             "CREATE TABLE entries_new (
                  path                  TEXT NOT NULL,
@@ -1006,7 +1004,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              CREATE INDEX IF NOT EXISTS idx_entries_fav_updated \
                  ON entries(favorite_root, updated_at);",
         )?;
-        crate::logger::log("search_index_db: migration complete");
+        crate::log!("search_index_db: migration complete");
     }
 
     // 前回プロセスが書き込んだ最大 stamp で WRITE_STAMP floor を引き上げる。
@@ -1040,7 +1038,7 @@ fn rebuild_names_if_requested(conn: &Connection) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM scanned_once", [])?;
     tx.execute("DELETE FROM name_index_rebuild_state", [])?;
     tx.commit()?;
-    crate::logger::log("search_index_db: rebuilding name index after failed clear".to_owned());
+    crate::log!("search_index_db: rebuilding name index after failed clear");
     Ok(())
 }
 

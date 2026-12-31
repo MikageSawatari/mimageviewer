@@ -357,7 +357,7 @@ impl Device {
             &mut backend,
         ) {
             // Flash errors are cosmetic and one-shot, never HostFailure/rebuild.
-            crate::logger::log(format!("[RefBoard] item flash: {error}"));
+            crate::log!("[RefBoard] item flash: {error}");
         }
         Ok(drawn_marks)
     }

@@ -74,7 +74,7 @@ impl App {
         }
         state.error = None;
         if !self.settings.save_checked() {
-            crate::logger::log("image combine: cannot persist presets");
+            crate::log!("image combine: cannot persist presets");
             self.show_feedback_error("プリセットを保存できませんでした".into());
         }
     }

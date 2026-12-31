@@ -570,6 +570,16 @@ impl RoundedBytes {
     }
 }
 
+/// A persistent numeric identifier that must be process-local in diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StableId(u64);
+
+impl StableId {
+    pub fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 #[cfg(feature = "test-script")]
 pub struct ScriptMarker<'a>(&'a str);
 

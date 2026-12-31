@@ -248,7 +248,7 @@ impl Drop for ShellPasteService {
             // Disconnect first; the worker then observes shutdown after waking.
             drop(endpoint.sender);
             if let Err(error) = endpoint.wake.signal() {
-                crate::logger::log(format!("shell_paste: shutdown wake failed: {error}"));
+                crate::log!("shell_paste: shutdown wake failed: {error}");
             }
         }
     }
@@ -457,7 +457,7 @@ mod native {
             if unsafe { MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, QS_ALLINPUT) }
                 == WAIT_FAILED
             {
-                crate::logger::log("shell_paste: message wait failed".to_owned());
+                crate::log!("shell_paste: message wait failed");
                 return;
             }
         }

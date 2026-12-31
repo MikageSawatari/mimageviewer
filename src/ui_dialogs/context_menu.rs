@@ -1512,32 +1512,26 @@ impl crate::app::App {
         let target_kind = native_grid_context_menu_target_kind(&target);
         let prepare_ms = prepare_t0.elapsed().as_secs_f64() * 1000.0;
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_menu",
                 "app_prepare",
-                Some(target_kind),
-                self.input_seq,
-                &[
-                    ("ms", serde_json::Value::from(prepare_ms)),
-                    (
-                        "path_count",
-                        serde_json::Value::from(shell_paths.len() as u64),
-                    ),
-                    ("miv_count", serde_json::Value::from(miv_count as u64)),
-                    (
-                        "folder_context",
-                        serde_json::Value::from(target.is_folder_context),
-                    ),
-                    ("checked", serde_json::Value::from(target.has_checked)),
-                ],
+                optional_key = Some(target_kind),
+                seq = self.input_seq,
+                {
+                    "ms": prepare_ms,
+                    "path_count": shell_paths.len() as u64,
+                    "miv_count": miv_count as u64,
+                    "folder_context": target.is_folder_context,
+                    "checked": target.has_checked,
+                },
             );
         }
         if prepare_ms >= 80.0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "native_context_menu: slow app_prepare {prepare_ms:.1}ms target={target_kind} paths={} miv_items={}",
                 shell_paths.len(),
                 miv_count
-            ));
+            );
         }
         let background_folder = target
             .is_folder_context
@@ -1617,9 +1611,7 @@ impl crate::app::App {
                 }
             }
             NativeContextMenuResult::Fallback { reason } => {
-                crate::logger::log(format!(
-                    "native_context_menu: fallback to egui menu: {reason}"
-                ));
+                crate::log!("native_context_menu: fallback to egui menu: {reason}");
                 NativeGridContextMenuOutcome::Fallback
             }
         }
@@ -1758,10 +1750,10 @@ impl crate::app::App {
             .iter()
             .map(|item| item.label.as_str())
             .collect();
-        crate::logger::log(format!(
+        crate::log!(
             "native_context_menu: external_tools count={} labels={labels:?}",
             external_items.len()
-        ));
+        );
         let external_tools = external_items
             .into_iter()
             .map(|entry| ExternalToolMenuEntry {
@@ -3426,7 +3418,7 @@ fn copy_image_to_clipboard(
                 ) {
                     Ok(image) => image,
                     Err(error) => {
-                        crate::logger::log(format!("RAW clipboard decode failed: {error}"));
+                        crate::log!("RAW clipboard decode failed: {error}");
                         return;
                     }
                 }
@@ -3485,7 +3477,7 @@ fn copy_zip_image_to_clipboard(
                 ) {
                     Ok(image) => image,
                     Err(error) => {
-                        crate::logger::log(format!("ZIP RAW clipboard decode failed: {error}"));
+                        crate::log!("ZIP RAW clipboard decode failed: {error}");
                         return;
                     }
                 }
@@ -3624,7 +3616,7 @@ fn write_rgba_to_clipboard(
                 Ok(png) => png,
                 Err(error) => {
                     // PNG is supplementary: CF_DIB remains the success condition.
-                    crate::logger::log(format!("Clipboard PNG encoding failed: {error}"));
+                    crate::log!("Clipboard PNG encoding failed: {error}");
                     None
                 }
             }

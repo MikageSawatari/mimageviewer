@@ -138,7 +138,7 @@ impl WorkerContext {
                 match db.map(|db| db.get_key_checked(key)) {
                     Some(Ok(rotation)) => rotation.unwrap_or_default(),
                     Some(Err(error)) => {
-                        crate::logger::log(format!("remote cover rotation read failed: {error}"));
+                        crate::log!("remote cover rotation read failed: {error}");
                         crate::rotation_db::Rotation::None
                     }
                     None => crate::rotation_db::Rotation::None,
@@ -586,9 +586,7 @@ impl ThumbnailEngine {
                 Ok(catalog) => Some(Arc::new(catalog)),
                 Err(_) if !access.is_admitted(admission) => None,
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "remote_ipc: thumbnail catalog open failed: {error}"
-                    ));
+                    crate::log!("remote_ipc: thumbnail catalog open failed: {error}");
                     None
                 }
             };
@@ -851,10 +849,10 @@ impl ThumbnailEngine {
             if !invalid {
                 return result;
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: invalid audio sidecar fallback path={}",
                 sidecar.logical.display()
-            ));
+            );
         }
         let pixels = crate::audio_thumbnail::generate(
             &resolved.logical,
@@ -957,10 +955,10 @@ impl ThumbnailEngine {
             if crate::catalog::decode_thumb_to_color_image(&pin.thumb_webp).is_some() {
                 return Ok(pin.thumb_webp);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: invalid video pin WebP path={}",
                 resolved.logical.display()
-            ));
+            );
         }
 
         if let Some(source_address) = source_address

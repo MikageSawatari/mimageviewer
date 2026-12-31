@@ -344,11 +344,11 @@ pub(crate) fn spawn_archive_scan(
             match crate::rar_loader::volume_proof(&src) {
                 Ok(crate::rar_loader::RarVolumeProof::Subsequent { first }) => {
                     check_cancel()?;
-                    crate::logger::log(format!(
+                    crate::log!(
                         "archive_open: reject_subsequent_rar src={} first={}",
                         src.display(),
                         first.display(),
-                    ));
+                    );
                     return Ok(ArchiveScanOutcome::Rejected {
                         message: later_rar_volume_message(&first),
                     });
@@ -416,10 +416,10 @@ pub(crate) fn spawn_archive_scan(
             && summary.image_count == 0
             && summary.nested_archive_count == 0
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "archive_open: rar_scan_no_images_after_password src={} images=0 nested=0",
                 source.display(),
-            ));
+            );
             return Ok(ArchiveScanOutcome::Rejected {
                 message: RAR_NO_IMAGES_MESSAGE.to_string(),
             });
@@ -560,12 +560,12 @@ impl App {
         authority: Option<Box<crate::app::archive_root_list_fallback::RootListAuthority>>,
     ) -> bool {
         if let crate::app::OpenRequestOwner::DetachedGridArchive(detached_owner) = &owner {
-            crate::logger::log(format!(
+            crate::log!(
                 "[detached-grid-archive] reject main cache navigation id={} source={} cache={}",
                 detached_owner.request_id,
                 src.display(),
                 cached_zip.display()
-            ));
+            );
             return false;
         }
         if let crate::app::OpenRequestOwner::Bookmark(bookmark_owner) = &owner
@@ -1460,12 +1460,11 @@ impl App {
             }
             if crate::perf::is_enabled() {
                 let archive_key = crate::path_key::normalize_keep_drive(&src);
-                crate::perf::event(
+                crate::perf_event!(
                     "archive",
                     "pending_direct_nav_consume",
-                    Some(&archive_key),
-                    input_seq,
-                    &[],
+                    optional_key = Some(&archive_key),
+                    seq = input_seq
                 );
             }
             if let ArchiveConvertCompletionPolicy::DetachedGridArchive(_, owner) = &mut completion {
@@ -1517,10 +1516,10 @@ impl App {
                 // The user may have replaced snapshot generation N while the hidden direct-read
                 // probe was running. This is a stale asynchronous completion, not a current user
                 // action, so discard it without surfacing the normal scope-refusal toast.
-                crate::logger::log(format!(
+                crate::log!(
                     "archive direct completion refused by current snapshot scope source={}",
                     src.display()
-                ));
+                );
                 if let ArchiveConvertCompletionPolicy::Bookmark(_, owner) = &completion {
                     self.cancel_bookmark_open_request(
                         owner.request_id,
@@ -1761,9 +1760,8 @@ impl App {
                                 owner,
                                 "archive_detached_pending_navigation_policy_rejected",
                             ),
-                        ArchiveConvertCompletionPolicy::SiblingZip(_) => crate::logger::log(
+                        ArchiveConvertCompletionPolicy::SiblingZip(_) => crate::log!(
                             "archive conversion: sibling completion rejected pending navigation"
-                                .to_string(),
                         ),
                         ArchiveConvertCompletionPolicy::Navigation(_)
                         | ArchiveConvertCompletionPolicy::MainGridArchive(_, _)
@@ -2110,12 +2108,11 @@ impl App {
                     }
                     if crate::perf::is_enabled() {
                         let archive_key = crate::path_key::normalize_keep_drive(&state.src_path);
-                        crate::perf::event(
+                        crate::perf_event!(
                             "archive",
                             "pending_direct_nav_publish",
-                            Some(&archive_key),
-                            state.input_seq,
-                            &[],
+                            optional_key = Some(&archive_key),
+                            seq = state.input_seq
                         );
                     }
                 }
@@ -2418,21 +2415,21 @@ impl App {
                                         .prune_to_size_limit_locked(archive_cache_max_bytes, &src)
                                     {
                                         Ok(removed) if removed > 0 => {
-                                            crate::logger::log(format!(
+                                            crate::log!(
                                                 "archive_cache: pruned {removed} entries to stay under {} bytes",
                                                 archive_cache_max_bytes
-                                            ));
+                                            );
                                         }
                                         Ok(_) => {}
-                                        Err(e) => crate::logger::log(format!(
+                                        Err(e) => crate::log!(
                                             "archive_cache: prune_to_size_limit failed: {e}"
-                                        )),
+                                        ),
                                     }
                                 }
                             }
-                            Err(e) => crate::logger::log(format!(
-                                "archive_cache: record failed after convert: {e}"
-                            )),
+                            Err(e) => {
+                                crate::log!("archive_cache: record failed after convert: {e}")
+                            }
                         }
                     }
                     ArchiveConvertMsg::ConvertDone(Ok((summary, dst, cached_size)))

@@ -507,9 +507,9 @@ impl CreativeLutLibrary {
                             self.managed_migrated.insert(id);
                             changed = true;
                         }
-                        Err(error) => crate::logger::log(format!(
+                        Err(error) => crate::log!(
                             "creative LUT managed-copy migration failed for {id}: {error}"
-                        )),
+                        ),
                     }
                 }
                 remove_managed_creative_luts_async(stale_ids);
@@ -555,9 +555,7 @@ impl CreativeLutLibrary {
                 self.managed_copy_pending = Some(ManagedCopyBatch { rx });
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "creative LUT managed-copy migration thread failed to start: {error}"
-                ));
+                crate::log!("creative LUT managed-copy migration thread failed to start: {error}");
                 self.managed_copy_pending = None;
             }
         }
@@ -697,9 +695,7 @@ pub fn remove_managed_creative_luts_async(ids: Vec<Uuid>) {
                 if let Err(error) = remove_managed_creative_lut(id)
                     && error.kind() != std::io::ErrorKind::NotFound
                 {
-                    crate::logger::log(format!(
-                        "creative LUT managed copy removal failed for {id}: {error}"
-                    ));
+                    crate::log!("creative LUT managed copy removal failed for {id}: {error}");
                 }
             }
         });

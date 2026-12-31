@@ -647,6 +647,7 @@ mod logging_tests {
                 name: secret.into(),
             };
             let line = request_log_line(tool_name(&command), Instant::now(), &result);
+            let line = line.as_str();
             assert!(line.contains("tool=create_collection"));
             assert!(!line.contains(secret));
             assert!(!line.contains("private"));

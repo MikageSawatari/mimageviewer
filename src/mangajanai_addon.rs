@@ -383,7 +383,7 @@ fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError>
         )
         .unwrap_or_else(|message| {
             // Startup inconsistencies are logged once, without a UI notification.
-            crate::logger::log(format!("[MangaJaNai addon] Startup pack check: {message}"));
+            crate::log!("[MangaJaNai addon] Startup pack check: {message}");
             InstallationState::Missing
         }));
     }
@@ -1006,15 +1006,13 @@ fn run_worker_tasks(
                 let _ = tx.send(Message::ModelsReady(state));
             },
         );
-        crate::perf::event(
+        crate::perf_event!(
             "addon",
             "mangajanai_operation",
-            None,
-            0,
-            &[(
-                "ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            )],
+            seq = 0,
+            {
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
         // A disconnected UI must not discard a command already accepted by this
         // worker (especially a removal reservation, which ignores cancellation).
@@ -1133,7 +1131,7 @@ fn run_owner_task(
 }
 
 fn log_error(message: String) -> AddonEvent {
-    crate::logger::log(format!("[MangaJaNai addon] {message}"));
+    crate::log!("[MangaJaNai addon] {message}");
     AddonEvent::Error { message }
 }
 

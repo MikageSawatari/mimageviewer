@@ -103,6 +103,17 @@ pub(crate) fn text(value: &str) -> String {
     }
 }
 
+pub(crate) fn stable_id(value: u64) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buffer = [b'0'; 18];
+    buffer[1] = b'x';
+    for (index, byte) in value.to_be_bytes().into_iter().enumerate() {
+        buffer[2 + index * 2] = HEX[(byte >> 4) as usize];
+        buffer[3 + index * 2] = HEX[(byte & 15) as usize];
+    }
+    text(std::str::from_utf8(&buffer).expect("ASCII hexadecimal identifier"))
+}
+
 pub(crate) fn text_with_key(value: &str, key: Option<&[u8; 32]>) -> String {
     let len = value.chars().count();
     let Some(id) = number(key, b"text", value.as_bytes()) else {

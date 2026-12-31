@@ -107,7 +107,7 @@ impl App {
         // Local layers normally restore on the next frame; the old index space ends now.
         self.reconcile_page_edit_spread_pivots();
         if was_editing {
-            crate::logger::log(format!("page_edit: ended outgoing tools reason={reason}"));
+            crate::log!("page_edit: ended outgoing tools reason={reason}");
         }
     }
 }

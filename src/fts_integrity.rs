@@ -44,9 +44,7 @@ impl FailureReporter {
             Ok(true) => view.maintenance = MaintenanceState::RebuildOnRestart,
             Ok(false) => {}
             Err(error) => {
-                crate::logger::log(format!(
-                    "fts integrity: read rebuild marker failed: {error:?}"
-                ));
+                crate::log!("fts integrity: read rebuild marker failed: {error:?}");
                 view.maintenance = MaintenanceState::RebuildRequestFailed;
                 view.notifications.push(REBUILD_REQUEST_FAILURE_NOTICE);
             }
@@ -60,17 +58,15 @@ impl FailureReporter {
 
     /// Called only at a terminal result boundary after Directory/writer/DB locks are released.
     pub fn report<E: Display + Debug + ?Sized>(&self, origin: &str, error: &E) {
-        crate::logger::log(format!(
-            "fts integrity: {origin} failed: {error}; detail={error:?}"
-        ));
+        crate::log!("fts integrity: {origin} failed: {error}; detail={error:?}");
         // This method owns and releases the SQLite lock before touching the short UI view.
         let reservation = self.meta.request_item_index_rebuild();
         let (maintenance, notice) = match reservation {
             Ok(()) => (MaintenanceState::RebuildOnRestart, UPDATE_FAILURE_NOTICE),
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "fts integrity: {origin}: rebuild reservation failed: {error}; detail={error:?}"
-                ));
+                );
                 (
                     MaintenanceState::RebuildRequestFailed,
                     REBUILD_REQUEST_FAILURE_NOTICE,

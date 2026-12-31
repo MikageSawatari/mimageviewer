@@ -624,19 +624,15 @@ fn extract_cover_with_spawner<S: WorkerSpawner>(
         Err(EpubConvertError::RenderFailed) => ("worker_exit".into(), 0),
         Err(_) => ("io".into(), 0),
     };
-    crate::perf::event(
+    crate::perf_event!(
         "epub_cover",
         "extract",
-        None,
-        0,
-        &[
-            (
-                "ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            ),
-            ("result", serde_json::json!(outcome)),
-            ("bytes", serde_json::json!(bytes)),
-        ],
+        seq = 0,
+        {
+            "ms": started.elapsed().as_secs_f64() * 1000.0,
+            "result": outcome,
+            "bytes": mimageviewer_safe_log::RoundedBytes::new(bytes as u64),
+        },
     );
     result
 }
@@ -950,9 +946,7 @@ pub fn save_sibling_at<S: WorkerSpawner>(
             Ok(file) => file,
             Err(error) => {
                 if let Err(cleanup_error) = cache.abandon_sibling_reservation(&reserved) {
-                    crate::logger::log(format!(
-                        "epub sibling reservation removal failed: {cleanup_error:?}"
-                    ));
+                    crate::log!("epub sibling reservation removal failed: {cleanup_error:?}");
                 }
                 return Err(EpubConvertError::Io(error));
             }
@@ -961,14 +955,10 @@ pub fn save_sibling_at<S: WorkerSpawner>(
             if let Err(cleanup_error) =
                 epub_cache::discard_unrecorded_sibling_file(&destination_file, reserved.temp_path())
             {
-                crate::logger::log(format!(
-                    "epub sibling unrecorded temp removal failed: {cleanup_error:?}"
-                ));
+                crate::log!("epub sibling unrecorded temp removal failed: {cleanup_error:?}");
             }
             if let Err(cleanup_error) = cache.abandon_sibling_reservation(&reserved) {
-                crate::logger::log(format!(
-                    "epub sibling reservation removal failed: {cleanup_error:?}"
-                ));
+                crate::log!("epub sibling reservation removal failed: {cleanup_error:?}");
             }
             return Err(error.into());
         }
@@ -997,7 +987,7 @@ pub fn save_sibling_at<S: WorkerSpawner>(
             && let Err(error) =
                 epub_cache::discard_unrecorded_sibling_file(&destination_file, reserved.temp_path())
         {
-            crate::logger::log(format!("epub sibling temp removal failed: {error:?}"));
+            crate::log!("epub sibling temp removal failed: {error:?}");
         }
         drop(destination_file);
         result
@@ -1005,9 +995,7 @@ pub fn save_sibling_at<S: WorkerSpawner>(
     if reserved.was_created()
         && let Err(error) = cache.finish_sibling_output(&reserved)
     {
-        crate::logger::log(format!(
-            "epub sibling cleanup deferred to next startup: {error:?}"
-        ));
+        crate::log!("epub sibling cleanup deferred to next startup: {error:?}");
     }
     publish?;
     drop(guard);
@@ -1040,7 +1028,10 @@ pub(crate) fn copy_saved_pdf_metadata(
             "EPUB→PDF saved metadata readback {}: {error}",
             destination.display()
         );
-        crate::logger::log(message.clone());
+        crate::log!(
+            "EPUB→PDF saved metadata readback {}: {error}",
+            destination.display()
+        );
         user_data_errors.push(message);
     }
     let metadata = SavedPdfMetadata {

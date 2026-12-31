@@ -87,10 +87,7 @@ impl App {
         if let Some(recorder) = self.content_identity_recorder.as_ref() {
             let _ = recorder.drain_updates();
         }
-        crate::logger::log(
-            "content_identity: ledger index stale after shared store mutation; reloading"
-                .to_string(),
-        );
+        crate::log!("content_identity: ledger index stale after shared store mutation; reloading");
         self.spawn_content_identity_index_load();
     }
 
@@ -191,15 +188,14 @@ impl App {
                 pending.cancel();
             }
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "content_identity",
                     "detect_enqueue",
-                    Some(&folder_key),
-                    self.input_seq,
-                    &[(
-                        "targets",
-                        serde_json::Value::from(work.detection_targets.len()),
-                    )],
+                    optional_key = Some(&folder_key),
+                    seq = self.input_seq,
+                    {
+                        "targets": work.detection_targets.len(),
+                    },
                 );
             }
             let update_tx = self
@@ -221,15 +217,14 @@ impl App {
                 pending.cancel();
             }
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "content_identity",
                     "backfill_enqueue",
-                    Some(&folder_key),
-                    self.input_seq,
-                    &[(
-                        "targets",
-                        serde_json::Value::from(work.backfill_sources.len()),
-                    )],
+                    optional_key = Some(&folder_key),
+                    seq = self.input_seq,
+                    {
+                        "targets": work.backfill_sources.len(),
+                    },
                 );
             }
             let update_tx = self
@@ -296,30 +291,28 @@ impl App {
             Some(Ok(result)) => {
                 self.content_identity_detection_pending = None;
                 if !self.content_identity_detection_result_is_current(&result) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "content_identity: discarded stale detection result folder={} generation={}",
-                        result.folder_key, result.items_generation
-                    ));
+                        result.folder_key,
+                        result.items_generation
+                    );
                     return;
                 }
                 self.apply_content_identity_ledger_updates(result.ledger_updates);
                 self.log_content_restore_candidates(&result.candidates);
                 self.set_content_restore_candidates(result.candidates);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "content_identity",
                         "detect_ready",
-                        self.current_folder.as_ref().and_then(|path| path.to_str()),
-                        self.input_seq,
-                        &[(
-                            "candidates",
-                            serde_json::Value::from(
-                                self.content_restore_prompt
+                        optional_key = self.current_folder.as_ref().and_then(|path| path.to_str()),
+                        seq = self.input_seq,
+                        {
+                            "candidates": self.content_restore_prompt
                                     .as_ref()
                                     .map(|prompt| prompt.len())
                                     .unwrap_or(0),
-                            ),
-                        )],
+                        },
                     );
                 }
             }
@@ -341,14 +334,14 @@ impl App {
                 self.content_identity_backfill_pending = None;
                 let recorded = result.ledger_updates.len();
                 self.apply_content_identity_ledger_updates(result.ledger_updates);
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: backfill completed recorded={recorded} errors={}",
                     result.errors
-                ));
+                );
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.content_identity_backfill_pending = None;
-                crate::logger::log("content_identity: backfill thread disconnected".to_string());
+                crate::log!("content_identity: backfill thread disconnected");
             }
             Some(Err(mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(POLL_INTERVAL),
             None => {}
@@ -382,10 +375,10 @@ impl App {
                 for update in self.content_identity_updates_before_load.drain(..) {
                     index.upsert(update);
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: loaded {} ledger rows for detection",
                     index.len()
-                ));
+                );
                 self.content_identity_index = index;
                 self.content_identity_ledger_state = ContentIdentityLedgerState::Ready;
                 self.maybe_start_content_identity_detection();
@@ -411,7 +404,7 @@ impl App {
         self.content_identity_index = ContentIdentityIndex::default();
         self.content_identity_updates_before_load.clear();
         self.content_identity_ledger_state = ContentIdentityLedgerState::Unusable(detail.clone());
-        crate::logger::log(format!("content_identity: ledger unusable: {detail}"));
+        crate::log!("content_identity: ledger unusable: {detail}");
         self.show_feedback_warning(
             "コピー・移動したファイルの編集内容の復元を利用できません".to_string(),
         );
@@ -450,7 +443,7 @@ impl App {
             .iter()
             .map(|candidate| candidate.sources.len())
             .sum::<usize>();
-        crate::logger::log(format!(
+        crate::log!(
             "content_identity: detection ready folder={} targets={} sources={}",
             self.current_folder
                 .as_deref()
@@ -458,15 +451,15 @@ impl App {
                 .unwrap_or_default(),
             candidates.len(),
             source_count
-        ));
+        );
         for candidate in candidates {
             for source in &candidate.sources {
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: candidate target={} source={} relation={}",
                     candidate.target_path.display(),
                     source.path.display(),
                     if source.source_exists { "copy" } else { "move" }
-                ));
+                );
             }
         }
     }

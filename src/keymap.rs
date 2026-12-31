@@ -12544,28 +12544,21 @@ impl Keymap {
             #[cfg(all(windows, feature = "test-script"))]
             PageTurnConsumeResult::ScriptAction { .. } => "script_action",
         };
-        crate::perf::event(
+        crate::perf_event!(
             "input",
             "page_turn_edge",
-            None,
-            0,
-            &[
-                ("chord", serde_json::Value::from(chord.display_name())),
-                ("source", serde_json::Value::from(source)),
-                (
-                    "kind",
-                    serde_json::Value::from(match kind {
+            seq = 0,
+            {
+                "chord": chord.display_name(),
+                "source": source,
+                "kind": match kind {
                         PageTurnPressKind::InitialPress => "initial",
                         PageTurnPressKind::AutoRepeat => "repeat",
-                    }),
-                ),
-                (
-                    "released_after_match",
-                    serde_json::Value::from(released_after_match),
-                ),
-                ("os_held", serde_json::Value::from(os_held)),
-                ("outcome", serde_json::Value::from(outcome)),
-            ],
+                    },
+                "released_after_match": released_after_match,
+                "os_held": os_held,
+                "outcome": outcome,
+            },
         );
     }
 

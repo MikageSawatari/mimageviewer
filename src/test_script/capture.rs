@@ -128,10 +128,11 @@ fn native_readiness(target: &Target) -> Result<Readiness, String> {
 
 fn request_capture_repaint(ctx: &egui::Context, target: &Target) -> Result<(), String> {
     if eframe::miv_test_script_window_witness::capture_probe_detail_allowed() {
-        crate::logger::log(format!(
+        crate::log!(
             "[capture-probe] repaint_request role={} viewport={:?} source=root_context",
-            target.role, target.viewport_id
-        ));
+            target.role,
+            mimageviewer_safe_log::StableId::new(target.viewport_id.0.value())
+        );
     }
     ctx.request_repaint_of(target.viewport_id);
     Ok(())
@@ -249,15 +250,15 @@ impl Coordinator {
         eframe::miv_test_script_window_witness::set_capture_probe(true);
         for (target, state) in targets {
             if eframe::miv_test_script_window_witness::capture_probe_detail_allowed() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[capture-probe] target batch={batch_id} role={} viewport={:?} hwnd={:?} availability={:?} presentation={:?} readiness={:?}",
                     target.role,
-                    target.viewport_id,
+                    mimageviewer_safe_log::StableId::new(target.viewport_id.0.value()),
                     target.hwnd,
                     target.availability,
                     target.presentation,
                     state
-                ));
+                );
             }
             if let Readiness::Skipped(reason) = state {
                 let output = Arc::clone(&self.output);
@@ -315,10 +316,12 @@ impl Coordinator {
                 })),
             );
             if eframe::miv_test_script_window_witness::capture_probe_detail_allowed() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[capture-probe] issue batch={batch_id} shot={shot_id} role={} viewport={:?} run_nonce={} command=Screenshot",
-                    target.role, target.viewport_id, self.run_nonce
-                ));
+                    target.role,
+                    mimageviewer_safe_log::StableId::new(target.viewport_id.0.value()),
+                    self.run_nonce
+                );
             }
             if let Err(error) = repaint(ctx, &target) {
                 self.shots.remove(&shot_id);
@@ -405,11 +408,12 @@ impl Coordinator {
         }) = self.capture_rx.try_recv()
         {
             if eframe::miv_test_script_window_witness::capture_probe_detail_allowed() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[capture-probe] callback frame={} viewport={viewport_id:?} token={token:?} image_size={:?}",
                     self.probe_epoch,
-                    image.resolution()
-                ));
+                    image.resolution(),
+                    viewport_id = mimageviewer_safe_log::StableId::new(viewport_id.0.value()),
+                );
             }
             if token.run_nonce != self.run_nonce {
                 continue;
@@ -479,14 +483,14 @@ impl Coordinator {
             } else {
                 Err(batch.errors.join("; "))
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "[capture-probe] outcome batch={id} status={} remaining={} errors={}",
                 if result.is_ok() { "ok" } else { "error" },
                 batch.remaining,
                 batch.errors.len()
-            ));
+            );
             if let Err(error) = &result {
-                crate::logger::log(format!("[test-script] screenshot batch {id}: {error}"));
+                crate::log!("[test-script] screenshot batch {id}: {error}");
             }
             if let Some(reply) = batch.reply {
                 let _ = reply.send(result);
@@ -496,10 +500,10 @@ impl Coordinator {
             if eframe::miv_test_script_window_witness::capture_probe_active() {
                 let (emitted, suppressed) =
                     eframe::miv_test_script_window_witness::capture_probe_detail_counts();
-                crate::logger::log(format!(
+                crate::log!(
                     "[capture-probe] summary detail_emitted={emitted} detail_suppressed={suppressed} limit={} outcome=all_batches_finished",
                     eframe::miv_test_script_window_witness::CAPTURE_PROBE_DETAIL_LIMIT
-                ));
+                );
             }
             eframe::miv_test_script_window_witness::set_capture_probe(false);
         }

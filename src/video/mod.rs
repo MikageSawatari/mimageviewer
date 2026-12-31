@@ -3878,7 +3878,7 @@ impl NativeVideoOutput {
         ) {
             Ok(pump) => pump,
             Err(err) => {
-                crate::logger::log(format!("[native-video] failed to spawn window pump: {err}"));
+                crate::log!("[native-video] failed to spawn window pump: {err}");
                 return None;
             }
         };
@@ -3918,7 +3918,7 @@ impl NativeVideoOutput {
                 }));
                 finish_native_render_thread(result, |err| {
                     thread_faulted.store(true, Ordering::Release);
-                    crate::logger::log(format!("[native-video] presenter stopped: {err}"));
+                    crate::log!("[native-video] presenter stopped: {err}");
                     if let Ok(mut slot) = thread_init_error.lock() {
                         if slot.is_none() {
                             *slot = Some(NATIVE_VIDEO_FAULT_MESSAGE.to_string());
@@ -3930,9 +3930,7 @@ impl NativeVideoOutput {
             Ok(render) => render,
             Err(err) => {
                 cancel.store(true, Ordering::Release);
-                crate::logger::log(format!(
-                    "[native-video] failed to spawn render thread: {err}"
-                ));
+                crate::log!("[native-video] failed to spawn render thread: {err}");
                 return None;
             }
         };
@@ -4629,9 +4627,7 @@ impl Drop for NativeVideoOutput {
                 }) {
                 Ok(_) => {}
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "native video output drop join spawn failed: {e:?}"
-                    ));
+                    crate::log!("native video output drop join spawn failed: {e:?}");
                 }
             }
         }
@@ -4729,16 +4725,15 @@ impl NativeFullscreenPresentStats {
 
     fn record_late_drop(&mut self, pts: f64, late_ms: f64, queue_len: usize) {
         self.late_drop += 1;
-        crate::perf::event(
+        crate::perf_event!(
             "native_presenter",
             "late_drop",
-            None,
-            0,
-            &[
-                ("pts", serde_json::Value::from(pts)),
-                ("late_ms", serde_json::Value::from(late_ms)),
-                ("queue_len", serde_json::Value::from(queue_len as i64)),
-            ],
+            seq = 0,
+            {
+                "pts": pts,
+                "late_ms": late_ms,
+                "queue_len": queue_len as i64,
+            },
         );
     }
 
@@ -4748,30 +4743,23 @@ impl NativeFullscreenPresentStats {
         } else {
             0.0
         };
-        crate::perf::event(
+        crate::perf_event!(
             "native_presenter",
             "summary",
-            None,
-            0,
-            &[
-                ("presented", serde_json::Value::from(self.presented as i64)),
-                ("gpu_frames", serde_json::Value::from(self.gpu as i64)),
-                ("cpu_frames", serde_json::Value::from(self.cpu as i64)),
-                ("late_drop", serde_json::Value::from(self.late_drop as i64)),
-                (
-                    "wait_timeout",
-                    serde_json::Value::from(self.wait_timeout as i64),
-                ),
-                ("actual_fps", serde_json::Value::from(actual_fps)),
-                ("max_late_ms", serde_json::Value::from(self.max_late_ms)),
-                ("max_total_ms", serde_json::Value::from(self.max_total_ms)),
-                (
-                    "max_interval_ms",
-                    serde_json::Value::from(self.max_interval_ms),
-                ),
-            ],
+            seq = 0,
+            {
+                "presented": self.presented as i64,
+                "gpu_frames": self.gpu as i64,
+                "cpu_frames": self.cpu as i64,
+                "late_drop": self.late_drop as i64,
+                "wait_timeout": self.wait_timeout as i64,
+                "actual_fps": actual_fps,
+                "max_late_ms": self.max_late_ms,
+                "max_total_ms": self.max_total_ms,
+                "max_interval_ms": self.max_interval_ms,
+            },
         );
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] fullscreen presenter summary: presented={} fps={:.1} gpu={} cpu={} late_drop={} max_late_ms={:.1} max_interval_ms={:.1}",
             self.presented,
             actual_fps,
@@ -4780,7 +4768,7 @@ impl NativeFullscreenPresentStats {
             self.late_drop,
             self.max_late_ms,
             self.max_interval_ms
-        ));
+        );
     }
 
     /// Per-frame snapshot for the P-key overlay header text. `diag_view` carries the
@@ -4967,18 +4955,18 @@ fn run_headless_video_output(
     last_displayed_pts_bits: Arc<AtomicU64>,
 ) {
     let mut live_epoch = clock.current_seek_serial();
-    crate::logger::log(format!(
+    crate::log!(
         "[remote-headless-video] consumer started: live_epoch={}",
         live_epoch
-    ));
+    );
     let mut ready = HeadlessReadyState::default();
     let mut drained_frames = 0_u64;
     while !stop.load(Ordering::Acquire) && !player_cancel.load(Ordering::Acquire) {
         let current_epoch = clock.current_seek_serial();
         if current_epoch != live_epoch {
-            crate::logger::log(format!(
+            crate::log!(
                 "[remote-headless-video] consumer epoch changed: previous_epoch={live_epoch} live_epoch={current_epoch}"
-            ));
+            );
             live_epoch = current_epoch;
             ready.follow_epoch(live_epoch);
         }
@@ -4989,18 +4977,18 @@ fn run_headless_video_output(
                 let pts = frame.pts_secs;
                 let current_epoch = clock.current_seek_serial();
                 if current_epoch != live_epoch {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[remote-headless-video] consumer epoch changed: previous_epoch={live_epoch} live_epoch={current_epoch}"
-                    ));
+                    );
                     live_epoch = current_epoch;
                     ready.follow_epoch(live_epoch);
                 }
                 if epoch == live_epoch {
                     if ready.observe(epoch, pts) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[remote-headless-video] consumer active: epoch={epoch} first_pts={pts:.3} remaining_video_rx_len={}",
                             video_rx.len()
-                        ));
+                        );
                     }
                     last_displayed_pts_bits.store(pts.to_bits(), Ordering::Release);
                     displayed_frame_seq.fetch_add(1, Ordering::AcqRel);
@@ -5020,9 +5008,7 @@ fn run_headless_video_output(
         drained_frames = drained_frames.saturating_add(1);
         native_reset_unpresented_frame(frame);
     }
-    crate::logger::log(format!(
-        "[remote-headless-video] consumer stopped: drained_frames={drained_frames}"
-    ));
+    crate::log!("[remote-headless-video] consumer stopped: drained_frames={drained_frames}");
 }
 
 struct VideoOutputRoute {
@@ -5080,9 +5066,7 @@ enum HeadlessReadySend {
 }
 
 fn log_headless_first_frame_ready(epoch: u64, pts: f64) {
-    crate::logger::log(format!(
-        "[remote-headless-video] FirstFrameReady emitted: epoch={epoch} pts={pts:.3}"
-    ));
+    crate::log!("[remote-headless-video] FirstFrameReady emitted: epoch={epoch} pts={pts:.3}");
 }
 
 fn try_send_headless_first_frame_ready(
@@ -5302,9 +5286,7 @@ fn handle_native_display_color_command(
                 frame_output.did_present_current_frame(fence);
                 frame_output.retire_completed(presenter.display_color_completed_copy_fence());
             }
-            Some(Err(error)) => crate::logger::log(format!(
-                "[native-video] display color refresh failed: {error}"
-            )),
+            Some(Err(error)) => crate::log!("[native-video] display color refresh failed: {error}"),
             None => {}
         }
     }
@@ -5378,9 +5360,9 @@ fn refresh_settled_resize_if_due(
             frame_output.did_present_current_frame(outcome.copy_fence_value);
             frame_output.retire_completed(presenter.copy_fence_completed_value());
         }
-        Some(Err(error)) => crate::logger::log(format!(
-            "[native-video] settled resize refresh present failed: {error}"
-        )),
+        Some(Err(error)) => {
+            crate::log!("[native-video] settled resize refresh present failed: {error}")
+        }
         None => {}
     }
 }
@@ -5507,48 +5489,45 @@ fn try_send_native_first_frame_ready(
     match engine_event_tx.try_send(event) {
         Ok(()) => {
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "first_frame_ready_send",
-                    None,
-                    0,
-                    &[
-                        ("result", serde_json::Value::from("sent")),
-                        ("epoch", serde_json::Value::from(epoch as i64)),
-                        ("pts", serde_json::Value::from(pts)),
-                    ],
+                    seq = 0,
+                    {
+                        "result": "sent",
+                        "epoch": epoch as i64,
+                        "pts": pts,
+                    },
                 );
             }
             true
         }
         Err(crossbeam_channel::TrySendError::Full(_)) => {
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "first_frame_ready_send",
-                    None,
-                    0,
-                    &[
-                        ("result", serde_json::Value::from("pending")),
-                        ("epoch", serde_json::Value::from(epoch as i64)),
-                        ("pts", serde_json::Value::from(pts)),
-                    ],
+                    seq = 0,
+                    {
+                        "result": "pending",
+                        "epoch": epoch as i64,
+                        "pts": pts,
+                    },
                 );
             }
             false
         }
         Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "first_frame_ready_send",
-                    None,
-                    0,
-                    &[
-                        ("result", serde_json::Value::from("disconnected")),
-                        ("epoch", serde_json::Value::from(epoch as i64)),
-                        ("pts", serde_json::Value::from(pts)),
-                    ],
+                    seq = 0,
+                    {
+                        "result": "disconnected",
+                        "epoch": epoch as i64,
+                        "pts": pts,
+                    },
                 );
             }
             true
@@ -5618,10 +5597,11 @@ fn finish_failed_video_scale_prepare(
 
 #[cfg(windows)]
 fn log_failed_video_scale_prepare(request: VideoScaleSettingsRequest, error: &str) {
-    crate::logger::log(format!(
+    crate::log!(
         "[native-video] scale-filter preparation failed source_epoch={} revision={} error={error}",
-        request.identity.source_epoch, request.identity.revision
-    ));
+        request.identity.source_epoch,
+        request.identity.revision
+    );
 }
 
 #[cfg(windows)]
@@ -5709,10 +5689,11 @@ fn finish_rejected_video_scale_present(
         }
         native_presenter::VideoScalePreparedPresentError::Present(error) => {
             state.discard_current();
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] scale-filter present failed source_epoch={} revision={} error={error}",
-                request.identity.source_epoch, request.identity.revision
-            ));
+                request.identity.source_epoch,
+                request.identity.revision
+            );
             show_rejected_video_scale_toast(presenter, request.origin);
         }
     }
@@ -5732,25 +5713,24 @@ fn log_video_scale_apply_reject(
             )
         })
         .unwrap_or_else(|| "source_epoch=unknown revision=unknown".to_string());
-    crate::logger::log(format!(
+    crate::log!(
         "[native-video] scale-filter apply rejected {identity} reason={} detail={reason:?}",
         reason.code()
-    ));
+    );
     if crate::perf::is_enabled() {
         let changed_fields = match reason {
             VideoScaleApplyRejectReason::SignatureChanged { fields } => fields.join(","),
             _ => String::new(),
         };
-        crate::perf::event(
+        crate::perf_event!(
             "native_presenter",
             "video_scale_apply_rejected",
-            None,
-            0,
-            &[
-                ("identity", serde_json::Value::from(identity)),
-                ("reason", serde_json::Value::from(reason.code())),
-                ("signature_fields", serde_json::Value::from(changed_fields)),
-            ],
+            seq = 0,
+            {
+                "identity": identity,
+                "reason": reason.code(),
+                "signature_fields": changed_fields,
+            },
         );
     }
 }
@@ -5820,11 +5800,11 @@ fn apply_desired_video_scale_to_held_frame(
         return None;
     }
     let Some(frame) = frame_output.frame() else {
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] scale-filter awaiting displayable frame source_epoch={} reason={}",
             source.source_epoch,
             VideoScaleApplyRejectReason::NoFrame.code()
-        ));
+        );
         return None;
     };
     let was_hidden = frame_output.is_hidden();
@@ -5916,18 +5896,19 @@ fn publish_pending_seek_strip_presentation(
         .is_ok()
     {
         match event {
-            seek_strip::SeekStripPresentationEvent::Hidden(stamp) => crate::logger::log(format!(
+            seek_strip::SeekStripPresentationEvent::Hidden(stamp) => crate::log!(
                 "[native-video] seek-strip presented update published: source_epoch={source_epoch} session={} generation={} visible=false",
-                stamp.session_id.0, stamp.generation
-            )),
+                stamp.session_id.0,
+                stamp.generation
+            ),
             seek_strip::SeekStripPresentationEvent::Visible { stamp, window } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] seek-strip presented update published: source_epoch={source_epoch} session={} generation={} visible=true revision={:?} reported_count={:?}",
                     stamp.session_id.0,
                     stamp.generation,
                     window.map(|window| window.stamp.layout_revision.0),
                     window.map(|window| window.visible_count)
-                ));
+                );
             }
         }
         presenter.acknowledge_seek_strip_presentation(update);
@@ -8486,9 +8467,7 @@ fn handle_native_frame_visual_state_command(
             ) {
                 Ok(handled) => debug_assert!(handled),
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "[native-video] display color update failed: {error}"
-                    ));
+                    crate::log!("[native-video] display color update failed: {error}");
                     publish_native_display_color_failure(display_color_failure, error);
                     ui_event_tx.wake_ui();
                 }
@@ -8525,7 +8504,7 @@ fn handle_native_frame_visual_state_command(
             }
             *state.chrome = snapshot.policy;
             if let Err(err) = presenter.set_overlay_chrome_snapshot(snapshot) {
-                crate::logger::log(format!("[native-video] set chrome transform failed: {err}"));
+                crate::log!("[native-video] set chrome transform failed: {err}");
             } else if source
                 .video_scale_state
                 .invalidate_preparation_and_keep_desired()
@@ -8537,9 +8516,7 @@ fn handle_native_frame_visual_state_command(
         NativeVideoOutputCommand::SetVideoCompact { compact } => {
             *state.compact = Some(compact);
             if let Err(err) = presenter.set_video_compact(compact) {
-                crate::logger::log(format!(
-                    "[native-video] set compact transform failed: {err}"
-                ));
+                crate::log!("[native-video] set compact transform failed: {err}");
             } else if source
                 .video_scale_state
                 .invalidate_preparation_and_keep_desired()
@@ -8555,7 +8532,7 @@ fn handle_native_frame_visual_state_command(
         } => {
             *state.geometry = Some((num, den, orientation));
             if let Err(err) = presenter.set_video_geometry(num, den, orientation) {
-                crate::logger::log(format!("[native-video] set display geometry failed: {err}"));
+                crate::log!("[native-video] set display geometry failed: {err}");
             } else if source
                 .video_scale_state
                 .invalidate_preparation_and_keep_desired()
@@ -8581,9 +8558,7 @@ fn handle_native_frame_visual_state_command(
                     }
                 }
                 Ok(false) => {}
-                Err(err) => crate::logger::log(format!(
-                    "[native-video] set seek-strip transform failed: {err}"
-                )),
+                Err(err) => crate::log!("[native-video] set seek-strip transform failed: {err}"),
             }
         }
         NativeVideoOutputCommand::SetMetadata { metadata } => {
@@ -8678,10 +8653,12 @@ impl NativePresentPublicationSink for native_presenter::NativeRenderCore {
     }
 
     fn first_present_probe(&mut self, pts: f64, serial: u64, elapsed_ms: f64) {
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] first present probe: pts={:.3} serial={} elapsed_ms={:.1}",
-            pts, serial, elapsed_ms
-        ));
+            pts,
+            serial,
+            elapsed_ms
+        );
     }
 }
 
@@ -9061,7 +9038,7 @@ fn native_initial_video_ended(source: &PresenterSourceState, disconnected: bool)
 
 #[cfg(windows)]
 fn discard_failed_native_present(frame: VideoFrame, error: &str) {
-    crate::logger::log(format!("[native-video] present failed: {error}"));
+    crate::log!("[native-video] present failed: {error}");
     native_reset_unpresented_frame(frame);
 }
 
@@ -9456,7 +9433,7 @@ fn run_native_video_output(
     else {
         return Ok(());
     };
-    crate::logger::log(format!(
+    crate::log!(
         "[native-video] render initialized placement={} rect=({},{} {}x{}) sync_interval={}",
         config.placement.label(),
         config.rect.left,
@@ -9464,7 +9441,7 @@ fn run_native_video_output(
         width,
         height,
         config.sync_interval
-    ));
+    );
     // Plan B: viewer presentation 切替 (`SwitchPlacement`) で presenter を作り直す
     // とき、新 presenter に再適用するための現行状態。`config.*` は初期値しか持たない
     // ため、command で更新されうる値はここで追跡する。
@@ -9830,9 +9807,7 @@ fn run_native_video_output(
             NativeVideoOutputEvent::Anime4kAdapterReady(adapter),
         ),
         Err(error) => {
-            crate::logger::log(format!(
-                "[native-video] Anime4K adapter identity unavailable: {error}"
-            ));
+            crate::log!("[native-video] Anime4K adapter identity unavailable: {error}");
             send_native_output_event(
                 &ui_event_tx,
                 source.source_epoch,
@@ -9974,23 +9949,14 @@ fn run_native_video_output(
                 pending_navigation_preview_clear_at = None;
                 presenter.set_overlay_navigation_preview(None);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "native_presenter",
                         "navigation_preview_clear",
-                        None,
-                        0,
-                        &[
-                            (
-                                "source_epoch",
-                                serde_json::Value::from(source.source_epoch as i64),
-                            ),
-                            (
-                                "delay_ms",
-                                serde_json::Value::from(
-                                    NAVIGATION_PREVIEW_CLEAR_DELAY.as_secs_f64() * 1000.0,
-                                ),
-                            ),
-                        ],
+                        seq = 0,
+                        {
+                            "source_epoch": source.source_epoch as i64,
+                            "delay_ms": NAVIGATION_PREVIEW_CLEAR_DELAY.as_secs_f64() * 1000.0,
+                        },
                     );
                 }
             }
@@ -10008,7 +9974,7 @@ fn run_native_video_output(
                 let source_serial = source.clock.current_seek_serial();
                 let source_playing = source.clock.is_playing();
                 let source_seeking = source.clock.is_seeking();
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] startup probe #{} elapsed_ms={:.1} first_presented={} displayed_seq={} foreground_current_process={} source_serial={} playing={} seeking={} source_queue_len={} video_rx_len={}",
                     startup_probe_count,
                     now.duration_since(run_started).as_secs_f64() * 1000.0,
@@ -10020,45 +9986,24 @@ fn run_native_video_output(
                     source_seeking,
                     source_queue_len,
                     source_video_rx_len
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "native_presenter",
                         "startup_probe",
-                        None,
-                        0,
-                        &[
-                            ("probe", serde_json::Value::from(startup_probe_count as i64)),
-                            (
-                                "elapsed_ms",
-                                serde_json::Value::from(
-                                    now.duration_since(run_started).as_secs_f64() * 1000.0,
-                                ),
-                            ),
-                            ("first_presented", serde_json::Value::from(first_presented)),
-                            (
-                                "displayed_seq",
-                                serde_json::Value::from(displayed_seq as i64),
-                            ),
-                            (
-                                "foreground_current_process",
-                                serde_json::Value::from(foreground_current_process),
-                            ),
-                            (
-                                "source_serial",
-                                serde_json::Value::from(source_serial as i64),
-                            ),
-                            ("playing", serde_json::Value::from(source_playing)),
-                            ("seeking", serde_json::Value::from(source_seeking)),
-                            (
-                                "source_queue_len",
-                                serde_json::Value::from(source_queue_len as i64),
-                            ),
-                            (
-                                "video_rx_len",
-                                serde_json::Value::from(source_video_rx_len as i64),
-                            ),
-                        ],
+                        seq = 0,
+                        {
+                            "probe": startup_probe_count as i64,
+                            "elapsed_ms": now.duration_since(run_started).as_secs_f64() * 1000.0,
+                            "first_presented": first_presented,
+                            "displayed_seq": displayed_seq as i64,
+                            "foreground_current_process": foreground_current_process,
+                            "source_serial": source_serial as i64,
+                            "playing": source_playing,
+                            "seeking": source_seeking,
+                            "source_queue_len": source_queue_len as i64,
+                            "video_rx_len": source_video_rx_len as i64,
+                        },
                     );
                 }
             }
@@ -10139,9 +10084,9 @@ fn run_native_video_output(
                         match presenter.start_anime4k_measurement() {
                             Ok(measurement) => anime4k_measurement = Some(measurement),
                             Err(error) => {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[native-video] Anime4K measurement start failed: {error}"
-                                ));
+                                );
                                 send_native_output_event(
                                     &ui_event_tx,
                                     source.source_epoch,
@@ -10276,9 +10221,8 @@ fn run_native_video_output(
                                 true,
                                 &cancel,
                             )?;
-                            crate::logger::log(
+                            crate::log!(
                                 "[native-video] presenter show requested (visibility transition)"
-                                    .to_string(),
                             );
                         } else {
                             // Hidden presenter hide (動画→音声モード / tray residency):
@@ -10303,10 +10247,7 @@ fn run_native_video_output(
                                 &mut cur_downscale_smoothing_percent,
                                 &mut cur_anime4k_variant,
                             );
-                            crate::logger::log(
-                                "[native-video] presenter hidden (visibility transition)"
-                                    .to_string(),
-                            );
+                            crate::log!("[native-video] presenter hidden (visibility transition)");
                         }
                     }
                     NativeVideoOutputCommand::SwitchSource { payload } => {
@@ -10408,9 +10349,7 @@ fn run_native_video_output(
                         cur_transcript_snapshot = Default::default();
                         presenter.set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
                         if let Err(err) = presenter.reset_overlay_source_session() {
-                            crate::logger::log(format!(
-                                "[native-video] reset seek-strip transform failed: {err}"
-                            ));
+                            crate::log!("[native-video] reset seek-strip transform failed: {err}");
                         }
                         cur_seek_strip = None;
                         cur_seek_strip_material_availability =
@@ -10429,10 +10368,10 @@ fn run_native_video_output(
                         presenter.set_overlay_hover_thumbnail(None);
                         presenter.set_overlay_hover_preview_pinned(false);
                         if source.source_epoch > 0 && source.queue.is_empty() {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[native-video] presenter switched source epoch={}",
                                 source.source_epoch
-                            ));
+                            );
                         }
                         if source.source_epoch > 0 || source.clock.is_seeking() {
                             last_overlay_tick = Instant::now();
@@ -10471,14 +10410,14 @@ fn run_native_video_output(
                         request_id,
                         generation,
                     } => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[native-video] placement control with no active transition: request={request_id} generation={generation}"
-                        ));
+                        );
                     }
                     NativeVideoOutputCommand::AbortPlacement { request_id } => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[native-video] late abort with no active transition: request={request_id}"
-                        ));
+                        );
                     }
                     NativeVideoOutputCommand::PreparePlacement {
                         request_id,
@@ -10589,9 +10528,9 @@ fn run_native_video_output(
                                             );
                                         }
                                         Err(error) => {
-                                            crate::logger::log(format!(
+                                            crate::log!(
                                                 "[native-video] same-placement show present failed: {error}"
-                                            ));
+                                            );
                                             frame_output.clear_current();
                                         }
                                     }
@@ -10719,9 +10658,9 @@ fn run_native_video_output(
                                         candidate_epoch,
                                         Some(request_id),
                                     )?;
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "[native-video] placement switch target failed: {err}"
-                                    ));
+                                    );
                                     send_native_output_event(
                                         &ui_event_tx,
                                         source.source_epoch,
@@ -10822,9 +10761,9 @@ fn run_native_video_output(
                                     candidate_epoch,
                                     Some(request_id),
                                 )?;
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[native-video] placement switch prime failed; old host retained: {err}"
-                                ));
+                                );
                                 send_native_output_event(
                                     &ui_event_tx,
                                     source.source_epoch,
@@ -10936,7 +10875,7 @@ fn run_native_video_output(
                         last_cursor_poll = None;
                         last_native_mouse_at = None;
                         pointer_present_synthetic = false;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[native-video] placement committed placement={} {}x{} primed={} request={} generation={} total={:.1}ms (host_attach={attach_ms:.1} render_core_new={core_new_ms:.1} prepare={prepare_ms:.1} publish={publish_ms:.1}[hud={hud_ms:.1} retire={retire_ms:.1} wait={wait_ms:.1}])",
                             placement.label(),
                             attach.width,
@@ -10945,7 +10884,7 @@ fn run_native_video_output(
                             request_id,
                             cur_generation,
                             switch_t0.elapsed().as_secs_f64() * 1000.0,
-                        ));
+                        );
                         send_native_output_event(
                             &ui_event_tx,
                             source.source_epoch,
@@ -10987,14 +10926,14 @@ fn run_native_video_output(
                                     Some(request_id),
                                 )?;
                                 let detach = old_presenter.detach();
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[native-video] placement retired request={} generation={} detach_old={:.1}ms egui_overlay={:.1}ms rest={:.1}ms",
                                     request_id,
                                     cur_generation,
                                     detach.egui_overlay_ms + detach.rest_ms,
                                     detach.egui_overlay_ms,
                                     detach.rest_ms,
-                                ));
+                                );
                                 frame_output.invalidate_retire_fence_prefix(old_retire_len);
                                 send_native_output_event(
                                     &ui_event_tx,
@@ -11117,9 +11056,7 @@ fn run_native_video_output(
                     } => {
                         let ppp = (*dpi as f32 / 96.0).max(0.5);
                         if let Err(err) = presenter.set_overlay_pixels_per_point(ppp) {
-                            crate::logger::log(format!(
-                                "[native-video] set DPI fixed-bar transform failed: {err}"
-                            ));
+                            crate::log!("[native-video] set DPI fixed-bar transform failed: {err}");
                         } else if source
                             .video_scale_state
                             .invalidate_preparation_and_keep_desired()
@@ -12053,9 +11990,7 @@ fn run_native_video_output(
                         Some(outcome)
                     }
                     Err(err) => {
-                        crate::logger::log(format!(
-                            "[native-video] overlay input render failed: {err}"
-                        ));
+                        crate::log!("[native-video] overlay input render failed: {err}");
                         #[cfg(feature = "test-script")]
                         for envelope in &native_event_envelopes {
                             if let Some(metadata) = envelope.smoke_metadata {
@@ -12262,52 +12197,22 @@ fn run_native_video_output(
                 && last_source_state_probe.elapsed() >= Duration::from_secs(1)
             {
                 last_source_state_probe = Instant::now();
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "source_state",
-                    None,
-                    0,
-                    &[
-                        (
-                            "source_epoch",
-                            serde_json::Value::from(source.source_epoch as i64),
-                        ),
-                        (
-                            "clock_serial",
-                            serde_json::Value::from(source.clock.current_seek_serial() as i64),
-                        ),
-                        (
-                            "last_seen_serial",
-                            serde_json::Value::from(source.last_seen_serial as i64),
-                        ),
-                        ("playing", serde_json::Value::from(is_playing)),
-                        (
-                            "seeking",
-                            serde_json::Value::from(source.clock.is_seeking()),
-                        ),
-                        (
-                            "waiting_for_first_frame",
-                            serde_json::Value::from(waiting_for_first_frame),
-                        ),
-                        (
-                            "presenter_hidden",
-                            serde_json::Value::from(presenter_hidden),
-                        ),
-                        (
-                            "source_queue_len",
-                            serde_json::Value::from(source.queue.len() as i64),
-                        ),
-                        (
-                            "video_rx_len",
-                            serde_json::Value::from(source.video_rx.len() as i64),
-                        ),
-                        (
-                            "displayed_seq",
-                            serde_json::Value::from(
-                                source.displayed_frame_seq.load(Ordering::Acquire) as i64,
-                            ),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "source_epoch": source.source_epoch as i64,
+                        "clock_serial": source.clock.current_seek_serial() as i64,
+                        "last_seen_serial": source.last_seen_serial as i64,
+                        "playing": is_playing,
+                        "seeking": source.clock.is_seeking(),
+                        "waiting_for_first_frame": waiting_for_first_frame,
+                        "presenter_hidden": presenter_hidden,
+                        "source_queue_len": source.queue.len() as i64,
+                        "video_rx_len": source.video_rx.len() as i64,
+                        "displayed_seq": source.displayed_frame_seq.load(Ordering::Acquire) as i64,
+                    },
                 );
             }
             if native_video_loop_action(
@@ -12535,26 +12440,20 @@ fn run_native_video_output(
             frame_output.retire_len(),
         );
         source.present_stats.emit_summary(run_started.elapsed());
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] startup probe summary: probes={} first_present_logged={}",
-            startup_probe_count, first_present_probe_logged
-        ));
+            startup_probe_count,
+            first_present_probe_logged
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_presenter",
                 "startup_probe_summary",
-                None,
-                0,
-                &[
-                    (
-                        "probes",
-                        serde_json::Value::from(startup_probe_count as i64),
-                    ),
-                    (
-                        "first_present_logged",
-                        serde_json::Value::from(first_present_probe_logged),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "probes": startup_probe_count as i64,
+                    "first_present_logged": first_present_probe_logged,
+                },
             );
         }
         first_presented_out.store(false, Ordering::Release);
@@ -12567,7 +12466,7 @@ fn run_native_video_output(
         );
         window_pump.shutdown(cur_window_request.saturating_add(1));
         presenter.detach();
-        crate::logger::log("[native-video] fullscreen presenter stopped".to_string());
+        crate::log!("[native-video] fullscreen presenter stopped");
     })
 }
 
@@ -13739,7 +13638,7 @@ impl VideoPlayer {
             Ok(a) => Some(a),
             Err(e) => {
                 output_request.fail_initial(audio_device::OutputFailure::Open(e.clone()));
-                crate::logger::log(format!("audio output failed: {e} (映像のみ再生)"));
+                crate::log!("audio output failed: {e} (映像のみ再生)");
                 // audio 出力失敗 → fallback wall clock で進行させる
                 clock.mark_audio_inactive();
                 None
@@ -13979,7 +13878,7 @@ impl VideoPlayer {
             if let (Some((event, epoch, pts)), Some(before)) = (readiness_event, before) {
                 let after = engine.readiness_snapshot();
                 if event != "BufferReady" || !before.audio_ready || before.state != after.state {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[video-engine] readiness event received: event={event} event_epoch={epoch} pts={pts:.3} state={}->{} video_required={} video_ready={} audio_required={} audio_ready={}",
                         before.state,
                         after.state,
@@ -13987,7 +13886,7 @@ impl VideoPlayer {
                         after.video_ready,
                         after.audio_required,
                         after.audio_ready
-                    ));
+                    );
                 }
             }
         }
@@ -14027,16 +13926,15 @@ impl VideoPlayer {
                 // Clearing from video here starts the visual clock before audio is ready
                 // and produces AV drift on high-rate files with deep audio queues.
                 if self.clock.is_seeking() && crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "video",
                         wait_audio_event,
-                        None,
-                        0,
-                        &[
-                            ("frame_pts", serde_json::Value::from(pts)),
-                            ("now", serde_json::Value::from(now_for_clear)),
-                            ("frame_serial", serde_json::Value::from(serial as i64)),
-                        ],
+                        seq = 0,
+                        {
+                            "frame_pts": pts,
+                            "now": now_for_clear,
+                            "frame_serial": serial as i64,
+                        },
                     );
                 }
             } else if clock::fallback_anchor_allowed(
@@ -14054,16 +13952,15 @@ impl VideoPlayer {
         } else if self.clock.is_seeking() && crate::perf::is_enabled() {
             // override 中で frame pts < target - 0.75 (= preroll 不足で
             // 解除条件を満たさない経路) を perflog から特定するための診断。
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 skip_clear_event,
-                None,
-                0,
-                &[
-                    ("frame_pts", serde_json::Value::from(pts)),
-                    ("now", serde_json::Value::from(now_for_clear)),
-                    ("frame_serial", serde_json::Value::from(serial as i64)),
-                ],
+                seq = 0,
+                {
+                    "frame_pts": pts,
+                    "now": now_for_clear,
+                    "frame_serial": serial as i64,
+                },
             );
         }
     }
@@ -14638,7 +14535,7 @@ impl VideoPlayer {
                 // This activation has ended. Repeated UI ticks must not pause and
                 // seek again for a worker that cannot be started.
                 audio.note_dsp_activation_handled();
-                crate::logger::log(format!("local DSP handoff start failed: {error}"));
+                crate::log!("local DSP handoff start failed: {error}");
                 self.seek_with_play_state(
                     position_secs,
                     false,
@@ -14858,7 +14755,7 @@ impl VideoPlayer {
             }
             audio::LocalDspHandoffResult::TimedOut | audio::LocalDspHandoffResult::ResetFailed => {
                 if matches!(result, audio::LocalDspHandoffResult::TimedOut) {
-                    crate::logger::log("local DSP handoff timeout; resuming without DSP");
+                    crate::log!("local DSP handoff timeout; resuming without DSP");
                 }
                 self.seek_with_play_state(
                     requested_position_secs,
@@ -15083,14 +14980,14 @@ impl VideoPlayer {
         if crate::perf::is_enabled() && p && (!prev_intent || self.is_at_eof()) {
             self.emit_play_requested_perf();
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[video-debug] set_playing({p}) called: prev_intent={prev_intent} is_playing={} engine_state={} seek_serial={} video_rx_len={} audio_rx_len={}",
             self.clock.is_playing(),
             self.engine_state_name(),
             self.clock.current_seek_serial(),
             self.decode.video_rx.len(),
             self.decode.audio_rx.len()
-        ));
+        );
         if p {
             self.clear_frame_step_target();
         } else {
@@ -15389,18 +15286,14 @@ impl VideoPlayer {
         } else {
             state.pending_target_secs = Some(target);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "video",
                     "user_seek_coalesced",
-                    None,
-                    0,
-                    &[
-                        ("target", serde_json::Value::from(target)),
-                        (
-                            "displayed_seq",
-                            serde_json::Value::from(displayed_seq as i64),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "target": target,
+                        "displayed_seq": displayed_seq as i64,
+                    },
                 );
             }
         }
@@ -15442,23 +15335,23 @@ impl VideoPlayer {
                 return;
             }
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[video-debug] seek({target_secs:.3}) called: clamped={clamped:.3} engine_state={} prev_seek_serial={} playing={} video_rx_len={} audio_rx_len={}",
             self.engine_state_name(),
             self.clock.current_seek_serial(),
             self.clock.is_playing(),
             self.decode.video_rx.len(),
             self.decode.audio_rx.len()
-        ));
+        );
         self.request_user_seek(clamped, should_play);
-        crate::logger::log(format!(
+        crate::log!(
             "[video-debug] seek({target_secs:.3}) dispatched: engine_state={} seek_serial={} playing={} video_rx_len={} audio_rx_len={}",
             self.engine_state_name(),
             self.clock.current_seek_serial(),
             self.clock.is_playing(),
             self.decode.video_rx.len(),
             self.decode.audio_rx.len()
-        ));
+        );
     }
 
     fn seek_play_intent(&self, playback: SeekPlayback) -> bool {
@@ -15552,7 +15445,7 @@ impl VideoPlayer {
         let video_waiting = readiness.video_required && !readiness.video_ready;
         let audio_waiting = readiness.audio_required && !readiness.audio_ready;
         let clock_seeking = self.clock.is_seeking();
-        crate::logger::log(format!(
+        crate::log!(
             "[remote-video] start failed: code={code} detail={detail:?} state={} epoch={} video_waiting={video_waiting} audio_waiting={audio_waiting} video_required={} video_ready={} audio_required={} audio_ready={} queued_engine_events={} clock_seeking={clock_seeking} audio_raw_pending_secs={raw_pending_secs:.3} audio_processed_secs={processed_secs:.3} audio_tx_queued_secs={audio_tx_queued_secs:.3}",
             readiness.state,
             readiness.epoch,
@@ -15561,53 +15454,28 @@ impl VideoPlayer {
             readiness.audio_required,
             readiness.audio_ready,
             queued_events
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "remote_video",
                 "start_failed",
-                None,
-                0,
-                &[
-                    ("code", serde_json::Value::from(code)),
-                    ("engine_state", serde_json::Value::from(readiness.state)),
-                    ("epoch", serde_json::Value::from(readiness.epoch as i64)),
-                    (
-                        "video_required",
-                        serde_json::Value::from(readiness.video_required),
-                    ),
-                    (
-                        "video_ready",
-                        serde_json::Value::from(readiness.video_ready),
-                    ),
-                    ("video_waiting", serde_json::Value::from(video_waiting)),
-                    (
-                        "audio_required",
-                        serde_json::Value::from(readiness.audio_required),
-                    ),
-                    (
-                        "audio_ready",
-                        serde_json::Value::from(readiness.audio_ready),
-                    ),
-                    ("audio_waiting", serde_json::Value::from(audio_waiting)),
-                    ("clock_seeking", serde_json::Value::from(clock_seeking)),
-                    (
-                        "queued_engine_events",
-                        serde_json::Value::from(queued_events as i64),
-                    ),
-                    (
-                        "audio_raw_pending_secs",
-                        serde_json::Value::from(raw_pending_secs),
-                    ),
-                    (
-                        "audio_processed_secs",
-                        serde_json::Value::from(processed_secs),
-                    ),
-                    (
-                        "audio_tx_queued_secs",
-                        serde_json::Value::from(audio_tx_queued_secs),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "code": code,
+                    "engine_state": readiness.state,
+                    "epoch": readiness.epoch as i64,
+                    "video_required": readiness.video_required,
+                    "video_ready": readiness.video_ready,
+                    "video_waiting": video_waiting,
+                    "audio_required": readiness.audio_required,
+                    "audio_ready": readiness.audio_ready,
+                    "audio_waiting": audio_waiting,
+                    "clock_seeking": clock_seeking,
+                    "queued_engine_events": queued_events as i64,
+                    "audio_raw_pending_secs": raw_pending_secs,
+                    "audio_processed_secs": processed_secs,
+                    "audio_tx_queued_secs": audio_tx_queued_secs,
+                },
             );
         }
     }
@@ -15854,7 +15722,7 @@ impl VideoPlayer {
                         wake.wake();
                     })
                 {
-                    crate::logger::log(format!("frame_jump: worker spawn: {error}"));
+                    crate::log!("frame_jump: worker spawn: {error}");
                     player.ui_wake.wake();
                 }
             },
@@ -15963,7 +15831,7 @@ impl VideoPlayer {
                 Ok(target) => Some((slot.take().unwrap(), target)),
                 Err(crossbeam_channel::TryRecvError::Empty) => None,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    crate::logger::log("frame_jump: worker disconnected".to_owned());
+                    crate::log!("frame_jump: worker disconnected");
                     Some((slot.take().unwrap(), None))
                 }
             }
@@ -17121,7 +16989,7 @@ impl VideoPlayer {
         // logs app_delivery=NoNativeOutput with context for video items.
         match result {
             NativeOverlayToastDelivery::QueueFull | NativeOverlayToastDelivery::OutputClosed => {
-                crate::logger::log(&format!("[native-toast] transport={result:?}"));
+                crate::log!("[native-toast] transport={result:?}");
             }
             NativeOverlayToastDelivery::Queued | NativeOverlayToastDelivery::NoNativeOutput => {}
         }
@@ -17438,19 +17306,13 @@ impl VideoPlayer {
                 let serial = self.clock.current_seek_serial();
                 self.clock.mark_seek_interrupted(serial);
                 self.clock.clear_seek_target_override(serial);
-                crate::logger::log(format!(
+                crate::log!(
                     "[video] stuck seek override force-cleared after {}ms \
                      (seek target past last frame, serial={serial})",
                     SEEK_STUCK_EOF_TIMEOUT.as_millis(),
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
-                        "video",
-                        "seek_override_force_clear_eof",
-                        None,
-                        0,
-                        &[("serial", serde_json::Value::from(serial as i64))],
-                    );
+                    crate::perf_event!("video", "seek_override_force_clear_eof", seq = 0, {"serial": serial as i64});
                 }
             } else {
                 merge_next_wake(
@@ -17854,10 +17716,10 @@ impl VideoPlayer {
                     }
                     self.gpu_latest = Some(d3d);
                     if was_none {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "VideoPlayer::tick: GPU frame received and stored in gpu_latest \
                          (pts={pts:.3}, serial={serial})"
-                        ));
+                        );
                     }
                     self.update_egui_frame_clock(
                         serial,
@@ -17914,26 +17776,19 @@ impl VideoPlayer {
             && (pulled > 0 || dropped_old_serial > 0 || dropped_past > 0 || displayed_pts.is_some())
         {
             let lateness_ms = displayed_pts.map(|p| (now - p) * 1000.0).unwrap_or(0.0);
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "tick",
-                None,
-                0,
-                &[
-                    ("now", serde_json::Value::from(now)),
-                    (
-                        "displayed_pts",
-                        serde_json::Value::from(displayed_pts.unwrap_or(f64::NAN)),
-                    ),
-                    ("lateness_ms", serde_json::Value::from(lateness_ms)),
-                    ("pulled", serde_json::Value::from(pulled)),
-                    (
-                        "dropped_old_serial",
-                        serde_json::Value::from(dropped_old_serial),
-                    ),
-                    ("dropped_past", serde_json::Value::from(dropped_past)),
-                    ("upload_ms", serde_json::Value::from(upload_ms)),
-                ],
+                seq = 0,
+                {
+                    "now": now,
+                    "displayed_pts": displayed_pts.unwrap_or(f64::NAN),
+                    "lateness_ms": lateness_ms,
+                    "pulled": pulled,
+                    "dropped_old_serial": dropped_old_serial,
+                    "dropped_past": dropped_past,
+                    "upload_ms": upload_ms,
+                },
             );
         }
 

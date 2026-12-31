@@ -778,9 +778,7 @@ impl CutClipboardObserver {
                     }
                 }
                 ClipboardStartupTransition::Disabled(error) => {
-                    crate::logger::log(format!(
-                        "cut_clipboard: observer startup failed asynchronously: {error}"
-                    ));
+                    crate::log!("cut_clipboard: observer startup failed asynchronously: {error}");
                     let previous =
                         std::mem::replace(&mut self.backend, CutClipboardBackend::Disabled);
                     if let CutClipboardBackend::Starting { mut runtime, .. } = previous {
@@ -1157,13 +1155,13 @@ pub(crate) mod windows_impl {
             Ok(guard) => guard,
             Err(error) => {
                 publish_startup_failure(&state, ClipboardBackendComponent::Listener, error.clone());
-                crate::logger::log(format!("cut_clipboard: listener unavailable: {error}"));
+                crate::log!("cut_clipboard: listener unavailable: {error}");
                 return;
             }
         };
         if let Err(error) = register_listener_class() {
             publish_startup_failure(&state, ClipboardBackendComponent::Listener, error.clone());
-            crate::logger::log(format!("cut_clipboard: listener unavailable: {error}"));
+            crate::log!("cut_clipboard: listener unavailable: {error}");
             return;
         }
         {
@@ -1171,7 +1169,7 @@ pub(crate) mod windows_impl {
             if slot.is_some() {
                 let error = "duplicate cut clipboard listener refused".to_string();
                 publish_startup_failure(&state, ClipboardBackendComponent::Listener, error.clone());
-                crate::logger::log(format!("cut_clipboard: {error}"));
+                crate::log!("cut_clipboard: {error}");
                 return;
             }
             *slot = Some(state.clone());
@@ -1186,7 +1184,7 @@ pub(crate) mod windows_impl {
                         ClipboardBackendComponent::Listener,
                         error.clone(),
                     );
-                    crate::logger::log(format!("cut_clipboard: {error}"));
+                    crate::log!("cut_clipboard: {error}");
                     *LISTENER_STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     return;
                 }
@@ -1211,7 +1209,7 @@ pub(crate) mod windows_impl {
             Err(error) => {
                 let error = format!("clipboard listener window failed: {error}");
                 publish_startup_failure(&state, ClipboardBackendComponent::Listener, error.clone());
-                crate::logger::log(format!("cut_clipboard: {error}"));
+                crate::log!("cut_clipboard: {error}");
                 *LISTENER_STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 return;
             }
@@ -1226,7 +1224,7 @@ pub(crate) mod windows_impl {
         if let Err(error) = unsafe { AddClipboardFormatListener(hwnd) } {
             let error = format!("clipboard listener registration failed: {error}");
             publish_startup_failure(&state, ClipboardBackendComponent::Listener, error.clone());
-            crate::logger::log(format!("cut_clipboard: {error}"));
+            crate::log!("cut_clipboard: {error}");
             let _ = unsafe { DestroyWindow(hwnd) };
             hwnd_slot.store(0, Ordering::Release);
             *LISTENER_STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -1457,13 +1455,13 @@ pub(crate) mod windows_impl {
             Ok(guard) => guard,
             Err(error) => {
                 publish_startup_failure(&state, ClipboardBackendComponent::Reader, error.clone());
-                crate::logger::log(format!("cut_clipboard: reader unavailable: {error}"));
+                crate::log!("cut_clipboard: reader unavailable: {error}");
                 return;
             }
         };
         if let Err(error) = clipboard_formats() {
             publish_startup_failure(&state, ClipboardBackendComponent::Reader, error.clone());
-            crate::logger::log(format!("cut_clipboard: reader unavailable: {error}"));
+            crate::log!("cut_clipboard: reader unavailable: {error}");
             return;
         }
         if stop.load(Ordering::Acquire) {
@@ -1505,9 +1503,7 @@ pub(crate) mod windows_impl {
                 }
                 Err(error) => {
                     if retry.failure_index == 0 {
-                        crate::logger::log(format!(
-                            "cut_clipboard: clipboard read pending retry: {error}"
-                        ));
+                        crate::log!("cut_clipboard: clipboard read pending retry: {error}");
                     }
                     let delay = Duration::from_millis(retry.next_delay_ms());
                     match wake_rx.recv_timeout(delay) {
@@ -1610,9 +1606,9 @@ pub(crate) mod windows_impl {
                     if handle.is_finished() {
                         let _ = handle.join();
                     } else {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "cut_clipboard: {owner} startup still in progress; detaching on exit"
-                        ));
+                        );
                         drop(handle);
                     }
                 }
@@ -1636,10 +1632,7 @@ pub(crate) mod windows_impl {
                 if listener.is_finished() || listener_woken {
                     let _ = listener.join();
                 } else {
-                    crate::logger::log(
-                        "cut_clipboard: listener shutdown wake failed; detaching on exit"
-                            .to_string(),
-                    );
+                    crate::log!("cut_clipboard: listener shutdown wake failed; detaching on exit");
                     drop(listener);
                 }
             }
@@ -1647,9 +1640,8 @@ pub(crate) mod windows_impl {
                 if reader.is_finished() {
                     let _ = reader.join();
                 } else {
-                    crate::logger::log(
+                    crate::log!(
                         "cut_clipboard: reader still inside external COM call; detaching on exit"
-                            .to_string(),
                     );
                     drop(reader);
                 }

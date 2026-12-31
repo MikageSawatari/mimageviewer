@@ -486,6 +486,9 @@ macro_rules! perf_event {
             );
         }
     }};
+    ($cat:expr, $kind:expr, optional_key = $key:expr, seq = $seq:expr $(, $($fields:tt)*)?) => {
+        $crate::perf_event!(@emit $cat, $kind, (|key: Option<&str>| key.map($crate::perf::safe_key))($key), $seq $(, $($fields)*)?)
+    };
     ($cat:expr, $kind:expr, key = $key:expr, seq = $seq:expr $(, $($fields:tt)*)?) => {
         $crate::perf_event!(@emit $cat, $kind, Some($crate::perf::safe_key(&$key)), $seq $(, $($fields)*)?)
     };
@@ -933,19 +936,18 @@ fn install_texture_delta_ledger() {
             egui_wgpu::atlas_diag::Site::AppliedNoPaint => "applied_no_paint",
             egui_wgpu::atlas_diag::Site::AppliedPresenter => "applied_presenter",
         };
-        perf::event(
+        crate::perf_event!(
             "gpu",
             "texture_delivery_submitted",
-            None,
-            0,
-            &[
-                ("renderer", delivery.renderer.into()),
-                ("texture", format!("{:?}", delivery.texture_id).into()),
-                ("batch", delivery.batch.into()),
-                ("bytes", delivery.bytes.into()),
-                ("mipmap", delivery.mipmap.into()),
-                ("site", site.into()),
-            ],
+            seq = 0,
+            {
+                "renderer": delivery.renderer,
+                "texture": format!("{:?}", delivery.texture_id),
+                "batch": delivery.batch,
+                "bytes": delivery.bytes,
+                "mipmap": delivery.mipmap,
+                "site": site,
+            },
         );
     });
 }
@@ -1869,9 +1871,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 let (code, notice) = match result {
                     Ok(_) => (0, None),
                     Err(error) => {
-                        logger::log(format!(
-                            "browser_view: secondary core forwarding failed: {error}"
-                        ));
+                        crate::log!("browser_view: secondary core forwarding failed: {error}");
                         (
                             1,
                             Some(mimageviewer_browser_view_ipc::RESTART_MESSAGE.to_owned()),
@@ -1984,7 +1984,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             effetune::prepare_startup_bundle,
         );
         if let Err(error) = runtime_locks::signal_ready() {
-            logger::log(format!("runtime lease handoff: {error}"));
+            crate::log!("runtime lease handoff: {error}");
         }
     }
 
@@ -2016,19 +2016,16 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     if let Some(config) = &play_test_config {
         if !config.path.is_file() {
             eprintln!("--play-test path is not a file: {}", config.path.display());
-            logger::log(format!(
-                "play-test: path is not a file: {}",
-                config.path.display()
-            ));
+            crate::log!("play-test: path is not a file: {}", config.path.display());
             entry_trace.finish(miv_startup::Outcome::Error);
             exit_gui_startup(2, session);
         }
-        logger::log(format!(
+        crate::log!(
             "play-test: path={} duration_ms={} mute={}",
             config.path.display(),
             config.duration.as_millis(),
             config.mute
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -2038,14 +2035,14 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 "--dcomp-presenter-test path is not a file: {}",
                 config.path.display()
             );
-            logger::log(format!(
+            crate::log!(
                 "dcomp-presenter-test: path is not a file: {}",
                 config.path.display()
-            ));
+            );
             entry_trace.finish(miv_startup::Outcome::Error);
             exit_gui_startup(2, session);
         }
-        logger::log(format!(
+        crate::log!(
             "dcomp-presenter-test: path={} duration_ms={} window={}x{} sync_interval={} force_sw={} pixel_probe_strict={}",
             config.path.display(),
             config.duration.as_millis(),
@@ -2054,10 +2051,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             config.sync_interval,
             config.force_sw,
             config.pixel_probe_strict
-        ));
+        );
         if let Err(e) = dcomp_presenter_test::run(config) {
             eprintln!("dcomp-presenter-test failed: {e}");
-            logger::log(format!("dcomp-presenter-test failed: {e}"));
+            crate::log!("dcomp-presenter-test failed: {e}");
             entry_trace.finish(miv_startup::Outcome::Error);
             exit_gui_startup(1, session);
         }
@@ -2071,18 +2068,14 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     // data_dir_elapsed を直接 ms として埋める。
     if perf::is_enabled() {
         let total_ms = prog_start.elapsed().as_secs_f64() * 1000.0;
-        perf::event(
+        crate::perf_event!(
             "startup",
             "data_dir_init",
-            None,
-            0,
-            &[
-                (
-                    "ms",
-                    serde_json::Value::from(data_dir_elapsed.as_secs_f64() * 1000.0),
-                ),
-                ("total_ms", serde_json::Value::from(total_ms)),
-            ],
+            seq = 0,
+            {
+                "ms": data_dir_elapsed.as_secs_f64() * 1000.0,
+                "total_ms": total_ms,
+            },
         );
     }
 
@@ -2124,7 +2117,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         hq_model_addon::reconcile_startup_mode(&mut saved.ai_feature_mode, &hq_models);
     let hq_startup_notice = hq_models.startup_notice(hq_mode_downgraded);
     if hq_mode_downgraded && !saved.save_checked() {
-        logger::log("[HQ models] Failed to save startup mode reconciliation");
+        crate::log!("[HQ models] Failed to save startup mode reconciliation");
     }
 
     // No tags.db reader, writer, IPC endpoint or App exists yet. An unsuccessful
@@ -2136,7 +2129,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         )
     });
     if let Err(error) = upgrade {
-        logger::log(format!("auto_tag_upgrade: {error}"));
+        crate::log!("auto_tag_upgrade: {error}");
         entry_trace.finish(miv_startup::Outcome::Error);
         exit_startup_with_notice(
             2,
@@ -2154,18 +2147,18 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             let has_explicit_data_dir = args.windows(2).any(|w| w[0] == "--data-dir");
             match settings_override::apply(&mut saved, &request, has_explicit_data_dir) {
                 Ok(changed) if changed.is_empty() => {
-                    crate::logger::log("[settings-override] nothing to change".to_owned());
+                    crate::log!("[settings-override] nothing to change");
                 }
                 Ok(changed) => {
                     for entry in &changed {
-                        crate::logger::log(format!("[settings-override] {entry}"));
+                        crate::log!("[settings-override] {entry}");
                     }
                 }
                 Err(error) => {
                     // Through the logger, not just stderr: this is a windows_subsystem binary, so
                     // a message printed to stderr goes nowhere and the run looks like an
                     // unexplained exit 2.
-                    crate::logger::log(format!("[settings-override] FAILED: {error}"));
+                    crate::log!("[settings-override] FAILED: {error}");
                     eprintln!("error: {error}");
                     entry_trace.finish(miv_startup::Outcome::Error);
                     exit_gui_startup(2, session);
@@ -2180,10 +2173,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     if saved.ai_feature_mode == settings::AiFeatureMode::HighQuality
         && !hq_models.allows_high_quality()
     {
-        logger::log(format!(
-            "[settings-override] {}",
-            hq_model_addon::MODE_UNAVAILABLE
-        ));
+        crate::log!("[settings-override] {}", hq_model_addon::MODE_UNAVAILABLE);
         entry_trace.finish(miv_startup::Outcome::Error);
         exit_gui_startup(2, session);
     }
@@ -2431,7 +2421,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         Ok(server) => Some(server),
         Err(error) => {
             eprintln!("remote IPC を開始できません: {error}");
-            logger::log(format!("remote_ipc: startup failed: {error}"));
+            crate::log!("remote_ipc: startup failed: {error}");
             remote_service_status.set_error("本体側のリモート接続を開始できませんでした");
             None
         }
@@ -2454,7 +2444,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             collection_remote_producer.clone(),
             remote_session_handle.clone(),
         )
-        .map_err(|_| logger::log("agent_ipc: startup failed"))
+        .map_err(|_| crate::log!("agent_ipc: startup failed"))
         .ok()
     });
     let agent_open_controller = agent_ipc_server
@@ -2486,7 +2476,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         ) {
             Ok(manager) => Some(manager),
             Err(error) => {
-                logger::log(format!("remote_service: manager startup failed: {error}"));
+                crate::log!("remote_service: manager startup failed: {error}");
                 remote_service_status.set_error(error);
                 None
             }
@@ -2524,7 +2514,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         match loop_anim::draft_writer::LoopAnimDraftProcessOwner::start(data_dir::get()) {
             Ok(owner) => Some(owner),
             Err(error) => {
-                logger::log(format!("loop_anim: draft writer unavailable: {error}"));
+                crate::log!("loop_anim: draft writer unavailable: {error}");
                 None
             }
         };
@@ -2573,9 +2563,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 );
             #[cfg(windows)]
             if let Err(error) = native_input_listener_result {
-                crate::logger::log(format!(
-                    "key-input: backend listener installation failed: {error}"
-                ));
+                crate::log!("key-input: backend listener installation failed: {error}");
             }
             #[cfg(windows)]
             key_input::install_normalized_pointer_input_observer(&cc.egui_ctx);
@@ -2657,7 +2645,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     );
                 }
                 Err(error) => {
-                    logger::log(format!("spread_shift: worker startup failed: {error}"));
+                    crate::log!("spread_shift: worker startup failed: {error}");
                     app.show_feedback_warning(format!(
                         "見開き調整の保存を開始できませんでした: {error}"
                     ));
@@ -2674,7 +2662,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     app.install_book_composition_runtime(service);
                 }
                 Err(error) => {
-                    logger::log(format!("book_composition: worker startup failed: {error}"));
+                    crate::log!("book_composition: worker startup failed: {error}");
                     app.show_feedback_warning(format!(
                         "本の構成の保存を開始できませんでした: {error}"
                     ));
@@ -2744,7 +2732,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     // root GUI の backend を診断用に記録する。native video の
                     // 独立した D3D11 device 作成を、この値で制限しない。
                     let backend = rs.adapter.get_info().backend;
-                    crate::logger::log(format!("wgpu backend selected: {backend:?}"));
+                    crate::log!("wgpu backend selected: {backend:?}");
                     // GpuVideoDevice は wgpu backend に依存せず独立した D3D11 device を
                     // 持つため、native presenter の動作前提として常に作成を試みる。
                     // 失敗時は decoder が SW デコード + CPU upload にフォールバックする。
@@ -2752,16 +2740,14 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                         crate::video::gpu_renderer::GpuVideoDevice::new()
                     }) {
                         Ok(dev) => {
-                            crate::logger::log(
-                                "GPU video device: created (D3D11 + video processor)".to_string(),
-                            );
+                            crate::log!("GPU video device: created (D3D11 + video processor)");
                             dev.start_idle_release();
                             app.gpu_video_device = Some(dev);
                         }
                         Err(e) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "GPU video device: failed (will fallback to CPU readback): {e}"
-                            ));
+                            );
                         }
                     }
                 }
@@ -2857,7 +2843,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             if let Some(owner) = spread_shift_owner.lock().unwrap().take() {
                 for result in owner.shutdown_and_join() {
                     if let Err(error) = result.status {
-                        logger::log(format!("spread_shift: exit save failed: {error}"));
+                        crate::log!("spread_shift: exit save failed: {error}");
                     }
                 }
             }

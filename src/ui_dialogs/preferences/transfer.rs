@@ -37,7 +37,7 @@ impl PreferencesTransferState {
         matches!(self, Self::Importing(_) | Self::Exporting(_))
     }
     fn failed(action: PreferencesTransferAction, message: String) -> Self {
-        crate::logger::log(format!("[preferences-transfer] {message}"));
+        crate::log!("[preferences-transfer] {message}");
         Self::Explanation {
             action,
             feedback: Some(PreferencesTransferFeedback::Failed(message)),

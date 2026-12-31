@@ -231,18 +231,18 @@ fn log_folder_pane_gesture(
     ));
     if crate::perf::is_enabled() {
         let path = path.to_string_lossy();
-        crate::perf::event(
+        crate::perf_event!(
             "folder_pane",
             &format!("gesture_{kind}"),
-            Some(path.as_ref()),
-            0,
-            &[
-                ("reason", reason.into()),
-                ("prev", previous.into()),
-                ("pass", serde_json::json!(pass)),
-                ("input_time", serde_json::json!(time)),
-                ("details", details.into()),
-            ],
+            optional_key = Some(path.as_ref()),
+            seq = 0,
+            {
+                "reason": reason,
+                "prev": previous,
+                "pass": pass,
+                "input_time": time,
+                "details": details,
+            },
         );
     }
 }
@@ -1347,7 +1347,12 @@ impl FolderPaneState {
 
     fn trace(&self, action: &str, path: &Path) {
         if crate::perf::is_enabled() {
-            crate::perf::event("folder_pane", action, Some(&path.to_string_lossy()), 0, &[]);
+            crate::perf_event!(
+                "folder_pane",
+                action,
+                optional_key = Some(&path.to_string_lossy()),
+                seq = 0
+            );
         }
     }
 
@@ -1559,10 +1564,7 @@ impl FolderPaneState {
                 FollowUp::None,
             ),
             Err(err) => {
-                crate::logger::log(format!(
-                    "folder pane scan spawn failed: {}: {err}",
-                    path.display()
-                ));
+                crate::log!("folder pane scan spawn failed: {}: {err}", path.display());
                 NodeScan::Settled {
                     options,
                     error: Some(format!("列挙スレッドを開始できません: {err}")),
@@ -1640,16 +1642,16 @@ impl FolderPaneState {
                     Ok(ScanResult::VisibleChildSeen) => "child_seen",
                     Err(_) => "unknown",
                 };
-                crate::perf::event(
+                crate::perf_event!(
                     "folder_pane",
                     "probe_settled",
-                    Some(&path.to_string_lossy()),
-                    0,
-                    &[
-                        ("outcome", outcome.into()),
-                        ("ms", result.ms.into()),
-                        ("entries_seen", result.entries_seen.into()),
-                    ],
+                    optional_key = Some(&path.to_string_lossy()),
+                    seq = 0,
+                    {
+                        "outcome": outcome,
+                        "ms": result.ms,
+                        "entries_seen": result.entries_seen,
+                    },
                 );
             }
             let complete = matches!(&result.result, Ok(ScanResult::Listing(_)));
@@ -1683,10 +1685,7 @@ impl FolderPaneState {
                     None
                 }
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "folder pane scan failed: {}: {error}",
-                        path.display()
-                    ));
+                    crate::log!("folder pane scan failed: {}: {error}", path.display());
                     Some(error)
                 }
             };

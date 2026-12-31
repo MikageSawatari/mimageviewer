@@ -41,10 +41,10 @@ impl App {
             .filter(|index| self.items.get(*index).is_some_and(&matches_source))
             .or_else(|| self.items.iter().position(matches_source));
         let Some(index) = index else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[root-grid-list] authority unavailable: source row not found path={} convertible={convertible}",
                 path.display()
-            ));
+            );
             return None;
         };
         let source = self
@@ -165,11 +165,11 @@ impl App {
             || !self.grid_open_from_click_allowed()
             || !self.grid_item_input_allowed();
         if !current || pending || blocked {
-            crate::logger::log(format!(
+            crate::log!(
                 "[root-grid-list] discarded window={} path={} source_current={current} main_pending={pending} admission_blocked={blocked}",
                 lease.window_id,
                 path.display()
-            ));
+            );
             self.show_feedback_warning(
                 "書庫の中のフォルダ一覧を開けませんでした。もう一度開いてください".into(),
             );
@@ -212,11 +212,11 @@ impl App {
             }
         };
         if !started {
-            crate::logger::log(format!(
+            crate::log!(
                 "[root-grid-list] main open refused window={} backing={}",
                 lease.window_id,
                 path.display()
-            ));
+            );
             self.show_feedback_warning(
                 "書庫の中のフォルダ一覧を開けませんでした。もう一度開いてください".into(),
             );

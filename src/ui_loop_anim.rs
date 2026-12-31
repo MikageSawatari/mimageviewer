@@ -539,19 +539,13 @@ impl App {
         let job = match ReadJob::spawn(writer, &request, ctx.clone(), self.input_seq) {
             Ok(job) => job,
             Err(message) => {
-                crate::logger::log(format!("loop_anim: {message}"));
+                crate::log!("loop_anim: {message}");
                 self.show_feedback_error(message);
                 return;
             }
         };
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "loop_anim",
-                "open_request",
-                None,
-                self.input_seq,
-                &[("long_edge", long_edge.into())],
-            );
+            crate::perf_event!("loop_anim", "open_request", seq = self.input_seq, {"long_edge": long_edge});
         }
         ctx.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -718,7 +712,7 @@ impl App {
         // The child that owned this frame handles Cancel/Esc before its
         // terminal is harvested, including completion in the same frame.
         if let Some(message) = session.0.poll_mask_job() {
-            crate::logger::log(format!("loop_anim: {message}"));
+            crate::log!("loop_anim: {message}");
             self.show_feedback_error(message);
         }
         if mask_pending && matches!(session.0.phase, LoopAnimPhase::Editing(_)) {
@@ -739,7 +733,7 @@ impl App {
         self.loop_anim = Some(session);
         if let Some(message) = failed {
             end_panel_wheel_owner(ctx);
-            crate::logger::log(format!("loop_anim: {message}"));
+            crate::log!("loop_anim: {message}");
             self.show_feedback_error(message);
             self.close_loop_anim(LoopAnimCloseReason::LoadFailed);
         } else if close {
@@ -749,15 +743,13 @@ impl App {
             self.start_loop_anim_mask_job(ctx, request);
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "loop_anim",
                 "frame",
-                None,
-                self.input_seq,
-                &[(
-                    "ms",
-                    began.elapsed().as_secs_f64().mul_add(1000.0, 0.0).into(),
-                )],
+                seq = self.input_seq,
+                {
+                    "ms": began.elapsed().as_secs_f64().mul_add(1000.0, 0.0),
+                },
             );
         }
     }
@@ -1202,7 +1194,7 @@ impl Editing {
         self.history.record(stroke.before, &stroke.work);
         self.doc = Arc::new(stroke.work);
         if let Err(message) = self.changed() {
-            crate::logger::log(format!("loop_anim: {message}"));
+            crate::log!("loop_anim: {message}");
             self.notice = message;
         } else {
             self.notice.clear();
@@ -1242,18 +1234,14 @@ impl Editing {
                 )
                 .map_err(|e| e.to_string())?;
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "loop_anim",
                         "stroke_base",
-                        None,
-                        self.revision,
-                        &[
-                            ("pixels", serde_json::json!(alpha.len())),
-                            (
-                                "ms",
-                                serde_json::json!(base_started.elapsed().as_secs_f64() * 1000.),
-                            ),
-                        ],
+                        seq = self.revision,
+                        {
+                            "pixels": alpha.len(),
+                            "ms": base_started.elapsed().as_secs_f64() * 1000.,
+                        },
                     );
                 }
                 StrokePreview::from_alpha(
@@ -1275,18 +1263,14 @@ impl Editing {
             .map_err(|e| e.to_string())?;
             preview.update(&render.queue, rect, &alpha);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "loop_anim",
                     "stroke_rect",
-                    None,
-                    0,
-                    &[
-                        ("pixels", serde_json::json!(rect.width * rect.height)),
-                        (
-                            "ms",
-                            serde_json::json!(started.elapsed().as_secs_f64() * 1000.),
-                        ),
-                    ],
+                    seq = 0,
+                    {
+                        "pixels": rect.width * rect.height,
+                        "ms": started.elapsed().as_secs_f64() * 1000.,
+                    },
                 );
             }
         }

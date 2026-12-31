@@ -258,9 +258,7 @@ impl PressureMonitor {
                             inner.changed.notify_all();
                             // Rare failure: disable permanently and log once.
                             // Do not call the failed callback or publish a toast.
-                            crate::logger::log(
-                                "[GPU pressure] monitor disabled: worker panicked".to_owned(),
-                            );
+                            crate::log!("[GPU pressure] monitor disabled: worker panicked");
                         }
                         drop(inner);
                         // Sent after run and any panic cleanup release resources.
@@ -276,7 +274,7 @@ impl PressureMonitor {
                     Err(error) => {
                         // Permanent for this monitor; do not retry spawning.
                         state.worker = Worker::Disabled;
-                        crate::logger::log(format!("[GPU pressure] monitor disabled: {error}"));
+                        crate::log!("[GPU pressure] monitor disabled: {error}");
                     }
                 }
             }
@@ -344,10 +342,14 @@ fn publish(inner: &Inner, previous: bool, decision: Decision) {
             ),
             ("dedicated_mib", dedicated / mib),
         ];
-        crate::logger::log(format!(
+        crate::log!(
             "[GPU pressure] {kind} LOCAL CurrentUsage={} MiB Budget={} MiB NON_LOCAL CurrentUsage={} MiB start={} MiB dedicated={} MiB",
-            values[0].1, values[1].1, values[2].1, values[3].1, values[4].1
-        ));
+            values[0].1,
+            values[1].1,
+            values[2].1,
+            values[3].1,
+            values[4].1
+        );
         if crate::perf::is_enabled() {
             let fields = values.map(|(key, value)| (key, serde_json::Value::from(value)));
             crate::perf::event("gpu_memory", kind, None, 0, &fields);
@@ -448,7 +450,7 @@ fn read_sample(inner: &Inner, failed: &mut bool) -> Option<Sample> {
     match (inner.sample)() {
         Ok(sample) => Some(sample),
         Err(error) => {
-            crate::logger::log(format!("[GPU pressure] monitor disabled: {error}"));
+            crate::log!("[GPU pressure] monitor disabled: {error}");
             *failed = true;
             None
         }

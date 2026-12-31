@@ -206,13 +206,13 @@ impl HeavyQueueWiring {
             Ok(()) => {
                 if let Some(page_key) = page_key {
                     if let Some(previous_key) = page_keys.insert(page_key.clone(), key) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "remote_ipc: page_queue_reconcile action=map_insert result=replaced connection_id={} job_id={} previous_request_id={} request_id={}",
                             page_key.0,
                             page_key.1.as_str(),
                             previous_key.1,
                             key.1,
-                        ));
+                        );
                     }
                 }
                 Ok(lane)
@@ -425,10 +425,10 @@ fn log_page_queue_promotion(
     registry: PromotePageJobResult,
     queue: PromoteHeavyQueueResult,
 ) {
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: page_queue_reconcile action=promote connection_id={connection_id} job_id={} display_request_present={display_request_present} registry={registry:?} queue={queue:?}",
         job_id.as_str()
-    ));
+    );
 }
 
 fn log_connection_prune(
@@ -437,9 +437,9 @@ fn log_connection_prune(
     already_released: usize,
     pruned: usize,
 ) {
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: page_queue_reconcile action=close_connection connection_id={connection_id} registry_released={released} registry_already_released={already_released} queue_pruned={pruned}"
-    ));
+    );
 }
 
 struct QueueMetrics {
@@ -531,10 +531,10 @@ impl ExecutionQueue<'_> {
             }
             Self::Heavy(completion) => {
                 if completion.complete() == CompleteHeavyQueueResult::UnknownKey {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: page_queue_reconcile action=complete key={:?} queue=unknown_key",
                         completion.key
-                    ));
+                    );
                 }
                 heavy_queue_log_state(completion.wiring.snapshot(), Some(completion.lane))
             }
@@ -577,11 +577,11 @@ struct ConnectionLifecycle {
 
 impl Drop for ConnectionLifecycle {
     fn drop(&mut self) {
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: connection_disconnected connection_id={} duration_ms={:.1}",
             self.id,
             self.started_at.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
     }
 }
 
@@ -920,12 +920,12 @@ impl ServerGuard {
             );
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: listening pipe={PIPE_NAME} protocol={PROTOCOL_VERSION} heavy_workers={worker_count} configured_workers={configured_worker_count} home_workers=1 write_workers=1 stream_workers={STREAM_WORKER_COUNT} heavy_foreground_capacity={} heavy_interactive_capacity={} heavy_prefetch_capacity={} acceptors={ACCEPTOR_COUNT} multiplexed=true",
             HEAVY_WORK_QUEUE_CAPACITIES.foreground,
             HEAVY_WORK_QUEUE_CAPACITIES.interactive,
             HEAVY_WORK_QUEUE_CAPACITIES.prefetch,
-        ));
+        );
         let started = startup.finish();
         Ok(Self {
             stop: started.stop,
@@ -988,7 +988,7 @@ impl Drop for ServerGuard {
         for worker in self.stream_workers.drain(..) {
             let _ = worker.join();
         }
-        crate::logger::log("remote_ipc: stopped".to_owned());
+        crate::log!("remote_ipc: stopped");
     }
 }
 
@@ -1014,9 +1014,7 @@ fn worker_loop(
     session: &SessionHandle,
     worker_index: usize,
 ) {
-    crate::logger::log(format!(
-        "remote_ipc: worker_started queue=heavy worker={worker_index}"
-    ));
+    crate::log!("remote_ipc: worker_started queue=heavy worker={worker_index}");
     let context = WorkerContext::open();
     loop {
         let Some(item) = work_queue.pop() else {
@@ -1235,9 +1233,7 @@ fn worker_loop(
             Work::Stop => unreachable!(),
         }
     }
-    crate::logger::log(format!(
-        "remote_ipc: worker_stopped queue=heavy worker={worker_index}"
-    ));
+    crate::log!("remote_ipc: worker_stopped queue=heavy worker={worker_index}");
 }
 
 fn home_worker_loop(
@@ -1247,7 +1243,7 @@ fn home_worker_loop(
     container_engine: &ContainerEngine,
     metrics: &QueueMetrics,
 ) {
-    crate::logger::log("remote_ipc: worker_started queue=home worker=home-0".to_owned());
+    crate::log!("remote_ipc: worker_started queue=home worker=home-0");
     loop {
         match work_rx.recv() {
             Ok(Work::Request {
@@ -1300,7 +1296,7 @@ fn home_worker_loop(
             Ok(Work::Stop) | Err(_) => break,
         }
     }
-    crate::logger::log("remote_ipc: worker_stopped queue=home worker=home-0".to_owned());
+    crate::log!("remote_ipc: worker_stopped queue=home worker=home-0");
 }
 
 fn write_worker_loop(
@@ -1309,7 +1305,7 @@ fn write_worker_loop(
     session: &SessionHandle,
     metrics: &QueueMetrics,
 ) {
-    crate::logger::log("remote_ipc: worker_started queue=write worker=write-0".to_owned());
+    crate::log!("remote_ipc: worker_started queue=write worker=write-0");
     while let Ok(work) = work_rx.recv() {
         let Work::Request {
             message,
@@ -1323,10 +1319,10 @@ fn write_worker_loop(
         };
         let request_id = message.id();
         let (queued, active) = metrics.started();
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: worker_start request_id={request_id} kind=write queue=write worker=write-0 queue_wait_ms={:.1} queued={queued} active={active}",
             enqueued_at.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
         let started_at = Instant::now();
         let response = if let Err(response) = session_operation.wait_until_active() {
             ServerMessage::Session {
@@ -1375,12 +1371,12 @@ fn write_worker_loop(
         let outcome = response_outcome(&response);
         let reply_ok = reply.send(response).is_ok();
         let (queued, active) = metrics.finished();
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: worker_finish request_id={request_id} kind=write queue=write worker=write-0 outcome={outcome} duration_ms={:.1} reply_ok={reply_ok} queued={queued} active={active}",
             started_at.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
     }
-    crate::logger::log("remote_ipc: worker_stopped queue=write worker=write-0".to_owned());
+    crate::log!("remote_ipc: worker_stopped queue=write worker=write-0");
 }
 
 fn finish_direct_write_request(
@@ -1408,9 +1404,7 @@ fn stream_worker_loop(
     metrics: &QueueMetrics,
     worker_index: usize,
 ) {
-    crate::logger::log(format!(
-        "remote_ipc: worker_started queue=stream worker=stream-{worker_index}"
-    ));
+    crate::log!("remote_ipc: worker_started queue=stream worker=stream-{worker_index}");
     loop {
         let work = {
             let receiver = work_rx.lock().unwrap_or_else(|error| error.into_inner());
@@ -1429,10 +1423,10 @@ fn stream_worker_loop(
         let request_id = message.id();
         let kind = request_kind(&message);
         let (queued, active) = metrics.started();
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: worker_start request_id={request_id} kind={kind} queue=stream worker=stream-{worker_index} queue_wait_ms={:.1} queued={queued} active={active}",
             enqueued_at.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
         let started_at = Instant::now();
         let start_budget = matches!(&message, ClientMessage::VideoStreamStart { .. })
             .then(|| VideoStreamStartBudget::from_enqueued_at(enqueued_at));
@@ -1470,14 +1464,12 @@ fn stream_worker_loop(
         let outcome = response_outcome(&response);
         let reply_ok = reply.send(response).is_ok();
         let (queued, active) = metrics.finished();
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: worker_finish request_id={request_id} kind={kind} queue=stream worker=stream-{worker_index} outcome={outcome} duration_ms={:.1} reply_ok={reply_ok} queued={queued} active={active}",
             started_at.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
     }
-    crate::logger::log(format!(
-        "remote_ipc: worker_stopped queue=stream worker=stream-{worker_index}"
-    ));
+    crate::log!("remote_ipc: worker_stopped queue=stream worker=stream-{worker_index}");
 }
 
 fn execute_video_stream_request(
@@ -1783,10 +1775,10 @@ fn execute_work(
     let active = queue_state.active;
     let lane_fields = &queue_state.lane_fields;
     let registry_fields = page_registry_log_fields(page_job.as_ref());
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: worker_start request_id={request_id} kind={request_kind} queue={queue_name} worker={worker} queue_wait_ms={:.1} queued={queued} active={active}{lane_fields}{registry_fields}",
         enqueued_at.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
     let started_at = Instant::now();
     let response = if page_job
         .as_ref()
@@ -1827,10 +1819,10 @@ fn execute_work(
     let active = queue_state.active;
     let lane_fields = &queue_state.lane_fields;
     let registry_fields = page_registry_log_fields(page_job.as_ref());
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: worker_complete request_id={request_id} kind={request_kind} queue={queue_name} worker={worker} outcome={outcome} duration_ms={:.1} reply_ok={reply_ok} queued={queued} active={active}{lane_fields}{registry_fields}",
         started_at.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
 }
 
 fn effective_page_priority(page_job: &PageJobWork) -> PagePriority {
@@ -2526,9 +2518,7 @@ fn acceptor_loop(
             None => match create_server_pipe(false) {
                 Ok(pipe) => pipe,
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "remote_ipc: stage=accept_create acceptor={index} error={error}"
-                    ));
+                    crate::log!("remote_ipc: stage=accept_create acceptor={index} error={error}");
                     break;
                 }
             },
@@ -2536,10 +2526,10 @@ fn acceptor_loop(
         let connected = match connect_server_pipe(&pipe) {
             Ok(()) => true,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: stage=accept_connect acceptor={index} os_error={:?} error={error}",
                     error.raw_os_error()
-                ));
+                );
                 false
             }
         };
@@ -2550,9 +2540,9 @@ fn acceptor_loop(
             break;
         }
         let connection_id = next_connection_id.fetch_add(1, Ordering::Relaxed);
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: connection_accepted connection_id={connection_id} acceptor={index}"
-        ));
+        );
         let heavy_queue = Arc::clone(&heavy_queue);
         let home_work_tx = home_work_tx.clone();
         let write_work_tx = write_work_tx.clone();
@@ -2580,14 +2570,14 @@ fn acceptor_loop(
                 )
             })
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: stage=connection_spawn connection_id={connection_id} error={error}"
-            ));
+            );
         }
         // この接続を処理する thread を起こした直後に次の instance を作る。
         // 他の acceptor も並行して待機しているため、再接続 burst に空白を作らない。
     }
-    crate::logger::log(format!("remote_ipc: listener exiting acceptor={index}"));
+    crate::log!("remote_ipc: listener exiting acceptor={index}");
 }
 
 fn handle_connection(
@@ -2626,16 +2616,17 @@ fn handle_connection(
         return;
     }
     if !response.accepted {
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: protocol mismatch rejected connection_id={connection_id} client={} server={}",
-            hello.protocol_version, response.protocol_version
-        ));
+            hello.protocol_version,
+            response.protocol_version
+        );
         return;
     }
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: handshake_accepted connection_id={connection_id} protocol={}",
         response.protocol_version
-    ));
+    );
 
     let (reply_tx, reply_rx) = mpsc::channel::<ServerMessage>();
     let mut response_pipe = pipe.clone();
@@ -2655,7 +2646,7 @@ fn handle_connection(
         }) {
         Ok(writer) => writer,
         Err(error) => {
-            crate::logger::log(format!("remote_ipc: stage=writer_spawn error={error}"));
+            crate::log!("remote_ipc: stage=writer_spawn error={error}");
             return;
         }
     };
@@ -2686,16 +2677,16 @@ fn handle_connection(
         };
         let request_id = message.id();
         let kind = request_kind(&message);
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: request_received connection_id={connection_id} request_id={request_id} kind={kind}"
-        ));
+        );
         match &message {
             ClientMessage::RemoteWebConnectionInfo { id, info } => {
                 let accepted = session.announce_remote_web(connection_id, info.clone());
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: connection_info connection_id={connection_id} accepted={accepted} tailscale_serve={:?}",
                     info.tailscale_serve
-                ));
+                );
                 let message = if accepted {
                     "remote-web connection information accepted"
                 } else {
@@ -3211,25 +3202,25 @@ fn handle_connection(
         ) {
             Ok(()) => {
                 let (queued, active) = metrics.snapshot();
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: request_enqueued connection_id={connection_id} request_id={request_id} kind={kind} queue={} queued={queued} active={active}",
                     metrics.name
-                ));
+                );
             }
             Err(mpsc::TrySendError::Full(Work::Request { message, reply, .. })) => {
                 let (queued, active) = metrics.snapshot();
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: queue_full connection_id={connection_id} request_id={request_id} kind={kind} queue={} queued={queued} active={active}",
                     metrics.name
-                ));
+                );
                 let _ = reply.send(queue_busy_response(&message));
             }
             Err(mpsc::TrySendError::Disconnected(Work::Request { message, reply, .. })) => {
                 let (queued, active) = metrics.snapshot();
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: queue_stopped connection_id={connection_id} request_id={request_id} kind={kind} queue={} queued={queued} active={active}",
                     metrics.name
-                ));
+                );
                 let _ = reply.send(service_stopped_response(&message));
                 break;
             }
@@ -3256,10 +3247,12 @@ fn enqueue_heavy_connection_work(
     match wiring.enqueue(connection_id, work) {
         Ok(lane) => {
             let state = heavy_queue_log_state(wiring.snapshot(), Some(lane));
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: request_enqueued connection_id={connection_id} request_id={request_id} kind={request_kind_name} queue=heavy queued={} active={}{}",
-                state.queued, state.active, state.lane_fields
-            ));
+                state.queued,
+                state.active,
+                state.lane_fields
+            );
             false
         }
         Err(error) => reject_heavy_connection_work(
@@ -3340,9 +3333,9 @@ fn respond_removed_works(works: Vec<Work>, reason: &'static str, stopped: bool) 
         };
         let outcome = response_outcome(&response);
         let reply_ok = reply.send(response).is_ok();
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: queue_pruned request_id={request_id} kind={kind} queue=heavy reason={reason} outcome={outcome} reply_ok={reply_ok}"
-        ));
+        );
     }
 }
 

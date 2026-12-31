@@ -321,10 +321,10 @@ fn run(queue: Arc<Queue>, estimate: Box<Estimate>) {
                     .unwrap_or_else(|_| Err("深度推論 worker でエラーが発生しました".to_owned()));
             if !request.cancel.load(Ordering::Acquire) {
                 if let Err(error) = &result {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[Depth] request {} failed: {error}",
                         request.stamp.request_id
-                    ));
+                    );
                 }
                 let _ = request.reply.send(DepthReply {
                     stamp: request.stamp,
@@ -378,22 +378,15 @@ fn estimate(request: &DepthRequest) -> Result<DepthMap, String> {
 
 fn emit_duration(request: &DepthRequest, kind: &str, started: Option<std::time::Instant>) {
     if let Some(started) = started {
-        crate::perf::event(
+        crate::perf_event!(
             "depth",
             kind,
-            None,
-            request.input_seq,
-            &[
-                ("request_id", serde_json::json!(request.stamp.request_id)),
-                (
-                    "context",
-                    serde_json::json!(format!("{:?}", request.stamp.context)),
-                ),
-                (
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-            ],
+            seq = request.input_seq,
+            {
+                "request_id": request.stamp.request_id,
+                "context": format!("{:?}", request.stamp.context),
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
     }
 }

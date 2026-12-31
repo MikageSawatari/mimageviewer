@@ -241,7 +241,7 @@ impl TagViewSearchService {
     pub(super) fn join_for_test(&mut self) -> bool {
         if let Some(worker) = self.worker.take() {
             if worker.join().is_err() {
-                crate::logger::log("tag view worker panicked during test teardown");
+                crate::log!("tag view worker panicked during test teardown");
                 return false;
             }
         }
@@ -406,17 +406,15 @@ fn finish_result(
     )
     .ok_or_else(|| "cancelled".to_string())?;
     if sidecars.skipped_parents > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "tag sidecar discovery capped: scanned={} skipped={}",
-            sidecars.scanned_parents, sidecars.skipped_parents
-        ));
+            sidecars.scanned_parents,
+            sidecars.skipped_parents
+        );
     }
     for (parent, error) in &sidecars.scan_errors {
         check_search_stopped(&|| stopped(SearchStage::Sidecars))?;
-        crate::logger::log(format!(
-            "tag sidecar discovery failed {}: {error}",
-            parent.display()
-        ));
+        crate::log!("tag sidecar discovery failed {}: {error}", parent.display());
     }
     result.video_thumb_overrides = sidecars.by_video_path;
     metrics.sidecars_ms = SearchMetrics::elapsed(sidecars_start);
@@ -434,7 +432,7 @@ fn finish_result(
         ) {
             Ok(edits) => edits,
             Err(error) => {
-                crate::logger::log(format!("tag page edits preparation failed: {error}"));
+                crate::log!("tag page edits preparation failed: {error}");
                 None
             }
         };

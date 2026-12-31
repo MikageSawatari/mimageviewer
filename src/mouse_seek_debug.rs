@@ -472,11 +472,11 @@ fn emit(fields: impl std::fmt::Display) {
     match TRACE_DATA_LINES.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
         (count < TRACE_DATA_LINE_LIMIT).then_some(count + 1)
     }) {
-        Ok(_) => crate::logger::log(format!("[mouse-seek-input] {fields}")),
+        Ok(_) => crate::log!("[mouse-seek-input] {fields}"),
         Err(_) if !TRACE_CAP_REPORTED.swap(true, Ordering::AcqRel) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "[mouse-seek-input] trace_capped data_line_limit={TRACE_DATA_LINE_LIMIT} further_records=dropped"
-            ));
+            );
         }
         Err(_) => {}
     }

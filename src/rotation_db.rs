@@ -353,7 +353,7 @@ impl RotationDb {
                 rotations
             }
             Err(error) => {
-                crate::logger::log(format!("rotation owner read failed: {error}"));
+                crate::log!("rotation owner read failed: {error}");
                 Default::default()
             }
         }

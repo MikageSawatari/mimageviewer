@@ -126,7 +126,7 @@ pub(crate) fn restore_window_placement_with_policy(
             wp.showCmd = windows::Win32::UI::WindowsAndMessaging::SW_SHOWNA.0 as u32;
         }
         if let Err(e) = SetWindowPlacement(HWND(hwnd_raw as *mut _), &wp) {
-            crate::logger::log(format!("tray: SetWindowPlacement failed: {e:?}"));
+            crate::log!("tray: SetWindowPlacement failed: {e:?}");
         }
     }
 }
@@ -285,7 +285,7 @@ impl TrayController {
         let thread = match thread {
             Ok(thread) => Some(thread),
             Err(error) => {
-                crate::logger::log(format!("tray: controller thread spawn failed: {error}"));
+                crate::log!("tray: controller thread spawn failed: {error}");
                 publish_registration_failure(
                     &registration_failed,
                     &spawn_failure_event_tx,
@@ -513,7 +513,7 @@ fn ref_board_menu_event_handler(
             return false;
         };
         if !service.send_from(command, crate::ref_board::notices::NoticeSource::Board) {
-            crate::logger::log("tray: ref board command was not accepted");
+            crate::log!("tray: ref board command was not accepted");
         }
         true
     }
@@ -546,7 +546,7 @@ fn request_tray_quit(
     crate::window_activation::post_main_window_close(hwnd_raw, "tray::quit");
     let _ = event_tx.try_send(TrayEvent::QuitRequested);
     ctx.request_repaint();
-    crate::logger::log("tray: Quit → WM_CLOSE (hidden: DWM cloak + SW_SHOWNA first)");
+    crate::log!("tray: Quit → WM_CLOSE (hidden: DWM cloak + SW_SHOWNA first)");
 }
 
 #[cfg(windows)]
@@ -586,7 +586,7 @@ fn run_tray_thread(
     let icon = match Icon::from_rgba(icon_rgba, icon_w, icon_h) {
         Ok(i) => i,
         Err(e) => {
-            crate::logger::log(format!("tray: icon load failed: {e}"));
+            crate::log!("tray: icon load failed: {e}");
             return Err(());
         }
     };
@@ -609,7 +609,7 @@ fn run_tray_thread(
         (menu.append(&item_quit), "quit"),
     ] {
         if let Err(e) = r {
-            crate::logger::log(format!("tray: menu.append({name}) failed: {e}"));
+            crate::log!("tray: menu.append({name}) failed: {e}");
         }
     }
 
@@ -654,7 +654,7 @@ fn run_tray_thread(
             // ドロップしてよい。状態変更はクロージャ内で既に適用済み。
             let _ = event_tx.try_send(TrayEvent::OpenRequested);
             ctx.request_repaint();
-            crate::logger::log(format!("tray: Open → activation={activation:?}"));
+            crate::log!("tray: Open → activation={activation:?}");
         }
     };
 
@@ -682,7 +682,7 @@ fn run_tray_thread(
         let quit_id = quit_id.clone();
         let pause_checked = Arc::clone(&pause_checked);
         MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-            crate::logger::log(format!("tray: MenuEvent id={:?}", ev.id));
+            crate::log!("tray: MenuEvent id={:?}", ev.id);
             if handle_ref_board_event(&ev) {
                 return;
             }
@@ -700,7 +700,7 @@ fn run_tray_thread(
                 // try_send ドロップに備え、App は `pause_checked_snapshot` で reconcile する。
                 let _ = event_tx.try_send(TrayEvent::TogglePauseRequested { new_checked });
                 ctx.request_repaint();
-                crate::logger::log(format!("tray: Pause toggled → new_checked = {new_checked}"));
+                crate::log!("tray: Pause toggled → new_checked = {new_checked}");
             } else if ev.id == quit_id {
                 do_quit();
             }
@@ -723,7 +723,7 @@ fn run_tray_thread(
                 }
             );
             if should_open {
-                crate::logger::log("tray: TrayIconEvent Left-click → ShowWindow");
+                crate::log!("tray: TrayIconEvent Left-click → ShowWindow");
                 do_show_window();
             }
         }));
@@ -739,7 +739,7 @@ fn run_tray_thread(
     {
         Ok(t) => t,
         Err(e) => {
-            crate::logger::log(format!("tray: build failed: {e}"));
+            crate::log!("tray: build failed: {e}");
             // set_event_handler で登録した global handler が生き残ったままになるので
             // 明示的にクリアしてから return する (無効な HWND への send を避ける)。
             MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
@@ -748,9 +748,7 @@ fn run_tray_thread(
         }
     };
 
-    crate::logger::log(format!(
-        "tray: controller thread started (hwnd={main_hwnd:#x})"
-    ));
+    crate::log!("tray: controller thread started (hwnd={main_hwnd:#x})");
 
     let mut iter: u64 = 0;
     let mut resident_media_wake_post_failed = false;
@@ -763,7 +761,7 @@ fn run_tray_thread(
             if let Err(error) =
                 sync_ref_board_bring_menu(&menu, item, &ref_board_service.snapshot())
             {
-                crate::logger::log(format!("tray: bring menu update failed: {error}"));
+                crate::log!("tray: bring menu update failed: {error}");
                 // A rare native menu failure is logged once, never retried.
                 item_ref_board_bring = None;
             }
@@ -787,7 +785,7 @@ fn run_tray_thread(
                 }
                 TrayCommand::SetTooltip(t) => {
                     if let Err(e) = tray.set_tooltip(Some(t)) {
-                        crate::logger::log(format!("tray: set_tooltip failed: {e}"));
+                        crate::log!("tray: set_tooltip failed: {e}");
                     }
                 }
                 #[cfg(feature = "test-script")]
@@ -798,7 +796,7 @@ fn run_tray_thread(
                     MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
                     TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
                     drop(tray);
-                    crate::logger::log("tray: controller thread exiting");
+                    crate::log!("tray: controller thread exiting");
                     return Ok(());
                 }
             }
@@ -829,7 +827,7 @@ fn run_tray_thread(
             if let Err(error) = result {
                 resident_media_wake_pending.store(false, Ordering::Release);
                 if !resident_media_wake_post_failed {
-                    crate::logger::log(format!("tray: resident WM_PAINT post failed: {error:?}"));
+                    crate::log!("tray: resident WM_PAINT post failed: {error:?}");
                     resident_media_wake_post_failed = true;
                 }
             } else {
@@ -839,7 +837,7 @@ fn run_tray_thread(
 
         // 30 秒に 1 回「生きている」ログ (iter * 50ms = 600 で 30 秒)
         if iter.is_multiple_of(600) {
-            crate::logger::log(format!("tray: thread alive (iter={iter})"));
+            crate::log!("tray: thread alive (iter={iter})");
         }
 
         std::thread::sleep(Duration::from_millis(50));
@@ -848,7 +846,7 @@ fn run_tray_thread(
     MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
     TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
     drop(tray);
-    crate::logger::log("tray: controller thread exiting (shutdown flag)");
+    crate::log!("tray: controller thread exiting (shutdown flag)");
     Ok(())
 }
 

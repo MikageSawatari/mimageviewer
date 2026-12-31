@@ -1233,12 +1233,14 @@ fn wait_for_pool_reply<T>(
                         CancelWaitPolicy::AbortOnCancel => {
                             if crate::perf::is_enabled() {
                                 let waited_ms = t_wait.elapsed().as_secs_f64() * 1000.0;
-                                crate::perf::event(
+                                crate::perf_event!(
                                     "pdf",
                                     "pool_cancel_requester",
-                                    perf_key,
-                                    0,
-                                    &[("waited_ms", serde_json::Value::from(waited_ms))],
+                                    optional_key = perf_key,
+                                    seq = 0,
+                                    {
+                                        "waited_ms": waited_ms,
+                                    },
                                 );
                             }
                             return Err(std::io::Error::new(
@@ -1253,12 +1255,14 @@ fn wait_for_pool_reply<T>(
                                 harvest_logged = true;
                                 if crate::perf::is_enabled() {
                                     let waited_ms = t_wait.elapsed().as_secs_f64() * 1000.0;
-                                    crate::perf::event(
+                                    crate::perf_event!(
                                         "pdf",
                                         "pool_cancel_harvest_wait",
-                                        perf_key,
-                                        0,
-                                        &[("waited_ms", serde_json::Value::from(waited_ms))],
+                                        optional_key = perf_key,
+                                        seq = 0,
+                                        {
+                                            "waited_ms": waited_ms,
+                                        },
                                     );
                                 }
                             }
@@ -3181,9 +3185,7 @@ fn send_recv_io(io: &mut ProcessWorkerIo, request: &[u8]) -> std::io::Result<Pro
             Err(error) => {
                 // 計装フレームの失敗で、既に受信済みの正常な画像を破棄しない。
                 // pipe 自体が閉じた場合は次要求が通常の IPC error になり worker を隔離する。
-                crate::logger::log(format!(
-                    "pdf-pool: render metrics frame unavailable: {error}"
-                ));
+                crate::log!("pdf-pool: render metrics frame unavailable: {error}");
                 None
             }
         }
@@ -3429,15 +3431,15 @@ fn release_fenced_documents_with_pool(pool: Option<&PdfWorkerPool>, deadline: st
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         match rx.recv_timeout(remaining) {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => crate::logger::log(format!(
-                "pdf-pool: mutation fence document release failed: {error}"
-            )),
+            Ok(Err(error)) => {
+                crate::log!("pdf-pool: mutation fence document release failed: {error}")
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                crate::logger::log("pdf-pool: mutation fence document release timed out");
+                crate::log!("pdf-pool: mutation fence document release timed out");
                 break;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                crate::logger::log("pdf-pool: mutation fence document release disconnected")
+                crate::log!("pdf-pool: mutation fence document release disconnected")
             }
         }
     }
@@ -3694,14 +3696,14 @@ fn get_pool() -> &'static PdfWorkerPoolInit {
     POOL.get_or_init(|| match PdfWorkerPool::start() {
         Ok(pool) => Ok(pool),
         Err(failure) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "pdf-pool: initialization failed ready={} requested={} minimum={} last_error={} logs={}",
                 failure.ready_workers,
                 failure.requested_workers,
                 failure.minimum_workers,
                 failure.last_error,
                 failure.logs_dir.display()
-            ));
+            );
             publish_worker_notice_to(&PDF_WORKER_NOTICE, failure.notice());
             Err(failure)
         }
@@ -3908,21 +3910,15 @@ fn drain_stale_jobs(queue: &Arc<(Mutex<JobQueue>, Condvar)>) -> Vec<Job> {
 fn reply_stale_jobs(jobs: Vec<Job>) {
     for job in jobs {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "pdf",
                 "pool_prune_stale_epoch",
-                job.perf_key.as_deref(),
-                0,
-                &[
-                    (
-                        "waited_ms",
-                        serde_json::Value::from(job.enqueued_at.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "priority",
-                        serde_json::Value::from(format!("{:?}", job.priority)),
-                    ),
-                ],
+                optional_key = job.perf_key.as_deref(),
+                seq = 0,
+                {
+                    "waited_ms": job.enqueued_at.elapsed().as_secs_f64() * 1000.0,
+                    "priority": format!("{:?}", job.priority),
+                },
             );
         }
         let _ = job.reply.send(Err(std::io::Error::new(
@@ -3954,23 +3950,24 @@ impl PdfWorkerPool {
         let exe_path =
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mimageviewer.exe"));
         let data_dir = crate::data_dir::get();
-        crate::logger::log(format!(
+        crate::log!(
             "pdf-pool: init begin exe={} data_dir={} requested_workers={configured_pool_size}",
             exe_path.display(),
             data_dir.display()
-        ));
+        );
         let dll_result = ensure_dll_extracted()
             .map_err(|error| format!("PDFium DLL initialization failed: {error}"));
         match &dll_result {
             Ok(path) => {
                 let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-                crate::logger::log(format!(
-                    "pdf-pool: DLL ready path={} bytes={size}",
-                    path.display()
-                ));
+                crate::log!(
+                    "pdf-pool: DLL ready path={} bytes={}",
+                    path.display(),
+                    mimageviewer_safe_log::RoundedBytes::new(size)
+                );
             }
             Err(error) => {
-                crate::logger::log(format!("pdf-pool: DLL initialization failed: {error}"));
+                crate::log!("pdf-pool: DLL initialization failed: {error}");
             }
         }
 
@@ -3989,18 +3986,18 @@ impl PdfWorkerPool {
             ) {
                 Ok((child, io)) => {
                     let pid = child.id();
-                    crate::logger::log(format!(
+                    crate::log!(
                         "pdf-pool: worker {worker_id} ready attempt={attempt}/{} pid={pid} data_dir={}",
                         WORKER_STARTUP_ATTEMPTS_PER_SLOT,
                         data_dir.display()
-                    ));
+                    );
                     Ok((child, io))
                 }
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "pdf-pool: worker {worker_id} startup failed stage=spawn_or_readiness attempt={attempt}/{} error={error}",
                         WORKER_STARTUP_ATTEMPTS_PER_SLOT
-                    ));
+                    );
                     Err(error.to_string())
                 }
             },
@@ -4032,9 +4029,9 @@ impl PdfWorkerPool {
             },
         ) {
             for (worker_id, pid, status) in terminated {
-                crate::logger::log(format!(
+                crate::log!(
                     "pdf-pool: terminated ready worker {worker_id} pid={pid} after underfilled startup ({status})"
-                ));
+                );
             }
             return Err(PdfWorkerPoolStartupFailure::new(
                 worker_count,
@@ -4043,9 +4040,9 @@ impl PdfWorkerPool {
             ));
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "pdf-pool: startup complete ready={worker_count} requested={configured_pool_size} minimum={MIN_POOL_SIZE}"
-        ));
+        );
 
         let queue = Arc::new((
             Mutex::new(JobQueue::new(configured_pool_size)),
@@ -4077,9 +4074,7 @@ impl PdfWorkerPool {
         let (maintenance_wake, maintenance_thread) = match maintenance_started {
             Ok(thread) => (Some(maintenance_wake), Some(thread)),
             Err(error) => {
-                crate::logger::log(format!(
-                    "pdf-pool: epoch maintenance startup failed: {error}"
-                ));
+                crate::log!("pdf-pool: epoch maintenance startup failed: {error}");
                 RENDER_EPOCH_MAINTENANCE_FAILED.store(true, Ordering::Release);
                 // Pop-time validity remains authoritative; no retry or second worker.
                 (None, None)
@@ -5013,20 +5008,17 @@ fn run_dispatcher(
                 } else {
                     "pool_stale_epoch_skip"
                 };
-                crate::perf::event(
+                crate::perf_event!(
                     "pdf",
                     kind,
-                    job.perf_key.as_deref(),
-                    0,
-                    &[
-                        ("waited_ms", serde_json::Value::from(waited_ms)),
-                        ("pid", serde_json::Value::from(pid)),
-                        (
-                            "priority",
-                            serde_json::Value::from(format!("{:?}", job.priority)),
-                        ),
-                        ("needs_open", serde_json::Value::from(needs_open)),
-                    ],
+                    optional_key = job.perf_key.as_deref(),
+                    seq = 0,
+                    {
+                        "waited_ms": waited_ms,
+                        "pid": pid,
+                        "priority": format!("{:?}", job.priority),
+                        "needs_open": needs_open,
+                    },
                 );
             }
             if needs_open {
@@ -5049,20 +5041,17 @@ fn run_dispatcher(
             // ── IPC 実行 ──
             if crate::perf::is_enabled() {
                 let wait_ms = job.enqueued_at.elapsed().as_secs_f64() * 1000.0;
-                crate::perf::event(
+                crate::perf_event!(
                     "pdf",
                     "pool_dispatch",
-                    job.perf_key.as_deref(),
-                    0,
-                    &[
-                        ("wait_ms", serde_json::Value::from(wait_ms)),
-                        ("pid", serde_json::Value::from(pid)),
-                        (
-                            "priority",
-                            serde_json::Value::from(format!("{:?}", job.priority)),
-                        ),
-                        ("needs_open", serde_json::Value::from(needs_open)),
-                    ],
+                    optional_key = job.perf_key.as_deref(),
+                    seq = 0,
+                    {
+                        "wait_ms": wait_ms,
+                        "pid": pid,
+                        "priority": format!("{:?}", job.priority),
+                        "needs_open": needs_open,
+                    },
                 );
             }
             // in-flight metadata の slot を set (= pool_queue_snapshot 用)
@@ -5095,21 +5084,18 @@ fn run_dispatcher(
                     cv.notify_all();
                 }
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "pdf",
                         "pool_open_request",
-                        job.perf_key.as_deref(),
-                        0,
-                        &[
-                            ("open_ms", serde_json::Value::from(open_ms)),
-                            (
-                                "priority",
-                                serde_json::Value::from(format!("{:?}", job.priority)),
-                            ),
-                            ("pid", serde_json::Value::from(pid)),
-                            ("open_in_flight", serde_json::Value::from(open_in_flight)),
-                            ("ok", serde_json::Value::from(open_ok)),
-                        ],
+                        optional_key = job.perf_key.as_deref(),
+                        seq = 0,
+                        {
+                            "open_ms": open_ms,
+                            "priority": format!("{:?}", job.priority),
+                            "pid": pid,
+                            "open_in_flight": open_in_flight,
+                            "ok": open_ok,
+                        },
                     );
                 }
                 if !open_ok {
@@ -5142,24 +5128,18 @@ fn run_dispatcher(
                 && let Some(worker) = response.worker_render
                 && !worker.doc_reused
             {
-                crate::perf::event(
+                crate::perf_event!(
                     "pdf",
                     "pool_open_prediction_mismatch",
-                    job.perf_key.as_deref(),
-                    0,
-                    &[
-                        ("pid", serde_json::Value::from(pid)),
-                        (
-                            "priority",
-                            serde_json::Value::from(format!("{:?}", job.priority)),
-                        ),
-                        ("needs_open", serde_json::Value::from(needs_open)),
-                        ("expected_doc_reused", serde_json::Value::from(true)),
-                        (
-                            "worker_doc_reused",
-                            serde_json::Value::from(worker.doc_reused),
-                        ),
-                    ],
+                    optional_key = job.perf_key.as_deref(),
+                    seq = 0,
+                    {
+                        "pid": pid,
+                        "priority": format!("{:?}", job.priority),
+                        "needs_open": needs_open,
+                        "expected_doc_reused": true,
+                        "worker_doc_reused": worker.doc_reused,
+                    },
                 );
             }
             // reply 側 (requester) が既に recv_timeout で bail していると送信は失敗するが、
@@ -5181,9 +5161,7 @@ fn run_dispatcher(
     }
 
     // ── Shutdown パス ──
-    crate::logger::log(format!(
-        "pdf-pool: worker {worker_id} shutting down (pid={pid})"
-    ));
+    crate::log!("pdf-pool: worker {worker_id} shutting down (pid={pid})");
     let _ = write_msg(&mut io.stdin, &encode_shutdown_request());
     // child slot から取り出して wait。Pool::Drop が先に kill していれば None になっており
     // wait はスキップ (= dispatcher 即終了)。
@@ -5218,7 +5196,7 @@ impl Drop for PdfWorkerPool {
                 let _ = child.kill();
                 // wait は短時間で済む (kill 直後の OS リソース回収)。zombie 回避。
                 let _ = child.wait();
-                crate::logger::log(format!("pdf-pool: killed worker pid={pid} on drop"));
+                crate::log!("pdf-pool: killed worker pid={pid} on drop");
             }
         }
         // 全スレッドを join (kill 後は pipe 切断で send_recv_io がすぐ Err で返り、
@@ -6459,80 +6437,38 @@ fn render_page_resolved_target(
                 (w, h, w.max(h))
             })
             .unwrap_or((0, 0, 0));
-        crate::perf::event(
+        crate::perf_event!(
             "pdf",
             "pool_recv",
-            Some(&perf_key),
-            0,
-            &[
-                ("page", serde_json::Value::from(page_num)),
-                ("rtt_ms", serde_json::Value::from(ms)),
-                ("worker_open_ms", serde_json::Value::from(worker_open_ms)),
-                ("worker_page_ms", serde_json::Value::from(worker_page_ms)),
-                (
-                    "worker_render_ms",
-                    serde_json::Value::from(worker_render_ms),
-                ),
-                ("doc_reused", serde_json::Value::from(worker.doc_reused)),
-                (
-                    "worker_serialize_ms",
-                    serde_json::Value::from(worker_serialize_ms),
-                ),
-                ("worker_write_ms", serde_json::Value::from(worker_write_ms)),
-                ("parent_read_ms", serde_json::Value::from(parent_read_ms)),
-                (
-                    "critical_path_ms",
-                    serde_json::Value::from(critical_path_ms),
-                ),
-                (
-                    "unaccounted_ms",
-                    serde_json::Value::from((ms - critical_path_ms).max(0.0)),
-                ),
-                (
-                    "timing_consistent",
-                    serde_json::Value::from(timing_consistent),
-                ),
-                (
-                    "metrics_available",
-                    serde_json::Value::from(metrics_available),
-                ),
-                (
-                    "response_bytes",
-                    serde_json::Value::from(worker.response_bytes),
-                ),
-                (
-                    "worker_wire_bytes",
-                    serde_json::Value::from(worker.wire_bytes),
-                ),
-                (
-                    "worker_write_calls",
-                    serde_json::Value::from(worker.write_calls),
-                ),
-                (
-                    "worker_flush_calls",
-                    serde_json::Value::from(worker.flush_calls),
-                ),
-                (
-                    "parent_wire_bytes",
-                    serde_json::Value::from(resp.parent_read.wire_bytes),
-                ),
-                (
-                    "parent_read_calls",
-                    serde_json::Value::from(resp.parent_read.read_calls),
-                ),
-                (
-                    "parent_pipe_bytes",
-                    serde_json::Value::from(resp.parent_read.pipe_bytes),
-                ),
-                (
-                    "parent_pipe_read_calls",
-                    serde_json::Value::from(resp.parent_read.pipe_read_calls),
-                ),
-                ("render_w", serde_json::Value::from(render_w)),
-                ("render_h", serde_json::Value::from(render_h)),
-                ("render_long_px", serde_json::Value::from(render_long_px)),
-                ("ok", serde_json::Value::from(result.is_ok())),
-            ],
+            optional_key = Some(&perf_key),
+            seq = 0,
+            {
+                "page": page_num,
+                "rtt_ms": ms,
+                "worker_open_ms": worker_open_ms,
+                "worker_page_ms": worker_page_ms,
+                "worker_render_ms": worker_render_ms,
+                "doc_reused": worker.doc_reused,
+                "worker_serialize_ms": worker_serialize_ms,
+                "worker_write_ms": worker_write_ms,
+                "parent_read_ms": parent_read_ms,
+                "critical_path_ms": critical_path_ms,
+                "unaccounted_ms": (ms - critical_path_ms).max(0.0),
+                "timing_consistent": timing_consistent,
+                "metrics_available": metrics_available,
+                "response_bytes": worker.response_bytes,
+                "worker_wire_bytes": worker.wire_bytes,
+                "worker_write_calls": worker.write_calls,
+                "worker_flush_calls": worker.flush_calls,
+                "parent_wire_bytes": resp.parent_read.wire_bytes,
+                "parent_read_calls": resp.parent_read.read_calls,
+                "parent_pipe_bytes": resp.parent_read.pipe_bytes,
+                "parent_pipe_read_calls": resp.parent_read.pipe_read_calls,
+                "render_w": render_w,
+                "render_h": render_h,
+                "render_long_px": render_long_px,
+                "ok": result.is_ok(),
+            },
         );
     }
     result
@@ -7168,7 +7104,12 @@ fn subscribe_known_enumeration_with_reply(
         }),
         PdfEnumerateAdmission::JoinedRunning if crate::perf::is_enabled() => {
             let perf_key = crate::grid_item::pdf_file_perf_key(logical);
-            crate::perf::event("pdf", "enumerate_join", Some(&perf_key), 0, &[]);
+            crate::perf_event!(
+                "pdf",
+                "enumerate_join",
+                optional_key = Some(&perf_key),
+                seq = 0
+            );
         }
         PdfEnumerateAdmission::JoinedRunning => {}
     }
@@ -7227,7 +7168,12 @@ fn run_pdf_enumerate_admission_before_start(
     let PdfEnumerateAdmission::Start(start) = admission else {
         if crate::perf::is_enabled() {
             let perf_key = crate::grid_item::pdf_file_perf_key(&task.logical);
-            crate::perf::event("pdf", "enumerate_join", Some(&perf_key), 0, &[]);
+            crate::perf_event!(
+                "pdf",
+                "enumerate_join",
+                optional_key = Some(&perf_key),
+                seq = 0
+            );
         }
         return;
     };
@@ -7261,13 +7207,7 @@ fn start_enumerate_worker(work: PdfEnumerateStartWork) {
             PdfEnumerateStartReason::NoRunningRequest => "no_running_request",
             PdfEnumerateStartReason::PreviousRequestCancelled => "previous_request_cancelled",
         };
-        crate::perf::event(
-            "pdf",
-            "enumerate_send",
-            Some(&perf_key),
-            0,
-            &[("reason", serde_json::Value::from(reason))],
-        );
+        crate::perf_event!("pdf", "enumerate_send", optional_key = Some(&perf_key), seq = 0, {"reason": reason});
     }
     let request = encode_enumerate_request(&read.read_path, password.as_deref(), worker_options);
     let request_id = start.request_id;

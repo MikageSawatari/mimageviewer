@@ -91,13 +91,11 @@ impl Listener {
                             ctx.request_repaint();
                             true
                         },
-                        |error| {
-                            crate::logger::log(format!("browser_view: connection failed: {error}"))
-                        },
+                        |error| crate::log!("browser_view: connection failed: {error}"),
                     )
                 };
                 if let Err(error) = run() {
-                    crate::logger::log(format!("browser_view: listener failed: {error}"));
+                    crate::log!("browser_view: listener failed: {error}");
                 }
             })?;
         Ok(Self {

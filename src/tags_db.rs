@@ -1358,7 +1358,7 @@ fn start_backup_once_for_path(path: &Path) {
     let started = crate::perf::is_enabled().then(std::time::Instant::now);
     let outcome = (|| {
         let Ok(mut paths) = registry.paths.lock() else {
-            crate::logger::log("tags_db: backup registry poisoned; skipping backup rotation");
+            crate::log!("tags_db: backup registry poisoned; skipping backup rotation");
             return "failed";
         };
         if paths.contains_key(path) {
@@ -1374,10 +1374,10 @@ fn start_backup_once_for_path(path: &Path) {
             .and_then(|meta| meta.modified())
             .is_ok_and(|modified| backup_is_recent(modified, std::time::SystemTime::now()))
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "tags_db: recent backup; skipping backup rotation path={}",
                 path.display()
-            ));
+            );
             return "recent";
         }
         #[cfg(test)]
@@ -1413,21 +1413,22 @@ fn start_backup_once_for_path(path: &Path) {
                 "spawned"
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "tags_db: snapshot backup failed (continuing with write): {error}"
-                ));
+                crate::log!("tags_db: snapshot backup failed (continuing with write): {error}");
                 "failed"
             }
         }
     })();
     if let Some(started) = started {
         let ms = started.elapsed().as_secs_f64() * 1000.0;
-        crate::perf::event(
+        crate::perf_event!(
             "db_backup",
             "snapshot_prepare",
-            Some(&path.to_string_lossy()),
-            0,
-            &[("ms", ms.into()), ("outcome", outcome.into())],
+            optional_key = Some(&path.to_string_lossy()),
+            seq = 0,
+            {
+                "ms": ms,
+                "outcome": outcome,
+            },
         );
     }
 }

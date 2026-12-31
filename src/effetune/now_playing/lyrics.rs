@@ -71,18 +71,14 @@ pub(super) fn read_sidecar(path: &Path, cancel: &AtomicBool) -> Result<Option<St
         Ok(None)
     })();
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "effetune",
             "lyrics_sidecar",
-            None,
-            0,
-            &[
-                (
-                    "ms",
-                    started.elapsed().as_secs_f64().mul_add(1000.0, 0.0).into(),
-                ),
-                ("ok", result.is_ok().into()),
-            ],
+            seq = 0,
+            {
+                "ms": started.elapsed().as_secs_f64().mul_add(1000.0, 0.0),
+                "ok": result.is_ok(),
+            },
         );
     }
     result

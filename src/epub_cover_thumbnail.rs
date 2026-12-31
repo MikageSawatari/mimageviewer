@@ -44,12 +44,14 @@ fn stamp(path: &Path) -> Result<AudioArtSourceStamp, EpubCoverThumbnailError> {
     })
 }
 fn cache_event(path: &Path, result: &str) {
-    crate::perf::event(
+    crate::perf_event!(
         "epub_cover",
         "cache",
-        Some(&path.to_string_lossy()),
-        0,
-        &[("result", serde_json::json!(result))],
+        optional_key = Some(&path.to_string_lossy()),
+        seq = 0,
+        {
+            "result": result,
+        },
     );
 }
 
@@ -128,7 +130,7 @@ fn generate_using(
         };
     let report_cache_error = |error: &rusqlite::Error, proof: CatalogAdmission| {
         if access.is_admitted(proof) {
-            crate::logger::log(format!("EPUB cover catalog: {error}"));
+            crate::log!("EPUB cover catalog: {error}");
             access.record_cache_error(error.to_string());
         }
     };
@@ -153,9 +155,7 @@ fn generate_using(
                         origin: ThumbLoadOrigin::FinalCache,
                     }));
                 }
-                crate::logger::log(format!(
-                    "EPUB cover cache image could not be decoded: {path:?}"
-                ));
+                crate::log!("EPUB cover cache image could not be decoded: {path:?}");
             }
             Ok(AudioArtCached::NoArt) if access.is_admitted(lookup_admission) => {
                 unchanged()?;
@@ -197,7 +197,7 @@ fn generate_using(
                 Ok(image) => image,
                 Err(crate::audio_album_art::Error::Canceled) => return Err(Canceled),
                 Err(error) => {
-                    crate::logger::log(format!("EPUB cover rejected: {path:?}: {error:?}"));
+                    crate::log!("EPUB cover rejected: {path:?}: {error:?}");
                     None
                 }
             }
@@ -244,7 +244,7 @@ fn generate_using(
                     report_cache_error(&e, admission);
                 }
             } else {
-                crate::logger::log(format!("EPUB cover WebP encoding failed: {path:?}"));
+                crate::log!("EPUB cover WebP encoding failed: {path:?}");
             }
         }
         Some(EpubCoverThumbnailPixels {

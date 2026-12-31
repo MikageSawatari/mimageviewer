@@ -155,7 +155,7 @@ impl EditorSession {
                     self.error = None;
                 }
                 Err(error) => {
-                    crate::logger::log(format!("composition editor result: {error}"));
+                    crate::log!("composition editor result: {error}");
                     self.error = Some(error);
                 }
             }
@@ -489,7 +489,7 @@ impl App {
                                 })
                         });
                         if let Err(error) = &session.prepared {
-                            crate::logger::log(format!("composition editor prepare: {error}"));
+                            crate::log!("composition editor prepare: {error}");
                         }
                         if let Ok(prepared) = &session.prepared {
                             session.result_worker = Some(preparation::EditorResultWorker::spawn(
@@ -511,7 +511,7 @@ impl App {
                 wake.request_repaint_of(egui::ViewportId::ROOT);
             });
         if let Err(error) = spawn {
-            crate::logger::log(format!("composition editor prepare: {error}"));
+            crate::log!("composition editor prepare: {error}");
             self.close_local_composition_editor(CompositionEditorCloseReason::Cancel);
             self.show_feedback_warning("本の構成を準備できませんでした".into());
             return false;
@@ -675,7 +675,7 @@ impl App {
                                 super::ContextResidence::Retired | super::ContextResidence::Unknown
                             )
                         {
-                            crate::logger::log("composition editor: resume write unavailable");
+                            crate::log!("composition editor: resume write unavailable");
                             self.show_feedback_warning("読書位置を保存できませんでした".into());
                         }
                     }
@@ -692,7 +692,7 @@ impl App {
                     }
                 }
                 Err(error) => {
-                    crate::logger::log(format!("composition editor save: {error}"));
+                    crate::log!("composition editor save: {error}");
                     self.show_feedback_error(error.clone());
                     if still_owned {
                         self.with_composition_editor_owner_state(&ticket.owner, |editor| {

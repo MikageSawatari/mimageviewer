@@ -1652,10 +1652,7 @@ fn run_export(mut request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sen
                         path: path.clone(),
                         kinds,
                     });
-                    crate::logger::log(&format!(
-                        "export thumbnail metadata: {}: {kinds:?}",
-                        path.display(),
-                    ));
+                    crate::log!("export thumbnail metadata: {}: {kinds:?}", path.display(),);
                 }
             }
             Err(SaveError::IoError(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {

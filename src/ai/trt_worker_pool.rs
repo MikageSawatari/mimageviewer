@@ -399,14 +399,14 @@ impl WorkerHandle {
         if crate::data_dir::explicit_override().is_some()
             || resp.data_dir.as_deref() != Some(parent_data_dir.as_path())
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[TRT-worker-pool] data_dir parent={} worker={}",
                 parent_data_dir.display(),
                 resp.data_dir
                     .as_deref()
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|| "(not reported)".to_owned()),
-            ));
+            );
         }
         handle.data_dir = resp.data_dir;
         Ok(handle)
@@ -619,10 +619,7 @@ impl TrtWorkerPool {
         use super::trt_worker_proto::shm_name;
         use super::trt_worker_shm::SharedMem;
 
-        crate::logger::log(format!(
-            "[TRT-worker-pool] 起動中... worker={}",
-            exe.display()
-        ));
+        crate::log!("[TRT-worker-pool] 起動中... worker={}", exe.display());
         let worker = WorkerHandle::spawn(exe)?;
 
         // 永続共有メモリを pool 起動時に 1 回だけ確保。worker 側も最初の Infer で
@@ -645,13 +642,13 @@ impl TrtWorkerPool {
             )
         })?;
 
-        crate::logger::log(format!(
+        crate::log!(
             "[TRT-worker-pool] 起動完了 (persistent shm: in={} ({} MiB), out={} ({} MiB))",
             in_shm_name,
             PERSIST_IN_SHM_SIZE / 1024 / 1024,
             out_shm_name,
             PERSIST_OUT_SHM_SIZE / 1024 / 1024,
-        ));
+        );
         Ok(Self {
             worker: Mutex::new(Some(worker)),
             loaded_models: Mutex::new(LoadedWorkerModels::default()),
@@ -700,9 +697,7 @@ impl TrtWorkerPool {
     /// Every exchange failure permanently retires this pool.
     fn discard_worker(&self, kind: impl std::fmt::Debug, detail: String) -> String {
         self.mark_dead();
-        crate::logger::log(format!(
-            "[TRT-worker-pool] discard worker ({kind:?}): {detail}"
-        ));
+        crate::log!("[TRT-worker-pool] discard worker ({kind:?}): {detail}");
         detail
     }
 
@@ -923,7 +918,7 @@ impl TrtWorkerPool {
         if let Some(b) = resp.breakdown.as_ref() {
             let seq = TRT_INFER_BREAKDOWN_LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
             if *LOG_ALL_TRT_INFER_BREAKDOWN || seq % 256 == 0 {
-                crate::logger::log(format!(
+                crate::log!(
                     "[TRT-pool] infer breakdown{}: read_input={:.3} tensor_build={:.3} session_run={:.3} extract_and_write={:.3} total={:.3} ms",
                     if *LOG_ALL_TRT_INFER_BREAKDOWN {
                         ""
@@ -935,7 +930,7 @@ impl TrtWorkerPool {
                     b.session_run_ms,
                     b.extract_and_write_ms,
                     b.read_input_ms + b.tensor_build_ms + b.session_run_ms + b.extract_and_write_ms
-                ));
+                );
             }
         }
 

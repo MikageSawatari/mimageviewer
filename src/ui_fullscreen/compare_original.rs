@@ -144,7 +144,7 @@ impl App {
         if let Some(pair) = self.compare_preparation.prepared_pair_mut() {
             pair.original = CompareOriginalVariant::Failed;
         }
-        crate::logger::log(format!("compare original unavailable: {message}"));
+        crate::log!("compare original unavailable: {message}");
         self.show_feedback_warning(message.to_string());
     }
 

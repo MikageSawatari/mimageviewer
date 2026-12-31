@@ -449,9 +449,7 @@ impl DragSession {
             }
         };
         if changed && let Err(error) = self.data.set_description(&description) {
-            crate::logger::log(format!(
-                "main_drop_target: drop description failed: {error}"
-            ));
+            crate::log!("main_drop_target: drop description failed: {error}");
         }
         changed
     }

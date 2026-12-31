@@ -199,9 +199,7 @@ fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError>
         return Ok(
             scan(root, &AtomicBool::new(false), PackVerification::FileSizes).unwrap_or_else(
                 |message| {
-                    crate::logger::log(format!(
-                        "[Light V6 Colorize addon] Startup pack check: {message}"
-                    ));
+                    crate::log!("[Light V6 Colorize addon] Startup pack check: {message}");
                     InstallationState::Missing
                 },
             ),
@@ -550,7 +548,7 @@ impl Drop for LightV6ColorizeAddon {
     }
 }
 fn log_error(message: String) -> AddonEvent {
-    crate::logger::log(format!("[Light V6 Colorize addon] {message}"));
+    crate::log!("[Light V6 Colorize addon] {message}");
     AddonEvent::Error { message }
 }
 fn run_task(

@@ -2023,10 +2023,11 @@ fn send_real_pointer_move(hwnd_raw: u64, point: egui::Pos2, ppp: f32) -> Result<
             "SendInput inserted {inserted} of 1 Details pointer events"
         ));
     }
-    crate::logger::log(format!(
+    crate::log!(
         "[test-script] Details preview real pointer moved to screen=({}, {}) root=0x{hwnd_raw:x}",
-        target.x, target.y
-    ));
+        target.x,
+        target.y
+    );
     Ok(())
 }
 
@@ -3049,17 +3050,17 @@ fn emit_perf_level_reads(observations: &[KeymapLevelObservation]) {
     }
     for observation in observations {
         for hold_id in &observation.hold_ids {
-            crate::perf::event(
+            crate::perf_event!(
                 "test_script",
                 "level_read",
-                Some(&observation.key),
-                0,
-                &[
-                    ("hold_id", serde_json::Value::from(*hold_id)),
-                    ("held", serde_json::Value::from(observation.held)),
-                    ("frame_nr", serde_json::Value::from(observation.frame_nr)),
-                    ("reader", serde_json::Value::from("Keymap::key_held_chord")),
-                ],
+                optional_key = Some(&observation.key),
+                seq = 0,
+                {
+                    "hold_id": *hold_id,
+                    "held": observation.held,
+                    "frame_nr": observation.frame_nr,
+                    "reader": "Keymap::key_held_chord",
+                },
             );
         }
     }
@@ -4430,9 +4431,9 @@ impl UiRuntime {
         if let (Some(capture), Ok(targets)) = (self.capture.as_mut(), targets) {
             match capture.request(ctx, "failure", targets, capture::FAILURE_TIMEOUT, None) {
                 Ok(batch) => self.failure_capture_batch = Some(batch),
-                Err(error) => crate::logger::log(format!(
-                    "[test-script] automatic failure screenshot unavailable: {error}"
-                )),
+                Err(error) => {
+                    crate::log!("[test-script] automatic failure screenshot unavailable: {error}")
+                }
             }
         }
     }
@@ -4669,10 +4670,10 @@ impl UiRuntime {
                     dispatch: PendingActionDispatch::LegacyImplicit,
                     request,
                 });
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] run_action action={} target_mode=legacy_implicit",
                     action.ini_name()
-                ));
+                );
                 None
             }
             TestScriptActionSelection::Targeted(owner) => {
@@ -5051,10 +5052,10 @@ pub(crate) fn start(path: PathBuf, run_dir: PathBuf, ctx: &egui::Context) -> Res
     if let Err(error) = &result {
         let outcome = ScriptOutcome::environment_failure(format!("runner start failed: {error}"));
         PROCESS_EXIT_CODE.store(EXIT_ENVIRONMENT_FAILURE, Ordering::Release);
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] finished kind=EnvironmentFailure exit_code={} message=runner start failed: {error}",
             EXIT_ENVIRONMENT_FAILURE
-        ));
+        );
         emit_perf_fail(&outcome);
         let _ = crate::key_input::cancel_synthetic_input(Instant::now());
         crate::key_input::disarm_synthetic_input();
@@ -5400,10 +5401,10 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
     if SHUTDOWN_WATCHDOG_ARMED.swap(true, Ordering::AcqRel) {
         return;
     }
-    crate::logger::log(format!(
+    crate::log!(
         "[test-script] shutdown path=watchdog-armed trigger={trigger} grace_ms={}",
         SHUTDOWN_WATCHDOG_GRACE.as_millis()
-    ));
+    );
     // Persist every event produced before Close even if third-party GPU
     // teardown wedges before the watchdog reaches its final flush.
     flush_exit_logs();
@@ -5417,9 +5418,7 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
             // API with which to complete or cancel its stuck GPU submission.
             // The opt-in test harness must nevertheless expose the already
             // determined script result as the real process exit code.
-            crate::logger::log(format!(
-                "[test-script] shutdown path=forced-watchdog exit_code={exit_code}"
-            ));
+            crate::log!("[test-script] shutdown path=forced-watchdog exit_code={exit_code}");
             flush_exit_logs();
             #[cfg(feature = "test-script")]
             exit_record::exit("forced-watchdog", exit_code, Some(trigger));
@@ -5427,10 +5426,10 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
             std::process::exit(exit_code);
         });
     if let Err(error) = spawned {
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] shutdown path=watchdog-spawn-failed exit_code={} error={error}",
             EXIT_ENVIRONMENT_FAILURE
-        ));
+        );
         flush_exit_logs();
         #[cfg(feature = "test-script")]
         exit_record::exit(
@@ -5480,10 +5479,10 @@ pub(crate) fn ui_update(
         let outcome =
             ScriptOutcome::environment_failure("test-script runtime is poisoned".to_string());
         PROCESS_EXIT_CODE.store(EXIT_ENVIRONMENT_FAILURE, Ordering::Release);
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] finished kind=EnvironmentFailure exit_code={} message=test-script runtime is poisoned",
             EXIT_ENVIRONMENT_FAILURE
-        ));
+        );
         emit_perf_fail(&outcome);
         let _ = crate::key_input::cancel_synthetic_input(Instant::now());
         crate::key_input::disarm_synthetic_input();
@@ -5561,9 +5560,7 @@ pub(crate) fn ui_update(
                 // already began finishing before this command queue was drained.
                 if injected.load(Ordering::Acquire) {
                     if let Err(error) = inject_gamepad(&[crate::gamepad::PadEvent::Disconnected]) {
-                        crate::logger::log(format!(
-                            "[test-script] gamepad terminal cleanup: {error}"
-                        ));
+                        crate::log!("[test-script] gamepad terminal cleanup: {error}");
                     }
                 }
             }
@@ -5742,10 +5739,10 @@ pub(crate) fn ui_update(
                                 ));
                             }
                             if targets.len() > 16 {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[capture-probe] batch_start additional_targets_suppressed={}",
                                     targets.len() - 16
-                                ));
+                                );
                             }
                             runtime
                                 .capture
@@ -5786,10 +5783,11 @@ pub(crate) fn ui_update(
     runtime.request_failure_capture(ctx, |outcome| {
         let exit_code = outcome.kind.exit_code();
         PROCESS_EXIT_CODE.store(exit_code, Ordering::Release);
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] failure capture guarded kind={:?} exit_code={exit_code} message={}",
-            outcome.kind, outcome.message
-        ));
+            outcome.kind,
+            outcome.message
+        );
         arm_shutdown_watchdog(exit_code, "failure-capture");
     });
     if let Some(capture) = runtime.capture.as_mut() {
@@ -6163,10 +6161,10 @@ pub(crate) fn on_app_exit() {
     runtime.release_pending_actions("application exited before run_action was consumed");
     let _ = crate::key_input::cancel_synthetic_input(Instant::now());
     crate::key_input::disarm_synthetic_input();
-    crate::logger::log(format!(
+    crate::log!(
         "[test-script] finished kind=EnvironmentFailure exit_code={} message=application exited before the test script completed",
         EXIT_ENVIRONMENT_FAILURE
-    ));
+    );
     emit_perf_fail(&outcome);
     arm_shutdown_watchdog(EXIT_ENVIRONMENT_FAILURE, "premature-app-exit");
 }
@@ -6197,9 +6195,7 @@ pub(crate) fn exit_after_run_native_error() -> ! {
 
 pub(crate) fn log_run_native_return() {
     let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
-    crate::logger::log(format!(
-        "[test-script] shutdown path=run-native-return exit_code={exit_code}"
-    ));
+    crate::log!("[test-script] shutdown path=run-native-return exit_code={exit_code}");
 }
 
 pub(crate) fn cli_script_path_from(args: &[std::ffi::OsString]) -> Result<Option<PathBuf>, String> {

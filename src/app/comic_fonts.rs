@@ -114,7 +114,7 @@ impl ComicFontOwner {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.fail_prefetch("[comic] font worker disconnected".to_owned());
+                self.fail_prefetch(crate::safe_format!("[comic] font worker disconnected"));
                 return;
             }
         };
@@ -148,41 +148,34 @@ impl ComicFontOwner {
                 #[cfg(not(test))]
                 let result = load_enumerated(&requested);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "comic",
                         "font_load",
-                        None,
-                        0,
-                        &[
-                            (
-                                "ms",
-                                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("key_count", serde_json::json!(requested.len())),
-                            ("loaded_count", serde_json::json!(result.loaded.len())),
-                            (
-                                "result",
-                                serde_json::json!(if result.set.is_some() {
+                        seq = 0,
+                        {
+                            "ms": started.elapsed().as_secs_f64() * 1000.0,
+                            "key_count": requested.len(),
+                            "loaded_count": result.loaded.len(),
+                            "result": if result.set.is_some() {
                                     "ready"
                                 } else {
                                     "unavailable"
-                                }),
-                            ),
-                        ],
+                                },
+                        },
                     );
                 }
                 let _ = tx.send(result);
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             });
         if let Err(error) = spawn {
-            self.fail_prefetch(format!("[comic] font worker spawn: {error}"));
+            self.fail_prefetch(crate::safe_format!("[comic] font worker spawn: {error}"));
         }
     }
 
-    fn fail_prefetch(&mut self, message: String) {
+    fn fail_prefetch(&mut self, message: mimageviewer_safe_log::SafeText) {
         self.load = None;
         self.prefetch_failed = true;
-        crate::logger::log(message);
+        crate::logger::write(message);
     }
 
     // Display never waits for a worker: consume a ready result, or remove its
@@ -281,10 +274,10 @@ fn load_from_paths(keys: &HashSet<String>, paths: &HashMap<String, PathBuf>) -> 
         std::fs::read(paths.get(key)?).ok()
     });
     if result.set.is_none() {
-        crate::logger::log("[comic] 注釈描画用の日本語フォントが見つかりませんでした".to_owned());
+        crate::log!("[comic] 注釈描画用の日本語フォントが見つかりませんでした");
     }
     for key in keys.difference(&result.loaded) {
-        crate::logger::log(format!("[comic] font unavailable: {key}"));
+        crate::log!("[comic] font unavailable: {key}");
     }
     result
 }

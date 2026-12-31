@@ -522,10 +522,10 @@ impl App {
                     ));
                 }
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "edit_bundle: atomic paste failed key={} error={error}",
                         pending.request.target_key
-                    ));
+                    );
                     self.show_feedback_warning(format!(
                         "編集内容を貼り付けできませんでした: {error}"
                     ));
@@ -570,9 +570,9 @@ fn load_page_edit_bundle(
     let export_crop = crop_override.or_else(|| crop_db.get(key)).map(|crop| {
         let adopted = crop.with_legacy_source_size(source_size);
         if let Err(error) = crop_db.adopt_source_size(key, crop, adopted) {
-            crate::logger::log(format!(
+            crate::log!(
                 "edit_bundle: failed to adopt legacy crop source size key={key} error={error}"
-            ));
+            );
         }
         adopted
     });

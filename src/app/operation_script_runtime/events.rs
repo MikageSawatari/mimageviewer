@@ -346,18 +346,14 @@ impl App {
             }
         });
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "script",
                 "event_execute",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("actions", serde_json::json!(actions)),
-                ],
+                seq = 0,
+                {
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "actions": actions,
+                },
             );
         }
     }

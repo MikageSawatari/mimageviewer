@@ -1079,7 +1079,7 @@ fn rar_inspection_failed() -> RemoteArchiveExecutionOutcome {
 
 fn rar_no_images() -> RemoteArchiveExecutionOutcome {
     let message = "画像が見つかりません。分割RARの場合は最初のファイルを開いてください。";
-    crate::logger::log(format!("remote_archive: {message}"));
+    crate::log!("remote_archive: {message}");
     failed(RemoteArchiveTerminalCode::NoImages, message)
 }
 
@@ -1100,7 +1100,7 @@ fn cache_unavailable() -> RemoteArchiveExecutionOutcome {
 fn conversion_failed(
     error: crate::archive_converter::ConvertError,
 ) -> RemoteArchiveExecutionOutcome {
-    crate::logger::log(format!("remote_archive: conversion failed: {error}"));
+    crate::log!("remote_archive: conversion failed: {error}");
     failed(
         RemoteArchiveTerminalCode::ExecutionFailed,
         "アーカイブの変換に失敗しました",
@@ -1552,7 +1552,7 @@ impl RemoteArchiveJobRegistry {
                 lease.finish(success);
             });
         if let Err(error) = spawn {
-            crate::logger::log(format!("remote_archive: thread start failed: {error}"));
+            crate::log!("remote_archive: thread start failed: {error}");
             self.complete(
                 &job_id,
                 failed(
@@ -2072,7 +2072,7 @@ impl ContainerRemoteArchiveExecutor {
                 return cancelled_outcome();
             }
             if let Some(message) = proof.rejection_message() {
-                crate::logger::log(format!("remote_archive: {message}"));
+                crate::log!("remote_archive: {message}");
                 return failed(RemoteArchiveTerminalCode::ExecutionFailed, message);
             }
         }
@@ -2377,7 +2377,7 @@ impl ContainerRemoteArchiveExecutor {
             }
             let prune = cache_db.prune_to_size_limit_locked(max_cache_bytes, &resolved.logical);
             if let Err(error) = prune {
-                crate::logger::log(format!("remote_archive: cache prune failed: {error}"));
+                crate::log!("remote_archive: cache prune failed: {error}");
             }
             drop(convert_guard);
             return cached_outcome(public_source, &resolved.canonical, fingerprint, destination);

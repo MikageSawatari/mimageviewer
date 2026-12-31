@@ -1664,21 +1664,12 @@ impl App {
     }
 
     fn log_started_sidecar_input_gate(action: &'static str, pass: RootInputGatePass) {
-        crate::logger::log(format!(
+        crate::log!(
             "sidecar restore viewport input {action}: root_pass={}",
             pass.0
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "sidecar_restore",
-                "root_input_gate",
-                None,
-                0,
-                &[
-                    ("action", serde_json::json!(action)),
-                    ("pass", serde_json::json!(pass.0)),
-                ],
-            );
+            crate::perf_event!("sidecar_restore", "root_input_gate", seq = 0, {"action": action, "pass": pass.0});
         }
     }
 
@@ -1756,18 +1747,16 @@ impl App {
             if let Err(error) =
                 reservations.resolve_in_place(&mut self.sidecars, flush_result, false)
             {
-                crate::logger::log(format!(
-                    "sidecar restore exit flush reconciliation failed: {error}"
-                ));
+                crate::log!("sidecar restore exit flush reconciliation failed: {error}");
             }
         }
         for command in std::mem::take(&mut state.common.favorite_failures) {
             self.restore_failed_favorite_command(command);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "sidecar restore cancelled for process exit request={}",
             state.common.request_id
-        ));
+        );
     }
 
     #[cfg(test)]
@@ -2018,9 +2007,7 @@ impl App {
         continuation: SidecarLoadContinuation,
     ) {
         continuation.cancel.store(true, Ordering::Relaxed);
-        crate::logger::log(
-            "reading position preparation unavailable; display continuation cancelled",
-        );
+        crate::log!("reading position preparation unavailable; display continuation cancelled");
         self.show_feedback_warning(
             "読書位置を準備できませんでした。一覧を再読み込みしてください".into(),
         );
@@ -2092,10 +2079,7 @@ impl App {
             IMPORT_STARTS.with(|calls| calls.set(calls.get() + 1));
         }
         if self.sidecar_restore.is_some() {
-            crate::logger::log(
-                "sidecar restore request rejected: another restore already owns the App"
-                    .to_string(),
-            );
+            crate::log!("sidecar restore request rejected: another restore already owns the App");
             return Err(continuation);
         }
 
@@ -2177,9 +2161,7 @@ impl App {
                 let _ = page_index_tx.send(prepared);
             })
         {
-            crate::logger::log(format!(
-                "reading position preparation worker failed: {error}"
-            ));
+            crate::log!("reading position preparation worker failed: {error}");
             return Err(continuation);
         }
         let target_context = self.sidecar_restore_projected_context();
@@ -2246,9 +2228,9 @@ impl App {
         {
             let discarded = self.activation_open_path_rx.try_iter().count();
             if discarded > 0 {
-                crate::logger::log(format!(
+                crate::log!(
                     "sidecar restore discarded {discarded} queued activation open request(s)"
-                ));
+                );
             }
         }
         crate::logger::log(format!(
@@ -2356,7 +2338,7 @@ impl App {
             // The worker drops an unreceived map on its own thread.
         }
         if self.sidecar_restore.is_some() {
-            crate::logger::log("snapshot page index preparation rejected: hydration owner is busy");
+            crate::log!("snapshot page index preparation rejected: hydration owner is busy");
             self.show_feedback_warning("一覧の準備が完了してから固定してください".into());
             return;
         }
@@ -2387,7 +2369,7 @@ impl App {
                 let _ = tx.send(index);
             })
         {
-            crate::logger::log(format!("snapshot reading position worker failed: {error}"));
+            crate::log!("snapshot reading position worker failed: {error}");
             // Its disconnected receiver remains owned by the preparation gate. The
             // ordinary poll cancels any deferred open through the same failure tail.
         }
@@ -2439,7 +2421,7 @@ impl App {
     }
 
     fn report_sidecar_restore_flush_failure(&mut self, error: String) {
-        crate::logger::log(format!("sidecar restore flush failed: {error}"));
+        crate::log!("sidecar restore flush failed: {error}");
         self.show_feedback_warning(format!("サイドカーの保存を完了できませんでした: {error}"));
     }
 
@@ -2828,9 +2810,9 @@ impl App {
                         if let Err(error) = self.with_viewer_context(target, |app| {
                             app.poll_sidecar_restore_projected(ctx)
                         }) {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "sidecar restore target mount failed context={target:?}: {error:?}"
-                            ));
+                            );
                         }
                     }
                     ContextResidence::Building | ContextResidence::Retiring => {
@@ -2907,12 +2889,12 @@ impl App {
                 "sidecar_restore_target_identity_changed",
             );
             if state.common.discard_target() {
-                crate::logger::log(format!(
+                crate::log!(
                     "sidecar restore target changed request={} context={:?} generation={}",
                     state.common.request_id,
                     state.common.target_context,
                     state.common.items_generation
-                ));
+                );
             }
             self.poll_discarded_sidecar_restore(ctx, state);
             return;
@@ -2924,7 +2906,7 @@ impl App {
                 Err(TryRecvError::Empty) => Phase::PreparingPageIndex(preparing),
                 Err(TryRecvError::Disconnected) => {
                     if matches!(preparing.next, PageIndexContinuation::PrepareOnly(_)) {
-                        crate::logger::log("snapshot reading position worker disconnected");
+                        crate::log!("snapshot reading position worker disconnected");
                         self.show_feedback_warning("読書位置の準備workerが停止しました".into());
                         #[cfg(windows)]
                         let had_deferred_fullscreen = state.common.deferred_fullscreen.is_some();
@@ -2942,8 +2924,8 @@ impl App {
                         ctx.request_repaint();
                         return;
                     }
-                    crate::logger::log(
-                        "reading position worker disconnected; display continuation cancelled",
+                    crate::log!(
+                        "reading position worker disconnected; display continuation cancelled"
                     );
                     self.show_feedback_error(
                         "読書位置の準備に失敗しました。一覧を再読み込みしてください".into(),
@@ -3155,12 +3137,12 @@ impl App {
                                     );
                                 }
                                 if worker.reuse.reused() && request_adopted {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "sidecar restore adopted reused parse request={} proof_published={} folder={}",
                                         state.common.request_id,
                                         proof_published,
                                         state.common.folder.display()
-                                    ));
+                                    );
                                 }
                                 RequiredAction::Resume
                             }
@@ -3281,9 +3263,9 @@ impl App {
                             state: favorite_state,
                         };
                         if let Err(error) = self.submit_favorite_view_store(command.clone()) {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "favorite view state submit failed during sidecar restore: {error}"
-                            ));
+                            );
                             state.common.favorite_failures.push(command);
                         }
                     }
@@ -3414,7 +3396,7 @@ impl App {
                 Ok(false) => keep = true,
                 Ok(true) => state.common.book_restore = None,
                 Err(error) => {
-                    crate::logger::log(format!("book shift restore failed: {error}"));
+                    crate::log!("book shift restore failed: {error}");
                     self.show_feedback_warning(format!(
                         "見開き調整を復元できませんでした: {error}"
                     ));
@@ -3446,7 +3428,7 @@ impl App {
                 self.capture_deferred_book_resume(deferred);
             }
             if let Some(warning) = state.common.warning.take() {
-                crate::logger::log(format!("snapshot page index preparation: {warning}"));
+                crate::log!("snapshot page index preparation: {warning}");
                 self.show_feedback_warning(warning);
             }
             if let Some(deferred) = state.common.deferred_fullscreen.take() {
@@ -3474,7 +3456,7 @@ impl App {
         let warning = self.install_sidecar_restore_result(None, effects);
         debug_assert!(warning.is_none());
         if let Some(warning) = state.common.warning.take() {
-            crate::logger::log(format!("sidecar restore terminal warning: {warning}"));
+            crate::log!("sidecar restore terminal warning: {warning}");
             self.show_feedback_warning(format!("サイドカー復元: {warning}"));
         }
         // Only this still-current owner can grant selection. Do this before taking its
@@ -3742,9 +3724,7 @@ impl App {
             self.restore_failed_favorite_command(command);
         }
         if let Some(warning) = state.common.warning.take() {
-            crate::logger::log(format!(
-                "sidecar restore discarded target terminal warning: {warning}"
-            ));
+            crate::log!("sidecar restore discarded target terminal warning: {warning}");
         }
         ctx.request_repaint();
     }
@@ -4172,9 +4152,7 @@ fn invalidate_imported_previews(
             })?
         });
     if let Err(error) = completion {
-        crate::logger::log(format!(
-            "sidecar import preview invalidation failed: {error}"
-        ));
+        crate::log!("sidecar import preview invalidation failed: {error}");
         RunningWorkerResult::Warning(Box::new(result), error)
     } else {
         result

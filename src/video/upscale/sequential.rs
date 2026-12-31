@@ -138,10 +138,10 @@ impl SequentialVideoInput {
                                 )?;
                                 self.replaced_frames += 1;
                                 if self.replaced_frames <= 5 || self.replaced_frames % 100 == 0 {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "[VideoUpscale] replaced InvalidData MJPEG packet with previous frame: count={}",
                                         self.replaced_frames
-                                    ));
+                                    );
                                 }
                                 return Ok(Some(repeated));
                             }
@@ -449,7 +449,7 @@ pub(super) fn ensure_plan(
     if loaded {
         reset_segment_files(work_dir)?;
         let message = "以前の途中データは使えないため最初から処理します".to_owned();
-        crate::logger::log(format!("[VideoUpscale] {message}"));
+        crate::log!("[VideoUpscale] {message}");
         notify(message);
     }
     manifest.segments.clear();
@@ -508,9 +508,9 @@ pub(super) fn run_segmented_video_only(
                 {
                     // Legacy data is discarded anyway (§9.5); failing here blocked
                     // the promised restart. Leave the reset/notice to ensure_plan.
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VideoUpscale] restarting legacy manifest with current settings: {detail}"
-                    ));
+                    );
                     manifest = create_initial_manifest(job)?;
                 }
                 Err(error) => return Err(error.task_detail()),
@@ -544,10 +544,10 @@ pub(super) fn run_segmented_video_only(
         )?;
         finalize_segments(job, &manifest, &work_dir, final_part_path, cancel)
     })();
-    crate::logger::log(format!(
+    crate::log!(
         "[VideoUpscale] decode finished: replaced_frames={}",
         source.replaced_frames
-    ));
+    );
     if source.replaced_frames > 0 {
         notify(format!(
             "読めないフレームが {} 枚あったため、直前のフレームで補いました",
@@ -559,7 +559,7 @@ pub(super) fn run_segmented_video_only(
             "大きさの違うフレームが {} 枚あったため、動画の大きさに合わせて引き伸ばしました",
             source_frames.resized_frames
         );
-        crate::logger::log(format!("[VideoUpscale] {message}"));
+        crate::log!("[VideoUpscale] {message}");
         notify(message);
     }
     result
@@ -608,9 +608,9 @@ impl SourceFrameObservations {
             if previous != current {
                 self.changes += 1;
                 if self.changes <= 5 || self.changes % 100 == 0 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VideoUpscale] source frame changed at frame {index}: {previous} -> {current}"
-                    ));
+                    );
                 }
             }
         }

@@ -56,7 +56,7 @@ pub(crate) fn fit_created_startup_window(hwnd_raw: isize, size: [f32; 2]) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
     let Some(bounds) = crate::monitor::startup_window_bounds(hwnd_raw) else {
-        crate::logger::log("[viewport] cannot query created root work area".to_owned());
+        crate::log!("[viewport] cannot query created root work area");
         return;
     };
     let fit = fit_startup_window(size, crate::MIN_INNER_SIZE, bounds);
@@ -80,9 +80,7 @@ pub(crate) fn fit_created_startup_window(hwnd_raw: isize, size: [f32; 2]) {
             SWP_NOACTIVATE | SWP_NOZORDER,
         )
     } {
-        crate::logger::log(format!(
-            "[viewport] created root work area fit failed: {error}"
-        ));
+        crate::log!("[viewport] created root work area fit failed: {error}");
         return;
     }
     // Explicit SetWindowPos may be smaller than the interactive builder minimum.

@@ -858,9 +858,8 @@ impl ExternalMaterializePending {
             Err(mpsc::TryRecvError::Empty) => false,
             Err(mpsc::TryRecvError::Disconnected) => {
                 // ここに来ると decision を返す口を閉じるので、worker は永久に待つ。
-                crate::logger::log(
+                crate::log!(
                     "external_tool: boundary channel disconnected; decision can no longer be sent"
-                        .to_string(),
                 );
                 self.launch_decision_tx = None;
                 false
@@ -2231,11 +2230,11 @@ fn launch_request(
     } = request;
     match launch {
         ExternalToolLaunch::Executable(executable) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "external_tool: spawn {tool_name:?} exe={executable:?} files={} args={:?}",
                 files.len(),
                 arguments
-            ));
+            );
             let mut command = Command::new(&executable);
             command.args(&arguments).stdin(Stdio::null());
             // 既定は標準出力を捨てる (mIV の stdio を子へ漏らさない)。
@@ -2276,10 +2275,10 @@ fn launch_request(
                     show_console,
                     owner_hwnd,
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "external_tool: ShellExecuteEx open fallback {tool_name:?} file={executable:?} result={:?}",
                     fallback.as_ref().map(|_| ())
-                ));
+                );
                 return fallback.map(|_| ExternalLaunchOutcome::all_launched(None));
             }
             #[cfg(not(windows))]
@@ -2289,10 +2288,10 @@ fn launch_request(
                 .map_err(|error| error.to_string())
         }
         ExternalToolLaunch::Association { handler_id } => {
-            crate::logger::log(format!(
+            crate::log!(
                 "external_tool: launching {tool_name:?} via Association handler_id={handler_id:?} files={}",
                 files.len()
-            ));
+            );
             let outcome = if files.len() == 1 {
                 crate::open_with::invoke_association_handler(
                     &handler_id,
@@ -3316,22 +3315,15 @@ impl crate::app::App {
             }
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "external_tool",
                 "prepare_frame",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(budget.started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("entries", serde_json::Value::from(budget.entries)),
-                    (
-                        "total_entries",
-                        serde_json::Value::from(preparing.scanned_entries),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "ms": budget.started.elapsed().as_secs_f64() * 1000.0,
+                    "entries": budget.entries,
+                    "total_entries": preparing.scanned_entries,
+                },
             );
         }
         Ok(matches!(
@@ -3611,10 +3603,10 @@ impl crate::app::App {
                 write_back_association_handler_id(&mut self.settings, refresh);
             }
             for failure in &completion.failures {
-                crate::logger::log(format!(
+                crate::log!(
                     "external_tool: {} launch failure: {failure}",
                     completion.tool_name
-                ));
+                );
             }
         }
         if !finished.is_empty() {

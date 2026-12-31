@@ -234,9 +234,7 @@ impl App {
         let prev = self.settings.ai_backend.clone();
         self.settings.ai_backend = Some("tensorrt".to_string());
         self.settings.save();
-        crate::logger::log(format!(
-            "[AI] install 完了後、ai_backend を自動切替: {prev:?} -> tensorrt"
-        ));
+        crate::log!("[AI] install 完了後、ai_backend を自動切替: {prev:?} -> tensorrt");
         self.trt_worker_notice = None;
         self.ai_runtime_init.trt_worker_lifecycle().pack_installed();
     }
@@ -256,7 +254,7 @@ impl App {
             preferences.trt_builtin_engines = lifecycle.builtin_engine_set();
             preferences.trt_worker_phase = lifecycle.snapshot().phase;
             if let Err(message) = preferences.refresh_trt_sizes(ctx) {
-                crate::logger::log(format!("[AI] {message}"));
+                crate::log!("[AI] {message}");
                 self.show_feedback_warning(message);
             }
         }

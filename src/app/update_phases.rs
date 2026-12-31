@@ -161,9 +161,9 @@ impl App {
                 if crate::test_script::release_checks::take_quit_after_finish() {
                     if let Some(tray) = self.tray_controller.as_ref() {
                         if let Err(error) = tray.quit_for_smoke() {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[release-checks] environment: normal tray Quit failed: {error}"
-                            ));
+                            );
                         }
                     }
                 } else {
@@ -202,9 +202,7 @@ impl App {
                 crate::test_script::UiSmokeAction::OpenSeededCollection,
             ) {
                 if let Err(error) = self.open_seeded_collection_for_smoke() {
-                    crate::logger::log(format!(
-                        "[test-script] seeded Collection open rejected: {error}"
-                    ));
+                    crate::log!("[test-script] seeded Collection open rejected: {error}");
                 }
             }
             if crate::test_script::take_smoke_action(
@@ -249,12 +247,10 @@ impl App {
             ) {
                 if let Some(controller) = self.tray_controller.as_ref() {
                     if let Err(error) = controller.open_for_smoke() {
-                        crate::logger::log(format!("[test-script] {error}"));
+                        crate::log!("[test-script] {error}");
                     }
                 } else {
-                    crate::logger::log(
-                        "[test-script] tray restore requested without a tray controller",
-                    );
+                    crate::log!("[test-script] tray restore requested without a tray controller");
                 }
             }
             if crate::test_script::take_smoke_action(
@@ -262,7 +258,7 @@ impl App {
             ) {
                 if let Err(error) = self.close_fullscreen_to_completion(ctx) {
                     // The harness checks the resulting close state after this one-shot action.
-                    crate::logger::log(format!("[test-script] CloseFullscreen failed: {error:?}"));
+                    crate::log!("[test-script] CloseFullscreen failed: {error:?}");
                 }
             }
             if crate::test_script::take_smoke_action(
@@ -339,7 +335,7 @@ impl App {
                         ctx.clone(),
                         self.main_drop.clone(),
                     ) {
-                        crate::logger::log(format!("main_drop: registration failed: {error}"));
+                        crate::log!("main_drop: registration failed: {error}");
                         self.show_feedback_warning(format!(
                             "ファイルのドロップを受け付けられません\n{error}"
                         ));
@@ -368,7 +364,7 @@ impl App {
                     // watchdog に HWND を共有 (IsHungAppWindow チェック用、
                     // intentional idle と actual hang を区別するため)。
                     crate::set_ui_heartbeat_main_hwnd(hwnd_raw as u64);
-                    crate::logger::log(format!("tray: captured main HWND = {hwnd_raw:#x}"));
+                    crate::log!("tray: captured main HWND = {hwnd_raw:#x}");
                     // アクティベーションリスナーに placement_slot を共有するため、
                     // ここでスロットを作成しておく (sync_tray_with_settings での遅延作成と
                     // 競合しないよう、どちらも is_none チェック付き)。
@@ -446,7 +442,7 @@ impl App {
             );
         }
         for error in self.operation_script.poll() {
-            crate::logger::log(format!("operation script: {error}"));
+            crate::log!("operation script: {error}");
             self.show_feedback_error(error);
         }
     }
@@ -774,7 +770,7 @@ impl App {
             crate::catalog::CatalogAccess::for_cache_dir(&crate::catalog::default_cache_dir())
                 .take_cache_notice()
         {
-            crate::logger::log(format!("thumbnail cache notice: {detail}"));
+            crate::log!("thumbnail cache notice: {detail}");
             self.show_feedback_warning(
                 "サムネイルキャッシュを保存・参照できませんでした。必要ならキャッシュ管理から削除してください".to_owned(),
             );
@@ -978,7 +974,7 @@ impl App {
         // PDF pool の遅延初期化失敗 notice。poll は pool 自体を初期化しない。
         self.poll_pdf_worker_notice();
         if crate::pdf_loader::take_render_epoch_maintenance_failure() {
-            crate::logger::log("PDF render epoch maintenance worker disconnected".to_owned());
+            crate::log!("PDF render epoch maintenance worker disconnected");
             self.show_feedback_warning_on(
                 "PDFサムネイルの旧要求を整理できませんでした。再起動してください".to_owned(),
                 ActionSurface::MainWindow,
@@ -1896,10 +1892,10 @@ impl App {
                                 epub_restore,
                                 PaneOpenRestoreExit::Abandoned,
                             );
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "folder open scan failed path={} error={error}",
                                 path.display()
-                            ));
+                            );
                             self.show_feedback_warning(
                                 purpose.scan_error_message(&error).to_string(),
                             );
@@ -2071,7 +2067,7 @@ impl App {
                         self.native_drag_just_finished = true;
                     }
                     if let Some(err) = &outcome.error {
-                        crate::logger::log(format!("file_drag: outcome error: {err:?}"));
+                        crate::log!("file_drag: outcome error: {err:?}");
                     }
                     // 結果トーストはここ (= SHDoDragDrop 完了後) で出す。drag_started
                     // 時点で出すとブロック中に表示期限が切れる (§5.4.2)。失敗・未開始時は
@@ -2080,7 +2076,7 @@ impl App {
                 }
                 None => {
                     // 初フレーム前など main_hwnd 未取得。ドラッグは走らない。
-                    crate::logger::log("file_drag: main_hwnd unavailable, drag skipped");
+                    crate::log!("file_drag: main_hwnd unavailable, drag skipped");
                     self.emit_drag_result_toasts(None, post_drag_toast);
                 }
             }
@@ -2379,80 +2375,34 @@ impl App {
                     let thumbnail_work_active = self.requested.blocks_idle_upgrade()
                         || self.requested.images_len() > 0
                         || visible_video_thumb_pending;
-                    crate::perf::event(
+                    crate::perf_event!(
                         "ui",
                         "frame_gap",
-                        None,
-                        self.input_seq,
-                        &[
-                            (
-                                "gap_ms",
-                                serde_json::Value::from(gap.as_secs_f64() * 1000.0),
-                            ),
-                            ("n", serde_json::Value::from(self.frame_counter as i64)),
-                            (
-                                "fullscreen",
-                                serde_json::Value::from(self.fullscreen_idx.is_some()),
-                            ),
-                            ("video_idx", serde_json::Value::from(video_idx)),
-                            ("video_playing", serde_json::Value::from(video_playing)),
-                            ("video_freeze", serde_json::Value::from(video_freeze)),
-                            (
-                                "video_pending_frames",
-                                serde_json::Value::from(video_pending_frames),
-                            ),
-                            ("video_state", serde_json::Value::from(video_state)),
-                            ("video_seq", serde_json::Value::from(video_seq)),
-                            (
-                                "vst3_manager",
-                                serde_json::Value::from(self.show_vst3_manager),
-                            ),
-                            (
-                                "vst3_visible",
-                                serde_json::Value::from(self.settings.vst3_gui_visible),
-                            ),
-                            (
-                                "vst3_active_slots",
-                                serde_json::Value::from(vst3_active_slots),
-                            ),
-                            ("is_minimized", serde_json::Value::from(is_minimized)),
-                            (
-                                "window_visible",
-                                serde_json::Value::from(self.window_visible),
-                            ),
-                            (
-                                "thumbnail_work_active",
-                                serde_json::Value::from(thumbnail_work_active),
-                            ),
-                            (
-                                "requested_len",
-                                serde_json::Value::from(self.requested.legacy_len() as i64),
-                            ),
-                            (
-                                "texture_backlog_len",
-                                serde_json::Value::from(self.requested.images_len() as i64),
-                            ),
-                            (
-                                "folder_nav_pending",
-                                serde_json::Value::from(self.folder_nav_pending.is_some()),
-                            ),
-                            (
-                                "pdf_enumerate_pending",
-                                serde_json::Value::from(self.pdf_enumerate_pending.is_some()),
-                            ),
-                            (
-                                "zip_enumerate_pending",
-                                serde_json::Value::from(self.zip_enumerate_pending.is_some()),
-                            ),
-                            (
-                                "video_upscale_running",
-                                serde_json::Value::from(self.video_upscale_running.is_some()),
-                            ),
-                            (
-                                "fs_viewport_shown",
-                                serde_json::Value::from(self.fs_viewport_output.is_some()),
-                            ),
-                        ],
+                        seq = self.input_seq,
+                        {
+                            "gap_ms": gap.as_secs_f64() * 1000.0,
+                            "n": self.frame_counter as i64,
+                            "fullscreen": self.fullscreen_idx.is_some(),
+                            "video_idx": video_idx,
+                            "video_playing": video_playing,
+                            "video_freeze": video_freeze,
+                            "video_pending_frames": video_pending_frames,
+                            "video_state": video_state,
+                            "video_seq": video_seq,
+                            "vst3_manager": self.show_vst3_manager,
+                            "vst3_visible": self.settings.vst3_gui_visible,
+                            "vst3_active_slots": vst3_active_slots,
+                            "is_minimized": is_minimized,
+                            "window_visible": self.window_visible,
+                            "thumbnail_work_active": thumbnail_work_active,
+                            "requested_len": self.requested.legacy_len() as i64,
+                            "texture_backlog_len": self.requested.images_len() as i64,
+                            "folder_nav_pending": self.folder_nav_pending.is_some(),
+                            "pdf_enumerate_pending": self.pdf_enumerate_pending.is_some(),
+                            "zip_enumerate_pending": self.zip_enumerate_pending.is_some(),
+                            "video_upscale_running": self.video_upscale_running.is_some(),
+                            "fs_viewport_shown": self.fs_viewport_output.is_some(),
+                        },
                     );
                 }
             }
@@ -2468,40 +2418,23 @@ impl App {
                 .perf_last_update_end
                 .map(|end| frame_begin_now.saturating_duration_since(end).as_secs_f64() * 1000.0)
                 .unwrap_or(0.0);
-            crate::perf::event(
+            crate::perf_event!(
                 "frame",
                 "begin",
-                None,
-                self.input_seq,
-                &[
-                    ("n", serde_json::Value::from(self.frame_counter)),
-                    // The previous frame, split: what App::update spent, and what eframe
-                    // spent rendering and presenting after it returned.
-                    ("prev_update_ms", serde_json::Value::from(prev_update_ms)),
-                    (
-                        "prev_update_start_t",
-                        serde_json::Value::from(prev_update_start_t),
-                    ),
-                    (
-                        "prev_update_end_t",
-                        serde_json::Value::from(prev_update_end_t),
-                    ),
-                    ("prev_outside_ms", serde_json::Value::from(prev_outside_ms)),
-                    (
-                        "prev_update_cycles",
-                        serde_json::Value::from(self.perf_prev_update_cycles.unwrap_or(0)),
-                    ),
-                    // Near the machine's clock rate means the frame computed; a fraction of
-                    // it means the thread spent that wall time waiting or preempted.
-                    (
-                        "prev_update_cycles_per_ms",
-                        serde_json::Value::from(if prev_update_ms > 0.0 {
-                            self.perf_prev_update_cycles.unwrap_or(0) as f64 / prev_update_ms
-                        } else {
-                            0.0
-                        }),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "n": self.frame_counter,
+                    "prev_update_ms": prev_update_ms,
+                    "prev_update_start_t": prev_update_start_t,
+                    "prev_update_end_t": prev_update_end_t,
+                    "prev_outside_ms": prev_outside_ms,
+                    "prev_update_cycles": self.perf_prev_update_cycles.unwrap_or(0),
+                    "prev_update_cycles_per_ms": if prev_update_ms > 0.0 {
+                self.perf_prev_update_cycles.unwrap_or(0) as f64 / prev_update_ms
+            } else {
+                0.0
+            },
+                },
             );
             // §1.827: the previous ROOT pass after App::update returned (eframe/egui-wgpu).
             if let Some(pass) = egui_wgpu::frame_diag::take_root_pass() {
@@ -2514,60 +2447,41 @@ impl App {
                 let pre_update_ms =
                     begin.map(|begin| ms(frame_begin_now.saturating_duration_since(begin)));
                 let paint = pass.paint.unwrap_or_default();
-                crate::perf::event(
+                crate::perf_event!(
                     "frame",
                     "root_outside",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("n", serde_json::Value::from(self.frame_counter)),
-                        ("prev_update_ms", serde_json::Value::from(prev_update_ms)),
-                        ("prev_outside_ms", serde_json::Value::from(prev_outside_ms)),
-                        ("run_ui_ms", serde_json::Value::from(pass.run_ui_ms)),
-                        ("finalize_ms", serde_json::Value::from(pass.finalize_ms)),
-                        ("platform_ms", serde_json::Value::from(pass.platform_ms)),
-                        ("tessellate_ms", serde_json::Value::from(pass.tessellate_ms)),
-                        ("paint_ms", serde_json::Value::from(pass.paint_ms)),
-                        (
-                            "viewport_out_ms",
-                            serde_json::Value::from(pass.viewport_out_ms),
-                        ),
-                        ("between_root_ops_ms", serde_json::Value::from(idle_ms)),
-                        ("pre_update_ms", serde_json::Value::from(pre_update_ms)),
-                        (
-                            "accesskit_nodes",
-                            serde_json::Value::from(pass.accesskit_nodes.map(|n| n as i64)),
-                        ),
-                        ("shapes", serde_json::Value::from(pass.shapes as i64)),
-                        (
-                            "clipped_primitives",
-                            serde_json::Value::from(pass.clipped_primitives as i64),
-                        ),
-                        ("gpu_painted", serde_json::Value::from(pass.paint.is_some())),
-                        (
-                            "gpu_textures_ms",
-                            serde_json::Value::from(paint.textures_ms),
-                        ),
-                        ("gpu_buffers_ms", serde_json::Value::from(paint.buffers_ms)),
-                        ("gpu_acquire_ms", serde_json::Value::from(paint.acquire_ms)),
-                        ("gpu_encode_ms", serde_json::Value::from(paint.encode_ms)),
-                        ("gpu_submit_ms", serde_json::Value::from(paint.submit_ms)),
-                        ("gpu_release_ms", serde_json::Value::from(paint.release_ms)),
-                        ("gpu_present_ms", serde_json::Value::from(paint.present_ms)),
-                        ("gpu_presented", serde_json::Value::from(paint.presented)),
-                        ("meshes", serde_json::Value::from(paint.meshes as i64)),
-                        ("vertices", serde_json::Value::from(paint.vertices as i64)),
-                        ("indices", serde_json::Value::from(paint.indices as i64)),
-                        ("delta_set", serde_json::Value::from(paint.delta_set as i64)),
-                        (
-                            "delta_free",
-                            serde_json::Value::from(paint.delta_free as i64),
-                        ),
-                        (
-                            "delta_bytes",
-                            serde_json::Value::from(paint.delta_bytes as i64),
-                        ),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "n": self.frame_counter,
+                        "prev_update_ms": prev_update_ms,
+                        "prev_outside_ms": prev_outside_ms,
+                        "run_ui_ms": pass.run_ui_ms,
+                        "finalize_ms": pass.finalize_ms,
+                        "platform_ms": pass.platform_ms,
+                        "tessellate_ms": pass.tessellate_ms,
+                        "paint_ms": pass.paint_ms,
+                        "viewport_out_ms": pass.viewport_out_ms,
+                        "between_root_ops_ms": idle_ms,
+                        "pre_update_ms": pre_update_ms,
+                        "accesskit_nodes": pass.accesskit_nodes.map(|n| n as i64),
+                        "shapes": pass.shapes as i64,
+                        "clipped_primitives": pass.clipped_primitives as i64,
+                        "gpu_painted": pass.paint.is_some(),
+                        "gpu_textures_ms": paint.textures_ms,
+                        "gpu_buffers_ms": paint.buffers_ms,
+                        "gpu_acquire_ms": paint.acquire_ms,
+                        "gpu_encode_ms": paint.encode_ms,
+                        "gpu_submit_ms": paint.submit_ms,
+                        "gpu_release_ms": paint.release_ms,
+                        "gpu_present_ms": paint.present_ms,
+                        "gpu_presented": paint.presented,
+                        "meshes": paint.meshes as i64,
+                        "vertices": paint.vertices as i64,
+                        "indices": paint.indices as i64,
+                        "delta_set": paint.delta_set as i64,
+                        "delta_free": paint.delta_free as i64,
+                        "delta_bytes": paint.delta_bytes as i64,
+                    },
                 );
             }
             // 起動時間計測: 最初の update() 呼び出し = winit が初回描画に入った瞬間。
@@ -2576,16 +2490,7 @@ impl App {
             if self.frame_counter == 1
                 && let Some(prog) = crate::perf::program_start()
             {
-                crate::perf::event(
-                    "startup",
-                    "first_frame",
-                    None,
-                    0,
-                    &[(
-                        "total_ms",
-                        serde_json::Value::from(prog.elapsed().as_secs_f64() * 1000.0),
-                    )],
-                );
+                crate::perf_event!("startup", "first_frame", seq = 0, {"total_ms": prog.elapsed().as_secs_f64() * 1000.0});
             }
             // 約 1 秒に 1 回 flush (BufWriter のデータをディスクへ)
             let now = std::time::Instant::now();

@@ -394,24 +394,19 @@ pub(crate) fn startup_cleanup(
     let count = paths.len();
     let result = delete_paths(stores, paths, &roots.iter().cloned().collect::<Vec<_>>());
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "startup",
             "metadata_out_of_range_cleanup",
-            None,
-            0,
-            &[
-                ("rows", count.into()),
-                ("owner_rows", owner_rows.into()),
-                ("integrity_feature_enabled", true.into()),
-                ("query_ms", query_ms.into()),
-                // The streaming collector only grows, so its final size is its peak.
-                ("peak_collected_rows", count.into()),
-                (
-                    "ms",
-                    started.elapsed().as_secs_f64().mul_add(1000.0, 0.0).into(),
-                ),
-                ("success", result.is_ok().into()),
-            ],
+            seq = 0,
+            {
+                "rows": count,
+                "owner_rows": owner_rows,
+                "integrity_feature_enabled": true,
+                "query_ms": query_ms,
+                "peak_collected_rows": count,
+                "ms": started.elapsed().as_secs_f64().mul_add(1000.0, 0.0),
+                "success": result.is_ok(),
+            },
         );
     }
     result?;
@@ -441,9 +436,7 @@ fn cleanup_derived_text_removed(
             db.cleanup_removed(&ranges)
         });
         if let Err(error) = result {
-            crate::logger::log(format!(
-                "derived text {kind:?} removed cleanup failed: {error}"
-            ));
+            crate::log!("derived text {kind:?} removed cleanup failed: {error}");
         }
     }
 }
@@ -549,7 +542,7 @@ fn cleanup_indexes(
                     })
             });
         if let Err(e) = result {
-            crate::logger::log(format!("metadata range cleanup failed: {e}"));
+            crate::log!("metadata range cleanup failed: {e}");
         }
     }
     for id in group {
@@ -605,7 +598,7 @@ fn cleanup_indexes(
                 .and_then(|paths| delete_paths(&stores, paths, &affected_roots))
         };
         if let Err(e) = result {
-            crate::logger::log(format!("metadata favorite cleanup failed: {e}"));
+            crate::log!("metadata favorite cleanup failed: {e}");
         }
         if shared.state.lock().unwrap().shutdown.is_some() {
             break;
@@ -700,7 +693,7 @@ fn start_group(
                 }
             }
             Err(error) => {
-                crate::logger::log(format!("file list preparation: {error}"));
+                crate::log!("file list preparation: {error}");
                 for id in group {
                     if let (Some(h), Some(range)) = (
                         handles.get(id),
@@ -742,7 +735,7 @@ fn start_initial(
         {
             Ok(source) => Some(source),
             Err(e) => {
-                crate::logger::log(format!("file list startup snapshot: {e}"));
+                crate::log!("file list startup snapshot: {e}");
                 None
             }
         }
@@ -758,7 +751,7 @@ fn start_initial(
         Outcome::Error
     });
     if let Err(e) = result {
-        crate::logger::log(format!("metadata startup cleanup failed: {e}"));
+        crate::log!("metadata startup cleanup failed: {e}");
     }
     let reconciliation = span(Lane::Metadata, Stage::MetadataReconciliation);
     let result = crate::indexer_manager::run_reconciliation_via_dispatcher(
@@ -774,7 +767,7 @@ fn start_initial(
     });
     match result {
         Ok(report) => shared.state.lock().unwrap().failed_cleaned = report.failed_cleaned,
-        Err(e) => crate::logger::log(format!("metadata reconciliation failed: {e}")),
+        Err(e) => crate::log!("metadata reconciliation failed: {e}"),
     }
     shared.state.lock().unwrap().reconciliation_ms = t.elapsed().as_millis() as u64;
     crate::perf::emit_ms("startup", "fts_reconciliation", 0, t);
@@ -792,15 +785,14 @@ fn start_initial(
     );
     cleanup_derived_text_removed(&stores.derived_text_paths, initial);
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "startup",
             "metadata_supervisors_started",
-            None,
-            0,
-            &[
-                ("supervisors", handles.len().into()),
-                ("integrity_feature_enabled", true.into()),
-            ],
+            seq = 0,
+            {
+                "supervisors": handles.len(),
+                "integrity_feature_enabled": true,
+            },
         );
     }
     span(Lane::Metadata, Stage::MetadataOrchestrationIdle).finish(Outcome::Ok);
@@ -897,7 +889,7 @@ fn run(stores: Stores, shared: Arc<Shared>, initial: Configuration) {
         }
         let planned = crate::file_list_runtime::plan_change(&old, &next, &applied, &group);
         if let Err(e) = crate::file_list_runtime::cleanup(&applied, &planned, &group, &stores) {
-            crate::logger::log(format!("file list cleanup: {e}"));
+            crate::log!("file list cleanup: {e}");
         }
         applied = planned.clone();
         let previous = std::mem::replace(&mut old, next);
@@ -963,7 +955,7 @@ fn finish_runtime(
     let (config, seeds) = interrupted.map_or((None, Default::default()), |(c, g)| (Some(c), g));
     let latest = shared.state.lock().unwrap().pending.take().or(config);
     if !joined {
-        crate::logger::log("file list shutdown timed out; unapplied marks left for next startup");
+        crate::log!("file list shutdown timed out; unapplied marks left for next startup");
     } else if let Some(config) = latest {
         if seeds.is_empty() && !crate::file_list_runtime::relevant_changed(old, &config) {
             return;
@@ -973,7 +965,7 @@ fn finish_runtime(
         if let Err(e) =
             crate::file_list_runtime::clear_group_marks(applied, &planned, &group, stores)
         {
-            crate::logger::log(format!("file list unapplied configuration: {e}"));
+            crate::log!("file list unapplied configuration: {e}");
         }
     }
 }

@@ -2589,10 +2589,10 @@ impl NativeRenderPreparation {
         let overlay_started = Instant::now();
         if egui_overlay {
             if let Err(error) = super::overlay_gpu::overlay_gpu_service().prepare_epoch() {
-                crate::logger::log(format!(
+                crate::log!(
                     "native-presenter: overlay GPU prewarm failed; \
                      continuing with attached overlay initialization: {error}"
-                ));
+                );
             }
         }
         Ok(Self {
@@ -3717,9 +3717,7 @@ pub struct NativeOverlayToastDiagnostic {
 }
 
 fn log_native_toast_drop(id: u64, reason: NativeToastDropReason) {
-    crate::logger::log(&format!(
-        "native-toast: stage=drop toast_id={id} reason={reason:?}"
-    ));
+    crate::log!("native-toast: stage=drop toast_id={id} reason={reason:?}");
 }
 
 impl NativeOverlayToast {
@@ -3875,9 +3873,7 @@ fn prepare_native_frame_copy_target<'a>(
         match result {
             Ok(texture) => Some(texture),
             Err(error) => {
-                crate::logger::log(format!(
-                    "[native-video] display color intermediate failed: {error}"
-                ));
+                crate::log!("[native-video] display color intermediate failed: {error}");
                 *display_color_failure = Some(error);
                 None
             }
@@ -4195,7 +4191,7 @@ fn finish_native_frame_display(
             transform,
         );
         if let Err(error) = result {
-            crate::logger::log(format!("[native-video] display color draw failed: {error}"));
+            crate::log!("[native-video] display color draw failed: {error}");
             *display_color_failure = Some(error);
             // Both textures have the same dimensions/format. The intermediate
             // already contains the ordinary final frame, including the canvas.
@@ -4203,16 +4199,7 @@ fn finish_native_frame_display(
                 context.CopyResource(final_backbuffer, backbuffer);
             }
         }
-        crate::perf::event(
-            "video_cvd",
-            "encode",
-            None,
-            0,
-            &[(
-                "cpu_ms",
-                Value::from(started.elapsed().as_secs_f64() * 1000.0),
-            )],
-        );
+        crate::perf_event!("video_cvd", "encode", seq = 0, {"cpu_ms": started.elapsed().as_secs_f64() * 1000.0});
     }
 }
 
@@ -7739,10 +7726,10 @@ fn create_present_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext), 
         device.ok_or_else(|| "D3D11CreateDevice presenter returned null device".to_string())?;
     let context =
         context.ok_or_else(|| "D3D11CreateDevice presenter returned null context".to_string())?;
-    crate::logger::log(format!(
+    crate::log!(
         "native-presenter: presenter D3D11 device created (feature_level=0x{:X})",
         feature_level.0
-    ));
+    );
     Ok((device, context))
 }
 
@@ -7936,9 +7923,9 @@ impl NativeRenderCore {
                 match VideoPanoramaPipeline::new(&d3d_device1) {
                     Ok(pipeline) => (Some(pipeline), None),
                     Err(error) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "native-presenter: video panorama pipeline unavailable: {error}"
-                        ));
+                        );
                         (None, Some(error))
                     }
                 };
@@ -7947,9 +7934,9 @@ impl NativeRenderCore {
             ) {
                 Ok(pipeline) => (Some(pipeline), None),
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "native-presenter: standard video resample pipeline unavailable: {error}"
-                    ));
+                    );
                     (None, Some(error))
                 }
             };
@@ -8115,30 +8102,29 @@ impl NativeRenderCore {
                             Ok(()) => {
                                 hud_dcomp_target = Some(target);
                                 hud_root_visual = Some(root_for_hud);
-                                crate::logger::log(
+                                crate::log!(
                                     "[native-video] HUD overlay HWND attached to render core"
-                                        .to_string(),
                                 );
                             }
                             Err(err) => {
                                 active_topology = HostWindowTopology::PresenterOnly;
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "native-presenter: HUD DComp target SetRoot failed, fallback: {err:?}"
-                                ));
+                                );
                             }
                         },
                         Err(err) => {
                             active_topology = HostWindowTopology::PresenterOnly;
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "native-presenter: HUD DComp CreateVisual failed, fallback: {err:?}"
-                            ));
+                            );
                         }
                     },
                     Err(err) => {
                         active_topology = HostWindowTopology::PresenterOnly;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "native-presenter: HUD CreateTargetForHwnd failed, fallback: {err:?}"
-                        ));
+                        );
                     }
                 }
             }
@@ -8202,9 +8188,9 @@ impl NativeRenderCore {
                             // HUD 経路で失敗 → HUD fields を全部 drop して presenter フォールバック retry。
                             // `hud_window` / `hud_dcomp_target` / `hud_root_visual` / `hud_regions` を
                             // None にすることで HUD HWND が destroy され、`hud_hwnd_out` も 0 のままになる。
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "native-presenter: HUD egui overlay init failed, falling back to presenter DComp tree: {err}"
-                            ));
+                            );
                             log_event(
                                 "egui_overlay_error",
                                 &[
@@ -8258,9 +8244,9 @@ impl NativeRenderCore {
                             egui_overlay = Some(overlay);
                         }
                         Err(err) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "native-presenter: egui overlay disabled after init failure: {err}"
-                            ));
+                            );
                             log_event(
                                 "egui_overlay_error",
                                 &[("error", Value::from(err.to_string()))],
@@ -8271,7 +8257,7 @@ impl NativeRenderCore {
             }
 
             let overlay_ms = overlay_t0.elapsed().as_secs_f64() * 1000.0;
-            crate::logger::log(format!(
+            crate::log!(
                 "native-presenter: render core created in {:.1}ms \
                  (pre_attach_d3d11={prepared_d3d11_ms:.1} \
                  pre_attach_overlay_epoch={prepared_overlay_epoch_ms:.1} \
@@ -8284,7 +8270,7 @@ impl NativeRenderCore {
                 core_t0.elapsed().as_secs_f64() * 1000.0,
                 config.width,
                 config.height,
-            ));
+            );
 
             // Route A — MPO ちらつき修正 (v0.9.2): 動画 visual の真上に完全透明な
             // 全画面カバー visual を常駐させる。presenter HWND の内容が「動画 swap
@@ -8354,9 +8340,7 @@ impl NativeRenderCore {
                             .map_err(|e| format!("IDCompositionVisual::AddVisual mpo cover: {e:?}"))
                     },
                 )?;
-                crate::logger::log(
-                    "[native-video] MPO-defeat transparent cover enabled".to_string(),
-                );
+                crate::log!("[native-video] MPO-defeat transparent cover enabled");
                 Some(overlay)
             } else {
                 None
@@ -8385,10 +8369,10 @@ impl NativeRenderCore {
                 match d3d_device5.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) {
                     Ok(()) => fence,
                     Err(e) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "native-presenter: copy fence CreateFence failed ({e:?}); \
                              present_retire falls back to depth cap"
-                        ));
+                        );
                         None
                     }
                 }
@@ -8497,11 +8481,11 @@ impl NativeRenderCore {
                     ("scale_filter", Value::from(config.scale_filter.perf_name())),
                 ],
             );
-            crate::logger::log(format!(
+            crate::log!(
                 "native-presenter: video scale filter selected={} ({})",
                 config.scale_filter.perf_name(),
                 config.scale_filter.label()
-            ));
+            );
             log_event(
                 "video_scale_filter_selected",
                 &[
@@ -8519,10 +8503,10 @@ impl NativeRenderCore {
         let after_commit_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
         let flush_ok = unsafe { DwmFlush() }.is_ok();
         let total_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
+        crate::log!(
             "native-presenter: initial composition ready commit_ok={commit_ok} \
              flush_ok={flush_ok} commit_ms={after_commit_ms:.2} total_ms={total_ms:.2}"
-        ));
+        );
         log_event(
             "initial_composition_ready",
             &[
@@ -9387,7 +9371,7 @@ impl NativeRenderCore {
     fn record_video_scale_settings_selected(&mut self) {
         let filter = self.selected_scale_filter;
         let anime4k_variant = self.selected_anime4k_variant;
-        crate::logger::log(format!(
+        crate::log!(
             "native-presenter: video scale filter selected={} ({}) smoothing_percent={} anime4k_variant={}",
             filter.perf_name(),
             filter.label(),
@@ -9395,7 +9379,7 @@ impl NativeRenderCore {
             anime4k_variant
                 .map(|variant| variant.label())
                 .unwrap_or("none")
-        ));
+        );
         log_event(
             "video_scale_filter_selected",
             &[
@@ -10066,13 +10050,13 @@ impl NativeRenderCore {
                     let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
                     match result {
                         SurfaceDrawWait::Done => {}
-                        SurfaceDrawWait::TimedOut => crate::logger::log(format!(
+                        SurfaceDrawWait::TimedOut => crate::log!(
                             "native-presenter: surface draw wait timed out after {VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS} ms; attaching {new_w}x{new_h} anyway"
-                        )),
-                        SurfaceDrawWait::Unavailable => crate::logger::log(format!(
+                        ),
+                        SurfaceDrawWait::Unavailable => crate::log!(
                             "native-presenter: surface draw wait unavailable ({}); attaching {new_w}x{new_h} anyway",
                             detail.as_deref().unwrap_or("unknown")
-                        )),
+                        ),
                     }
                     Ok((result, wait_ms))
                 },
@@ -10194,7 +10178,7 @@ impl NativeRenderCore {
         }
 
         let geom_ms = geom_t0.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
+        crate::log!(
             "native-presenter: video surface swapped to {new_w}x{new_h} content={new_content:?} \
              sar={}/{} orientation={:?} count={} geom_ms={geom_ms:.2} commit_sync_ms={commit_sync_ms:.2} \
              draw_wait={} draw_wait_ms={draw_wait_ms:.2}",
@@ -10203,7 +10187,7 @@ impl NativeRenderCore {
             self.stream_orientation,
             self.surface_swap_count,
             draw_wait.name()
-        ));
+        );
         log_event(
             "video_surface_swap",
             &[
@@ -10601,9 +10585,9 @@ impl NativeRenderCore {
             unsafe {
                 match self.d3d_context4.Signal(fence, value) {
                     Ok(()) => metrics.copy_fence_value = value,
-                    Err(e) => crate::logger::log(format!(
-                        "native-presenter: copy fence Signal({value}) failed: {e:?}"
-                    )),
+                    Err(e) => {
+                        crate::log!("native-presenter: copy fence Signal({value}) failed: {e:?}")
+                    }
                 }
             }
         }
@@ -10630,16 +10614,17 @@ impl NativeRenderCore {
         if cleared > 0 {
             // Audio mode may switch sources without another Present.
             unsafe { self.d3d_context.Flush() };
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-presenter] shared_texture_cache cleared on source switch (entries={cleared})"
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "native_presenter",
                     "shared_texture_cache_cleared",
-                    None,
-                    0,
-                    &[("entries", serde_json::Value::from(cleared as i64))],
+                    seq = 0,
+                    {
+                        "entries": cleared as i64,
+                    },
                 );
             }
         }
@@ -10989,9 +10974,7 @@ impl NativeRenderCore {
         // A failed pass is not retried while waiting for App to turn the global
         // setting off. No video scale preparation is touched by this transition.
         if let Err(background_error) = self.set_display_color_transform(None) {
-            crate::logger::log(format!(
-                "[native-video] display color disable: {background_error}"
-            ));
+            crate::log!("[native-video] display color disable: {background_error}");
         }
         Some(error)
     }
@@ -11842,7 +11825,7 @@ impl NativeRenderCore {
             a: 0,
         });
         let dst = backbuffer.unwrap_or(src);
-        crate::logger::log(format!(
+        crate::log!(
             "native-presenter: pixel_probe path={path} fence_gen={fence_gen} fence_value={fence_value} \
              fence_wait_ms={fence_wait_ms:.3} src@{},{} size={}x{} fmt={} bgra=({},{},{},{}) \
              backbuffer@{},{} size={}x{} fmt={} bgra=({},{},{},{})",
@@ -11864,7 +11847,7 @@ impl NativeRenderCore {
             dst.g,
             dst.r,
             dst.a,
-        ));
+        );
         log_event(
             "pixel_probe",
             &[
@@ -11926,20 +11909,16 @@ impl NativeRenderCore {
 }
 
 fn log_native_cvd_intermediate(kind: &str, width: u32, height: u32, count: u32) {
-    crate::perf::event(
+    crate::perf_event!(
         "video_cvd",
         kind,
-        None,
-        0,
-        &[
-            ("width", Value::from(width)),
-            ("height", Value::from(height)),
-            ("count", Value::from(count)),
-            (
-                "bytes",
-                Value::from(u64::from(width) * u64::from(height) * 4 * u64::from(count)),
-            ),
-        ],
+        seq = 0,
+        {
+            "width": width,
+            "height": height,
+            "count": count,
+            "bytes": u64::from(width) * u64::from(height) * 4 * u64::from(count),
+        },
     );
 }
 
@@ -13392,7 +13371,7 @@ impl NativeEguiOverlay {
         let configure_t0 = Instant::now();
         this.configure()?;
         let configure_ms = configure_t0.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
+        crate::log!(
             "native-presenter: egui overlay created in {:.1}ms \
              (wgpu_instance={instance_ms:.1} surface={surface_ms:.1} \
              adapter={adapter_ms:.1} device={device_ms:.1} reused={device_reused} \
@@ -13400,7 +13379,7 @@ impl NativeEguiOverlay {
              egui_ctx={ctx_ms:.1} of_which_fonts={fonts_ms:.1} configure={configure_ms:.1}) \
              epoch={window_epoch}",
             overlay_t0.elapsed().as_secs_f64() * 1000.0,
-        ));
+        );
         log_event(
             "egui_overlay_init",
             &[
@@ -18773,12 +18752,12 @@ impl NativeEguiOverlayState {
         self.schedule_seek_status_repaint(now);
         self.schedule_limiter_indicator_repaint(now);
         if hud_repaint_debug_enabled() && repaint_delay != Duration::MAX {
-            crate::logger::log(format!(
+            crate::log!(
                 "[HUD-DEBUG] egui repaint_delay={:?} pending={} dirty_after_run={}",
                 repaint_delay,
                 self.pending_events.len(),
                 self.dirty
-            ));
+            );
         }
         // Query after `run`: egui updates these flags from the just-processed
         // frame, which lets this presenter decide whether to forward the same
@@ -19695,9 +19674,7 @@ impl NativeEguiOverlayGpu {
                     if self.display_color_pass.take().is_some() {
                         log_native_cvd_intermediate("overlay_intermediate_release", 0, 0, 0);
                     }
-                    crate::logger::log(format!(
-                        "[native-video] overlay display color pass failed: {error}"
-                    ));
+                    crate::log!("[native-video] overlay display color pass failed: {error}");
                     self.display_color_failure = Some(error);
                 } else if previous_size != Some(color_size) {
                     log_native_cvd_intermediate(
@@ -19754,15 +19731,13 @@ impl NativeEguiOverlayGpu {
             {
                 let started = Instant::now();
                 pass.render(self.gpu_epoch.queue(), &mut encoder, &view, transform);
-                crate::perf::event(
+                crate::perf_event!(
                     "video_cvd",
                     "overlay_encode",
-                    None,
-                    0,
-                    &[(
-                        "cpu_ms",
-                        Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    )],
+                    seq = 0,
+                    {
+                        "cpu_ms": started.elapsed().as_secs_f64() * 1000.0,
+                    },
                 );
             }
             let mut submissions = user_cmds;
@@ -28659,9 +28634,9 @@ fn poll_overlay_cursor(
             if let Some(overlay) = overlay {
                 if overlay.has_pointer_pos() || overlay.raw_hover_pos.is_some() {
                     if hud_debug_enabled() {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[HUD-DEBUG] polling clear pointer ownership={ownership:?} in_range={in_range}",
-                        ));
+                        );
                     }
                     overlay.clear_pointer_for_cursor_polling();
                 }
@@ -28680,10 +28655,11 @@ fn poll_overlay_cursor(
     // moves, preserving tooltip delay and the existing presenter/HUD handoff.
     if !recent_native && overlay.needs_synthetic_pointer_move(x, y) {
         if hud_debug_enabled() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[HUD-DEBUG] polling synthetic MouseMove x={} y={} (no native mouse in 80ms)",
-                x, y,
-            ));
+                x,
+                y,
+            );
         }
         overlay.push_native_event(
             crate::video::native_window::NativeVideoWindowEvent::MouseMove(

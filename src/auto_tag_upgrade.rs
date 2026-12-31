@@ -151,7 +151,7 @@ enum FaultPoint {
 }
 
 fn log(message: &str) {
-    crate::logger::log(format!("auto_tag_upgrade: {message}"));
+    crate::log!("auto_tag_upgrade: {message}");
 }
 
 /// Direct, isolated-data entry point for migration tests; never resolves APPDATA.

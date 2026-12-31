@@ -247,7 +247,7 @@ fn ai_cpu_pool() -> Option<&'static rayon::ThreadPool> {
             {
                 Ok(pool) => Some(pool),
                 Err(error) => {
-                    crate::logger::log(format!("[AI] {CPU_PARALLEL_WARNING_TEXT}: {error}"));
+                    crate::log!("[AI] {CPU_PARALLEL_WARNING_TEXT}: {error}");
                     CPU_PARALLEL_WARNING.store(true, Ordering::Release);
                     None
                 }
@@ -933,10 +933,13 @@ fn run_tiled_pipeline(
                 out_h,
                 image::imageops::FilterType::Lanczos3,
             );
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Upscale: alpha channel resampled via Lanczos3 ({}x{} → {}x{})",
-                in_w, in_h, out_w, out_h
-            ));
+                in_w,
+                in_h,
+                out_w,
+                out_h
+            );
             Some(resized.into_raw())
         } else {
             None
@@ -952,34 +955,27 @@ fn run_tiled_pipeline(
     }
     let t_upscale = std::time::Instant::now();
     if perf_enabled {
-        crate::perf::event(
+        crate::perf_event!(
             "ai",
             "upscale_begin",
-            None,
-            0,
-            &[
-                (
-                    "model",
-                    serde_json::Value::from(format!("{:?}", model_kind)),
-                ),
-                ("in_w", serde_json::Value::from(in_w)),
-                ("in_h", serde_json::Value::from(in_h)),
-                ("scale", serde_json::Value::from(scale)),
-                ("full_out_w", serde_json::Value::from(full_out_w)),
-                ("full_out_h", serde_json::Value::from(full_out_h)),
-                ("target_w", serde_json::Value::from(out_w)),
-                ("target_h", serde_json::Value::from(out_h)),
-                ("tiles", serde_json::Value::from(tiles.len())),
-                ("tile_size", serde_json::Value::from(tile_size)),
-                ("route", serde_json::Value::from(route)),
-                ("prep_rgb_ms", serde_json::Value::from(prep_rgb_ms)),
-                ("alpha_ms", serde_json::Value::from(alpha_resample_ms)),
-                ("scale_detect_ms", serde_json::Value::from(scale_detect_ms)),
-                (
-                    "scale_detect_hit",
-                    serde_json::Value::from(scale_detect_hit),
-                ),
-            ],
+            seq = 0,
+            {
+                "model": format!("{:?}", model_kind),
+                "in_w": in_w,
+                "in_h": in_h,
+                "scale": scale,
+                "full_out_w": full_out_w,
+                "full_out_h": full_out_h,
+                "target_w": out_w,
+                "target_h": out_h,
+                "tiles": tiles.len(),
+                "tile_size": tile_size,
+                "route": route,
+                "prep_rgb_ms": prep_rgb_ms,
+                "alpha_ms": alpha_resample_ms,
+                "scale_detect_ms": scale_detect_ms,
+                "scale_detect_hit": scale_detect_hit,
+            },
         );
     }
 
@@ -1079,16 +1075,15 @@ fn run_tiled_pipeline(
                         if perf_enabled {
                             // Separate clock domain: the producer's tile event may
                             // already have been emitted while this conversion ran.
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "ai",
                                 "upscale_tile_convert",
-                                None,
-                                0,
-                                &[
-                                    ("tile", serde_json::Value::from(idx)),
-                                    ("route", serde_json::Value::from("trt")),
-                                    ("convert_ms", serde_json::Value::from(convert_ms)),
-                                ],
+                                seq = 0,
+                                {
+                                    "tile": idx,
+                                    "route": "trt",
+                                    "convert_ms": convert_ms,
+                                },
                             );
                         }
                         // At most four raw buffers exist. Capacity four therefore
@@ -1107,13 +1102,7 @@ fn run_tiled_pipeline(
             for (tile_idx, tile) in tiles.iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     if perf_enabled {
-                        crate::perf::event(
-                            "ai",
-                            "upscale_cancel",
-                            None,
-                            0,
-                            &[("after_tile", serde_json::Value::from(tile_idx))],
-                        );
+                        crate::perf_event!("ai", "upscale_cancel", seq = 0, {"after_tile": tile_idx});
                     }
                     return Err(AiError::Cancelled);
                 }
@@ -1155,11 +1144,11 @@ fn run_tiled_pipeline(
                     emit_tile_timing(tile_idx, &timing);
                 }
                 if (tile_idx + 1) % 10 == 0 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[AI] Upscale progress: {}/{} tiles",
                         tile_idx + 1,
                         tiles.len()
-                    ));
+                    );
                 }
             }
             if cancel.load(Ordering::Relaxed) {
@@ -1202,23 +1191,19 @@ fn run_tiled_pipeline(
     }
     if perf_enabled {
         let total_ms = t_upscale.elapsed().as_secs_f64() * 1000.0;
-        crate::perf::event(
+        crate::perf_event!(
             "ai",
             "upscale_end",
-            None,
-            0,
-            &[
-                (
-                    "model",
-                    serde_json::Value::from(format!("{:?}", model_kind)),
-                ),
-                ("tiles", serde_json::Value::from(tiles.len())),
-                ("out_w", serde_json::Value::from(out_w)),
-                ("out_h", serde_json::Value::from(out_h)),
-                ("full_out_w", serde_json::Value::from(full_out_w)),
-                ("full_out_h", serde_json::Value::from(full_out_h)),
-                ("total_ms", serde_json::Value::from(total_ms)),
-            ],
+            seq = 0,
+            {
+                "model": format!("{:?}", model_kind),
+                "tiles": tiles.len(),
+                "out_w": out_w,
+                "out_h": out_h,
+                "full_out_w": full_out_w,
+                "full_out_h": full_out_h,
+                "total_ms": total_ms,
+            },
         );
     }
 
@@ -1267,29 +1252,25 @@ fn run_tiled_pipeline(
         cleanup_ms,
     );
     if perf_enabled {
-        crate::perf::event(
+        crate::perf_event!(
             "ai",
             "upscale_finalize",
-            None,
-            0,
-            &[
-                ("route", serde_json::Value::from(route)),
-                ("tiles", serde_json::Value::from(tile_timings.len())),
-                ("prep_ms", serde_json::Value::from(prep_ms)),
-                ("alpha_ms", serde_json::Value::from(alpha_resample_ms)),
-                ("alloc_ms", serde_json::Value::from(alloc_ms)),
-                ("blend_ms_sum", serde_json::Value::from(blend_ms_sum)),
-                ("convert_ms_sum", serde_json::Value::from(convert_ms_sum)),
-                (
-                    "output_check_ms_sum",
-                    serde_json::Value::from(output_check_ms_sum),
-                ),
-                ("blend_wait_ms", serde_json::Value::from(blend_wait_ms)),
-                ("finalize_ms", serde_json::Value::from(finalize_ms)),
-                ("cleanup_ms", serde_json::Value::from(cleanup_ms)),
-                ("total_ms", serde_json::Value::from(total_ms)),
-                ("unaccounted_ms", serde_json::Value::from(unaccounted_ms)),
-            ],
+            seq = 0,
+            {
+                "route": route,
+                "tiles": tile_timings.len(),
+                "prep_ms": prep_ms,
+                "alpha_ms": alpha_resample_ms,
+                "alloc_ms": alloc_ms,
+                "blend_ms_sum": blend_ms_sum,
+                "convert_ms_sum": convert_ms_sum,
+                "output_check_ms_sum": output_check_ms_sum,
+                "blend_wait_ms": blend_wait_ms,
+                "finalize_ms": finalize_ms,
+                "cleanup_ms": cleanup_ms,
+                "total_ms": total_ms,
+                "unaccounted_ms": unaccounted_ms,
+            },
         );
     }
 
@@ -1683,9 +1664,9 @@ fn run_tile_inference(
                 // 中断するのではなく、このタイルだけ DirectML フォールバックで再 inference する。
                 // worker の破棄は trt_worker_pool の exchange 境界が担当。
                 // lease を DirectML へ落とし、同じ request の残りタイルもローカル経路に固定する。
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI upscale] TRT worker failed for tile ({model_kind:?}): {e} — DirectML フォールバックを試行"
-                ));
+                );
                 route.fall_back_to_direct_ml();
                 // T51 first prepares the local session from the resolved request path.
                 // This rare fallback intentionally does not consult cancellation.

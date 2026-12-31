@@ -113,9 +113,9 @@ impl App {
         }) {
             Ok(allowed) => allowed,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "detached_close_owner_unavailable window_id={window_id} error={error:?}"
-                ));
+                );
                 return Some((false, None));
             }
         };
@@ -137,9 +137,7 @@ impl App {
         self.begin_active_detached_session_close(reason);
         self.finish_active_detached_session_close_owned(close_owner, reason);
         if let Err(error) = self.close_fullscreen_to_completion(ctx) {
-            crate::logger::log(format!(
-                "detached_close_terminal_failed window_id={window_id} error={error:?}"
-            ));
+            crate::log!("detached_close_terminal_failed window_id={window_id} error={error:?}");
         }
         Some((true, close_owner))
     }
@@ -219,11 +217,9 @@ impl App {
             let result =
                 self.with_viewer_context(owner, |app| app.close_fullscreen_to_completion(ctx));
             match result {
-                Err(error) => crate::logger::log(format!(
-                    "fullscreen_viewport_close_owner_failed error={error:?}"
-                )),
+                Err(error) => crate::log!("fullscreen_viewport_close_owner_failed error={error:?}"),
                 Ok(Err(error)) => {
-                    crate::logger::log(format!("fullscreen_viewport_close_failed error={error:?}"))
+                    crate::log!("fullscreen_viewport_close_failed error={error:?}")
                 }
                 Ok(Ok(())) => {}
             }

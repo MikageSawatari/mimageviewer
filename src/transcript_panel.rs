@@ -399,19 +399,16 @@ pub(crate) fn draw_transcript_panel_body(
         ui.ctx().request_repaint();
     }
     if let Some(started) = started {
-        crate::perf::event(
+        crate::perf_event!(
             "transcript",
             "display_render",
-            Some(&snapshot.key),
-            0,
-            &[
-                (
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("rows", serde_json::json!(snapshot.segments.len())),
-                ("layout_rows", serde_json::json!(measured_rows)),
-            ],
+            optional_key = Some(&snapshot.key),
+            seq = 0,
+            {
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "rows": snapshot.segments.len(),
+                "layout_rows": measured_rows,
+            },
         );
     }
     seek
@@ -549,7 +546,7 @@ mod tests {
         let mut harness = harness(5000);
         harness.run_steps(8);
         // 初回のfont/layout準備を含む記録と、準備後の連続表示を分けて報告する。
-        crate::perf::event("transcript", "display_warmup_end", None, 0, &[]);
+        crate::perf_event!("transcript", "display_warmup_end", seq = 0);
         for frame in 0..120 {
             harness.state_mut().position = 1.5 + ((frame * 41) % 4999) as f64;
             harness.run_steps(1);

@@ -52,34 +52,22 @@ fn report(
     started: std::time::Instant,
 ) -> Result<image::DynamicImage, Error> {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "decode",
             "backend",
-            None,
-            0,
-            &[
-                ("decoder", "libavif".into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("threads", workload.threads().into()),
-                ("success", result.is_ok().into()),
-                (
-                    "stage",
-                    result
-                        .as_ref()
-                        .err()
-                        .map(|e| format!("{:?}", e.stage))
-                        .into(),
-                ),
-                ("code", result.as_ref().err().and_then(|e| e.code).into()),
-                (
-                    "error",
-                    result.as_ref().err().map(ToString::to_string).into(),
-                ),
-            ],
+            {
+                "decoder": "libavif",
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "threads": workload.threads(),
+                "success": result.is_ok(),
+                "stage": result.as_ref().err().map(|e| format!("{:?}", e.stage)),
+                "code": result.as_ref().err().and_then(|e| e.code),
+                "error": result.as_ref().err().map(ToString::to_string),
+            },
         );
     }
     if let Err(error) = &result {
-        crate::logger::log(error.to_string());
+        crate::log!("{error}");
     }
     result
 }

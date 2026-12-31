@@ -124,7 +124,7 @@ pub(crate) fn move_cursor(delta: i32, bounds: CursorBounds) {
             match unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) } {
                 Ok(()) => Some((point.x, point.y)),
                 Err(error) => {
-                    crate::logger::log(&format!("seekbar wheel: GetCursorPos failed: {error}"));
+                    crate::log!("seekbar wheel: GetCursorPos failed: {error}");
                     None
                 }
             }
@@ -133,7 +133,7 @@ pub(crate) fn move_cursor(delta: i32, bounds: CursorBounds) {
             if let Err(error) =
                 unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y) }
             {
-                crate::logger::log(&format!("seekbar wheel: SetCursorPos failed: {error}"));
+                crate::log!("seekbar wheel: SetCursorPos failed: {error}");
             }
         },
     );

@@ -421,7 +421,7 @@ impl PresentStats {
                 ("max_interval_ms", Value::from(self.max_interval_ms)),
             ],
         );
-        crate::logger::log(format!(
+        crate::log!(
             "dcomp-presenter-test summary: presented={} fps={:.1} gpu={} cpu={} late_drop={} max_late_ms={:.1} max_interval_ms={:.1}",
             self.presented,
             actual_fps,
@@ -430,7 +430,7 @@ impl PresentStats {
             self.late_drop,
             self.max_late_ms,
             self.max_interval_ms
-        ));
+        );
     }
 }
 

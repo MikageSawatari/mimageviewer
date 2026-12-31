@@ -327,7 +327,7 @@ impl App {
         let phase = match spawned {
             Ok(_) => Phase::Loading(rx),
             Err(error) => {
-                crate::logger::log(format!("cover_crop: prepare worker spawn failed: {error}"));
+                crate::log!("cover_crop: prepare worker spawn failed: {error}");
                 Phase::Failed(format!("画像の準備を開始できませんでした: {error}"))
             }
         };
@@ -480,21 +480,17 @@ fn prepare_cover(
     if let Err(error) = &result
         && !cancel.load(Ordering::Relaxed)
     {
-        crate::logger::log(format!("cover_crop: preparation failed: {error}"));
+        crate::log!("cover_crop: preparation failed: {error}");
     }
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "cover_crop",
             "prepare",
-            None,
-            0,
-            &[
-                (
-                    "elapsed_ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("success", serde_json::json!(result.is_ok())),
-            ],
+            seq = 0,
+            {
+                "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
+                "success": result.is_ok(),
+            },
         );
     }
     result
@@ -750,11 +746,8 @@ fn prepare_cover_inner(
                 crate::cover_auto_sample::page_aspect_from_sizes_report(&[], 0),
             ),
         };
-        if let Ok(Err(reason)) = &sample {
-            crate::logger::log(format!(
-                "auto cover: dialog page-aspect={}",
-                reason.as_str()
-            ));
+        if let Ok(Err(_)) = &sample {
+            crate::log!("auto cover: dialog page-aspect failed");
         }
         let mut analyze = |page_aspect| -> Result<AutoDetection, String> {
             let analysis = if let Some(analysis) = predecoded_auto_analysis.take() {
@@ -814,7 +807,7 @@ fn prepare_cover_inner(
                     auto.binding,
                 ),
                 Err(error) => {
-                    crate::logger::log(format!("cover crop dialog analysis failed: {error}"));
+                    crate::log!("cover crop dialog analysis failed: {error}");
                     match error {
                         crate::thumb_loader::CoverAutoAnalysisError::Cancelled => {
                             return Err("キャンセルしました".into());
@@ -836,7 +829,7 @@ fn prepare_cover_inner(
                 return Err("キャンセルしました".into());
             }
             Err(crate::cover_auto_sample::SampleAbort::ReadFailed(error)) => {
-                crate::logger::log(format!("cover crop dialog sample failed: {error}"));
+                crate::log!("cover crop dialog sample failed: {error}");
                 AutoDetection::Stopped(AutoStop::ReadFailed)
             }
         }

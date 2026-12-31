@@ -450,7 +450,7 @@ fn run_collection_cache_actor(path: PathBuf, rx: mpsc::Receiver<CollectionCacheC
     let db = match CollectionAutoAspectDb::open_at(&path) {
         Ok(db) => db,
         Err(error) => {
-            crate::logger::log(format!("collection auto-aspect cache open failed: {error}"));
+            crate::log!("collection auto-aspect cache open failed: {error}");
             return;
         }
     };
@@ -461,16 +461,12 @@ fn run_collection_cache_actor(path: PathBuf, rx: mpsc::Receiver<CollectionCacheC
             }
             CollectionCacheCommand::Upsert { id, entry } => {
                 if let Err(error) = db.upsert_collection(id, entry) {
-                    crate::logger::log(format!(
-                        "collection auto-aspect cache save failed: {error}"
-                    ));
+                    crate::log!("collection auto-aspect cache save failed: {error}");
                 }
             }
             CollectionCacheCommand::Forget { id } => {
                 if let Err(error) = db.delete_collection(id) {
-                    crate::logger::log(format!(
-                        "collection auto-aspect cache forget failed: {error}"
-                    ));
+                    crate::log!("collection auto-aspect cache forget failed: {error}");
                 }
             }
             CollectionCacheCommand::Maintenance { operation, reply } => {

@@ -66,10 +66,10 @@ pub fn cleanup_owned_work_dir(
             }
         }
         WorkDirOwnership::Other(_) | WorkDirOwnership::Unreadable => {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VideoUpscale] work directory retained: {} owner={owner:?}",
                 work_dir.display()
-            ));
+            );
         }
     }
     Ok(owner)

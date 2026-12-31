@@ -141,7 +141,7 @@ fn finish_book_export(
             )
         });
     if let FlipbookExportOutcome::Failed(reason) = &outcome {
-        crate::logger::log(format!("[FlipbookExport] {reason}"));
+        crate::log!("[FlipbookExport] {reason}");
     }
     let (applied, rx) = std::sync::mpsc::channel();
     let _ = target

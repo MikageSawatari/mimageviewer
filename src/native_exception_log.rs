@@ -411,7 +411,7 @@ pub(crate) fn install() -> Result<(), String> {
 pub(crate) fn report_install_result(result: Result<(), String>) {
     match result {
         Ok(()) => {
-            crate::logger::log("native exception logger: installed (logs/native-exception.log)")
+            crate::log!("native exception logger: installed (logs/native-exception.log)")
         }
         Err(error) => {
             crate::logger::log(&error);

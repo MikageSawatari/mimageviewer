@@ -101,7 +101,7 @@ fn ensure_models_extracted_at(dir: &std::path::Path) {
             miv_startup::Outcome::Error
         });
         if let Err(e) = mkdir_result {
-            crate::logger::log(format!("[AI] Failed to create models dir: {e}"));
+            crate::log!("[AI] Failed to create models dir: {e}");
             return;
         }
 
@@ -157,17 +157,14 @@ fn ensure_models_extracted_at(dir: &std::path::Path) {
                 write.finish(outcome);
                 match result {
                     Ok(()) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] Model extracted: {} ({} bytes)",
                             model.filename,
                             model.bytes.len(),
-                        ));
+                        );
                     }
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "[AI] Failed to extract {}: {e}",
-                            model.filename,
-                        ));
+                        crate::log!("[AI] Failed to extract {}: {e}", model.filename,);
                     }
                 }
             }

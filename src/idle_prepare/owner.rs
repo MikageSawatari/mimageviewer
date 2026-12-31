@@ -564,7 +564,7 @@ impl IdlePrepareOwner {
                 worker(&shared, work, data_dir);
             });
         if let Err(error) = result {
-            crate::logger::log(format!("idle_prepare: worker start failed: {error}"));
+            crate::log!("idle_prepare: worker start failed: {error}");
             let mut state = self.shared.state.lock().unwrap();
             state.status = Status::Stopped;
             return Err(error);
@@ -1007,7 +1007,7 @@ fn apply_plan_change(
 }
 
 fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
-    crate::logger::log("idle_prepare: worker started");
+    crate::log!("idle_prepare: worker started");
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         worker_loop(shared, &mut work, data_dir);
     }))
@@ -1017,7 +1017,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
     let cleanup_failed =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(work))).is_err();
     if failed || cleanup_failed {
-        crate::logger::log("idle_prepare: worker stopped after panic");
+        crate::log!("idle_prepare: worker stopped after panic");
     }
     shared.stopping.store(true, Ordering::Release);
     let mut state = shared
@@ -1036,7 +1036,7 @@ fn worker<W: Work>(shared: &Shared, mut work: W, data_dir: PathBuf) {
     for wake in waiters {
         wake();
     }
-    crate::logger::log("idle_prepare: worker ended");
+    crate::log!("idle_prepare: worker ended");
 }
 
 fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
@@ -1049,7 +1049,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
     let mut db = match initialization {
         Ok(db) => Some(db),
         Err(error) => {
-            crate::logger::log(format!("idle_prepare: bookkeeping unavailable: {error:?}"));
+            crate::log!("idle_prepare: bookkeeping unavailable: {error:?}");
             shared.state.lock().unwrap().fail_all(error);
             None
         }
@@ -1223,7 +1223,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 if last_reason.as_ref() != Some(&reason) {
                     last_reason = Some(reason.clone());
                     drop(state);
-                    crate::logger::log(format!("idle_prepare: waiting {reason:?}"));
+                    crate::log!("idle_prepare: waiting {reason:?}");
                     continue;
                 }
                 state.status = Status::Waiting {
@@ -1297,7 +1297,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         state.status = Status::Running(kind);
         drop(state);
         if resumed {
-            crate::logger::log("idle_prepare: resumed");
+            crate::log!("idle_prepare: resumed");
         }
 
         // A panic must not leave Running behind: holders would never see quiet.
@@ -1332,10 +1332,10 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
                 Step::Prepare => {
                     let start = Instant::now();
                     let prepared = work.prepare(kind, cancel.as_ref().unwrap());
-                    crate::logger::log(format!(
+                    crate::log!(
                         "idle_prepare: {kind:?} preparation {prepared:?} {} ms",
                         start.elapsed().as_millis()
-                    ));
+                    );
                     if let Preparation::Unavailable(reason) = prepared? {
                         unavailable = Some(reason);
                     }
@@ -1368,10 +1368,10 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
             .unwrap_or_else(|_| Err(Failure::Work("worker unit panicked".into())));
 
         if first_model_item && work.has_resources() {
-            crate::logger::log(format!(
+            crate::log!(
                 "idle_prepare: {kind:?} first model item {} ms",
                 started.elapsed().as_millis()
-            ));
+            );
         }
         if creating {
             created += 1;
@@ -1380,7 +1380,7 @@ fn worker_loop<W: Work>(shared: &Shared, work: &mut W, data_dir: PathBuf) {
         // even on failure/panic; the backend's release must relinquish ownership.
         retained = (!releasing && work.has_resources()).then_some(kind);
         if let Err(failure) = &result {
-            crate::logger::log(format!("idle_prepare: {kind:?} stopped: {failure:?}"));
+            crate::log!("idle_prepare: {kind:?} stopped: {failure:?}");
         }
         let uncounted = unavailable.is_some() && work.has_uncounted_changes(kind);
         let mut state = shared.state.lock().unwrap();
@@ -1434,7 +1434,7 @@ fn lower_thread_priority() {
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
         };
         if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL).is_err() {
-            crate::logger::log("idle_prepare: SetThreadPriority(BelowNormal) failed");
+            crate::log!("idle_prepare: SetThreadPriority(BelowNormal) failed");
         }
     }
 }

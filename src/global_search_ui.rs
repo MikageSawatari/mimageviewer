@@ -210,9 +210,7 @@ impl SearchThumbnailInitRequest {
                 if access.is_admitted(self.catalog_work.identity().1) {
                     access.record_cache_error(format!("search thumbnail catalog open: {error}"));
                 }
-                crate::logger::log(format!(
-                    "search: catalog open failed in prepare worker: {error}"
-                ));
+                crate::log!("search: catalog open failed in prepare worker: {error}");
                 None
             }
         };
@@ -222,9 +220,7 @@ impl SearchThumbnailInitRequest {
                 db.load_all()
                     .map_err(|error| {
                         db.record_cache_error(format!("search thumbnail catalog load: {error}"));
-                        crate::logger::log(format!(
-                            "search: catalog load failed in prepare worker: {error}"
-                        ));
+                        crate::log!("search: catalog load failed in prepare worker: {error}");
                     })
                     .ok()
             })
@@ -1426,9 +1422,7 @@ pub fn ensure_container_mtime_populated(state: &mut GlobalSearchState) {
             state.mtime_lookup_pending = Some(MtimeLookupPending { cancel, rx });
         }
         Err(e) => {
-            crate::logger::log(format!(
-                "container-mtime-lookup: failed to spawn worker: {e}"
-            ));
+            crate::log!("container-mtime-lookup: failed to spawn worker: {e}");
         }
     }
 }
@@ -2134,13 +2128,13 @@ fn search_prepare_worker(
                 }
                 match result {
                     Ok(reply) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "everything: query_ms={:.3} total={} raw={} actual_sort={}",
                             query_started.elapsed().as_secs_f64() * 1000.0,
                             reply.total_items,
                             reply.rows.len(),
                             reply.actual_sort
-                        ));
+                        );
                         let policy = crate::everything_results::EverythingPolicy::from_settings(
                             &sidecar_settings,
                         );
@@ -2156,16 +2150,16 @@ fn search_prepare_worker(
                         ) else {
                             break;
                         };
-                        crate::logger::log(format!(
+                        crate::log!(
                             "everything: classify_ms={:.3} displayed={} unreadable={}",
                             classify_started.elapsed().as_secs_f64() * 1000.0,
                             dataset.rows.len(),
                             dataset.stats.unreadable
-                        ));
+                        );
                         let _ = tx.send(SearchPrepareOutput::EverythingData(dataset));
                     }
                     Err(error) => {
-                        crate::logger::log(format!("everything IPC: {error}"));
+                        crate::log!("everything IPC: {error}");
                         let _ = tx.send(SearchPrepareOutput::EverythingFailed(
                             error.user_message().into(),
                         ));
@@ -2216,9 +2210,7 @@ fn search_prepare_worker(
                             }
                         }
                         Err(error) => {
-                            crate::logger::log(format!(
-                                "search: complete batch rating read failed: {error}"
-                            ));
+                            crate::log!("search: complete batch rating read failed: {error}");
                             let ratings = db.get_many(&keys);
                             for (hit, key) in hits.iter_mut().zip(&keys) {
                                 if let Some(&stars) = ratings.get(key) {
@@ -2312,9 +2304,7 @@ fn search_prepare_worker(
                                 true,
                             ),
                             Err(error) => {
-                                crate::logger::log(format!(
-                                    "search: complete rating read failed: {error}"
-                                ));
+                                crate::log!("search: complete rating read failed: {error}");
                                 let partial = db.get_many(&keys);
                                 (
                                     keys.iter()
@@ -2514,16 +2504,17 @@ fn search_prepare_worker(
                         break;
                     };
                     if sidecars.skipped_parents > 0 {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "search sidecar discovery capped: scanned={} skipped={}",
-                            sidecars.scanned_parents, sidecars.skipped_parents
-                        ));
+                            sidecars.scanned_parents,
+                            sidecars.skipped_parents
+                        );
                     }
                     for (parent, error) in &sidecars.scan_errors {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "search sidecar discovery failed {}: {error}",
                             parent.display()
-                        ));
+                        );
                     }
                     let video_thumb_overrides = sidecars.by_video_path;
                     cache_completion = after.completed_writes;
@@ -2562,13 +2553,13 @@ fn search_prepare_worker(
                         break;
                     }
                     if matches!(wish.source, SearchProjection::Everything { .. }) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "everything: prepare run={} context={:?} count={} elapsed_ms={:.3}",
                             wish.run_sequence,
                             wish.context,
                             items.len(),
                             view_started.elapsed().as_secs_f64() * 1000.0
-                        ));
+                        );
                     }
                     let _ = tx.send(SearchPrepareOutput::Ready(
                         wish,
@@ -3028,10 +3019,10 @@ impl App {
             })
             .collect();
         if not_loaded_paths.is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[search video] respawn skip: view={view_label} done={} total_videos={total_videos_in_items} not_loaded=0",
                 self.global_search.done,
-            ));
+            );
             return;
         }
         let pin_blobs = match video_pins {
@@ -3063,7 +3054,7 @@ impl App {
             .filter(|(_, p, _)| pin_paths.contains(p))
             .count();
         let candidates_shell_count = candidates.len() - candidates_pin_count;
-        crate::logger::log(format!(
+        crate::log!(
             "[search video] respawn: view={view_label} done={} streaming={streaming} \
              total_videos={total_videos_in_items} not_loaded={} pins={} \
              candidates={} (pin={candidates_pin_count} shell={candidates_shell_count})",
@@ -3071,7 +3062,7 @@ impl App {
             not_loaded_paths.len(),
             pin_paths.len(),
             candidates.len(),
-        ));
+        );
         if candidates.is_empty() {
             return;
         }
@@ -3936,13 +3927,13 @@ impl App {
                         self.restore_search_selection_after_prepare();
                         self.update_global_search_address();
                         if matches!(wish.source, SearchProjection::Everything { .. }) {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "everything: adopt run={} context={:?} count={} elapsed_ms={:.3}",
                                 wish.run_sequence,
                                 wish.context,
                                 self.items.len(),
                                 accept_started.elapsed().as_secs_f64() * 1000.0
-                            ));
+                            );
                         }
                         #[cfg(test)]
                         {
@@ -4000,7 +3991,7 @@ impl App {
                             .is_some_and(|desired| desired.sequence == wish.sequence)
                         {
                             prepare.desired = None;
-                            crate::logger::log(format!("search-page-edit-prepare: {error}"));
+                            crate::log!("search-page-edit-prepare: {error}");
                             if matches!(wish.source, SearchProjection::Everything { .. }) {
                                 self.global_search.pending = None;
                                 self.global_search.reject_message = Some(

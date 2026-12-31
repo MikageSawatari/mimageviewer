@@ -473,7 +473,7 @@ impl EpubCache {
         let identity = match file_identity(file) {
             Ok(identity) => identity,
             Err(error) => {
-                crate::logger::log(format!("epub sibling file identity unavailable: {error}"));
+                crate::log!("epub sibling file identity unavailable: {error}");
                 None
             }
         };
@@ -906,15 +906,13 @@ impl EpubCache {
             match row {
                 Ok(Some(row)) => {
                     if let Err(error) = self.finish_sibling_output(&row) {
-                        crate::logger::log(format!(
-                            "epub sibling leftover cleanup failed (id={id}): {error:?}"
-                        ));
+                        crate::log!("epub sibling leftover cleanup failed (id={id}): {error:?}");
                     }
                 }
                 Ok(None) => {}
-                Err(error) => crate::logger::log(format!(
-                    "epub sibling leftover row unreadable (id={id}): {error:?}"
-                )),
+                Err(error) => {
+                    crate::log!("epub sibling leftover row unreadable (id={id}): {error:?}")
+                }
             }
         }
     }
@@ -1662,9 +1660,7 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
                         sibling_ids = match db.outstanding_sibling_ids() {
                             Ok(ids) => ids,
                             Err(error) => {
-                                crate::logger::log(format!(
-                                    "epub sibling leftover listing failed: {error:?}"
-                                ));
+                                crate::log!("epub sibling leftover listing failed: {error:?}");
                                 Vec::new()
                             }
                         };
@@ -1724,21 +1720,17 @@ pub fn startup_gate(data_dir: &Path) -> GateOutcome {
                     .name("epub-sibling-cleanup".into())
                     .spawn(move || match EpubCache::open_at(&cleanup_dir) {
                         Ok(mut db) => db.collect_outstanding_siblings(&sibling_ids),
-                        Err(error) => crate::logger::log(format!(
-                            "epub sibling cleanup DB open failed: {error:?}"
-                        )),
+                        Err(error) => crate::log!("epub sibling cleanup DB open failed: {error:?}"),
                     })
                 {
-                    crate::logger::log(format!("epub sibling cleanup thread failed: {error}"));
+                    crate::log!("epub sibling cleanup thread failed: {error}");
                 }
             }
-            crate::logger::log(format!(
-                "epub_cache: startup gate enabled; cleanup={cleaned}"
-            ));
+            crate::log!("epub_cache: startup gate enabled; cleanup={cleaned}");
             GateOutcome::Enabled { guard, cleaned }
         }
         Err(reason) => {
-            crate::logger::log(format!("epub_cache: startup gate disabled: {reason:?}"));
+            crate::log!("epub_cache: startup gate disabled: {reason:?}");
             GateOutcome::Disabled(reason)
         }
     }

@@ -342,11 +342,11 @@ fn run_epub_task(
                 file_removed,
                 error,
             }) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "epub cache delete failed source={} generation={} file_removed={file_removed} error={error:?}",
                     generation.src_path.display(),
                     generation.generation_id
-                ));
+                );
                 if file_removed {
                     crate::pdf_loader::invalidate_epub_pin_under_delete(
                         &generation.src_path,
@@ -364,11 +364,11 @@ fn run_epub_task(
                 }
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "epub cache delete could not start source={} generation={} error={error:?}",
                     row.src_path.display(),
                     row.generation_id
-                ));
+                );
                 result.failures.push((
                     row.src_path.clone(),
                     "管理情報を読み込めず、削除できませんでした".into(),
@@ -475,7 +475,7 @@ pub fn spawn_archive(
             let _ = tx_worker.send(result);
         });
     if let Err(e) = spawn_result {
-        crate::logger::log(format!("failed to spawn archive-cache-maint worker: {e}"));
+        crate::log!("failed to spawn archive-cache-maint worker: {e}");
         let _ = tx.send(ArchiveMaintResult::Error(format!(
             "worker を開始できません: {e}"
         )));
@@ -612,9 +612,9 @@ pub(crate) fn spawn_with_idle_hold(
                         Some(c) => match c.clear_all() {
                             Ok(rows) => TileThumbOutcome::Cleared { rows },
                             Err(e) => {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "video_tile_cache.clear_all failed: {e} — falling back to file erase"
-                                ));
+                                );
                                 let files_removed = TileThumbCache::erase_db_files();
                                 TileThumbOutcome::FilesErased { files_removed }
                             }
@@ -644,7 +644,7 @@ pub(crate) fn spawn_with_idle_hold(
                     let existed = match crate::catalog::delete_folder_cache_under_delete(&cache_dir, &folder) {
                         Ok(existed) => existed,
                         Err(error) => {
-                            crate::logger::log(format!("folder catalog delete failed: {}: {error}", folder.display()));
+                            crate::log!("folder catalog delete failed: {}: {error}", folder.display());
                             catalog_error = Some(format!("フォルダのキャッシュを削除できませんでした: {error}"));
                             false
                         }
@@ -658,9 +658,9 @@ pub(crate) fn spawn_with_idle_hold(
                     {
                         Some(Ok(rows)) => TileThumbOutcome::Cleared { rows },
                         Some(Err(e)) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "video_tile_cache.clear_for_folder failed: {e}"
-                            ));
+                            );
                             TileThumbOutcome::Untouched
                         }
                         None => TileThumbOutcome::Untouched,
@@ -689,7 +689,7 @@ pub(crate) fn spawn_with_idle_hold(
             let _ = tx_worker.send(result);
         });
     if let Err(e) = spawn_result {
-        crate::logger::log(format!("failed to spawn cache-maint worker: {e}"));
+        crate::log!("failed to spawn cache-maint worker: {e}");
         let _ = tx.send(CacheMaintResult::Error(format!(
             "worker を開始できません: {e}"
         )));
@@ -720,10 +720,10 @@ pub(crate) fn run_embedded_art_prune(
             }
             access.record_cache_error(format!("embedded art scope prune: {error}"));
             // Rebuildable cache failure: report once, no retry/recovery machinery.
-            crate::logger::log(format!(
+            crate::log!(
                 "embedded art catalog prune failed: {}: {error}",
                 parent.display()
-            ));
+            );
             0
         }
     }
@@ -737,7 +737,7 @@ fn with_auto_aspect_db<T>(
     match crate::auto_aspect_cache::AutoAspectCacheDb::open().and_then(|db| op(&db)) {
         Ok(value) => value,
         Err(e) => {
-            crate::logger::log(format!("auto_aspect_cache {label} failed: {e}"));
+            crate::log!("auto_aspect_cache {label} failed: {e}");
             fallback
         }
     }

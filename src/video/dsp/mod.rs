@@ -425,10 +425,10 @@ impl BridgeEnvironment {
                 command.env_remove("MIV_SOUND_DATA_DIR");
             }
             Self::MivSound(directory) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[miv-sound] bridge environment: MIV_SOUND_DATA_DIR={}, WEBVIEW2_USER_DATA_FOLDER removed",
                     directory.display()
-                ));
+                );
                 command.env("MIV_SOUND_DATA_DIR", directory);
                 command.env_remove("WEBVIEW2_USER_DATA_FOLDER");
             }
@@ -1119,7 +1119,7 @@ impl DspBridge {
             {
                 return main;
             }
-            crate::logger::log("[VST3 GUI] fixed main owner is unavailable".to_string());
+            crate::log!("[VST3 GUI] fixed main owner is unavailable");
             return 0;
         }
 
@@ -1192,9 +1192,7 @@ impl DspBridge {
         };
         for bridge in bridges {
             if let Err(err) = bridge.set_chain_owner(owner_hwnd) {
-                crate::logger::log(format!(
-                    "[VST3 GUI] set_chain_owner failed owner=0x{owner_hwnd:x}: {err}"
-                ));
+                crate::log!("[VST3 GUI] set_chain_owner failed owner=0x{owner_hwnd:x}: {err}");
             }
         }
     }
@@ -1282,12 +1280,12 @@ impl DspBridge {
 
     fn update_slot_latency(slot: &mut PluginSlot, latest: u32) {
         if matches!(slot.state, SlotState::Loaded) && latest != slot.latency_samples {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3 PDC] slot latency_samples updated: '{}' {} -> {}",
                 slot.plugin_name.as_deref().unwrap_or("?"),
                 slot.latency_samples,
                 latest
-            ));
+            );
             slot.latency_samples = latest;
         }
     }
@@ -1400,26 +1398,26 @@ impl DspBridge {
             {
                 slot.bypass = true;
                 slot.auto_bypassed_for_latency = true;
-                crate::logger::log(format!(
+                crate::log!(
                     "[VST3 PDC] AUTO-BYPASS (individual): '{}' latency {} samples ({:.1}ms) exceeds {:.1}s cap.",
                     slot.plugin_name.as_deref().unwrap_or("?"),
                     slot.latency_samples,
                     slot.latency_samples as f64 / sr.max(1) as f64 * 1000.0,
                     MAX_PDC_LATENCY_SECS
-                ));
+                );
             }
         }
         for decision in decisions.iter().filter(|decision| !decision.individual) {
             let slot = &mut inner.slots[decision.index];
             slot.bypass = true;
             slot.auto_bypassed_for_latency = true;
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3 PDC] AUTO-BYPASS (total): chain total {:.1}ms exceeds {:.1}s cap, disabling largest active plugin '{}' ({:.1}ms).",
                 decision.total_before as f64 / sr.max(1) as f64 * 1000.0,
                 MAX_PDC_LATENCY_SECS,
                 slot.plugin_name.as_deref().unwrap_or("?"),
                 slot.latency_samples as f64 / sr.max(1) as f64 * 1000.0
-            ));
+            );
         }
         if !decisions.is_empty() {
             let count = inner
@@ -1668,10 +1666,14 @@ impl DspBridge {
             return Err("VST3 が無効化されています (enable を先に)".to_string());
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 GUI] add_plugin request path=\"{}\" bypass={} hidden={} initial_pos={:?} initial_size={:?}",
-            plugin_path, bypass, user_hidden, initial_window_pos, initial_window_size
-        ));
+            plugin_path,
+            bypass,
+            user_hidden,
+            initial_window_pos,
+            initial_window_size
+        );
 
         let (bridge_arc, slot_id) = {
             let inner = self.inner.lock().unwrap();
@@ -1778,9 +1780,9 @@ impl DspBridge {
                         || detail.contains("quarantined");
                     drop(_sync_guard);
                     if bridge_poisoned {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[VST3] disabling bridge for this session after plugin load error: {detail}"
-                        ));
+                        );
                         self.disable_with_reason(Some(format!(
                             "Plugin load error for {plugin_path}: {detail}"
                         )));
@@ -1802,13 +1804,13 @@ impl DspBridge {
         }
         drop(_sync_guard);
         // PDC 診断: プラグインがレポートした latency をログに残す。
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 PDC] plugin loaded: '{}' latency_samples={} ({:.3}ms@{}Hz)",
             plugin_name,
             latency_samples,
             latency_samples as f64 / sample_rate as f64 * 1000.0,
             sample_rate,
-        ));
+        );
 
         // ── プラグイン pre-warm: 無音ブロックを数回流し、内部状態 (フィルタ係数の
         //   FTZ 経路 / IIR ステート / 内部 alloc / ページフォルト等) を温める。
@@ -1945,18 +1947,18 @@ impl DspBridge {
             let slot_timeout = remaining.min(per_slot_cap);
             match bridge.query_state_sync_slot(slot_id, slot_timeout) {
                 Ok(state) => out.push((path, state)),
-                Err(e) => crate::logger::log(format!(
+                Err(e) => crate::log!(
                     "[VST3] snapshot_all_plugin_states: query failed for '{}': {e}",
                     path,
-                )),
+                ),
             }
         }
         if skipped > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3] snapshot_all_plugin_states: total deadline {}ms exceeded, {} slot(s) skipped (= 最新 state は前回値を保持)",
                 total_deadline.as_millis(),
                 skipped,
-            ));
+            );
         }
         out
     }
@@ -2160,9 +2162,9 @@ impl DspBridge {
             return;
         }
         if let Err(error) = self.try_reset_plugins_sync() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3] CRITICAL: reset_plugins_sync failed: {error}; pre-seek audio may leak briefly"
-            ));
+            );
         }
     }
 
@@ -2378,9 +2380,9 @@ impl DspBridge {
         };
         if let Some((bridge, slot_id)) = slot {
             if !visible {
-                crate::logger::log(format!(
+                crate::log!(
                     "[VST3 GUI] send_slot_gui_visible idx={idx} slot={slot_id} visible=false"
-                ));
+                );
             }
             let _ = bridge.send_value(&serde_json::json!({
                 "cmd": "set_gui_visible",
@@ -2492,9 +2494,9 @@ impl DspBridge {
     }
 
     fn prewarm_slot_gui(&self, idx: usize) {
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 GUI] hidden prewarm skipped for slot {idx}: GUI editors attach on first visible show"
-        ));
+        );
     }
 
     pub fn show_slot_gui(&self, idx: usize) -> Result<(), String> {
@@ -2512,22 +2514,20 @@ impl DspBridge {
 
     pub fn show_slot_gui_async(self: Arc<Self>, idx: usize) {
         if self.gui_show_all_in_progress.swap(true, Ordering::AcqRel) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3 GUI] show_slot_gui idx={idx} skipped: GUI attach already in progress"
-            ));
+            );
             return;
         }
         let bridge = Arc::clone(&self);
         if let Err(err) = std::thread::Builder::new()
             .name(format!("vst3-gui-show-slot-{idx}"))
             .spawn(move || {
-                crate::logger::log(format!("[VST3 GUI] async show-slot begin idx={idx}"));
+                crate::log!("[VST3 GUI] async show-slot begin idx={idx}");
                 let attach_ok = match bridge.ensure_slot_gui_attached(idx, true, true) {
                     Ok(()) => true,
                     Err(err) => {
-                        crate::logger::log(format!(
-                            "[VST3 GUI] async show-slot failed idx={idx}: {err}"
-                        ));
+                        crate::log!("[VST3 GUI] async show-slot failed idx={idx}: {err}");
                         false
                     }
                 };
@@ -2543,14 +2543,12 @@ impl DspBridge {
                 if let Some(wake) = bridge.gui_result_wake.lock().unwrap().as_ref() {
                     wake();
                 }
-                crate::logger::log(format!("[VST3 GUI] async show-slot end idx={idx}"));
+                crate::log!("[VST3 GUI] async show-slot end idx={idx}");
             })
         {
             self.gui_show_all_in_progress
                 .store(false, Ordering::Release);
-            crate::logger::log(format!(
-                "[VST3 GUI] failed to spawn async show-slot idx={idx}: {err}"
-            ));
+            crate::log!("[VST3 GUI] failed to spawn async show-slot idx={idx}: {err}");
             self.report_gui_failure(format!("GUI attach worker spawn: {err}"));
         }
     }
@@ -2656,13 +2654,11 @@ impl DspBridge {
                     resizable,
                 }) => (width, height, resizable),
                 Ok(other) => {
-                    crate::logger::log(format!(
-                        "vst3 query_gui_size: unexpected {other:?}, fallback 1200x800"
-                    ));
+                    crate::log!("vst3 query_gui_size: unexpected {other:?}, fallback 1200x800");
                     (1200, 800, true)
                 }
                 Err(e) => {
-                    crate::logger::log(format!("vst3 query_gui_size: {e}, fallback 1200x800"));
+                    crate::log!("vst3 query_gui_size: {e}, fallback 1200x800");
                     drop(gui_sync_guard.take());
                     if !self.gui_failure_owned_by_controller() {
                         self.disable_with_reason(Some(format!(
@@ -2688,7 +2684,7 @@ impl DspBridge {
         if !self.gui_owner_policy.accepts_owner(owner_hwnd) {
             return Err("main HWND not ready".to_string());
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 GUI] show_gui request idx={} slot={} name=\"{}\" visible={} initial_pos={:?} initial_size={:?} pref={}x{} resizable={}",
             idx,
             slot_id,
@@ -2699,7 +2695,7 @@ impl DspBridge {
             pref_w,
             pref_h,
             resizable
-        ));
+        );
 
         // ─ Step 3: bridge に attach 命令 (Mutex 外、bridge_arc 経由) ─
         bridge_arc
@@ -2752,7 +2748,7 @@ impl DspBridge {
                 return Err(format!("gui attach: {detail}"));
             }
             Ok(other) => {
-                crate::logger::log(format!("vst3 attach: unexpected {other:?}"));
+                crate::log!("vst3 attach: unexpected {other:?}");
             }
             Err(e) => {
                 drop(gui_sync_guard.take());
@@ -2807,7 +2803,7 @@ impl DspBridge {
     /// `user_hidden` フラグは触らない。VST 全体トグル / フルスクリーン解除等の
     /// 暗黙 hide パスで使う。
     pub fn hide_slot_gui(&self, idx: usize) {
-        crate::logger::log(format!("[VST3 GUI] hide_slot_gui idx={idx}"));
+        crate::log!("[VST3 GUI] hide_slot_gui idx={idx}");
         let hwnd = {
             let mut inner = self.inner.lock().unwrap();
             if let Some(slot) = inner.slots.get_mut(idx) {
@@ -2840,7 +2836,7 @@ impl DspBridge {
     /// VST ボタン全表示) では表示しない (= ユーザー報告 2026-04 「個別に閉じた
     /// ものは再表示しないでほしい」)。
     pub fn user_hide_slot_gui(&self, idx: usize) {
-        crate::logger::log(format!("[VST3 GUI] user_hide_slot_gui idx={idx}"));
+        crate::log!("[VST3 GUI] user_hide_slot_gui idx={idx}");
         let hwnd = {
             let mut inner = self.inner.lock().unwrap();
             if let Some(slot) = inner.slots.get_mut(idx) {
@@ -2901,10 +2897,7 @@ impl DspBridge {
         }
 
         if self.gui_show_all_in_progress.swap(true, Ordering::AcqRel) {
-            crate::logger::log(
-                "[VST3 GUI] show-all already in progress; keeping latest visible request"
-                    .to_string(),
-            );
+            crate::log!("[VST3 GUI] show-all already in progress; keeping latest visible request");
             return;
         }
 
@@ -2912,7 +2905,7 @@ impl DspBridge {
         if let Err(err) = std::thread::Builder::new()
             .name("vst3-gui-show-all".to_string())
             .spawn(move || {
-                crate::logger::log("[VST3 GUI] async show-all begin".to_string());
+                crate::log!("[VST3 GUI] async show-all begin");
                 bridge.set_all_guis_visible_blocking(true);
                 if !bridge.gui_all_visible_desired.load(Ordering::Acquire) {
                     bridge.set_all_guis_visible_blocking(false);
@@ -2920,12 +2913,12 @@ impl DspBridge {
                 bridge
                     .gui_show_all_in_progress
                     .store(false, Ordering::Release);
-                crate::logger::log("[VST3 GUI] async show-all end".to_string());
+                crate::log!("[VST3 GUI] async show-all end");
             })
         {
             self.gui_show_all_in_progress
                 .store(false, Ordering::Release);
-            crate::logger::log(format!("[VST3 GUI] failed to spawn async show-all: {err}"));
+            crate::log!("[VST3 GUI] failed to spawn async show-all: {err}");
         }
     }
 
@@ -3015,9 +3008,7 @@ impl DspBridge {
                     }
                     ShowAction::Create => {
                         if let Err(err) = self.ensure_slot_gui_attached(idx, true, true) {
-                            crate::logger::log(format!(
-                                "[VST3 GUI] show-all attach failed idx={idx}: {err}"
-                            ));
+                            crate::log!("[VST3 GUI] show-all attach failed idx={idx}: {err}");
                             continue;
                         }
                         let hwnd = {
@@ -3206,7 +3197,7 @@ impl DspBridge {
                                     && slot.gui_hwnd != 0
                                     && slot.gui_hwnd == *container_hwnd
                             }) {
-                                crate::logger::log(format!("[EffeTune GUI] {detail}"));
+                                crate::log!("[EffeTune GUI] {detail}");
                                 warnings.push(detail.clone());
                             }
                             continue;
@@ -3570,10 +3561,13 @@ impl DspBridge {
                         .unwrap_or_else(|| "(?)".to_string());
                     let this_ms = this_latency as f64 / sr.max(1) as f64 * 1000.0;
                     let total_ms = would_be_total as f64 / sr.max(1) as f64 * 1000.0;
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VST3 PDC] REFUSE manual ON: '{}' ({:.1}ms) would push total to {:.1}ms (cap {:.1}s). Reduce other plugin latencies or this plugin first.",
-                        plugin_name, this_ms, total_ms, MAX_PDC_LATENCY_SECS,
-                    ));
+                        plugin_name,
+                        this_ms,
+                        total_ms,
+                        MAX_PDC_LATENCY_SECS,
+                    );
                     if let Some(s) = inner.slots.get_mut(idx) {
                         s.bypass = true; // refuse: 維持
                         s.host_bypass = true;

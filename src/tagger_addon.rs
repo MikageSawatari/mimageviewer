@@ -86,7 +86,7 @@ pub(crate) fn model_path_at(root: &Path, cancel: &AtomicBool) -> Option<PathBuf>
     match status {
         AddonStatus::Valid { model_path, .. } => Some(model_path),
         AddonStatus::Corrupt(error) => {
-            crate::logger::log(format!("[Tagger addon] {error}"));
+            crate::log!("[Tagger addon] {error}");
             None
         }
         AddonStatus::Missing => None,

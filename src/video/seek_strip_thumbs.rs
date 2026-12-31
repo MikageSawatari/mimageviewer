@@ -1838,12 +1838,12 @@ fn process_window_request(
             for id in &dropped {
                 shared.cells.remove(id);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-seek-strip] evicted {} decoded cells over {} MiB budget ({} left)",
                 dropped.len(),
                 MAX_RETAINED_CELL_BYTES / (1024 * 1024),
                 shared.cells.len(),
-            ));
+            );
         }
     }
     for &index in &work.invalid_cells {
@@ -2034,10 +2034,10 @@ fn process_window_request(
                         }
                     }
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "video-seek-strip-thumbs keyframe-only decode incomplete; retrying full-frame decode with one-index-entry pre-roll: {:?}",
                     failure
-                ));
+                );
                 break;
             }
             for (cell, failure) in &result.cell_failures {
@@ -2106,10 +2106,10 @@ fn process_window_request(
                             }
                         }
                     }
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video-seek-strip-thumbs HW failure; retrying in software: {:?}",
                         failure
-                    ));
+                    );
                     break;
                 }
                 RunStop::Failed(failure) => {
@@ -2172,11 +2172,11 @@ fn load_cached_cells(
             continue;
         };
         let Some((width, height, rgba)) = crate::catalog::decode_thumb_to_rgba(&webp) else {
-            crate::logger::log(format!(
+            crate::log!(
                 "video-seek-strip-thumbs corrupt cache row: path={} timestamp_ms={}",
                 path.display(),
                 cell.timestamp_ms
-            ));
+            );
             continue;
         };
         let thumbnail = StripThumbnail {
@@ -2317,22 +2317,16 @@ fn maybe_emit_fill_wait(
     }
     if crate::perf::is_enabled() {
         let key = path.display().to_string();
-        crate::perf::event(
+        crate::perf_event!(
             "video_strip",
             "fill_wait",
-            Some(&key),
-            0,
-            &[
-                ("request_id", serde_json::Value::from(request.id)),
-                (
-                    "ms",
-                    serde_json::Value::from(request.requested_at.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "visible_cells",
-                    serde_json::Value::from(work.visible_ids.len() as u64),
-                ),
-            ],
+            optional_key = Some(&key),
+            seq = 0,
+            {
+                "request_id": request.id,
+                "ms": request.requested_at.elapsed().as_secs_f64() * 1000.0,
+                "visible_cells": work.visible_ids.len() as u64,
+            },
         );
     }
     true
@@ -2356,21 +2350,18 @@ fn emit_open_once(
             StripAxis::KeyframeIndex { keyframes, .. } => ("keyframe_index", keyframes.len()),
             StripAxis::TimeGrid { .. } => ("time_grid", 0),
         };
-        crate::perf::event(
+        crate::perf_event!(
             "video_strip",
             "open",
-            Some(&key),
-            0,
-            &[
-                ("axis_kind", serde_json::Value::from(axis_kind)),
-                (
-                    "keyframe_count",
-                    serde_json::Value::from(keyframe_count as u64),
-                ),
-                ("cache_hits", serde_json::Value::from(cache_hits as u64)),
-                ("open_ms", serde_json::Value::from(open_ms)),
-                ("decode_path", serde_json::Value::from(decode_path)),
-            ],
+            optional_key = Some(&key),
+            seq = 0,
+            {
+                "axis_kind": axis_kind,
+                "keyframe_count": keyframe_count as u64,
+                "cache_hits": cache_hits as u64,
+                "open_ms": open_ms,
+                "decode_path": decode_path,
+            },
         );
     }
 }
@@ -2520,10 +2511,10 @@ fn flush_deferred_cache_writes(
             .checked_mul(entry.height as usize)
             .and_then(|pixels| pixels.checked_mul(4));
         if expected_len != Some(entry.rgba.len()) {
-            crate::logger::log(format!(
+            crate::log!(
                 "video-seek-strip-thumbs refusing invalid RGBA cache payload: target={}",
                 entry.target_secs
-            ));
+            );
             continue;
         }
         let encoder = webp::Encoder::from_rgba(entry.rgba.as_slice(), entry.width, entry.height);
@@ -2536,9 +2527,7 @@ fn flush_deferred_cache_writes(
             entry.height,
             webp.as_ref(),
         ) {
-            crate::logger::log(format!(
-                "video-seek-strip-thumbs cache store failed: {error}"
-            ));
+            crate::log!("video-seek-strip-thumbs cache store failed: {error}");
         }
     }
 }
@@ -2628,7 +2617,7 @@ impl SeekStripDecoder {
         } else {
             (dst_w, dst_h)
         };
-        crate::logger::log(format!(
+        crate::log!(
             "video-seek-strip-thumbs decoder ready: codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation={orientation:?}",
             codec_id.name(),
             decoder.decoder_name(),
@@ -2645,7 +2634,7 @@ impl SeekStripDecoder {
             scaled_h,
             dst_w,
             dst_h,
-        ));
+        );
 
         Ok(Self {
             input,
@@ -2813,10 +2802,10 @@ impl SeekStripDecoder {
                 return Ok(true);
             };
             let Some(pts) = crate::video::decoder::video_frame_timestamp(&frame) else {
-                crate::logger::log(format!(
+                crate::log!(
                     "video-seek-strip-thumbs frame PTS missing; using requested time: {}",
                     current_cell.target_secs
-                ));
+                );
                 publish_frame_for(&frame, &run.cells[cursor..cursor + 1])?;
                 cursor += 1;
                 reset_cell_budget(cursor);

@@ -1658,10 +1658,11 @@ fn emit(
             .find(|(key, _)| *key == "sub_check")
             .and_then(|(_, value)| value.as_str())
             .unwrap_or(reason);
-        crate::logger::log(format!(
+        crate::log!(
             "[page-turn] {kind} reason={reason} sub_check={sub_check} operation={:?} context={:?}",
-            fact.operation_id, fact.destination.context
-        ));
+            fact.operation_id,
+            fact.destination.context
+        );
         if reason == "source_geometry_or_binding_changed" {
             crate::logger::log(format!(
                 "[page-turn] binding_mismatch {}",

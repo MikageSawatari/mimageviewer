@@ -1399,7 +1399,7 @@ fn perf_publication_cutoff_child() {
         let registered = writer.pause("publication-registered");
         let producer = std::thread::spawn(move || {
             if legacy {
-                crate::perf::event("test", "cutoff", None, seq, &[]);
+                crate::perf_event!("test", "cutoff", seq = seq);
             } else {
                 crate::perf::write("test", "cutoff", None, seq, SafeFields::empty());
             }

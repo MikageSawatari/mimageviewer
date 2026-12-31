@@ -37,7 +37,7 @@ impl Drop for Event {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = CloseHandle(self.0) {
-                crate::logger::log(format!("exclusive event close: {error}"));
+                crate::log!("exclusive event close: {error}");
             }
         }
     }
@@ -64,7 +64,7 @@ impl Drop for Timer {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = CloseHandle(self.0) {
-                crate::logger::log(format!("exclusive timer close: {error}"));
+                crate::log!("exclusive timer close: {error}");
             }
         }
     }
@@ -74,7 +74,7 @@ impl Drop for Mmcss {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = AvRevertMmThreadCharacteristics(self.0) {
-                crate::logger::log(format!("exclusive MMCSS release: {error}"));
+                crate::log!("exclusive MMCSS release: {error}");
             }
         }
     }
@@ -95,7 +95,7 @@ impl Drop for StreamResources {
         let stop_started = Instant::now();
         unsafe {
             if let Err(error) = client.Stop() {
-                crate::logger::log(format!("exclusive stop: {error}"));
+                crate::log!("exclusive stop: {error}");
             }
         }
         let stop_ms = stop_started.elapsed().as_secs_f64() * 1000.0;
@@ -124,12 +124,12 @@ impl Drop for WasapiExclusive {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = SetEvent(self.stop.0) {
-                crate::logger::log(format!("exclusive stop signal: {error}"));
+                crate::log!("exclusive stop signal: {error}");
             }
         }
         if let Some(worker) = self.worker.take() {
             if worker.join().is_err() {
-                crate::logger::log("exclusive renderer join failed");
+                crate::log!("exclusive renderer join failed");
             }
         }
     }
@@ -312,9 +312,9 @@ pub(in crate::video) fn open<R, T>(
                             unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
                                 .map(Mmcss),
                             |error| {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "exclusive MMCSS registration failed: {error}"
-                                ))
+                                )
                             },
                         );
                         let timer = Timer::new()?;
@@ -342,7 +342,7 @@ pub(in crate::video) fn open<R, T>(
                             };
                             if let Err(error) = &result {
                                 if error.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
-                                    crate::logger::log("exclusive timer initialization: buffer size not aligned; using shared output");
+                                    crate::log!("exclusive timer initialization: buffer size not aligned; using shared output");
                                 }
                             }
                             result
@@ -425,10 +425,10 @@ pub(in crate::video) fn open<R, T>(
                                     ],
                                 );
                                 if progress.elapsed > Duration::from_millis(220) {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "exclusive startup delayed: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={elapsed_ms:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={longest_gap_ms:.1}",
                                         progress.first_frames, progress.consumed_frames,
-                                    ));
+                                    );
                                 }
                                 reply.ready(opened);
                             },
@@ -437,11 +437,11 @@ pub(in crate::video) fn open<R, T>(
                             Instant::now,
                             |progress| {
                                 let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "exclusive startup timeout: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={:.1}",
                                     progress.elapsed.as_secs_f64() * 1000.0, progress.first_frames,
                                     progress.consumed_frames, progress.longest_gap.as_secs_f64() * 1000.0,
-                                ));
+                                );
                                 start_timeout_error()
                             },
                             || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full").into(),

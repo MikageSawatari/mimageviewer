@@ -120,7 +120,7 @@ pub(crate) fn spawn(
             };
             drop(hold);
             if let Err(error) = &result {
-                crate::logger::log(format!("auto_tag_job: {error}"));
+                crate::log!("auto_tag_job: {error}");
             }
             send(&events_tx, &repaint, AutoTagEvent::Finished(result));
         })?;
@@ -138,15 +138,13 @@ fn send(tx: &Sender<AutoTagEvent>, repaint: &egui::Context, event: AutoTagEvent)
 }
 
 fn stage(config: &AutoTagWorkerConfig, kind: &str, started: Instant) {
-    crate::perf::event(
+    crate::perf_event!(
         "auto_tag",
         kind,
-        None,
-        config.input_seq,
-        &[(
-            "ms",
-            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-        )],
+        seq = config.input_seq,
+        {
+            "ms": started.elapsed().as_secs_f64() * 1000.0,
+        },
     );
 }
 
@@ -203,7 +201,7 @@ fn run(
         },
         || {
             if let Err(error) = runtime.release_external_session(&config.model_path) {
-                crate::logger::log(format!("auto_tag_job: release tagger session: {error}"));
+                crate::log!("auto_tag_job: release tagger session: {error}");
             }
         },
     )
@@ -427,7 +425,7 @@ pub(crate) fn process_target(
     let image = match decoded {
         Ok(image) => image,
         Err(error) => {
-            crate::logger::log(format!("auto_tag_job: image decode: {error}"));
+            crate::log!("auto_tag_job: image decode: {error}");
             return Ok(AutoTagOutcome::Failed);
         }
     };
@@ -465,7 +463,7 @@ fn save_with_notice(
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if signature(&source.signature_path) != Some(source.signature) {
-        crate::logger::log("auto_tag_job: discarded changed source");
+        crate::log!("auto_tag_job: discarded changed source");
         return Ok(AutoTagOutcome::Discarded);
     }
     if cancel.load(Ordering::Acquire) {

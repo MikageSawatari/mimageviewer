@@ -1540,22 +1540,15 @@ impl App {
         });
         let entries = smart_root_navigation_entries(qualifying_items);
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "smart_folder",
                 "rating_navigation_projection",
-                None,
-                self.smart_folder_generation,
-                &[
-                    (
-                        "qualifying",
-                        serde_json::Value::from(session.rating_rule_qualifying_count),
-                    ),
-                    ("targets", serde_json::Value::from(entries.len())),
-                    (
-                        "ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = self.smart_folder_generation,
+                {
+                    "qualifying": session.rating_rule_qualifying_count,
+                    "targets": entries.len(),
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         if let Some(state) = self.top_level_grid_view.smart_folder_mut()
@@ -1784,7 +1777,7 @@ impl App {
             Ok(Some(prepared)) => self.install_smart_folder_rating_membership(prepared, pending),
             Ok(None) => {}
             Err(error) => {
-                crate::logger::log(format!("smart_folder: rating membership failed: {error}"));
+                crate::log!("smart_folder: rating membership failed: {error}");
                 self.show_feedback_warning(
                     "スマートフォルダの評価条件を更新できませんでした".into(),
                 );
@@ -4290,7 +4283,7 @@ impl App {
             _ => restore_intent.for_book(),
         });
         if let SmartPhysicalReady::Error(reason) = &child {
-            crate::logger::log(reason.log_line());
+            crate::logger::write(reason.log_line());
             self.show_feedback_warning(reason.message().to_owned());
             self.retire_smart_folder_payloads([Box::new(child) as RetiredSmartFolderPayload]);
             return false;
@@ -4558,9 +4551,7 @@ impl App {
                     if let Err(error) = self.apply_spread_for_key_with_document_direction(
                         &path, None, defaults, direction,
                     ) {
-                        crate::logger::log(format!(
-                            "spread: failed to apply document direction: {error}"
-                        ));
+                        crate::log!("spread: failed to apply document direction: {error}");
                     }
                 }
                 // The accepted rows are already final. Reuse the ordinary verification tail
@@ -6391,19 +6382,15 @@ fn spawn_smart_folder_scan(
                     SmartFolderScanEvent::Cancelled => ("cancelled", 0),
                     SmartFolderScanEvent::Progress(_) => ("progress", 0),
                 };
-                crate::perf::event(
+                crate::perf_event!(
                     "smart_folder",
                     "scan_end",
-                    None,
-                    generation,
-                    &[
-                        ("status", serde_json::Value::from(status)),
-                        ("entries", serde_json::Value::from(entries)),
-                        (
-                            "ms",
-                            serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                    ],
+                    seq = generation,
+                    {
+                        "status": status,
+                        "entries": entries,
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    },
                 );
             }
             let _ = tx.send(event);
@@ -7119,9 +7106,9 @@ fn evaluate_smart_folder_membership(
                 }
                 Err(error) => {
                     rating_read_failed = true;
-                    crate::logger::log(format!(
+                    crate::log!(
                         "smart_folder: complete rating read failed, using display fallback: {error}"
-                    ));
+                    );
                     for (chunk_index, chunk) in keys.chunks(METADATA_CHUNK_SIZE).enumerate() {
                         if cancel.load(Ordering::Relaxed) {
                             return Ok(None);
@@ -7148,7 +7135,7 @@ fn evaluate_smart_folder_membership(
             }
             Err(error) if rating_order => {
                 rating_read_failed = true;
-                crate::logger::log(format!("smart_folder: rating DB open failed: {error}"));
+                crate::log!("smart_folder: rating DB open failed: {error}");
             }
             Err(error) => return Err(format!("レーティング DB を読み込めませんでした: {error}")),
         }
@@ -7469,7 +7456,7 @@ fn prepare_smart_folder(
                 rating_facts = Some(facts);
             }
             Err(error) => {
-                crate::logger::log(format!("smart_folder: rating sort read failed: {error}"));
+                crate::log!("smart_folder: rating sort read failed: {error}");
                 rating_read_failed = true;
             }
         }
@@ -7813,9 +7800,7 @@ fn prepare_smart_folder(
             Ok(db) => {
                 let db = Arc::new(db);
                 let mut entries = db.load_all().unwrap_or_else(|error| {
-                    crate::logger::log(format!(
-                        "smart_folder: catalog load failed in prepare worker: {error}"
-                    ));
+                    crate::log!("smart_folder: catalog load failed in prepare worker: {error}");
                     HashMap::new()
                 });
                 let had_video_folder_pin_seeds = !video_folder_pin_seeds.is_empty();
@@ -7863,9 +7848,7 @@ fn prepare_smart_folder(
                 })
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "smart_folder: catalog open failed in prepare worker: {error}"
-                ));
+                crate::log!("smart_folder: catalog open failed in prepare worker: {error}");
                 None
             }
         }
@@ -8011,19 +7994,15 @@ fn spawn_smart_folder_result_count(
                     SmartFolderPrepareEvent::Progress(_) => ("progress", 0),
                     SmartFolderPrepareEvent::Done(prepared) => ("prepared", prepared.items.len()),
                 };
-                crate::perf::event(
+                crate::perf_event!(
                     "smart_folder",
                     "result_count_end",
-                    None,
-                    generation,
-                    &[
-                        ("status", serde_json::Value::from(status)),
-                        ("items", serde_json::Value::from(items)),
-                        (
-                            "ms",
-                            serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                    ],
+                    seq = generation,
+                    {
+                        "status": status,
+                        "items": items,
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    },
                 );
             }
             let _ = tx.send(event);
@@ -8096,19 +8075,15 @@ fn spawn_smart_folder_prepare(
                     SmartFolderPrepareEvent::Error(_) => ("error", 0),
                     SmartFolderPrepareEvent::Progress(_) => ("progress", 0),
                 };
-                crate::perf::event(
+                crate::perf_event!(
                     "smart_folder",
                     "prepare_end",
-                    None,
-                    generation,
-                    &[
-                        ("status", serde_json::Value::from(status)),
-                        ("items", serde_json::Value::from(items)),
-                        (
-                            "ms",
-                            serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                    ],
+                    seq = generation,
+                    {
+                        "status": status,
+                        "items": items,
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    },
                 );
             }
             let _ = tx.send(event);
@@ -8426,9 +8401,9 @@ impl App {
                 }
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "smart_folder: failed to spawn payload drop worker; defer until next boundary: {error}"
-                ));
+                );
                 self.smart_folder_retired_payloads = retired;
             }
         }
@@ -9010,15 +8985,14 @@ impl App {
         // Cancellation owns only these workers. History suppression belongs to the
         // typed navigation adoption, including an empty A/B slot's Drive-list move.
         if crate::perf::is_enabled() && (scan_pending || prepare_pending) {
-            crate::perf::event(
+            crate::perf_event!(
                 "smart_folder",
                 "cancel",
-                None,
-                self.smart_folder_generation,
-                &[
-                    ("scan_pending", serde_json::Value::from(scan_pending)),
-                    ("prepare_pending", serde_json::Value::from(prepare_pending)),
-                ],
+                seq = self.smart_folder_generation,
+                {
+                    "scan_pending": scan_pending,
+                    "prepare_pending": prepare_pending,
+                },
             );
         }
     }
@@ -10451,10 +10425,10 @@ impl App {
             + diag.depth_limit_hits;
         let prefix = if refresh { "更新" } else { "表示" };
         for (path, error) in &diag.source_failure_details {
-            crate::logger::log(format!(
+            crate::log!(
                 "smart_folder: source failed path={} error={error}",
                 path.display()
-            ));
+            );
         }
         if skipped > 0 {
             let source_detail = diag
@@ -10472,19 +10446,15 @@ impl App {
             self.show_feedback_warning("評価順を読み込めなかったため名前順で表示しました".into());
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "smart_folder",
                 "install_end",
-                None,
-                self.smart_folder_generation,
-                &[
-                    ("items", serde_json::Value::from(item_count)),
-                    ("skipped", serde_json::Value::from(skipped)),
-                    (
-                        "ms",
-                        serde_json::Value::from(install_started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = self.smart_folder_generation,
+                {
+                    "items": item_count,
+                    "skipped": skipped,
+                    "ms": install_started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
     }

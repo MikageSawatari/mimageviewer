@@ -119,7 +119,7 @@ pub fn init_with_path(
         flush();
         memory::emit("perf_enabled", "milestone");
         memory::start_sampler();
-        crate::logger::log(format!("perf: JSONL log enabled at {}", log_path.display()));
+        crate::log!("perf: JSONL log enabled at {}", log_path.display());
     }
 }
 
@@ -230,7 +230,7 @@ pub fn emit_ms(cat: &str, kind: &str, seq: u64, t0: Instant) {
         return;
     }
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    event(cat, kind, None, seq, &[("ms", serde_json::Value::from(ms))]);
+    crate::perf_event!(cat, kind, seq = seq, {"ms": ms});
 }
 
 /// 1 イベントを 1 行書き込む。`is_enabled()` が false なら即 return。

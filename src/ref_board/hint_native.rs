@@ -119,7 +119,7 @@ impl HintWindow {
                     SET_WINDOW_POS_FLAGS(pointer_feedback::REASSERT_FLAGS),
                 )
             } {
-                crate::logger::log(format!("[RefBoard] hint Z: {error}"));
+                crate::log!("[RefBoard] hint Z: {error}");
             }
         }
     }
@@ -211,7 +211,7 @@ impl Drop for HintWindow {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
         if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
-            crate::logger::log(format!("[RefBoard] DestroyWindow hint: {error}"));
+            crate::log!("[RefBoard] DestroyWindow hint: {error}");
         }
         // StateOwner frees exactly once, after detaching even if destroy failed.
     }
@@ -252,7 +252,7 @@ unsafe extern "system" fn window_proc(
                         DT_SINGLELINE | DT_NOPREFIX | DT_CENTER | DT_VCENTER,
                     );
                     if height == 0 && !(&(*state).text).is_empty() {
-                        crate::logger::log("[RefBoard] DrawTextW hint paint failed");
+                        crate::log!("[RefBoard] DrawTextW hint paint failed");
                     }
                     SelectObject(dc, old);
                 }
@@ -270,7 +270,7 @@ unsafe extern "system" fn window_proc(
     })) {
         Ok(result) => result,
         Err(_) => {
-            crate::logger::log("[RefBoard] hint callback panic");
+            crate::log!("[RefBoard] hint callback panic");
             LRESULT(0)
         }
     }

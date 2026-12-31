@@ -267,17 +267,17 @@ impl CollectionStoreDb {
                 let backup_result = rotate_collection_backup(&conn, path);
                 timings.backup = backup_started.elapsed();
                 match backup_result {
-                    Ok(()) => crate::logger::log(format!(
+                    Ok(()) => crate::log!(
                         "collection schema backup completed startup={} elapsed_ms={:.3}",
                         startup.label(),
                         timings.backup.as_secs_f64() * 1000.0
-                    )),
+                    ),
                     Err(error) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "collection schema backup failed; startup stopped before schema write startup={} elapsed_ms={:.3}: {error}",
                             startup.label(),
                             timings.backup.as_secs_f64() * 1000.0
-                        ));
+                        );
                         return Err(CollectionStoreError::Persistence(error));
                     }
                 }
@@ -344,15 +344,15 @@ impl CollectionStoreDb {
         match result {
             Ok(()) => {
                 self.session_backup = SessionBackupState::Completed;
-                crate::logger::log(format!(
+                crate::log!(
                     "collection first-mutation backup completed elapsed_ms={:.3}",
                     elapsed.as_secs_f64() * 1000.0
-                ));
+                );
             }
-            Err(error) => crate::logger::log(format!(
+            Err(error) => crate::log!(
                 "collection first-mutation backup failed; continuing with write elapsed_ms={:.3}: {error}",
                 elapsed.as_secs_f64() * 1000.0
-            )),
+            ),
         }
         emit_backup_perf(
             elapsed,
@@ -1130,41 +1130,20 @@ fn emit_open_perf(timings: &OpenTimings, error: Option<&CollectionStoreError>) {
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "db_open",
-        None,
-        0,
-        &[
-            (
-                "startup",
-                serde_json::Value::from(
-                    timings
+        seq = 0,
+        {
+            "startup": timings
                         .startup
                         .map_or("unknown", CollectionDbStartup::label),
-                ),
-            ),
-            (
-                "open_ms",
-                serde_json::Value::from(timings.open.as_secs_f64() * 1000.0),
-            ),
-            (
-                "validate_ms",
-                serde_json::Value::from(timings.validate.as_secs_f64() * 1000.0),
-            ),
-            (
-                "backup_ms",
-                serde_json::Value::from(timings.backup.as_secs_f64() * 1000.0),
-            ),
-            (
-                "schema_ms",
-                serde_json::Value::from(timings.schema.as_secs_f64() * 1000.0),
-            ),
-            (
-                "outcome",
-                serde_json::Value::from(if error.is_some() { "error" } else { "ok" }),
-            ),
-        ],
+            "open_ms": timings.open.as_secs_f64() * 1000.0,
+            "validate_ms": timings.validate.as_secs_f64() * 1000.0,
+            "backup_ms": timings.backup.as_secs_f64() * 1000.0,
+            "schema_ms": timings.schema.as_secs_f64() * 1000.0,
+            "outcome": if error.is_some() { "error" } else { "ok" },
+        },
     );
 }
 
@@ -1172,19 +1151,15 @@ fn emit_backup_perf(elapsed: Duration, outcome: &'static str) {
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "db_backup",
-        None,
-        0,
-        &[
-            ("trigger", serde_json::Value::from("first_mutation")),
-            ("outcome", serde_json::Value::from(outcome)),
-            (
-                "ms",
-                serde_json::Value::from(elapsed.as_secs_f64() * 1000.0),
-            ),
-        ],
+        seq = 0,
+        {
+            "trigger": "first_mutation",
+            "outcome": outcome,
+            "ms": elapsed.as_secs_f64() * 1000.0,
+        },
     );
 }
 

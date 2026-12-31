@@ -408,7 +408,7 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
         })();
         let _ = EndPaint(hwnd, &ps);
         if let Err(error) = result {
-            crate::logger::log(format!("[RefBoard] {error}"));
+            crate::log!("[RefBoard] {error}");
         }
     }
 }
@@ -769,7 +769,7 @@ unsafe extern "system" fn window_proc(
     match outcome {
         Ok(result) => result,
         Err(_) => {
-            crate::logger::log("[RefBoard] notice window callback panicked");
+            crate::log!("[RefBoard] notice window callback panicked");
             // Drop the raw-state access before invoking the driver's terminal route;
             // it may synchronously destroy this HWND and its state.
             let callback = unsafe {

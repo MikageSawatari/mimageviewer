@@ -174,13 +174,9 @@ fn ensure_subclass(hwnd_raw: u64) {
         if let Ok(mut guard) = state().lock() {
             guard.installed_hwnd = hwnd_raw;
         }
-        crate::logger::log(format!(
-            "[dwm-iconic] installed main HWND subclass hwnd=0x{hwnd_raw:x}"
-        ));
+        crate::log!("[dwm-iconic] installed main HWND subclass hwnd=0x{hwnd_raw:x}");
     } else {
-        crate::logger::log(format!(
-            "[dwm-iconic] SetWindowSubclass failed hwnd=0x{hwnd_raw:x}"
-        ));
+        crate::log!("[dwm-iconic] SetWindowSubclass failed hwnd=0x{hwnd_raw:x}");
     }
 }
 
@@ -258,7 +254,7 @@ fn spawn_worker(request: WorkerRequest) {
                 guard.worker_generation = None;
             }
         }
-        crate::logger::log(format!("[dwm-iconic] worker spawn failed: {err}"));
+        crate::log!("[dwm-iconic] worker spawn failed: {err}");
     }
 }
 
@@ -282,12 +278,12 @@ fn finish_worker(request: WorkerRequest, result: Result<CachedFrame, String>) {
             }
             Ok(_) => {}
             Err(err) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[dwm-iconic] thumbnail capture failed gen={} target={:.3}s {}: {err}",
                     request.generation,
                     request.source.target_secs,
                     request.source.path.display()
-                ));
+                );
             }
         }
     }
@@ -295,7 +291,7 @@ fn finish_worker(request: WorkerRequest, result: Result<CachedFrame, String>) {
     if accepted {
         let hwnd = HWND(request.hwnd as *mut _);
         let _ = unsafe { DwmInvalidateIconicBitmaps(hwnd) };
-        crate::logger::log(format!(
+        crate::log!(
             "[dwm-iconic] thumbnail cache updated target={:.3}s {}",
             request.source.target_secs,
             request
@@ -304,7 +300,7 @@ fn finish_worker(request: WorkerRequest, result: Result<CachedFrame, String>) {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("?")
-        ));
+        );
     }
 }
 
@@ -331,9 +327,7 @@ fn set_iconic_attrs_locked(guard: &mut IconicState, hwnd_raw: u64, active: bool)
     }
     guard.attrs_hwnd = hwnd_raw;
     guard.attrs_active = active;
-    crate::logger::log(format!(
-        "[dwm-iconic] iconic attrs active={active} hwnd=0x{hwnd_raw:x}"
-    ));
+    crate::log!("[dwm-iconic] iconic attrs active={active} hwnd=0x{hwnd_raw:x}");
 }
 
 unsafe extern "system" fn subclass_proc(

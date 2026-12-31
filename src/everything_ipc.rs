@@ -317,34 +317,24 @@ pub fn query_with_endpoint(
             // One success record per request. The existing bounded asynchronous
             // perf sink carries only numeric diagnostics, never query/path data.
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "everything",
                     "ipc_complete",
-                    None,
-                    u64::from(reply_id),
-                    &[
-                        ("source", "everything".into()),
-                        (
-                            "version_ms",
-                            (version_elapsed.as_secs_f64() * 1000.0).into(),
-                        ),
-                        (
-                            "readiness_ms",
-                            (readiness_elapsed.as_secs_f64() * 1000.0).into(),
-                        ),
-                        ("send_ms", (send_elapsed.as_secs_f64() * 1000.0).into()),
-                        (
-                            "reply_wait_ms",
-                            (wait_elapsed.as_secs_f64() * 1000.0).into(),
-                        ),
-                        ("parse_ms", (parse_elapsed.as_secs_f64() * 1000.0).into()),
-                        ("reply_bytes", reply.bytes.len().into()),
-                        ("returned_count", parsed.rows.len().into()),
-                        ("total_count", parsed.total_items.into()),
-                        ("raw_limit", MAX_RESULTS.into()),
-                        ("byte_limit", MAX_REPLY_BYTES.into()),
-                        ("actual_sort", parsed.actual_sort.into()),
-                    ],
+                    seq = u64::from(reply_id),
+                    {
+                        "source": "everything",
+                        "version_ms": (version_elapsed.as_secs_f64() * 1000.0),
+                        "readiness_ms": (readiness_elapsed.as_secs_f64() * 1000.0),
+                        "send_ms": (send_elapsed.as_secs_f64() * 1000.0),
+                        "reply_wait_ms": (wait_elapsed.as_secs_f64() * 1000.0),
+                        "parse_ms": (parse_elapsed.as_secs_f64() * 1000.0),
+                        "reply_bytes": reply.bytes.len(),
+                        "returned_count": parsed.rows.len(),
+                        "total_count": parsed.total_items,
+                        "raw_limit": MAX_RESULTS,
+                        "byte_limit": MAX_REPLY_BYTES,
+                        "actual_sort": parsed.actual_sort,
+                    },
                 );
             }
             return Ok(parsed);

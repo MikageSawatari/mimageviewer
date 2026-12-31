@@ -639,10 +639,7 @@ impl Engine {
                     && self.state.as_ref().and_then(BoardState::resource_request)
                         != Some(request.id)
                 {
-                    crate::logger::log(format!(
-                        "[RefBoard] stale paste placement skipped: {:?}",
-                        request.id
-                    ));
+                    crate::log!("[RefBoard] stale paste placement skipped: {:?}", request.id);
                     return;
                 }
                 if !material.is_image() {
@@ -691,7 +688,7 @@ impl Engine {
                 {
                     self.event_from(source, Event::PasteFinished(placement.request.id));
                 }
-                crate::logger::log(format!("[RefBoard] {kind:?}: {error}"));
+                crate::log!("[RefBoard] {kind:?}: {error}");
                 if matches!(kind, StoreReply::Copied)
                     && !matches!(error, WorkerError::Unavailable | WorkerError::Stopped)
                 {

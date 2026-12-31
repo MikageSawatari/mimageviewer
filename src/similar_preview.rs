@@ -1631,18 +1631,14 @@ fn validate_or_prepare_similar_preview_with(
                     notice: "本の構成を確認できませんでした".to_owned(),
                 }),
                 Err(CandidatePermissionError::UnsupportedSource(error)) => {
-                    crate::logger::log(format!(
-                        "book_composition: unsupported preview source: {error}"
-                    ));
+                    crate::log!("book_composition: unsupported preview source: {error}");
                     Ok((
                         CandidatePermission::Allowed(None),
                         Some(crate::book_composition::UNSUPPORTED_COMPOSITION_NOTICE.into()),
                     ))
                 }
                 Err(CandidatePermissionError::Unavailable(error)) => {
-                    crate::logger::log(format!(
-                        "book_composition: preview permission unavailable: {error}"
-                    ));
+                    crate::log!("book_composition: preview permission unavailable: {error}");
                     Err(SimilarPreviewWorkerResult::Refused {
                         notice: "本の構成を確認できませんでした".to_owned(),
                     })

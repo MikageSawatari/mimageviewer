@@ -128,16 +128,17 @@ fn prepare(
         || !cancel.load(Ordering::Acquire),
     )?;
     if sources.skipped_parents > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "reading-history: sidecar parent scan capped scanned={} skipped={} limit={MAX_PARENT_SCANS}",
-            sources.scanned_parents, sources.skipped_parents
-        ));
+            sources.scanned_parents,
+            sources.skipped_parents
+        );
     }
     for (parent, error) in &sources.scan_errors {
-        crate::logger::log(format!(
+        crate::log!(
             "reading-history: sidecar scan failed parent={} error={error}",
             parent.display()
-        ));
+        );
     }
     if cancel.load(Ordering::Acquire) {
         return None;

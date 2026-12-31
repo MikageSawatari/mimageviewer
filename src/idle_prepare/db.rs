@@ -54,7 +54,7 @@ impl IdlePrepareDb {
             let read = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .and_then(|conn| validate(&conn));
             if let Err(error) = read {
-                crate::logger::log(format!("idle_prepare: unreadable DB, rebuilding: {error}"));
+                crate::log!("idle_prepare: unreadable DB, rebuilding: {error}");
                 // Only these files belong to this rebuildable store. Keep the
                 // unreadable bytes for diagnosis, as file_list.db does.
                 let suffix = format!(".unreadable-{}", Uuid::new_v4());

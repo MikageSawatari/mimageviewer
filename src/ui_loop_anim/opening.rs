@@ -113,15 +113,14 @@ impl ReadJob {
                     })
                 })();
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "loop_anim",
                         "open",
-                        None,
-                        input_seq,
-                        &[
-                            ("stage", "reading".into()),
-                            ("ms", (started.elapsed().as_secs_f64() * 1000.).into()),
-                        ],
+                        seq = input_seq,
+                        {
+                            "stage": "reading",
+                            "ms": (started.elapsed().as_secs_f64() * 1000.),
+                        },
                     );
                 }
                 let _ = tx.send(result);
@@ -149,15 +148,14 @@ impl ReadJob {
                 let started = Instant::now();
                 let result = read_reopen(&data, output, &token);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "loop_anim",
                         "open",
-                        None,
-                        input_seq,
-                        &[
-                            ("stage", "reading_recipe".into()),
-                            ("ms", (started.elapsed().as_secs_f64() * 1000.).into()),
-                        ],
+                        seq = input_seq,
+                        {
+                            "stage": "reading_recipe",
+                            "ms": (started.elapsed().as_secs_f64() * 1000.),
+                        },
                     );
                 }
                 let _ = tx.send(result);
@@ -297,7 +295,7 @@ impl App {
                             self.start_loop_anim_loading(session, plan, ctx);
                         }
                         Err(reason) => {
-                            crate::logger::log(format!("loop_anim: draft rejected: {reason}"));
+                            crate::log!("loop_anim: draft rejected: {reason}");
                             session.phase = LoopAnimPhase::ChooseDraft { plan, reason };
                         }
                     }
@@ -476,7 +474,7 @@ impl App {
                         set_canvas_target(&mut edit, &mut session.ui, None, CanvasMode::Effect);
                         session.ui.mask = MaskUi::default();
                         if let Err(error) = edit.changed() {
-                            crate::logger::log(format!("loop_anim: {error}"));
+                            crate::log!("loop_anim: {error}");
                             edit.notice = error;
                         }
                     }
@@ -522,7 +520,7 @@ impl App {
             if let Err(error) =
                 autosave.flush(writer, edit.doc.clone(), edit.revision, now, closing)
             {
-                crate::logger::log(format!("loop_anim: enqueue autosave failed: {error}"));
+                crate::log!("loop_anim: enqueue autosave failed: {error}");
                 self.show_feedback_error(crate::loop_anim::draft_writer::SAVE_FAILURE.into());
             }
         }
@@ -641,7 +639,7 @@ impl App {
             return;
         }
         if self.loop_anim_draft_writer.is_none() {
-            crate::logger::log("loop_anim: draft writer unavailable for reopening");
+            crate::log!("loop_anim: draft writer unavailable for reopening");
             self.show_feedback_error("作業の保存を準備できませんでした".into());
             return;
         }
@@ -654,7 +652,7 @@ impl App {
         let job = match ReadJob::spawn_reopen(output.clone(), ctx.clone(), self.input_seq) {
             Ok(job) => job,
             Err(message) => {
-                crate::logger::log(format!("loop_anim: {message}"));
+                crate::log!("loop_anim: {message}");
                 self.show_feedback_error(message);
                 return;
             }

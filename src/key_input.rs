@@ -1648,9 +1648,9 @@ fn log_normalized_pointer_discard(
         input,
         egui_winit::pointer_input_observer::NormalizedPointerInput::Pressed(_)
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "[detached-activation] boundary=normalized_discard input={input:?} reason={reason:?} viewport={viewport:?} registration={registration:?}"
-        ));
+        );
     }
 }
 
@@ -4155,20 +4155,17 @@ fn emit_synthetic_input_facts(facts: &[SyntheticInputFact], frame_nr: u64) {
                 } else {
                     format!("{:?}", target.viewport)
                 };
-                crate::perf::event(
+                crate::perf_event!(
                     "test_script",
                     "hold_begin",
-                    Some(key.as_str()),
-                    0,
-                    &[
-                        ("hold_id", serde_json::Value::from(*hold_id)),
-                        ("target_viewport", serde_json::Value::from(target_viewport)),
-                        (
-                            "repeat_delay_ms",
-                            serde_json::Value::from(repeat_delay.as_secs_f64() * 1000.0),
-                        ),
-                        ("repeat_hz", serde_json::Value::from(*repeat_hz)),
-                    ],
+                    optional_key = Some(key.as_str()),
+                    seq = 0,
+                    {
+                        "hold_id": *hold_id,
+                        "target_viewport": target_viewport,
+                        "repeat_delay_ms": repeat_delay.as_secs_f64() * 1000.0,
+                        "repeat_hz": *repeat_hz,
+                    },
                 );
             }
             SyntheticInputFact::HoldEnd {
@@ -4176,39 +4173,38 @@ fn emit_synthetic_input_facts(facts: &[SyntheticInputFact], frame_nr: u64) {
                 down_count,
                 repeat_count,
                 up_count,
-            } => crate::perf::event(
-                "test_script",
-                "hold_end",
-                None,
-                0,
-                &[
-                    ("hold_id", serde_json::Value::from(*hold_id)),
-                    ("down_count", serde_json::Value::from(*down_count)),
-                    ("repeat_count", serde_json::Value::from(*repeat_count)),
-                    ("up_count", serde_json::Value::from(*up_count)),
-                ],
-            ),
+            } => {
+                crate::perf_event!(
+                    "test_script",
+                    "hold_end",
+                    seq = 0,
+                    {
+                        "hold_id": *hold_id,
+                        "down_count": *down_count,
+                        "repeat_count": *repeat_count,
+                        "up_count": *up_count,
+                    },
+                )
+            }
             SyntheticInputFact::FrameInput {
                 hold_id,
                 held,
                 edge_count,
                 materialized_in_frame,
-            } => crate::perf::event(
-                "test_script",
-                "frame_input",
-                None,
-                0,
-                &[
-                    ("hold_id", serde_json::Value::from(*hold_id)),
-                    ("held", serde_json::Value::from(*held)),
-                    ("edge_count", serde_json::Value::from(*edge_count)),
-                    (
-                        "materialized_in_frame",
-                        serde_json::Value::from(*materialized_in_frame),
-                    ),
-                    ("frame_nr", serde_json::Value::from(frame_nr)),
-                ],
-            ),
+            } => {
+                crate::perf_event!(
+                    "test_script",
+                    "frame_input",
+                    seq = 0,
+                    {
+                        "hold_id": *hold_id,
+                        "held": *held,
+                        "edge_count": *edge_count,
+                        "materialized_in_frame": *materialized_in_frame,
+                        "frame_nr": frame_nr,
+                    },
+                )
+            }
         }
     }
 }
@@ -4867,7 +4863,7 @@ fn install_window_subclass(hwnd_raw: u64, viewport: egui::ViewportId, label: &'s
     match install_window_input(hwnd_raw, viewport, None) {
         Ok(_) => true,
         Err(error) => {
-            crate::logger::log(format!("key-input: {label}: {error}"));
+            crate::log!("key-input: {label}: {error}");
             false
         }
     }
@@ -5025,7 +5021,7 @@ fn native_window_input_failures() -> &'static Mutex<Vec<String>> {
 }
 
 pub(crate) fn report_native_window_input_failure(error: String) {
-    crate::logger::log(format!("key-input: {error}"));
+    crate::log!("key-input: {error}");
     if let Ok(mut failures) = native_window_input_failures().lock() {
         failures.push(error);
     }
@@ -6726,9 +6722,7 @@ fn push_edge(hwnd_raw: u64, subclass_id: usize, raw: RawKeyEdge) {
     let (edge, should_log_unregistered) = guard.enqueue_raw_edge(hwnd_raw, raw);
     drop(guard);
     if should_log_unregistered {
-        crate::logger::log(format!(
-            "key-input: edge from unregistered HWND routed to ROOT hwnd=0x{hwnd_raw:x}"
-        ));
+        crate::log!("key-input: edge from unregistered HWND routed to ROOT hwnd=0x{hwnd_raw:x}");
     }
     crate::key_debug::record_raw_edge(crate::key_debug::KeyDebugSource::MainWin32, edge);
 }

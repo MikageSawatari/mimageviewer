@@ -51,10 +51,10 @@ impl Drop for Process {
     fn drop(&mut self) {
         let started = std::time::Instant::now();
         self.0.shutdown_and_wait();
-        crate::logger::log(format!(
+        crate::log!(
             "idle_prepare: Caption release {} ms",
             started.elapsed().as_millis()
-        ));
+        );
     }
 }
 struct Resources {
@@ -275,7 +275,7 @@ impl Captions {
                 }
                 other => {
                     if let AddonStatus::Corrupt(error) = other {
-                        crate::logger::log(format!("idle_prepare: caption model: {error}"));
+                        crate::log!("idle_prepare: caption model: {error}");
                     }
                     self.model = Model::Unavailable(PreparationProblem::ModelMissing, None);
                     return Preparation::Unavailable(PreparationProblem::ModelMissing);
@@ -298,7 +298,7 @@ impl Captions {
             }
             result => {
                 if let Err(error) = result {
-                    crate::logger::log(format!("idle_prepare: caption GPU: {error}"));
+                    crate::log!("idle_prepare: caption GPU: {error}");
                 }
                 self.model = Model::Unavailable(PreparationProblem::GpuIneligible, Some(pack.id));
                 Preparation::Unavailable(PreparationProblem::GpuIneligible)

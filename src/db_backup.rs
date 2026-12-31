@@ -133,8 +133,8 @@ pub(crate) fn spawn_snapshot_backup(
             lower_backup_thread_priority();
             let started = std::time::Instant::now();
             let key = path.to_string_lossy();
-            crate::logger::log(format!("db_backup: start path={key}"));
-            crate::perf::event("db_backup", "start", Some(&key), 0, &[]);
+            crate::log!("db_backup: start path={key}");
+            crate::perf_event!("db_backup", "start", optional_key = Some(&key), seq = 0);
             #[cfg(test)]
             if let Some(before_copy) = hooks.before_copy {
                 before_copy();
@@ -169,20 +169,21 @@ pub(crate) fn spawn_snapshot_backup(
             );
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let outcome = if result.is_ok() { "ok" } else { "failed" };
-            crate::logger::log(format!(
-                "db_backup: end path={key} ms={ms:.3} bytes={bytes} result={result:?}"
-            ));
+            crate::log!(
+                "db_backup: end path={key} ms={ms:.3} bytes={} result={result:?}",
+                mimageviewer_safe_log::RoundedBytes::new(bytes)
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "db_backup",
                     "end",
-                    Some(&key),
-                    0,
-                    &[
-                        ("ms", ms.into()),
-                        ("bytes", bytes.into()),
-                        ("outcome", outcome.into()),
-                    ],
+                    optional_key = Some(&key),
+                    seq = 0,
+                    {
+                        "ms": ms,
+                        "bytes": mimageviewer_safe_log::RoundedBytes::new(bytes),
+                        "outcome": outcome,
+                    },
                 );
             }
         })
@@ -206,7 +207,7 @@ fn lower_backup_thread_priority() {
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
         };
         if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL).is_err() {
-            crate::logger::log("db_backup: SetThreadPriority(BelowNormal) failed");
+            crate::log!("db_backup: SetThreadPriority(BelowNormal) failed");
         }
     }
 }

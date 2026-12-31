@@ -136,7 +136,7 @@ pub(crate) fn spawn_with_stack_and_activity(
         });
     if let Err(e) = spawn_result {
         let message = format!("削除 worker を開始できません: {e}");
-        crate::logger::log(format!("[delete] worker spawn failed: {e}"));
+        crate::log!("[delete] worker spawn failed: {e}");
         let failed = paths_for_error
             .into_iter()
             .map(|path| (path, message.clone()))
@@ -236,7 +236,7 @@ fn run_worker_with_recycler_scoped<F, C, P, J>(
             Ok(guard) => guard,
             Err(error) => {
                 let message = format!("削除前のメタ情報処理を開始できません: {error}");
-                crate::logger::log(format!("[delete] maintenance acquisition failed: {error}"));
+                crate::log!("[delete] maintenance acquisition failed: {error}");
                 let _ = tx.send(DeleteMsg::Batch {
                     succeeded: Vec::new(),
                     failed: paths
@@ -272,35 +272,23 @@ fn run_worker_with_recycler_scoped<F, C, P, J>(
         }
         let outcome = recycle_chunk_with_retry(hwnd, chunk, &cancel, &mut recycle);
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "delete",
                 "shell_chunk",
-                Some("ifileoperation"),
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("count", serde_json::Value::from(chunk.len() as u64)),
-                    (
-                        "succeeded",
-                        serde_json::Value::from(outcome.succeeded.len() as u64),
-                    ),
-                    (
-                        "failed",
-                        serde_json::Value::from(outcome.failed.len() as u64),
-                    ),
-                    (
-                        "shell_aborted",
-                        serde_json::Value::from(outcome.shell_aborted),
-                    ),
-                ],
+                optional_key = Some("ifileoperation"),
+                seq = 0,
+                {
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                    "count": chunk.len() as u64,
+                    "succeeded": outcome.succeeded.len() as u64,
+                    "failed": outcome.failed.len() as u64,
+                    "shell_aborted": outcome.shell_aborted,
+                },
             );
         }
 
         for (path, msg) in &outcome.failed {
-            crate::logger::log(format!("[delete] failed: {}: {msg}", path.display()));
+            crate::log!("[delete] failed: {}: {msg}", path.display());
         }
         let purged_pdf_password_paths = pdf_candidates
             .into_iter()
@@ -360,45 +348,34 @@ fn run_worker_with_recycler_scoped<F, C, P, J>(
             db_open_count += report.db_open_count;
         }
         let purge_ms = purge_started.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
+        crate::log!(
             "[delete] metadata hard purge rows={rows} removed={} errors={} attempts={attempts} db_opens={db_open_count} ms={purge_ms:.1}",
             succeeded_for_purge.len(),
             report.errors.len()
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "delete",
                 "metadata_purge",
-                Some("worker_tail"),
-                0,
-                &[
-                    ("ms", serde_json::Value::from(purge_ms)),
-                    (
-                        "removed",
-                        serde_json::Value::from(succeeded_for_purge.len() as u64),
-                    ),
-                    (
-                        "pdf_paths",
-                        serde_json::Value::from(pdf_paths_for_purge.len() as u64),
-                    ),
-                    ("attempts", serde_json::Value::from(attempts as u64)),
-                    ("db_opens", serde_json::Value::from(db_open_count as u64)),
-                    ("rows", serde_json::Value::from(rows as u64)),
-                    (
-                        "errors",
-                        serde_json::Value::from(report.errors.len() as u64),
-                    ),
-                ],
+                optional_key = Some("worker_tail"),
+                seq = 0,
+                {
+                    "ms": purge_ms,
+                    "removed": succeeded_for_purge.len() as u64,
+                    "pdf_paths": pdf_paths_for_purge.len() as u64,
+                    "attempts": attempts as u64,
+                    "db_opens": db_open_count as u64,
+                    "rows": rows as u64,
+                    "errors": report.errors.len() as u64,
+                },
             );
         }
         if !report.errors.is_empty() {
             purge_deferred = journal_failure(&succeeded_for_purge, &pdf_paths_for_purge);
-            crate::logger::log(format!(
-                "[delete] metadata hard purge deferred journaled={purge_deferred}"
-            ));
+            crate::log!("[delete] metadata hard purge deferred journaled={purge_deferred}");
         }
         for error in report.errors {
-            crate::logger::log(format!("[delete] metadata hard purge failed: {error}"));
+            crate::log!("[delete] metadata hard purge failed: {error}");
         }
     }
 
@@ -1043,10 +1020,10 @@ fn recycle_chunk_with_policy(
         match std::fs::metadata(path) {
             Ok(metadata) if metadata.is_dir() => scheduled_folders.push(path.clone()),
             Ok(_) => {}
-            Err(error) => crate::logger::log(format!(
+            Err(error) => crate::log!(
                 "[delete] mutation fence cannot classify {}: {error}",
                 path.display()
-            )),
+            ),
         }
     }
 

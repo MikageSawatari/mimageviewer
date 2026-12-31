@@ -334,6 +334,8 @@ fn new_macros_capture_only_safe_lines_and_support_optional_arguments() {
         let mut fields = SafeFields::empty();
         fields.insert("count", crate::perf_value!(8));
         crate::perf_event!("input", "finish", key = &marker, fields);
+        crate::perf_event!("input", "optional", optional_key = Some(&marker), seq = 4);
+        crate::perf_event!("input", "optional", optional_key = None, seq = 5);
     });
     let rows: Vec<Value> = perf
         .iter()
@@ -345,6 +347,10 @@ fn new_macros_capture_only_safe_lines_and_support_optional_arguments() {
     assert_eq!(rows[1]["count"], 7);
     assert_eq!(rows[2]["key"], path_key(&marker).as_str());
     assert_eq!(rows[2]["count"], 8);
+    assert_eq!(rows[3]["key"], path_key(&marker).as_str());
+    assert_eq!(rows[3]["seq"], 4);
+    assert!(rows[4].get("key").is_none());
+    assert_eq!(rows[4]["seq"], 5);
     assert!(perf.iter().all(|line| !line.contains(&marker)));
 }
 

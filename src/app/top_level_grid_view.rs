@@ -1231,27 +1231,17 @@ fn log_collection_grid_pending_cancel(load: &CollectionGridLoadState) {
             queued_at: Some(start),
             ..
         } => {
-            crate::perf::event(
+            crate::perf_event!(
                 "collection",
                 "actor_rtt",
-                None,
-                0,
-                &[
-                    ("operation", serde_json::Value::from("load_collection")),
-                    (
-                        "collection_id",
-                        serde_json::Value::from(stamp.collection_id.as_uuid().to_string()),
-                    ),
-                    (
-                        "request_generation",
-                        serde_json::Value::from(stamp.surface_generation),
-                    ),
-                    (
-                        "ms",
-                        serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("outcome", serde_json::Value::from("cancelled")),
-                ],
+                seq = 0,
+                {
+                    "operation": "load_collection",
+                    "collection_id": stamp.collection_id.as_uuid().to_string(),
+                    "request_generation": stamp.surface_generation,
+                    "ms": start.elapsed().as_secs_f64() * 1000.0,
+                    "outcome": "cancelled",
+                },
             );
         }
         CollectionGridLoadState::Preparing {
@@ -1259,23 +1249,16 @@ fn log_collection_grid_pending_cancel(load: &CollectionGridLoadState) {
             exact_revision,
             ..
         } => {
-            crate::perf::event(
+            crate::perf_event!(
                 "collection",
                 "prepare_result",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(stamp.collection_id.as_uuid().to_string()),
-                    ),
-                    (
-                        "request_generation",
-                        serde_json::Value::from(stamp.surface_generation),
-                    ),
-                    ("revision", serde_json::Value::from(*exact_revision)),
-                    ("outcome", serde_json::Value::from("cancelled")),
-                ],
+                seq = 0,
+                {
+                    "collection_id": stamp.collection_id.as_uuid().to_string(),
+                    "request_generation": stamp.surface_generation,
+                    "revision": *exact_revision,
+                    "outcome": "cancelled",
+                },
             );
         }
         _ => {}

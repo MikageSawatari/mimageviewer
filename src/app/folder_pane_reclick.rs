@@ -315,34 +315,25 @@ impl App {
         started: std::time::Instant,
     ) {
         match result {
-            Ok(()) => crate::logger::log(format!(
-                "folder pane reclick accepted path={}",
-                path.display()
-            )),
-            Err(reason) => crate::logger::log(format!(
+            Ok(()) => crate::log!("folder pane reclick accepted path={}", path.display()),
+            Err(reason) => crate::log!(
                 "folder pane reclick refused: {reason:?} path={}",
                 path.display()
-            )),
+            ),
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "folder_pane",
                 "reclick",
-                Some(&path.to_string_lossy()),
-                0,
-                &[
-                    (
-                        "result",
-                        serde_json::json!(match result {
+                optional_key = Some(&path.to_string_lossy()),
+                seq = 0,
+                {
+                    "result": match result {
                             Ok(()) => "accepted".to_owned(),
                             Err(reason) => format!("{reason:?}"),
-                        }),
-                    ),
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                        },
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
     }

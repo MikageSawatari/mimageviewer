@@ -198,15 +198,9 @@ fn run_session(
 fn cached_index() -> &'static Bm25Index {
     INDEX.get_or_init(|| {
         let start = std::time::Instant::now();
-        crate::perf::event("help", "index_begin", None, 0, &[]);
+        crate::perf_event!("help", "index_begin", seq = 0);
         let index = Bm25Index::build(PAGES);
-        crate::perf::event(
-            "help",
-            "index_end",
-            None,
-            0,
-            &[("ms", (start.elapsed().as_secs_f64() * 1000.0).into())],
-        );
+        crate::perf_event!("help", "index_end", seq = 0, {"ms": (start.elapsed().as_secs_f64() * 1000.0)});
         index
     })
 }
@@ -332,12 +326,12 @@ fn answer_question(
         match chat::ask(index, question, chat.as_mut(), lifetime) {
             Ok(Some(answer)) => {
                 if answer.status == AnswerStatus::QuestionFailed {
-                    crate::logger::log("help: chat question failed");
+                    crate::log!("help: chat question failed");
                 }
                 return (answer, None);
             }
             Ok(None) => {
-                crate::logger::log("help: chat question failed");
+                crate::log!("help: chat question failed");
                 return (
                     HelpAskResult {
                         places: index.search(question, &[], 1).into_iter().take(4).collect(),

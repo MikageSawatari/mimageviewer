@@ -827,11 +827,11 @@ impl PumpRuntime {
             // waiting on, so name the phase that ate it (backlog 1.122).
             let iter_ms = iter_t0.elapsed().as_secs_f64() * 1000.0;
             if iter_ms >= PUMP_SLOW_ITERATION_MS {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] pump slow iteration total={iter_ms:.1}ms \
                      commands={commands_ms:.1} messages={messages_ms:.1} \
                      window_events={events_ms:.1} visual={visual_ms:.1} periodic={periodic_ms:.1}"
-                ));
+                );
             }
             if !self.quitting {
                 std::thread::sleep(PUMP_TICK);
@@ -1253,7 +1253,7 @@ impl PumpRuntime {
                 Ok(())
             }
             WindowHostEffect::ReportFailure { failure, .. } => {
-                crate::logger::log(format!("native window host request failed: {failure:?}"));
+                crate::log!("native window host request failed: {failure:?}");
                 Ok(())
             }
             WindowHostEffect::HostLost { host } => {
@@ -1372,13 +1372,13 @@ impl PumpRuntime {
             spec: actual_spec,
             windows,
         }));
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] pump create_hidden epoch={} placement={} \
              create_window={create_ms:.1}ms dispatch_with_attach={:.1}",
             epoch.0,
             placement.placement.label(),
             dispatch_t0.elapsed().as_secs_f64() * 1000.0,
-        ));
+        );
         result
     }
 
@@ -1434,13 +1434,13 @@ impl PumpRuntime {
             request: WindowRequestId(request),
             epoch: key,
         }));
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] pump target_ready request={request} epoch={epoch} \
              queue={queue_ms:.1}ms topology={topology_ms:.1} intents={intents_ms:.1} \
              dispatch_prepare={:.1} intents_len={}",
             dispatch_t0.elapsed().as_secs_f64() * 1000.0,
             startup_intents.len(),
-        ));
+        );
         result
     }
 
@@ -1490,14 +1490,14 @@ impl PumpRuntime {
         if window.hud_hwnd() != 0 {
             self.validate_published_window_owner(window.hud_hwnd());
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] pump publish_host epoch={} placement={} visible={} \
              show={show_ms:.1}ms rest={:.1}",
             host.epoch.0,
             placement.placement.label(),
             visibility == WindowVisibility::Visible,
             rest_t0.elapsed().as_secs_f64() * 1000.0,
-        ));
+        );
         self.send_lifecycle(PumpLifecycleEvent::Published {
             request: host.request.0,
             epoch: host.epoch.0,
@@ -1648,9 +1648,9 @@ impl PumpRuntime {
             .get(&WindowEpoch(action_epoch))
             .map(|host| host.hwnd().0 as usize as u64)
             .unwrap_or(0);
-        crate::logger::log(format!(
+        crate::log!(
             "[presentation-transition] id={request} target={target} effect={effect} hwnd=0x{hwnd:x}"
-        ));
+        );
     }
 
     fn restore_active_published_handles(&self) {
@@ -1760,7 +1760,7 @@ impl PumpRuntime {
         // The render thread has already logged its detail before sending RenderFault.
         // Publish synchronously even when init_error is locked, and log only the first fault.
         if !self.faulted.swap(true, Ordering::AcqRel) {
-            crate::logger::log(format!("[native-video] session quarantined: {message}"));
+            crate::log!("[native-video] session quarantined: {message}");
         }
         let rendered = super::NATIVE_VIDEO_FAULT_MESSAGE.to_string();
         match self.init_error.try_lock() {

@@ -196,7 +196,7 @@ pub(super) fn job(
 }
 
 pub(super) fn reject(job: SoundJob, error: SoundError) {
-    crate::logger::log(format!("[sound_chain] admission/load failed: {error}"));
+    crate::log!("[sound_chain] admission/load failed: {error}");
     publish_change(
         &job.changes,
         &job.client,
@@ -606,10 +606,11 @@ fn execute(
                 if preset.replaced { "既存" } else { "なし" },
                 preset.name.clone(),
             ));
-            crate::logger::log(format!(
+            crate::log!(
                 "[sound_chain] save_preset name={} pipeline={pipeline:?} replaced={}",
-                preset.name, preset.replaced
-            ));
+                preset.name,
+                preset.replaced
+            );
             let mut notice = format!(
                 "AI アプリがプリセット『{}』を保存しました{}",
                 preset.name,
@@ -621,7 +622,7 @@ fn execute(
             );
             if committed.guard.is_none() {
                 let warning = "プリセットは保存しましたが、ファイルの保護を再開できませんでした";
-                crate::logger::log("[sound_chain] preset committed; host guard could not reopen");
+                crate::log!("[sound_chain] preset committed; host guard could not reopen");
                 notice.push_str(&format!("。{warning}"));
                 if let SoundOutcome::PresetSaved { note, .. } = &mut outcome {
                     note.push_str(&format!("。{warning}"));
@@ -726,16 +727,15 @@ fn run_with_host(
         );
     }
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "sound",
             "request",
-            None,
-            0,
-            &[
-                ("action", json!(name)),
-                ("elapsed_ms", json!(started.elapsed().as_millis() as u64)),
-                ("success", json!(result.is_ok())),
-            ],
+            seq = 0,
+            {
+                "action": name,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "success": result.is_ok(),
+            },
         );
     }
     let _ = job.reply.send(result);
@@ -764,7 +764,7 @@ pub(super) fn publish_change(
 }
 
 pub(super) fn user_released(changes: &ChangeController) {
-    crate::logger::log("[sound_chain] lock released by user");
+    crate::log!("[sound_chain] lock released by user");
     publish_change(
         changes,
         "利用者",

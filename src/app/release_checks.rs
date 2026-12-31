@@ -115,17 +115,16 @@ impl App {
             Some(_) => "request_repaint_after_observed",
             None => "none",
         };
-        crate::perf::event(
+        crate::perf_event!(
             "ui",
             "tail_repaint",
-            None,
-            0,
-            &[
-                ("n", json!(self.frame_counter)),
-                ("action", json!(action)),
-                ("delay_ms", json!(delay.map(|d| d.as_secs_f64() * 1000.0))),
-                ("early_return", json!(true)),
-            ],
+            seq = 0,
+            {
+                "n": self.frame_counter,
+                "action": action,
+                "delay_ms": delay.map(|d| d.as_secs_f64() * 1000.0),
+                "early_return": true,
+            },
         );
     }
 

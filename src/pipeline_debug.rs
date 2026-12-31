@@ -195,10 +195,7 @@ impl App {
             });
         match thread {
             Ok(_) => {
-                crate::logger::log(format!(
-                    "pipeline-debug: export started dir={}",
-                    root_dir.display()
-                ));
+                crate::log!("pipeline-debug: export started dir={}", root_dir.display());
                 self.pipeline_debug_export_pending = Some(PipelineDebugExportPending { rx });
                 self.show_feedback_toast_with_duration(
                     "画像パイプラインをデバッグ出力中".to_string(),
@@ -229,11 +226,11 @@ impl App {
         self.pipeline_debug_export_pending = None;
         match result {
             Ok(done) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "pipeline-debug: export completed dir={} stages={}",
                     done.dir.display(),
                     done.stage_count
-                ));
+                );
                 let name = done
                     .dir
                     .file_name()
@@ -246,7 +243,7 @@ impl App {
                 self.fs_feedback_toast_surface = None;
             }
             Err(err) => {
-                crate::logger::log(format!("pipeline-debug: export failed: {err}"));
+                crate::log!("pipeline-debug: export failed: {err}");
                 self.show_feedback_error(format!("デバッグ出力に失敗: {err}"));
             }
         }

@@ -373,10 +373,10 @@ pub(crate) fn run_job_with_activity(
         && let Some(()) = detect_existing_completed_pair(&job)
     {
         cleanup_work_dir_after_completion(&job);
-        crate::logger::log(format!(
+        crate::log!(
             "[VideoUpscale] healthy completed pair detected at run_job entry; treating as done: {}",
             job.output_path.display()
-        ));
+        );
         return Ok(job.output_path);
     }
 
@@ -429,9 +429,7 @@ pub(crate) fn run_job_with_activity(
                 ));
             }
             Err(e) => {
-                crate::logger::log(format!(
-                    "[VideoUpscale] disk preflight check failed (continuing): {e}"
-                ));
+                crate::log!("[VideoUpscale] disk preflight check failed (continuing): {e}");
             }
         }
     }
@@ -570,7 +568,7 @@ fn detect_existing_completed_pair(job: &VideoUpscaleJob) -> Option<()> {
 fn cleanup_work_dir_after_completion(job: &VideoUpscaleJob) {
     let work_dir = work_dir_for(&job.source_path);
     if let Err(e) = cleanup_owned_work_dir(&work_dir, &job.source_path) {
-        crate::logger::log(format!("[VideoUpscale] {e}"));
+        crate::log!("[VideoUpscale] {e}");
     }
 }
 
@@ -612,14 +610,14 @@ fn recover_interrupted_publish(job: &VideoUpscaleJob, decode: &DecodeCompatibili
     let staged = job.sidecar_path.with_extension("json.staged");
     if staged.exists() {
         match fs::remove_file(&staged) {
-            Ok(_) => crate::logger::log(format!(
+            Ok(_) => crate::log!(
                 "[VideoUpscale] removed orphan staged sidecar from interrupted publish: {}",
                 staged.display()
-            )),
-            Err(e) => crate::logger::log(format!(
+            ),
+            Err(e) => crate::log!(
                 "[VideoUpscale] failed to remove orphan staged sidecar {}: {e}",
                 staged.display()
-            )),
+            ),
         }
     }
 
@@ -633,20 +631,20 @@ fn recover_interrupted_publish(job: &VideoUpscaleJob, decode: &DecodeCompatibili
         && work_dir_has_reusable_segments_for(job, decode)
     {
         match fs::remove_file(&job.output_path) {
-            Ok(_) => crate::logger::log(format!(
+            Ok(_) => crate::log!(
                 "[VideoUpscale] removed orphan video from interrupted publish (validated Done segments let next run re-publish quickly): {}",
                 job.output_path.display()
-            )),
-            Err(e) => crate::logger::log(format!(
+            ),
+            Err(e) => crate::log!(
                 "[VideoUpscale] failed to remove orphan video {}: {e}",
                 job.output_path.display()
-            )),
+            ),
         }
     } else if job.output_path.exists() && !job.sidecar_path.exists() {
-        crate::logger::log(format!(
+        crate::log!(
             "[VideoUpscale] orphan video at {} without validated reusable segments; preserving for user inspection (manual sidecar regeneration or delete required to retry)",
             job.output_path.display()
-        ));
+        );
     }
 }
 
@@ -737,10 +735,10 @@ fn publish_finalized_outputs(
         // 旧 sidecar (atomic replace 未実施なのでまだ visible) との mismatched pair に。
         if !had_old_video {
             if let Err(rollback_err) = fs::rename(&job.output_path, part_path) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[VideoUpscale] sidecar commit + video rollback failed: \
                      sidecar={e}, rollback={rollback_err}"
-                ));
+                );
             }
         }
         return Err(format!("sidecar JSONのコミットに失敗しました: {e}"));

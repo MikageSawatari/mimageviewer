@@ -360,6 +360,54 @@ struct Fields(Vec<(LitStr, Field)>);
 enum Field {
     Expr(Expr),
     Nested(Fields),
+    Array(Vec<Field>),
+}
+
+mod kw {
+    syn::custom_keyword!(array);
+}
+
+impl Parse for Field {
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        if input.peek(Token![@]) {
+            input.parse::<Token![@]>()?;
+            input.parse::<kw::array>()?;
+            let content;
+            syn::bracketed!(content in input);
+            let fields = content.parse_terminated(Field::parse, Token![,])?;
+            return Ok(Self::Array(fields.into_iter().collect()));
+        }
+        if input.peek(syn::token::Brace) {
+            let fork = input.fork();
+            let content;
+            braced!(content in fork);
+            if content.is_empty() || {
+                let start = content.fork();
+                start.parse::<LitStr>().is_ok() && start.peek(Token![:])
+            } {
+                let content;
+                braced!(content in input);
+                return Ok(Self::Nested(content.parse()?));
+            }
+        }
+        Ok(Self::Expr(input.parse()?))
+    }
+}
+
+impl Field {
+    fn expand(&self) -> Tokens {
+        match self {
+            Self::Expr(expr) => value_expression(expr),
+            Self::Nested(fields) => {
+                let nested = fields.expand();
+                quote!(::mimageviewer_safe_log::__private::nested(#nested))
+            }
+            Self::Array(fields) => {
+                let values = fields.iter().map(Self::expand);
+                quote!(::mimageviewer_safe_log::SafeValue::array([#(#values),*]))
+            }
+        }
+    }
 }
 
 impl Parse for Fields {
@@ -368,24 +416,7 @@ impl Parse for Fields {
         while !input.is_empty() {
             let name: LitStr = input.parse()?;
             input.parse::<Token![:]>()?;
-            let field = if input.peek(syn::token::Brace) {
-                let fork = input.fork();
-                let content;
-                braced!(content in fork);
-                let nested = content.is_empty() || {
-                    let start = content.fork();
-                    start.parse::<LitStr>().is_ok() && start.peek(Token![:])
-                };
-                if nested {
-                    let content;
-                    braced!(content in input);
-                    Field::Nested(content.parse()?)
-                } else {
-                    Field::Expr(input.parse()?)
-                }
-            } else {
-                Field::Expr(input.parse()?)
-            };
+            let field = input.parse()?;
             fields.push((name, field));
             if input.is_empty() {
                 break;
@@ -399,13 +430,7 @@ impl Parse for Fields {
 impl Fields {
     fn expand(&self) -> Tokens {
         let fields = self.0.iter().map(|(name, field)| {
-            let value = match field {
-                Field::Expr(expr) => value_expression(expr),
-                Field::Nested(fields) => {
-                    let nested = fields.expand();
-                    quote!(::mimageviewer_safe_log::__private::nested(#nested))
-                }
-            };
+            let value = field.expand();
             quote!((#name, #value))
         });
         quote!(::mimageviewer_safe_log::__private::fields(&[#(#fields),*]))

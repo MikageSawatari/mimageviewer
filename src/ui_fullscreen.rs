@@ -2902,7 +2902,7 @@ fn log_video_audio_exit_key_outcome(
     };
     let inputs = record.inputs;
     let z = inputs.z_press;
-    crate::logger::log(format!(
+    crate::log!(
         "[video-audio] exit key diagnostic fs_idx={} viewport={:?} pass={} \
          video_audio_mode={:?} outcome={} peek_action={} peek_z_chord={} \
          frame_active={} frame_had_key_down={} pressed_key_down_viewport_z={} \
@@ -2928,7 +2928,7 @@ fn log_video_audio_exit_key_outcome(
         z.egui_fallback_allowed,
         z.frame_active_blocks_egui_fallback,
         inputs.fullscreen_summary
-    ));
+    );
 }
 
 /// Cross-frame owner for primary-pointer suppression in fullscreen.
@@ -13648,20 +13648,20 @@ impl App {
                     );
                 }
                 crate::gpu_lanczos::LanczosPerfEvent::UpscaleLimitFallback(stats) => {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "gpu",
                         "lanczos_upscale_limit_fallback",
-                        key.as_deref(),
-                        self.input_seq,
-                        &[
-                            ("source_w", stats.source_size[0].into()),
-                            ("source_h", stats.source_size[1].into()),
-                            ("target_w", stats.target_size[0].into()),
-                            ("target_h", stats.target_size[1].into()),
-                            ("max_dimension", stats.max_dimension.into()),
-                            ("max_pixels", stats.max_pixels.into()),
-                            ("scale_branch", stats.scale_branch.as_str().into()),
-                        ],
+                        optional_key = key.as_deref(),
+                        seq = self.input_seq,
+                        {
+                            "source_w": stats.source_size[0],
+                            "source_h": stats.source_size[1],
+                            "target_w": stats.target_size[0],
+                            "target_h": stats.target_size[1],
+                            "max_dimension": stats.max_dimension,
+                            "max_pixels": stats.max_pixels,
+                            "scale_branch": stats.scale_branch.as_str(),
+                        },
                     );
                 }
             }
@@ -15091,16 +15091,16 @@ impl App {
             // Powers of two keep a genuinely wedged sequence visible without flooding a log
             // during the ordinary case of a few repeats arriving inside one page turn.
             if self.fs_nav_dropped_block_count.is_power_of_two() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[fs-nav] dropped {} requests against the same unresolved target: {signature}",
                     self.fs_nav_dropped_block_count
-                ));
+                );
             }
             return;
         }
         self.fs_nav_dropped_block_signature = Some(signature.clone());
         self.fs_nav_dropped_block_count = 1;
-        crate::logger::log(format!("[fs-nav] dropped request: {signature}"));
+        crate::log!("[fs-nav] dropped request: {signature}");
     }
 
     /// Called before true-close cleanup, while the currently painted unit still
@@ -19913,22 +19913,21 @@ impl SpreadDisplayUnitsCache {
             self.landscape_indices.remove(&idx);
         }
         self.landscape_epoch = self.landscape_epoch.wrapping_add(1);
-        crate::logger::log(format!(
+        crate::log!(
             "[spread-layout] landscape_flip idx={idx} old={was_landscape} new={landscape} epoch={}",
             self.landscape_epoch
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "spread_layout",
                 "landscape_flip",
-                None,
-                0,
-                &[
-                    ("idx", idx.into()),
-                    ("old", was_landscape.into()),
-                    ("new", landscape.into()),
-                    ("landscape_epoch", self.landscape_epoch.into()),
-                ],
+                seq = 0,
+                {
+                    "idx": idx,
+                    "old": was_landscape,
+                    "new": landscape,
+                    "landscape_epoch": self.landscape_epoch,
+                },
             );
         }
     }
@@ -25094,7 +25093,7 @@ impl App {
         crate::detached_window_geometry::provisional_builder_geometry(placement, true)
             .map(|(_, size)| size)
             .unwrap_or_else(|| {
-                crate::logger::log("[detached-placement] snapshot monitor geometry unavailable");
+                crate::log!("[detached-placement] snapshot monitor geometry unavailable");
                 egui::vec2(
                     placement.outer.width().max(1) as f32,
                     placement.outer.height().max(1) as f32,
@@ -27557,9 +27556,9 @@ impl App {
                         // No generation-time proof exists for this input. Record
                         // that absence without attributing it to a successor.
                         let reason = reason.map(|reason| format!(" reason={reason:?}")).unwrap_or_default();
-                        crate::logger::log(format!(
-                            "[detached-activation] boundary={boundary} source={source:?} decision={decision:?}{reason} window=unknown registration=None context=None viewport={viewport_id:?}"
-                        ));
+                        crate::log!(
+                            "[detached-activation] boundary={boundary} source={source:?} decision={decision:?}{reason} window=unknown registration=None context=None viewport={viewport_id:?}", viewport_id = mimageviewer_safe_log::StableId::new(viewport_id.0.value()),
+                        );
                     }
                 };
                 for scoped in shared.drain_client_activation_decisions() {
@@ -27903,7 +27902,7 @@ impl App {
                 || wheel_activation_candidate)
                 && Self::detached_image_window_debug_enabled()
             {
-                crate::logger::log(format!(
+                crate::log!(
                     "[detached-window-debug] passive_event id={} close_viewport=false close_bar={} \
                      focused={} focused_prev={} focus_edge={} \
                      focus_activation_candidate={} pointer_pressed={} pointer_released={} \
@@ -27929,7 +27928,7 @@ impl App {
                     actual_has_bundle,
                     window.reopen_descriptor.is_some(),
                     window.reopen_sync_stamp.is_some()
-                ));
+                );
             }
             if viewport_close_requested && Self::detached_image_window_debug_enabled() {
                 self.log_detached_image_window_debug(format!(
@@ -30445,19 +30444,15 @@ impl App {
         self.register_viewer_drop_viewport(ctx, viewport_id);
         let show_ms = show_t0.elapsed().as_secs_f64() * 1000.0;
         if crate::perf::is_enabled() && show_ms >= 20.0 {
-            crate::perf::event(
+            crate::perf_event!(
                 "ui",
                 "detached_backstop_viewport_show",
-                None,
-                self.frame_counter as u64,
-                &[
-                    ("show_ms", serde_json::Value::from(show_ms)),
-                    ("inner_ui_ms", serde_json::Value::from(inner_ms)),
-                    (
-                        "eframe_ms",
-                        serde_json::Value::from((show_ms - inner_ms).max(0.0)),
-                    ),
-                ],
+                seq = self.frame_counter as u64,
+                {
+                    "show_ms": show_ms,
+                    "inner_ui_ms": inner_ms,
+                    "eframe_ms": (show_ms - inner_ms).max(0.0),
+                },
             );
         }
         if let Some(window_id) = backstop_window_id {
@@ -33415,9 +33410,9 @@ impl App {
                                 requested_flow,
                                 requested_direction,
                             ) {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "spread: failed to save popup presentation: {error}"
-                                ));
+                                );
                             } else {
                                 self.reset_live_spread_shift(false);
                                 self.spread_mode = requested_spread;
@@ -36643,11 +36638,11 @@ impl App {
                 expected,
             );
             if need_show {
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] raised fullscreen backdrop hwnd=0x{:x} main=0x{:x}",
                     raised.map(|hwnd| hwnd.0 as usize).unwrap_or(0),
                     main_hwnd as usize
-                ));
+                );
             }
         }
         if close_fs {
@@ -37855,9 +37850,7 @@ impl App {
             None
         };
         if let Some(reason) = reason {
-            crate::logger::log(format!(
-                "[fs-key] source=root deferred keys dropped reason={reason}"
-            ));
+            crate::log!("[fs-key] source=root deferred keys dropped reason={reason}");
             return;
         }
         let has_keys = ctx.input(|i| {
@@ -37913,11 +37906,11 @@ impl App {
             });
         }
         if native_count + egui_count != 0 || kept_native_press {
-            crate::logger::log(format!(
+            crate::log!(
                 "[fs-key] source=root turn keys drained count={} kept_for={:?}",
                 if kept { 0 } else { native_count + egui_count },
                 if kept { Some(owner) } else { None }
-            ));
+            );
         }
     }
 
@@ -38046,15 +38039,13 @@ impl App {
                     })
             });
         }
-        crate::perf::event(
+        crate::perf_event!(
             "ui",
             "fs_exit_binding_share",
-            None,
-            self.input_seq,
-            &[(
-                "elapsed_us",
-                serde_json::json!(started.elapsed().as_micros() as u64),
-            )],
+            seq = self.input_seq,
+            {
+                "elapsed_us": started.elapsed().as_micros() as u64,
+            },
         );
         share
     }
@@ -38378,7 +38369,7 @@ impl App {
                 }
             }
             FsScriptRequestState::Discarded => {
-                crate::logger::log(format!("fullscreen input discarded: {}", request.slot));
+                crate::log!("fullscreen input discarded: {}", request.slot);
                 if matches!(request.slot, FsScriptInput::Script(_)) {
                     frame.notices.push(ScriptFeedback::Warning(format!(
                         "スクリプト操作 {}: 同じフレームの追加の要求を破棄しました",
@@ -38398,10 +38389,11 @@ impl App {
         {
             let additional = std::mem::take(&mut request.duplicate_slots);
             for request in std::iter::once(request).chain(additional) {
-                crate::logger::log(format!(
+                crate::log!(
                     "fullscreen input discarded entry={:?} action={}: {reason}",
-                    request.entry, request.slot
-                ));
+                    request.entry,
+                    request.slot
+                );
                 if matches!(request.slot, FsScriptInput::Script(_)) {
                     frame.notices.push(ScriptFeedback::Warning(format!(
                         "スクリプト操作 {}: {reason}",
@@ -43180,7 +43172,7 @@ impl App {
             ctrl_d_count as i32
         };
         if ctrl_nav_delta != 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[input-nav] source=fullscreen-egui action={} fs_idx={fs_idx} \
                  ctrl_down_count={ctrl_d_count} ctrl_up_count={ctrl_u_count} \
                  mouse_back={mouse_back} mouse_forward={mouse_forward} \
@@ -43190,7 +43182,7 @@ impl App {
                 } else {
                     "ctrl_nav_back"
                 }
-            ));
+            );
             self.apply_fullscreen_shared_key_action(
                 ctx,
                 fs_idx,
@@ -46262,7 +46254,7 @@ impl App {
                 || should_claim_native_focus
                 || claim_debounced
             {
-                crate::logger::log(format!(
+                crate::log!(
                     "[fs-focus] prev_foreground=0x{:x} foreground=0x{:x} post_foreground=0x{:x} fullscreen=0x{:x} prev_foreign={} current_foreign={} vst_gui_visible={} viewport_focused={} suppress={} native_claim={} claim_debounced={} set_foreground={} attach_thread_input={} set_active={} set_focus={}",
                     prev_foreground_hwnd,
                     focus.foreground_hwnd,
@@ -46279,7 +46271,7 @@ impl App {
                     focus.attach_thread_input_ok,
                     focus.set_active_ok,
                     focus.set_focus_ok
-                ));
+                );
             }
             if focus_restore_click {
                 if should_claim_native_focus && !claim_debounced && z_order_permitted {
@@ -48350,10 +48342,10 @@ impl App {
                         "スクリプト操作 {slot}: 保留されたホイールの処理内では実行できませんでした"
                     )));
                 } else {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "Assigned image action {}: deferred wheel has no drawing owner",
                         request.slot
-                    ));
+                    );
                 }
             }
             FsSecondaryInputOutcome::CompletedClose(results) => {
@@ -50530,9 +50522,7 @@ impl App {
         slice: Option<crate::page_split::PageSlice>,
     ) -> crate::app::ActionAdmission {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log(
-                "remote_ipc: rejected fullscreen navigation open outside Local phase",
-            );
+            crate::log!("remote_ipc: rejected fullscreen navigation open outside Local phase");
             return crate::app::ActionAdmission::Rejected;
         }
         let Some(idx) = self.poll_and_remap_book_target(ctx, idx) else {
@@ -51358,7 +51348,7 @@ impl App {
         {
             if self.fullscreen_context_navigation_in_progress() {
                 self.note_fullscreen_nav_request_dropped();
-                crate::logger::log("[NAV] boundary advance dropped during context navigation");
+                crate::log!("[NAV] boundary advance dropped during context navigation");
                 return false;
             }
             if at_end {
@@ -52318,7 +52308,7 @@ impl App {
             && self.fullscreen_folder_navigation_in_progress()
         {
             self.note_fullscreen_nav_request_dropped();
-            crate::logger::log("[NAV] page input dropped during folder navigation");
+            crate::log!("[NAV] page input dropped during folder navigation");
             return close_results;
         }
         // Own manual navigation and slideshow timers at their common boundary.
@@ -53049,11 +53039,11 @@ impl App {
                     self.update_fs_page_turn_burst_after_navigation(ctx, fs_idx, None);
                     // 境界到達: 中央にヒントを出す (nav_delta > 0 なら末尾)
                     self.finish_manual_page_navigation_at_edge(ctx, fs_idx, nav_delta > 0, false);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[NAV] adjacent_navigable_idx returned None: fs_idx={fs_idx}, delta={nav_delta}, items={}, visible={}",
                         self.items.len(),
                         display_order.len()
-                    ));
+                    );
                 }
             }
             finish_fs_navigation_perf_span(
@@ -53248,9 +53238,8 @@ impl App {
         let pixels = match self.fs_cache.get(&idx) {
             Some(FsCacheEntry::Static { pixels, .. }) => pixels.clone(),
             _ => {
-                crate::logger::log(
+                crate::log!(
                     "[margin-fit diag] pixels 未取得 (再デコード待ち)。少し待って再度トグル"
-                        .to_string(),
                 );
                 return;
             }
@@ -53263,7 +53252,7 @@ impl App {
             ),
             None => "None (通常フィット)".to_string(),
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[margin-fit diag] idx={} orig={}x{} downscaled={}x{} margin_luma={} border_frac={:.2} min_area={} tol={} 成分数={} 最終bbox={}",
             idx,
             pixels.resolution()[0],
@@ -53276,7 +53265,7 @@ impl App {
             diag.tol,
             diag.components.len(),
             bbox_s
-        ));
+        );
         // 実際にカットされる成分 (= 最終 bbox の外へはみ出すもの) を上位5件だけ要約。原因
         // 切り分け (番号/ゴミが切られているか・面積いくつか) に一番効くのでこれだけ残す。
         // 詳しい全成分ダンプが要るときは margin_fit::diagnose の結果をここで展開すればよい。
@@ -54361,19 +54350,15 @@ impl App {
                         );
                         self.slideshow_next_at = now + self.slideshow_continuous_wait_duration();
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "slideshow",
                                 "continuous_scroll_end",
-                                None,
-                                self.input_seq,
-                                &[
-                                    ("idx", serde_json::Value::from(fs_idx as u64)),
-                                    (
-                                        "scroll",
-                                        serde_json::Value::from(self.fs_vertical_scroll as f64),
-                                    ),
-                                    ("max", serde_json::Value::from(max_scroll as f64)),
-                                ],
+                                seq = self.input_seq,
+                                {
+                                    "idx": fs_idx as u64,
+                                    "scroll": self.fs_vertical_scroll as f64,
+                                    "max": max_scroll as f64,
+                                },
                             );
                         }
                         ctx.request_repaint_after(
@@ -54386,19 +54371,15 @@ impl App {
                         self.fs_vertical_scroll =
                             start_scroll + (target_scroll - start_scroll) * eased;
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "slideshow",
                                 "continuous_scroll_step",
-                                None,
-                                self.input_seq,
-                                &[
-                                    ("idx", serde_json::Value::from(fs_idx as u64)),
-                                    ("t", serde_json::Value::from(t as f64)),
-                                    (
-                                        "scroll",
-                                        serde_json::Value::from(self.fs_vertical_scroll as f64),
-                                    ),
-                                ],
+                                seq = self.input_seq,
+                                {
+                                    "idx": fs_idx as u64,
+                                    "t": t as f64,
+                                    "scroll": self.fs_vertical_scroll as f64,
+                                },
                             );
                         }
                         ctx.request_repaint();
@@ -54448,21 +54429,17 @@ impl App {
                 history_trigger: slideshow_history_trigger(),
             });
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "slideshow",
                 "continuous_scroll_begin",
-                None,
-                self.input_seq,
-                &[
-                    ("idx", serde_json::Value::from(fs_idx as u64)),
-                    ("from", serde_json::Value::from(current as f64)),
-                    ("to", serde_json::Value::from(target as f64)),
-                    ("max", serde_json::Value::from(max_scroll as f64)),
-                    (
-                        "duration_ms",
-                        serde_json::Value::from(duration.as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "idx": fs_idx as u64,
+                    "from": current as f64,
+                    "to": target as f64,
+                    "max": max_scroll as f64,
+                    "duration_ms": duration.as_secs_f64() * 1000.0,
+                },
             );
         }
         ctx.request_repaint();
@@ -54560,9 +54537,7 @@ impl App {
             return;
         }
         if let Err(error) = self.persist_current_final_cover_spread_preference(preference) {
-            crate::logger::log(format!(
-                "spread: failed to save final-cover preference: {error}"
-            ));
+            crate::log!("spread: failed to save final-cover preference: {error}");
             return;
         }
         self.final_cover_spread_preference = preference;
@@ -54619,9 +54594,7 @@ impl App {
             return;
         }
         if let Err(error) = self.persist_current_singleton_spread_endpoint_preferences(preference) {
-            crate::logger::log(format!(
-                "spread: failed to save singleton placement preference: {error}"
-            ));
+            crate::log!("spread: failed to save singleton placement preference: {error}");
             return;
         }
         self.singleton_spread_endpoint_preferences = preference;
@@ -54655,9 +54628,7 @@ impl App {
                 .map_err(|error| error.to_string())
         })();
         if let Err(error) = result {
-            crate::logger::log(format!(
-                "spread: failed to save page-alone preference: {error}"
-            ));
+            crate::log!("spread: failed to save page-alone preference: {error}");
             return;
         }
         retire_spread_step(&mut self.spread_step);
@@ -54995,7 +54966,7 @@ impl App {
         let persisted = match self.persist_spread_presentation(mode, self.reading_flow, direction) {
             Ok(persisted) => persisted,
             Err(error) => {
-                crate::logger::log(format!("spread: failed to save mode: {error}"));
+                crate::log!("spread: failed to save mode: {error}");
                 return false;
             }
         };
@@ -55352,7 +55323,7 @@ impl App {
         }
         let previous_surface = self.capture_book_mode_transition(mode);
         if let Err(error) = self.persist_fullscreen_view_mode(mode) {
-            crate::logger::log(format!("spread: failed to save view mode: {error}"));
+            crate::log!("spread: failed to save view mode: {error}");
             return;
         }
         retire_spread_step(&mut self.spread_step);
@@ -55397,7 +55368,7 @@ impl App {
         let persisted = match persisted {
             Ok(persisted) => persisted,
             Err(error) => {
-                crate::logger::log(format!("spread: failed to save reading flow: {error}"));
+                crate::log!("spread: failed to save reading flow: {error}");
                 return;
             }
         };
@@ -55470,7 +55441,7 @@ impl App {
         if let Err(error) =
             self.persist_spread_presentation(proposed_mode, self.reading_flow, direction)
         {
-            crate::logger::log(format!("spread: failed to save reading direction: {error}"));
+            crate::log!("spread: failed to save reading direction: {error}");
             return;
         }
         self.reset_live_spread_shift(false);
@@ -58031,13 +58002,13 @@ impl App {
         };
         let canonical_size = self.source_dims_for_idx(idx);
         if !compare_source_size_matches_canonical(job.source.resolution(), canonical_size) {
-            crate::logger::log(format!(
+            crate::log!(
                 "compare source withheld: idx={} source={}x{} canonical={:?}",
                 idx,
                 job.source.resolution()[0],
                 job.source.resolution()[1],
                 canonical_size,
-            ));
+            );
             return Ok(CapturePixelJobPreparation::WaitingForSource);
         }
         Ok(CapturePixelJobPreparation::Ready(job))
@@ -58158,7 +58129,7 @@ impl App {
             .map_or(0, crate::app::ComparePreparedPair::allocated_cpu_bytes);
         self.compare_preparation.invalidate();
         self.clear_compare_gpu_pair();
-        crate::logger::log(format!(
+        crate::log!(
             "[compare-memory] stage=prepare-start target={}x{} current_input={}x{} pinned_input={}x{} scope={} output={} cpu_total_bytes=0 released_cpu_bytes={} gpu_total_bytes=0 old_pair_release=before_worker",
             expected_target_size[0],
             expected_target_size[1],
@@ -58169,7 +58140,7 @@ impl App {
             scope.label(),
             request.output.label(),
             released_cpu_bytes,
-        ));
+        );
         let (tx, rx) = std::sync::mpsc::channel();
         let key = self.next_compare_prepared_key();
         let current_geometry = crate::app::CompareSourceGeometry::from_job(&current_job);
@@ -64608,19 +64579,16 @@ impl App {
             !was_visible
         });
         if became_visible && crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "colorize_wait_indicator",
-                self.perf_item_key(target_idx).as_deref(),
-                self.input_seq,
-                &[
-                    ("idx", serde_json::Value::from(target_idx)),
-                    (
-                        "items_generation",
-                        serde_json::Value::from(self.items_generation),
-                    ),
-                    ("reason", serde_json::Value::from("source_reload")),
-                ],
+                optional_key = self.perf_item_key(target_idx).as_deref(),
+                seq = self.input_seq,
+                {
+                    "idx": target_idx,
+                    "items_generation": self.items_generation,
+                    "reason": "source_reload",
+                },
             );
         }
         if presentation.register(line, None) {
@@ -64714,31 +64682,24 @@ impl App {
             );
             let upload_ms = t_up.elapsed().as_secs_f64() * 1000.0;
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "fs",
                     "comic_composite_build",
-                    None,
-                    0,
-                    &[
-                        (
-                            "ms",
-                            (stamp_decode_ms + bake_ms + composite_ms + upload_ms).into(),
-                        ),
-                        ("stamp_decode_ms", stamp_decode_ms.into()),
-                        ("bake_ms", bake_ms.into()),
-                        ("composite_ms", composite_ms.into()),
-                        ("upload_ms", upload_ms.into()),
-                        ("w", (w as u64).into()),
-                        ("h", (h as u64).into()),
-                        ("objs", (objs as u64).into()),
-                        (
-                            "stamp_cache_updates",
-                            (stamp_cache_updates_len as u64).into(),
-                        ),
-                        ("preview_scale", (p.preview_scale as u64).into()),
-                        ("idx", (i as u64).into()),
-                        ("worker", true.into()),
-                    ],
+                    seq = 0,
+                    {
+                        "ms": (stamp_decode_ms + bake_ms + composite_ms + upload_ms),
+                        "stamp_decode_ms": stamp_decode_ms,
+                        "bake_ms": bake_ms,
+                        "composite_ms": composite_ms,
+                        "upload_ms": upload_ms,
+                        "w": (w as u64),
+                        "h": (h as u64),
+                        "objs": (objs as u64),
+                        "stamp_cache_updates": (stamp_cache_updates_len as u64),
+                        "preview_scale": (p.preview_scale as u64),
+                        "idx": (i as u64),
+                        "worker": true,
+                    },
                 );
             }
             self.comic_cache.insert(
@@ -65560,14 +65521,14 @@ impl App {
             .name("video-frame-copy".into())
             .spawn(move || match crate::video::screenshot::capture_frame(&path, target_secs, user_rotation) {
                 Ok(frame) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video frame copied to clipboard: target={:.3}s decoded_target={:.3}s {}x{} {}",
                         target_secs,
                         frame.target_secs,
                         frame.width,
                         frame.height,
                         path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                    ));
+                    );
                     crate::ui_dialogs::context_menu::copy_rgba_image_to_clipboard_async_seq(
                         frame.width,
                         frame.height,
@@ -65576,10 +65537,10 @@ impl App {
                     );
                 }
                 Err(err) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "video frame copy failed: target={target_secs:.3}s {}: {err}",
                         path.display()
-                    ));
+                    );
                 }
             })
             .ok();
@@ -65610,14 +65571,14 @@ impl App {
                 let result = match crate::video::screenshot::capture_frame(&worker_path, target_secs, user_rotation)
                 {
                     Ok(frame) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video frame captured for save: target={:.3}s decoded_target={:.3}s {}x{} {}",
                             target_secs,
                             frame.target_secs,
                             frame.width,
                             frame.height,
                             worker_path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                        ));
+                        );
                         crate::capture::save_rgba_unique(
                             &output_dir,
                             &basename,
@@ -65889,7 +65850,7 @@ impl App {
             let reused = self.compare_prepared_pair_matches(fs_idx);
             if reused {
                 if let Some(pair) = self.compare_preparation.prepared_pair() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[compare-memory] stage=pinned-ready-reused target={}x{} current_input={}x{} pinned_input={}x{} output=pinned-texture switch_ms={:.3} cpu_total_bytes={} gpu_textures={} worker_started=false",
                         pair.target_size[0],
                         pair.target_size[1],
@@ -65900,7 +65861,7 @@ impl App {
                         switch_started.elapsed().as_secs_f64() * 1000.0,
                         pair.allocated_cpu_bytes(),
                         pair.managed_gpu_texture_count(),
-                    ));
+                    );
                 }
                 ctx.request_repaint();
             } else {
@@ -66481,7 +66442,7 @@ impl App {
                     );
                 }
                 Err(err) => {
-                    crate::logger::log(format!("image capture clipboard failed: {err}"));
+                    crate::log!("image capture clipboard failed: {err}");
                 }
             })
             .ok();
@@ -66698,10 +66659,10 @@ impl App {
                         Ok(source) => sources.push(source),
                         Err(err) => {
                             errors.push(err.clone());
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "book add skip stack member {}: {err}",
                                 member_path.display()
-                            ));
+                            );
                         }
                     }
                 }
@@ -66721,7 +66682,7 @@ impl App {
                 Ok(source) => sources.push(source),
                 Err(err) => {
                     errors.push(err.clone());
-                    crate::logger::log(format!("book add skip idx={idx}: {err}"));
+                    crate::log!("book add skip idx={idx}: {err}");
                 }
             }
         }
@@ -67180,9 +67141,9 @@ impl App {
                     {
                         crate::ai::runtime::AiRuntimeInitWait::Ready(runtime) => Some(runtime),
                         crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "book-composite: AI runtime unavailable; using diffusion fallback: {error}"
-                            ));
+                            );
                             None
                         }
                         crate::ai::runtime::AiRuntimeInitWait::Cancelled => {
@@ -68608,7 +68569,7 @@ impl App {
                     // 進捗ダイアログを 1 フレで上書きしてしまう。
                     // 終了状態があればダイアログ表示を維持する。
                     if pending.end.is_none() {
-                        crate::logger::log("export worker disconnected without terminal event");
+                        crate::log!("export worker disconnected without terminal event");
                         toast = Some("エクスポート worker が中断されました".to_string());
                         clear_pending = true;
                     }
@@ -69156,7 +69117,7 @@ impl App {
             .keymap
             .consume_action(ctx, KeyAction::VideoExternalPlayer);
         if shift_enter {
-            crate::logger::log("video Shift+Enter pressed → external player".to_string());
+            crate::log!("video Shift+Enter pressed → external player");
         }
         // 再生 / 一時停止トグル。Shift+Enter は上で先に取っているので残らない。
         let play_pause = self.keymap.consume_action(ctx, KeyAction::VideoPlayPause);

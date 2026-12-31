@@ -316,7 +316,7 @@ impl BookBookmarkService {
                     Ok(db) => db,
                     Err(err) => {
                         let message = format!("book bookmarks: DB open failed: {err}");
-                        crate::logger::log(&message);
+                        crate::log!("book bookmarks: DB open failed: {err}");
                         // Service の生成後に DB open が失敗しても request を黙って失わない。
                         // UI は通常の event 経路で失敗を表示し、読み込み spinner も解除できる。
                         while let Ok(request) = request_rx.recv() {
@@ -1049,9 +1049,7 @@ impl BookBookmarkDb {
         let pending = match pending {
             Ok(pending) => pending,
             Err(error) => {
-                crate::logger::log(format!(
-                    "book bookmark migration journal read failed: {error}"
-                ));
+                crate::log!("book bookmark migration journal read failed: {error}");
                 return (0, Vec::new());
             }
         };
@@ -1060,9 +1058,7 @@ impl BookBookmarkDb {
         for entry in pending {
             let job_id = entry.job_id.as_str();
             if path_migration_is_active(job_id) {
-                crate::logger::log(format!(
-                    "book bookmark migration recovery skipped active writer job={job_id}"
-                ));
+                crate::log!("book bookmark migration recovery skipped active writer job={job_id}");
                 continue;
             }
             match entry.phase.as_str() {
@@ -1074,15 +1070,15 @@ impl BookBookmarkDb {
                           WHERE job_id = ?1 AND phase = ?2",
                         rusqlite::params![job_id, MIGRATION_PHASE_PREPARED],
                     ) {
-                        Ok(1) => crate::logger::log(format!(
+                        Ok(1) => crate::log!(
                             "book bookmark migration prepared intent discarded job={job_id}"
-                        )),
-                        Ok(_) => crate::logger::log(format!(
+                        ),
+                        Ok(_) => crate::log!(
                             "book bookmark migration prepared intent changed during recovery job={job_id}"
-                        )),
-                        Err(error) => crate::logger::log(format!(
+                        ),
+                        Err(error) => crate::log!(
                             "book bookmark migration prepared discard failed job={job_id}: {error}"
-                        )),
+                        ),
                     }
                 }
                 MIGRATION_PHASE_APPLYING => {
@@ -1119,9 +1115,7 @@ impl BookBookmarkDb {
                         for error in
                             crate::books::invalidate_recovered_book_video_plan(data_dir, &plan)
                         {
-                            crate::logger::log(format!(
-                                "book recovered video cache invalidation: {error}"
-                            ));
+                            crate::log!("book recovered video cache invalidation: {error}");
                         }
                     }
                     if let Err(error) = self.transition_journal_phase(
@@ -1168,15 +1162,15 @@ impl BookBookmarkDb {
                               WHERE job_id = ?1 AND phase = ?2 AND next_step = 0",
                             rusqlite::params![job_id, MIGRATION_PHASE_ROLLING_BACK],
                         ) {
-                            Ok(1) => crate::logger::log(format!(
+                            Ok(1) => crate::log!(
                                 "book bookmark migration rollback recovered job={job_id}"
-                            )),
-                            Ok(_) => crate::logger::log(format!(
+                            ),
+                            Ok(_) => crate::log!(
                                 "book bookmark migration rollback completion changed job={job_id}"
-                            )),
-                            Err(error) => crate::logger::log(format!(
+                            ),
+                            Err(error) => crate::log!(
                                 "book bookmark migration rollback journal discard failed job={job_id}: {error}"
-                            )),
+                            ),
                         },
                         Err(error) => abandoned_errors.push(self.abandon_failed_recovery(
                             &entry,
@@ -1201,9 +1195,9 @@ impl BookBookmarkDb {
             }
         }
         if affected_operations > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "book bookmark migration startup recovery affected_operations={affected_operations}"
-            ));
+            );
         }
         (affected_operations, abandoned_errors)
     }
@@ -1277,18 +1271,19 @@ impl BookBookmarkDb {
                     .join("\n")
             }
         );
-        crate::logger::log(format!(
+        crate::log!(
             "book bookmark migration startup recovery abandoned: {log_message}; operation={:?}; mappings={}",
-            entry.operation_json, entry.mappings_json
-        ));
+            entry.operation_json,
+            entry.mappings_json
+        );
         if let Err(error) = self.conn.execute(
             "DELETE FROM book_bookmark_path_migrations WHERE job_id = ?1",
             [&entry.job_id],
         ) {
-            crate::logger::log(format!(
+            crate::log!(
                 "book bookmark migration abandoned journal discard failed job={}: {error}",
                 entry.job_id
-            ));
+            );
         }
         let mappings = serde_json::from_str::<Vec<(PathBuf, PathBuf)>>(&entry.mappings_json)
             .unwrap_or_default();
@@ -1387,9 +1382,7 @@ impl BookBookmarkDb {
             "UPDATE book_bookmark_path_migrations SET diagnostic = ?1 WHERE job_id = ?2",
             rusqlite::params![diagnostic, job_id],
         );
-        crate::logger::log(format!(
-            "book bookmark migration journal retained job={job_id}: {diagnostic}"
-        ));
+        crate::log!("book bookmark migration journal retained job={job_id}: {diagnostic}");
     }
 
     fn finish_recovered_journal(&mut self, job_id: &str, mappings_json: &str) -> bool {
@@ -1405,9 +1398,7 @@ impl BookBookmarkDb {
         };
         match self.migrate_paths_with_journal(&mappings, Some(job_id)) {
             Ok(rows) => {
-                crate::logger::log(format!(
-                    "book bookmark migration journal recovered job={job_id} rows={rows}"
-                ));
+                crate::log!("book bookmark migration journal recovered job={job_id} rows={rows}");
                 true
             }
             Err(error) => {

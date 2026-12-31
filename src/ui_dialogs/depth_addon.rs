@@ -285,7 +285,7 @@ impl App {
             if let Some(result) = result {
                 self.depth_setup.folder_result = None;
                 if let Err(error) = result {
-                    crate::logger::log(format!("[Depth addon] open folder: {error}"));
+                    crate::log!("[Depth addon] open folder: {error}");
                     self.depth_setup.set_dialog_phase(Dialog::Error(error));
                 }
             }
@@ -315,7 +315,7 @@ impl App {
                 }
                 AddonEvent::Removed => self.depth_setup.dialog = None,
                 AddonEvent::Error { message } => {
-                    crate::logger::log(format!("[Depth addon] {message}"));
+                    crate::log!("[Depth addon] {message}");
                     self.show_feedback_result(
                         "3D 写真モデルの処理に失敗しました".into(),
                         crate::feedback::FeedbackKind::Error,

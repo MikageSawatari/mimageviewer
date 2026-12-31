@@ -792,10 +792,10 @@ fn report_catalog_error(
             .errors
             .push(format!("{}: {error}", scope.display()));
     } else {
-        crate::logger::log(format!(
+        crate::log!(
             "cover rotation cache: retired catalog skipped {}: {error}",
             scope.display()
-        ));
+        );
     }
 }
 
@@ -870,12 +870,12 @@ fn source_hint_for_existing_page_key(key: &str) -> Option<SourceHint> {
 pub(crate) fn run_invalidation(mut request: InvalidationRequest) -> InvalidationCompletion {
     let started = std::time::Instant::now();
     let mut completion = InvalidationCompletion::default();
-    crate::logger::log(format!(
+    crate::log!(
         "cover rotation cache: begin keys={} sources={} scopes={}",
         request.changed_keys.len(),
         request.source_hints.len(),
         request.scopes.len()
-    ));
+    );
     for key in &request.changed_keys {
         // A mounted ZipDir is not the whole book. Existing typed alias facts can
         // establish its outer owner without reinterpreting any entry delimiter.
@@ -944,9 +944,7 @@ pub(crate) fn run_invalidation(mut request: InvalidationRequest) -> Invalidation
             .iter()
             .any(|hint| hint.contains_page_key(key))
         {
-            crate::logger::log(format!(
-                "cover rotation cache: could not resolve changed page {key}"
-            ));
+            crate::log!("cover rotation cache: could not resolve changed page {key}");
         }
     }
     let mut merged: Vec<SourceHint> = Vec::new();

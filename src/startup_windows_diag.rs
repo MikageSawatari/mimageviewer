@@ -862,10 +862,10 @@ fn worker(rx: Receiver<Record>, ready: mpsc::Sender<()>, header: SafeFields) {
         "stop_reason": if session.stop.load(Ordering::Relaxed) { "core_returned" } else if session.visible_qpc.load(Ordering::Acquire) != 0 { "visible_commit_plus_one_second_or_cap" } else { "ten_second_cap" });
     if let Some(path) = session.log_path.get() {
         if let Err(error) = write_log(path, &header, &mut collector.records, &footer) {
-            crate::logger::log(format!(
+            crate::log!(
                 "startup window diagnostics: could not write {}: {error}",
                 path.display()
-            ));
+            );
         }
     } else {
         eprintln!(

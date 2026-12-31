@@ -414,27 +414,20 @@ pub(crate) fn prepare_collection_registrations(
         progress(index + 1, total);
     }
     if let Some(start) = perf_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "classify",
-            None,
-            0,
-            &[
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("candidates", serde_json::Value::from(total)),
-                ("completed", serde_json::Value::from(prepared.len())),
-                (
-                    "outcome",
-                    serde_json::Value::from(if cancel.load(Ordering::Acquire) {
-                        "cancelled"
-                    } else {
-                        "ok"
-                    }),
-                ),
-            ],
+            seq = 0,
+            {
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "candidates": total,
+                "completed": prepared.len(),
+                "outcome": if cancel.load(Ordering::Acquire) {
+            "cancelled"
+        } else {
+            "ok"
+        },
+            },
         );
     }
     prepared

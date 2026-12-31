@@ -407,19 +407,15 @@ pub(crate) fn resolve_upscale(
                     image,
                     params.manga_mono_tolerance.clamp(1, 64),
                 );
-                crate::perf::event(
+                crate::perf_event!(
                     "ai",
                     "mangajanai_monochrome",
-                    None,
-                    0,
-                    &[
-                        (
-                            "ms",
-                            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        ("height", serde_json::json!(h)),
-                        ("monochrome", serde_json::json!(mono)),
-                    ],
+                    seq = 0,
+                    {
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                        "height": h,
+                        "monochrome": mono,
+                    },
                 );
                 mono
             }

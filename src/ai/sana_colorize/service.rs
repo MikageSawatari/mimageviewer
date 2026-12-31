@@ -1640,17 +1640,16 @@ fn admission_event(model: &str, admission: &Admission, revision: u64, cancelled:
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "ai_colorize",
         "admission",
-        None,
-        0,
-        &[
-            ("model", model.into()),
-            ("state", format!("{admission:?}").into()),
-            ("revision", revision.into()),
-            ("cancelled", cancelled.into()),
-        ],
+        seq = 0,
+        {
+            "model": model,
+            "state": format!("{admission:?}"),
+            "revision": revision,
+            "cancelled": cancelled,
+        },
     );
 }
 
@@ -1895,9 +1894,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                         })
                     }
                     Err(SessionLoadError::DirectMlUnavailable(reason)) => {
-                        crate::logger::log(format!(
-                            "[AI colorize] DirectML session load failed: {reason}"
-                        ));
+                        crate::log!("[AI colorize] DirectML session load failed: {reason}");
                         provider_failure = Some(reason);
                     }
                     Err(SessionLoadError::Failed(reason)) => model_failure = Some(reason),
@@ -1935,9 +1932,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 // changed during inference. Release before resolving RunStop.
                 if device_lost {
                     runner.release_sessions();
-                    crate::logger::log(
-                        "[AI colorize] device lost during inference: sessions released",
-                    );
+                    crate::log!("[AI colorize] device lost during inference: sessions released");
                 }
                 inference_ms = finished_at.duration_since(started).as_secs_f64() * 1000.0;
                 result.map_err(|error| error.reason)
@@ -2006,7 +2001,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                     }
                     Ok(None) => None, // No subscribers is cancellation, never failure.
                     Err(reason) => {
-                        crate::logger::log(format!("[AI colorize] inference failed: {reason}"));
+                        crate::log!("[AI colorize] inference failed: {reason}");
                         state.failed.insert(request.key, reason.clone());
                         Some(TicketState::Failed(reason))
                     }

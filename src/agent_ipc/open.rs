@@ -407,7 +407,7 @@ impl OpenController {
                             .map(mimageviewer_agent_ipc::Payload::OperationScript)
                         }
                         _ => {
-                            crate::logger::log("agent_ipc: tool=operation_script read_failed");
+                            crate::log!("agent_ipc: tool=operation_script read_failed");
                             Err(super::error(
                                 ErrorCode::Internal,
                                 "操作のスクリプトを読み込めませんでした",

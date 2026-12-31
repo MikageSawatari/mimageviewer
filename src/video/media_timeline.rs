@@ -17,9 +17,7 @@ impl MediaTimeline {
         let start = unsafe { (*input.as_ptr()).start_time };
         let timeline = Self::from_demuxer_start(name, start);
         if Self::rebases_demuxer(name) && start == ffmpeg_the_third::ffi::AV_NOPTS_VALUE {
-            crate::logger::log(format!(
-                "video timeline: demuxer={name} missing start time; origin=0"
-            ));
+            crate::log!("video timeline: demuxer={name} missing start time; origin=0");
         }
         timeline
     }

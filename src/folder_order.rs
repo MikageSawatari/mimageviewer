@@ -875,7 +875,7 @@ impl FolderOrderService {
         wake.notify_one();
         if let Some(worker) = self.worker.take() {
             if worker.join().is_err() {
-                crate::logger::log("folder_order: worker failed during shutdown".to_owned());
+                crate::log!("folder_order: worker failed during shutdown");
             }
         }
     }
@@ -896,7 +896,7 @@ fn run_actor(queue: SharedQueue, completions: mpsc::Sender<FolderOrderCompletion
     let _guard = ActorGuard(queue.clone());
     let mut db = FolderOrderDb::open_at(&path);
     if let Err(error) = &db {
-        crate::logger::log(format!("folder_order: open failed: {error}"));
+        crate::log!("folder_order: open failed: {error}");
     }
     // No request may execute before the complete initial key set is available.
     // Failure leaves the index unready and all requests receive the same typed
@@ -910,7 +910,7 @@ fn run_actor(queue: SharedQueue, completions: mpsc::Sender<FolderOrderCompletion
                 .record_index
                 .publish(keys),
             Err(error) => {
-                crate::logger::log(format!("folder_order: index read failed: {error}"));
+                crate::log!("folder_order: index read failed: {error}");
                 db = Err(error);
             }
         }
@@ -937,21 +937,18 @@ fn run_actor(queue: SharedQueue, completions: mpsc::Sender<FolderOrderCompletion
                 };
                 if let Err(error) = &result {
                     blocked.insert(folder.clone(), error.clone());
-                    crate::logger::log(format!("folder_order: read failed for {folder}: {error}"));
+                    crate::log!("folder_order: read failed for {folder}: {error}");
                 }
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "folder_order",
                         "read",
-                        Some(&folder),
-                        0,
-                        &[
-                            (
-                                "ms",
-                                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("ok", serde_json::json!(result.is_ok())),
-                        ],
+                        optional_key = Some(&folder),
+                        seq = 0,
+                        {
+                            "ms": started.elapsed().as_secs_f64() * 1000.0,
+                            "ok": result.is_ok(),
+                        },
                     );
                 }
                 let _ = reply.send(result);
@@ -996,25 +993,22 @@ fn run_actor(queue: SharedQueue, completions: mpsc::Sender<FolderOrderCompletion
             }
         };
         if let Err(error) = &result {
-            crate::logger::log(format!(
+            crate::log!(
                 "folder_order: {operation:?} failed for {folder} revision {revision}: {error}"
-            ));
+            );
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "folder_order",
                 "write",
-                Some(&folder),
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("revision", serde_json::json!(revision)),
-                    ("operation", serde_json::json!(format!("{operation:?}"))),
-                    ("ok", serde_json::json!(result.is_ok())),
-                ],
+                optional_key = Some(&folder),
+                seq = 0,
+                {
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "revision": revision,
+                    "operation": format!("{operation:?}"),
+                    "ok": result.is_ok(),
+                },
             );
         }
         let _ = completions.send(FolderOrderCompletion {

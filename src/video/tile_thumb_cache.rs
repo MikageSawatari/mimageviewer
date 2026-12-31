@@ -143,10 +143,7 @@ impl TileThumbCache {
             )
             .unwrap_or(false);
         if is_v1 {
-            crate::logger::log(
-                "video_tile_thumbs: migrating v1 (interval_ms+slot) → v2 (timestamp_ms)"
-                    .to_string(),
-            );
+            crate::log!("video_tile_thumbs: migrating v1 (interval_ms+slot) → v2 (timestamp_ms)");
             conn.execute_batch(
                 "BEGIN;
                  CREATE TABLE video_tile_thumbs_v2 (
@@ -692,7 +689,7 @@ impl TileThumbCache {
         // VACUUM は autocommit 外で実行 (DELETE は execute() の単発なのでこの時点で
         // 既に commit 済み)。VACUUM 失敗は致命的ではないので log だけ残して継続。
         if let Err(e) = conn.execute_batch("VACUUM") {
-            crate::logger::log(format!("TileThumbCache::clear_all: VACUUM failed: {e}"));
+            crate::log!("TileThumbCache::clear_all: VACUUM failed: {e}");
         }
         Ok(removed)
     }
@@ -732,9 +729,7 @@ impl TileThumbCache {
         )?;
         if removed > 0 {
             if let Err(e) = conn.execute_batch("VACUUM") {
-                crate::logger::log(format!(
-                    "TileThumbCache::clear_for_folder: VACUUM failed: {e}"
-                ));
+                crate::log!("TileThumbCache::clear_for_folder: VACUUM failed: {e}");
             }
         }
         Ok(removed)

@@ -214,7 +214,7 @@ pub(crate) fn spawn_open(
                         ExternalOpenFailure::AiWebClipboardSkipped
                     }
                     ClipboardImageWriteResult::Failed(_) => {
-                        crate::logger::log("external_open ai_web clipboard failed");
+                        crate::log!("external_open ai_web clipboard failed");
                         ExternalOpenFailure::AiWebClipboardFailed
                     }
                 };
@@ -222,17 +222,15 @@ pub(crate) fn spawn_open(
             }
             let result = opener.open(&target);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "ext",
                     "open_end",
-                    None,
-                    0,
-                    &[
-                        // `kind` is reserved for the event name by perf::event.
-                        ("target_kind", kind.into()),
-                        ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                        ("ok", result.is_ok().into()),
-                    ],
+                    seq = 0,
+                    {
+                        "target_kind": kind,
+                        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                        "ok": result.is_ok(),
+                    },
                 );
             }
             match result {

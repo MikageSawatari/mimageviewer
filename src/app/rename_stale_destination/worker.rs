@@ -135,8 +135,8 @@ impl App {
                         || source_covers_destination(&destination, &mapping.new_path)
                 })
             {
-                crate::logger::log(
-                    "[RENAME-PARK] overlapping boot-retry migration; continuing without waiting",
+                crate::log!(
+                    "[RENAME-PARK] overlapping boot-retry migration; continuing without waiting"
                 );
             }
         }
@@ -378,21 +378,17 @@ fn run_parking_in_range(
         Vec::new()
     };
     report.migration.errors.extend(errors);
-    crate::perf::event(
+    crate::perf_event!(
         "rename",
         "park_stale_destination",
-        None,
-        0,
-        &[
-            (
-                "elapsed_ms",
-                serde_json::json!(started.elapsed().as_millis()),
-            ),
-            ("range", serde_json::json!(format!("{range:?}"))),
-            ("archives", serde_json::json!(report.cache_pairs.len())),
-            ("rows", serde_json::json!(report.migration.rows)),
-            ("errors", serde_json::json!(report.migration.errors.len())),
-        ],
+        seq = 0,
+        {
+            "elapsed_ms": started.elapsed().as_millis(),
+            "range": format!("{range:?}"),
+            "archives": report.cache_pairs.len(),
+            "rows": report.migration.rows,
+            "errors": report.migration.errors.len(),
+        },
     );
     ParkingResult {
         report,

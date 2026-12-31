@@ -381,7 +381,10 @@ fn layer_field(layer: Option<egui::LayerId>) -> SafeText {
                 egui::Order::Tooltip => "Tooltip",
                 egui::Order::Debug => "Debug",
             };
-            safe_format!("{order}:{}", format!("{:016x}", l.id.value()))
+            safe_format!(
+                "{order}:{}",
+                mimageviewer_safe_log::StableId::new(l.id.value())
+            )
         },
     )
 }
@@ -418,7 +421,7 @@ mod tests {
         let field = layer_field(Some(egui::LayerId::new(egui::Order::Middle, id)));
         assert_eq!(
             field.as_str(),
-            safe_format!("Middle:{}", format!("{:016x}", id.value())).as_str()
+            safe_format!("Middle:{}", format!("0x{:016x}", id.value())).as_str()
         );
         assert!(field.as_str().starts_with("Middle:<s "));
         assert_eq!(layer_field(None).as_str(), "None");

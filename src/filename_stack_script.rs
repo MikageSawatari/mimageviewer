@@ -102,12 +102,12 @@ pub fn active_script_source() -> String {
     if let Ok(meta) = std::fs::metadata(&path)
         && meta.len() > MAX_SCRIPT_BYTES
     {
-        crate::logger::log(format!(
+        crate::log!(
             "stack script too large ({} bytes > {} cap), using builtin default: {}",
-            meta.len(),
+            mimageviewer_safe_log::RoundedBytes::new(meta.len()),
             MAX_SCRIPT_BYTES,
             path.display()
-        ));
+        );
         return DEFAULT_SCRIPT.to_string();
     }
     match std::fs::read_to_string(&path) {

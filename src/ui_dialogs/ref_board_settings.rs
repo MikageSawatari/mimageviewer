@@ -20,7 +20,7 @@ fn save_failed(
     service: &crate::ref_board::service::RefBoardService,
     error: impl std::fmt::Display,
 ) {
-    crate::logger::log(format!("[RefBoard] Board settings save failed: {error}"));
+    crate::log!("[RefBoard] Board settings save failed: {error}");
     service.notify_settings_save_failed();
 }
 
@@ -128,9 +128,7 @@ impl FolderUi {
                     Err("保存先を確認中です".into())
                 };
                 if let Err(error) = &result {
-                    crate::logger::log(format!(
-                        "[RefBoard] History folder operation failed: {error}"
-                    ));
+                    crate::log!("[RefBoard] History folder operation failed: {error}");
                 }
                 let _ = send.send(result);
                 ctx.request_repaint();
@@ -138,9 +136,7 @@ impl FolderUi {
         *self = match result {
             Ok(_detached) => Self::Pending(receive),
             Err(error) => {
-                crate::logger::log(format!(
-                    "[RefBoard] Cannot start history folder operation: {error}"
-                ));
+                crate::log!("[RefBoard] Cannot start history folder operation: {error}");
                 Self::Message(format!("保存先の操作を開始できませんでした: {error}"))
             }
         };

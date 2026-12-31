@@ -913,7 +913,7 @@ impl EngineActor {
             }
             DecoderEvent::Failed { reason } => {
                 self.discard_playback_start();
-                crate::logger::log(format!("[engine] decoder failed: {reason}"));
+                crate::log!("[engine] decoder failed: {reason}");
                 // 致命的エラー: state を Idle に戻す (run loop は別途 channel close で抜ける)
                 self.transition_to_loading(self.clock.anchor().pts_secs);
                 self.state = EngineState::Idle;

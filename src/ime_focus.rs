@@ -258,9 +258,9 @@ fn log_key_diagnostic(diagnostic: &TextInputKeyDiagnostic, focused_after: Option
         if anomalous || reserve_routine_diagnostic_bytes(line.len()) {
             crate::logger::log(line);
         } else if !TEXT_INPUT_KEY_DIAGNOSTIC_BUDGET_NOTICE_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::logger::log(
+            crate::log!(
                 "[text-input-key] routine diagnostic budget exhausted; further routine records \
-                 are suppressed, anomaly records remain enabled",
+                 are suppressed, anomaly records remain enabled"
             );
         }
     }

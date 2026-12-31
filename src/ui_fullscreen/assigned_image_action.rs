@@ -228,10 +228,10 @@ impl App {
                 || identity.destination != pass_destination
                 || *identity != self.assigned_image_identity()
             {
-                crate::logger::log(format!(
+                crate::log!(
                     "Assigned image action discarded: {}: display replaced or earlier navigation",
                     press.action.ini_name()
-                ));
+                );
                 return;
             }
             match self.run_assigned_action(
@@ -254,15 +254,13 @@ impl App {
                     }
                 }
                 crate::app::assigned_action::AssignedOutcome::Rejected(reason) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "Assigned image action rejected: {}: {reason}",
                         press.action.ini_name()
-                    ))
+                    )
                 }
                 crate::app::assigned_action::AssignedOutcome::Executed { .. } => {
-                    crate::logger::log(
-                        "Assigned drawing input returned an immediate result".to_owned(),
-                    );
+                    crate::log!("Assigned drawing input returned an immediate result");
                 }
             }
             return;
@@ -316,10 +314,7 @@ impl App {
             return AssignedOutcome::Rejected("viewer closed");
         };
         if crate::app::operation_script_runtime::script_slot_number(press.action).is_some() {
-            crate::logger::log(format!(
-                "Noncanonical assigned script: {}",
-                press.action.ini_name()
-            ));
+            crate::log!("Noncanonical assigned script: {}", press.action.ini_name());
             return AssignedOutcome::Rejected("noncanonical script");
         }
         let video = matches!(

@@ -183,18 +183,18 @@ fn describe_selected_adapter(
         Ok(true) => AdapterKind::Integrated,
         Ok(false) => AdapterKind::Discrete,
         Err(reason) => {
-            crate::logger::log(format!("[AI] DirectML GPU UMA query failed: {reason}"));
+            crate::log!("[AI] DirectML GPU UMA query failed: {reason}");
             AdapterKind::Unknown
         }
     };
-    crate::logger::log(format!(
+    crate::log!(
         "[AI] DirectML selected GPU display: name={}, LUID={:?}, device_id={}, dedicated_bytes={}, shared_bytes={}, kind={kind:?}",
         selected.name,
         selected.luid,
         selected.device_id,
         selected.dedicated_bytes,
         selected.shared_bytes
-    ));
+    );
     AdapterDisplay {
         name: selected.name.clone(),
         device_id: selected.device_id,
@@ -720,13 +720,13 @@ fn cached_adapter(
     cache.get_or_init(|| {
             let selected = select();
             match &selected {
-                Ok(adapter) => crate::logger::log(format!(
+                Ok(adapter) => crate::log!(
                     "[AI] DirectML selected GPU: name={}, LUID={:?}, device_id={}, preference=high_performance, dedicated_bytes={}, shared_bytes={}, kind=pending",
                     adapter.name, adapter.luid, adapter.device_id, adapter.dedicated_bytes, adapter.shared_bytes
-                )),
-                Err(reason) => crate::logger::log(format!(
+                ),
+                Err(reason) => crate::log!(
                     "[AI] DirectML GPU selection unavailable, using ORT default: {reason}"
-                )),
+                ),
             }
             selected
         })
@@ -808,10 +808,11 @@ fn enumerate_and_select() -> Result<SelectedAdapter, String> {
                     Err(reason) => format!("excluded: D3D12 probe failed: {reason}"),
                 }
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] DirectML GPU candidate: rank={index}, name={}, LUID={:?}, {reason}",
-                info.name, info.luid
-            ));
+                info.name,
+                info.luid
+            );
             high_performance.push(info);
         }
         select_adapter(&high_performance, &original_order)
