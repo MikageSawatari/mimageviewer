@@ -115,7 +115,7 @@ GPT-6.3 Astra / high は REJECT (P1 2 件・P2 1 件)、agy (gemini-4-neon-high�
 - 「ごみ箱に入らなければやめる」指定 (`required_recycle_flags` と `RequiredRecycleSink` と同じ形) では、上限より大きい
   フォルダも、ごみ箱を使わない設定のフォルダも消えずに残った (B8・D4)。追記の取り消しは期待どおり。
 
-## Windows の警告を断った時に、再試行しない (案 2、未実装。版は相談中)
+## Windows の警告を断った時に、再試行しない (案 2、未実装。v6.11 で直す、2026-12-31 利用者決定)
 
 ### 原因
 - `is_retryable_shell_failure` は、`GetAnyOperationsAborted` が真なら理由を見ずに再試行の対象にする。
