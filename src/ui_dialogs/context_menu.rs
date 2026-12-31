@@ -3573,9 +3573,18 @@ impl crate::app::App {
                     false,
                 );
                 let cancel_button = show_delete_measuring_modal(ctx);
-                // Long holds or pointer movement can prevent egui from recognizing a click.
+                // Use the press edge itself: a long hold, or movement within the same
+                // frame, makes egui forget both the click and the held button.
+                let cancel_pressed = ctx.pointer_button_targets().iter().any(
+                    |&(_, button, pressed, id, eligible)| {
+                        button == egui::PointerButton::Primary
+                            && pressed
+                            && eligible
+                            && id == Some(cancel_button.id)
+                    },
+                );
                 if cancel_button.clicked()
-                    || cancel_button.is_pointer_button_down_on()
+                    || cancel_pressed
                     || keys.action == DeleteConfirmAction::Cancel
                 {
                     DeleteConfirmAction::Cancel
@@ -9754,7 +9763,8 @@ mod delete_confirm_tests {
     #[test]
     fn section1451_dialog_cancel_press_wins_over_result_and_release_does_not_reach_grid() {
         use egui_kittest::kittest::Queryable;
-        for release_inside in [true, false] {
+        for (release_inside, moves_in_press_frame) in [(true, false), (false, false), (true, true)]
+        {
             let mut f = Section1451DialogFixture::new(
                 DeleteConfirmKind::RecycleBin,
                 section1451_mixed_targets(),
@@ -9798,7 +9808,15 @@ mod delete_confirm_tests {
             harness.event(egui::Event::PointerMoved(cancel));
             harness.run_steps(1);
             harness.state().result(DeleteConfirmKind::RecycleBin);
-            harness.event(section1451_pointer_button(cancel, true));
+            if moves_in_press_frame {
+                // Both events in one frame: beyond the click distance, still on the button.
+                harness.input_mut().events.extend([
+                    section1451_pointer_button(cancel, true),
+                    egui::Event::PointerMoved(cancel + egui::vec2(8.0, 0.0)),
+                ]);
+            } else {
+                harness.event(section1451_pointer_button(cancel, true));
+            }
             harness.run_steps(1);
             assert!(!harness.state().app.show_delete_confirm);
             assert!(harness.state().started.is_empty());
