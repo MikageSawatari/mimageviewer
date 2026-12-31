@@ -371,6 +371,42 @@ struct BookManagerView<'a> {
     status: Option<&'a str>,
 }
 
+pub(crate) struct BookManagerDeleteConfirm {
+    pub(crate) name: String,
+    pub(crate) label: String,
+}
+
+impl BookManagerDeleteConfirm {
+    pub(crate) fn new(root: &std::path::Path, name: String) -> Self {
+        let label = crate::ui_dialogs::context_menu::book_delete_confirm_label(&root.join(&name));
+        Self { name, label }
+    }
+}
+
+pub(crate) fn draw_book_delete_confirm_contents(
+    ui: &mut egui::Ui,
+    label: &str,
+    mutation_enabled: bool,
+) -> (bool, bool) {
+    let width = (ui.ctx().content_rect().width() - 32.0).clamp(240.0, 420.0);
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+    ui.heading("本を削除");
+    ui.add_space(8.0);
+    ui.add(egui::Label::new(label).wrap());
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let confirmed = ui
+            .add_enabled(mutation_enabled, egui::Button::new("削除"))
+            .clicked();
+        let close = ui.button("キャンセル").clicked();
+        (confirmed, confirmed || close)
+    })
+    .inner
+}
+
 fn pinned_book_projection<'a>(
     rows: &'a [crate::books::BookInfo],
     pinned: &[String],
@@ -13329,43 +13365,17 @@ impl App {
             },
         );
         if let Some(name) = actions.delete.take() {
-            self.book_manager_delete_confirm = Some(name);
+            self.book_manager_delete_confirm = Some(BookManagerDeleteConfirm::new(&root, name));
         }
         let mut delete_request = None;
-        if let Some(name) = self.book_manager_delete_confirm.clone() {
-            let mut close_confirm = false;
-            let mut confirmed = false;
+        if let Some(confirm) = self.book_manager_delete_confirm.as_ref() {
             let response = steady_modal(ctx, egui::Id::unique("book_manager_delete_confirm_modal"))
                 .show(ctx, |ui| {
-                    ui.set_min_width(420.0);
-                    ui.heading("本を削除");
-                    ui.add_space(8.0);
-                    ui.label(format!("「{name}」を削除します。"));
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "この本に入っているページ (画像・動画) もすべて削除されます",
-                        )
-                        .weak(),
-                    );
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(mutation_enabled, egui::Button::new("削除"))
-                            .clicked()
-                        {
-                            confirmed = true;
-                            close_confirm = true;
-                        }
-                        if ui.button("キャンセル").clicked() {
-                            close_confirm = true;
-                        }
-                    });
+                    draw_book_delete_confirm_contents(ui, &confirm.label, mutation_enabled)
                 });
+            let (confirmed, close_confirm) = response.inner;
             if confirmed {
-                delete_request = Some(name);
+                delete_request = Some(confirm.name.clone());
             }
             if close_confirm || response.should_close() {
                 self.book_manager_delete_confirm = None;
@@ -30458,7 +30468,10 @@ mod book_append_target_tests {
             harness.run();
             if label == "削除" {
                 assert_eq!(
-                    app.borrow().book_manager_delete_confirm.as_deref(),
+                    app.borrow()
+                        .book_manager_delete_confirm
+                        .as_ref()
+                        .map(|confirm| confirm.name.as_str()),
                     Some(".旅行")
                 );
                 // The modal follows the manager in the accessibility tree.
@@ -30470,6 +30483,45 @@ mod book_append_target_tests {
             assert_eq!(app.settings.active_book_name, "旅行", "control={label}");
             assert!(app.settings.pinned_books.is_empty(), "control={label}");
         }
+    }
+
+    #[test]
+    fn section1446_book_delete_confirmation_keeps_open_time_label() {
+        let mut env = section1348_legacy_book_fixture();
+        env.show_book_manager = true;
+        let expected = crate::ui_dialogs::context_menu::book_delete_confirm_label(
+            &env.book_root_path().join(".旅行"),
+        );
+        let app = Rc::new(RefCell::new(env));
+        let render = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui(move |ui| render.borrow_mut().draw_book_manager(ui.ctx()));
+        harness.run();
+        harness.get_by_label("削除").click();
+        harness.run();
+        {
+            let mut app = app.borrow_mut();
+            let confirm = app.book_manager_delete_confirm.as_mut().unwrap();
+            assert_eq!(confirm.name, ".旅行");
+            assert_eq!(confirm.label, expected);
+            // The cached value is the renderer's input on every subsequent pass.
+            confirm.label = "確認を開いた時の文".into();
+        }
+        harness.run();
+        assert_eq!(
+            app.borrow()
+                .book_manager_delete_confirm
+                .as_ref()
+                .unwrap()
+                .label,
+            "確認を開いた時の文"
+        );
+        assert!(harness.query_by_label("確認を開いた時の文").is_some());
+        harness.get_by_label("キャンセル").click();
+        harness.run();
+        assert!(app.borrow().book_manager_delete_confirm.is_none());
     }
 
     #[test]

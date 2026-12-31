@@ -1857,7 +1857,8 @@ mod tests {
             name: "Book".into(),
             path: root.clone(),
             video_paths: Vec::new(),
-            leftover: None,
+            purge_deferred: false,
+            purged_pdf_password_paths: Vec::new(),
             metadata: Default::default(),
         }))
         .unwrap();
@@ -1909,7 +1910,8 @@ mod tests {
                     name: "Book".into(),
                     path: root.clone(),
                     video_paths: Vec::new(),
-                    leftover: None,
+                    purge_deferred: false,
+                    purged_pdf_password_paths: Vec::new(),
                     metadata: Default::default(),
                 }))
                 .unwrap();

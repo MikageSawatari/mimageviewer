@@ -15,7 +15,7 @@ pub const PORTABLE_METADATA_BUNDLE_DIRNAME: &str = "mimageviewer.meta.miv";
 /// mIV自身が作る持ち運び用bundleは、Hidden属性や「隠しファイルを表示」の設定に
 /// 依存せず、通常一覧・再帰ビュー・フォルダナビから常に除外する。
 pub fn is_internal_app_entry_name(name: &OsStr) -> bool {
-    // Reserved deletion staging names are internal at every location.
+    // Hide deletion staging leftovers created by versions through v6.9.0 at every location.
     if name
         .to_str()
         .and_then(|name| name.strip_prefix(".miv-book-delete-"))

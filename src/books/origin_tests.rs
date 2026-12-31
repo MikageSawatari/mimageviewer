@@ -41,9 +41,17 @@ fn source(path: &Path, name: &str, origin: BookPageOrigin) -> BookAppendPage {
 
 fn assert_clean_metadata(result: BookOpResult) {
     let metadata = match result {
-        BookOpResult::Renamed { metadata, .. }
-        | BookOpResult::Deleted { metadata, .. }
-        | BookOpResult::Reordered { metadata, .. } => metadata,
+        BookOpResult::Renamed { metadata, .. } | BookOpResult::Reordered { metadata, .. } => {
+            metadata
+        }
+        BookOpResult::Deleted {
+            metadata,
+            purge_deferred,
+            ..
+        } => {
+            assert!(!purge_deferred);
+            metadata
+        }
         BookOpResult::Transfer(summary) => summary.metadata,
         _ => panic!("expected structural operation"),
     };
@@ -205,7 +213,14 @@ fn origin1345_book_operations_preserve_exact_page_correspondence() {
             (target_two.clone(), origins[1].clone()),
         ],
     );
-    delete_book_at(data, &root, "renamed").unwrap();
+    delete_book_at(
+        data,
+        &root,
+        "renamed",
+        None,
+        crate::delete_worker::recycle_tree_for_test,
+    )
+    .unwrap();
     assert_origins(
         data,
         &[
@@ -213,7 +228,14 @@ fn origin1345_book_operations_preserve_exact_page_correspondence() {
             (target_two, origins[1].clone()),
         ],
     );
-    delete_book_at(data, &root, "target").unwrap();
+    delete_book_at(
+        data,
+        &root,
+        "target",
+        None,
+        crate::delete_worker::recycle_tree_for_test,
+    )
+    .unwrap();
     assert_origins(data, &[]);
 }
 
@@ -264,7 +286,16 @@ fn origin1345_legacy_books_operate_without_creating_origin_database_or_table() {
         }
         assert_clean_metadata(rename_book_at(data, &root, "copy", "renamed").unwrap());
         for name in ["out", "renamed", "moved"] {
-            assert_clean_metadata(delete_book_at(data, &root, name).unwrap());
+            assert_clean_metadata(
+                delete_book_at(
+                    data,
+                    &root,
+                    name,
+                    None,
+                    crate::delete_worker::recycle_tree_for_test,
+                )
+                .unwrap(),
+            );
         }
         if legacy_table_missing {
             let has_table: bool = rusqlite::Connection::open(&database)

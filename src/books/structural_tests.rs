@@ -677,11 +677,25 @@ fn structural_worker_delete_purges_metadata_but_preserves_missing_bookmark_on_re
     fixture.seed(&page, "old");
     fixture.seed(&unrelated, "other");
     let bookmarks = fixture.bookmark("source", "0001_same.jpg");
-    let result = delete_book_at(&fixture.data, &fixture.root, "source").unwrap();
-    let BookOpResult::Deleted { metadata, path, .. } = result else {
+    let result = delete_book_at(
+        &fixture.data,
+        &fixture.root,
+        "source",
+        None,
+        crate::delete_worker::recycle_tree_for_test,
+    )
+    .unwrap();
+    let BookOpResult::Deleted {
+        metadata,
+        path,
+        purge_deferred,
+        ..
+    } = result
+    else {
         panic!("expected delete");
     };
     assert_metadata(&metadata);
+    assert!(!purge_deferred);
     assert_eq!(path, fixture.root.join("source"));
     assert!(!path.exists());
     fixture.assert_page(&page, None);

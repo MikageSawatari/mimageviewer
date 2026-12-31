@@ -731,6 +731,21 @@ const DELETE_FOLDER_OMITTED_FILES_WARNING: &str =
 
 fn delete_confirm_label_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmContent {
     let kind = delete_confirm_kind_for_targets(targets);
+    delete_confirm_content_for_kind(targets, kind)
+}
+
+pub(crate) fn book_delete_confirm_label(path: &Path) -> String {
+    let target = DeleteTarget {
+        path: path.to_owned(),
+        is_folder: true,
+    };
+    delete_confirm_label_for_targets(&[target]).label
+}
+
+fn delete_confirm_content_for_kind(
+    targets: &[DeleteTarget],
+    kind: DeleteConfirmKind,
+) -> DeleteConfirmContent {
     let count = targets.len();
     let single_name = (count == 1).then(|| {
         targets[0]
@@ -7758,6 +7773,91 @@ mod delete_confirm_tests {
                 !file_label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING),
                 "file-only deletion must not show the folder warning: {file_label}"
             );
+        }
+    }
+
+    #[test]
+    fn section1446_book_delete_confirmation_matches_folder_confirmation() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("旅行");
+        std::fs::create_dir(&folder).unwrap();
+        for path in [folder, PathBuf::from("旅行")] {
+            let target = DeleteTarget::from_grid_item(&GridItem::Folder(path.clone())).unwrap();
+            assert_eq!(
+                book_delete_confirm_label(&path),
+                delete_confirm_label_for_targets(&[target]).label
+            );
+        }
+        // Both location classifications use the same folder wording, independently of the runner's drive.
+        let target =
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+        for kind in [
+            DeleteConfirmKind::RecycleBin,
+            DeleteConfirmKind::MayPermanent,
+        ] {
+            let label = delete_confirm_content_for_kind(std::slice::from_ref(&target), kind).label;
+            assert_eq!(label, build_delete_confirm_label(1, Some("旅行"), kind, 1));
+            assert!(label.contains("旅行"));
+            assert!(label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING));
+            assert_eq!(
+                label.contains("完全に削除される場合があります"),
+                kind == DeleteConfirmKind::MayPermanent
+            );
+        }
+    }
+
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        #[ignore = "review image generation"]
+        fn section1446_book_delete_confirmation_review_images() {
+            use egui_kittest::kittest::{NodeT, Queryable};
+
+            let target =
+                DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+            let dir = Path::new("target/review-images/1446");
+            std::fs::create_dir_all(dir).unwrap();
+            for (kind, kind_name) in [
+                (DeleteConfirmKind::RecycleBin, "recycle"),
+                (DeleteConfirmKind::MayPermanent, "permanent"),
+            ] {
+                let label =
+                    delete_confirm_content_for_kind(std::slice::from_ref(&target), kind).label;
+                for (theme, theme_name) in [
+                    (crate::os_theme::ResolvedTheme::Light, "light"),
+                    (crate::os_theme::ResolvedTheme::Dark, "dark"),
+                ] {
+                    let label = label.clone();
+                    let displayed = label.clone();
+                    let mut harness = crate::test_ui::builder()
+                        .with_size(egui::vec2(720.0, 480.0))
+                        .with_context_setup(move |ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            crate::os_theme::apply_resolved(ctx, theme);
+                        })
+                        .build_ui(move |ui| {
+                            steady_modal(
+                                ui.ctx(),
+                                egui::Id::unique("book_manager_delete_confirm_modal"),
+                            )
+                            .show(ui.ctx(), |ui| {
+                                crate::ui_main::draw_book_delete_confirm_contents(ui, &label, true)
+                            });
+                        });
+                    harness.run();
+                    let viewport = harness.ctx.content_rect();
+                    for text in [displayed.as_str(), "本を削除", "削除", "キャンセル"] {
+                        let node = harness.get_by_label(text);
+                        assert!(viewport.contains_rect(node.rect()), "clipped {text}");
+                    }
+                    harness
+                        .render()
+                        .unwrap()
+                        .save(dir.join(format!("book_delete_{kind_name}_{theme_name}.png")))
+                        .unwrap();
+                }
+            }
         }
     }
 

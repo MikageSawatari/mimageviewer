@@ -62,6 +62,167 @@ fn manual(names: &[&str]) -> BookOrderPolicy {
     BookOrderPolicy::Manual(names.iter().map(|name| (*name).into()).collect())
 }
 
+fn exercise_section1446_book_delete(success: bool, defer_purge: bool) {
+    let mut app = setup_app_for_test();
+    let root = app.tmp.path().join("delete-shelf");
+    let book = root.join("Book");
+    let page = book.join("0001.jpg");
+    let extra = book.join("notes.txt");
+    let nested = book.join("extras/other.txt");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::create_dir(root.join("Other")).unwrap();
+    for path in [&page, &extra, &nested] {
+        std::fs::write(path, b"fixture").unwrap();
+    }
+    let initial = crate::book_order::read_snapshot(&root).unwrap();
+    crate::book_order::write_order(&root, initial.token().unwrap(), &manual(&["Other", "Book"]))
+        .unwrap();
+    let order_file = root.join(crate::book_order::ORDER_FILE_NAME);
+    let before_order = std::fs::read(&order_file).unwrap();
+    app.settings.book_root = Some(root.clone());
+    app.settings.active_book_name = "Book".into();
+    app.settings.pinned_books = vec!["Other".into(), "Book".into()];
+    app.book_shelf.snapshot = Some(crate::book_order::read_snapshot(&root).unwrap());
+    let key = crate::adjustment_db::normalize_path(&page);
+    app.rating_db
+        .as_ref()
+        .unwrap()
+        .set_user_rating(&key, 4, None)
+        .unwrap();
+    let data_dir = crate::data_dir::get();
+    let rating_path = data_dir.join("rating.db");
+    if defer_purge {
+        rusqlite::Connection::open(&rating_path).unwrap().execute_batch(
+            "CREATE TRIGGER test_reject_purge BEFORE DELETE ON ratings BEGIN SELECT RAISE(ABORT, 'injected purge failure'); END;"
+        ).unwrap();
+    }
+    #[cfg(windows)]
+    let pdf = {
+        let pdf = book.join("extras/other.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        app.pdf_passwords.set(&pdf, "test-password");
+        app.pdf_passwords.save();
+        assert!(app.pdf_passwords.get(&pdf).is_some());
+        pdf
+    };
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_calls = calls.clone();
+    let expected_book = book.clone();
+    let before_key = key.clone();
+    let before_page = page.clone();
+    let before_extra = extra.clone();
+    let before_nested = nested.clone();
+    app.pending_reload = false;
+    app.feedback_toasts_for_test.clear();
+    app.delete_purge_retry_needed = false;
+    if defer_purge {
+        app.delete_purge_retry_after = Some(std::time::Instant::now());
+    }
+    let ctx = egui::Context::default();
+    app.start_book_delete_with(&ctx, "Book".into(), move |hwnd, paths| {
+        worker_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(paths, [expected_book.clone()]);
+        for path in [&before_page, &before_extra, &before_nested] {
+            assert_eq!(std::fs::read(path).unwrap(), b"fixture");
+        }
+        let db = crate::rating_db::RatingDb::open_readonly(&rating_path).unwrap();
+        assert_eq!(db.get(&before_key), 4);
+        if success {
+            crate::delete_worker::recycle_tree_for_test(hwnd, paths)
+        } else {
+            crate::delete_worker::DeleteChunkOutcome::all_failed(
+                paths,
+                "injected Shell failure".into(),
+            )
+        }
+    });
+    assert!(app.book_structural_op.is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while app.book_structural_op.is_some() {
+        app.poll_book_structural_op(&ctx);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "book delete did not complete"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(app.delete_purge_retry_needed, defer_purge);
+    let journal = data_dir.join(crate::metadata_cleanup::DELETE_PURGE_JOURNAL_FILE);
+    if success {
+        assert!(!book.exists());
+        assert_eq!(
+            app.settings.active_book_name,
+            crate::books::DEFAULT_BOOK_NAME
+        );
+        assert_eq!(app.settings.pinned_books, ["Other"]);
+        assert_eq!(names(&app), ["Other"]);
+        assert_eq!(
+            crate::book_order::read_snapshot(&root).unwrap().policy,
+            manual(&["Other"])
+        );
+        assert!(app.pending_reload);
+        if defer_purge {
+            assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 4);
+            let entries: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(journal).unwrap()).unwrap();
+            assert_eq!(entries.as_array().unwrap().len(), 1);
+            assert_eq!(
+                serde_json::from_value::<PathBuf>(entries[0]["path"].clone()).unwrap(),
+                book
+            );
+            assert!(app.delete_purge_retry_after.is_none());
+        } else {
+            assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 0);
+            assert!(!journal.exists());
+        }
+        #[cfg(windows)]
+        {
+            assert!(app.pdf_passwords.get(&pdf).is_none());
+            assert!(
+                crate::pdf_passwords::PdfPasswordStore::load()
+                    .get(&pdf)
+                    .is_none()
+            );
+        }
+    } else {
+        assert_eq!(std::fs::read(&order_file).unwrap(), before_order);
+        assert_eq!(names(&app), ["Other", "Book"]);
+        assert_eq!(app.settings.active_book_name, "Book");
+        assert_eq!(app.settings.pinned_books, ["Other", "Book"]);
+        assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 4);
+        for path in [&page, &extra, &nested] {
+            assert_eq!(std::fs::read(path).unwrap(), b"fixture");
+        }
+        assert!(!journal.exists());
+        assert!(!app.pending_reload);
+        assert_eq!(
+            app.feedback_toasts_for_test,
+            vec![(
+                "1 件の削除に失敗しました".into(),
+                crate::feedback::FeedbackKind::Warning
+            )]
+        );
+        #[cfg(windows)]
+        assert!(app.pdf_passwords.get(&pdf).is_some());
+    }
+}
+
+#[test]
+fn section1446_book_delete_success_updates_shelf_and_settings() {
+    exercise_section1446_book_delete(true, false);
+}
+
+#[test]
+fn section1446_book_delete_failure_preserves_shelf_and_settings() {
+    exercise_section1446_book_delete(false, false);
+}
+
+#[test]
+fn section1446_book_delete_purge_failure_journals_and_schedules_retry() {
+    exercise_section1446_book_delete(true, true);
+}
+
 fn succeed(app: &mut App, request: book_shelf::BookOrderWriteForTest, ctx: &egui::Context) {
     request
         .reply

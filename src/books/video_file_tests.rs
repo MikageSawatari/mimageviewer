@@ -288,7 +288,13 @@ fn video_pending_recovery_blocks_all_book_mutations_before_filesystem_changes() 
             }],
         ));
         assert_blocked(rename_book_at(&f.data, &f.root, "source", "renamed"));
-        assert_blocked(delete_book_at(&f.data, &f.root, "source"));
+        assert_blocked(delete_book_at(
+            &f.data,
+            &f.root,
+            "source",
+            None,
+            crate::delete_worker::recycle_tree_for_test,
+        ));
         assert_blocked(flush_reorder_at(
             &f.data,
             f.root.join("source"),
@@ -590,6 +596,7 @@ fn video_open_handle_rejects_all_changing_operations_before_journaling() {
         let image = f.page("source", "0002_still.jpg", b"image");
         f.seed(&video, "clip", 3);
         f.bookmark(&video);
+        let delete_calls = std::cell::Cell::new(0);
         let invoke = || match operation {
             "reorder" => flush_reorder_at(
                 &f.data,
@@ -614,11 +621,15 @@ fn video_open_handle_rejects_all_changing_operations_before_journaling() {
                 },
             ),
             "rename" => rename_book_at(&f.data, &f.root, "source", "target"),
-            "delete" => delete_book_at(&f.data, &f.root, "source"),
+            "delete" => delete_book_at(&f.data, &f.root, "source", None, |hwnd, paths| {
+                delete_calls.set(delete_calls.get() + 1);
+                crate::delete_worker::recycle_tree_for_test(hwnd, paths)
+            }),
             _ => unreachable!(),
         };
         let open = fs::File::open(&video).unwrap();
         let error = invoke().unwrap_err();
+        assert_eq!(delete_calls.get(), 0);
         assert!(error.contains("開かれています"), "{operation}: {error}");
         f.assert_no_journal();
         assert_eq!(fs::read(&video).unwrap(), b"video");
@@ -646,88 +657,93 @@ fn video_unchanged_open_page_allows_other_images_to_reorder() {
     assert_eq!(fs::read(f.root.join("source/0003_a.jpg")).unwrap(), b"a");
 }
 
-#[cfg(windows)]
 #[test]
-fn video_delete_directory_rename_failure_preserves_all_files_and_metadata() {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
+fn section1446_book_delete_failure_preserves_all_files_and_metadata() {
     let f = Fixture::new();
     let video = f.page("source", "0001_clip.mp4", b"video");
     let image = f.page("source", "0002_still.jpg", b"image");
+    let extra = f.page("source", "notes.txt", b"notes");
     f.seed(&video, "clip", 2);
-    let open = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-        .open(f.root.join("source"))
-        .unwrap();
-    assert!(delete_book_at(&f.data, &f.root, "source").is_err());
+    f.bookmark(&video);
+    let mut calls = 0;
+    let result = delete_book_at(&f.data, &f.root, "source", None, |_, paths| {
+        calls += 1;
+        assert_eq!(paths, [f.root.join("source")]);
+        crate::delete_worker::DeleteChunkOutcome::all_failed(
+            paths,
+            "injected recycle failure".into(),
+        )
+    })
+    .unwrap();
+    assert!(matches!(result, BookOpResult::DeleteFailed));
+    assert_eq!(calls, 1);
     f.assert_no_journal();
     assert_eq!(fs::read(&video).unwrap(), b"video");
     assert_eq!(fs::read(&image).unwrap(), b"image");
+    assert_eq!(fs::read(&extra).unwrap(), b"notes");
     f.assert_metadata(&video, Some(("clip", 2)));
+    f.assert_bookmark(&video);
     assert_eq!(fs::read_dir(&f.root).unwrap().count(), 1);
-    drop(open);
-    delete_book_at(&f.data, &f.root, "source").unwrap();
-    assert!(!f.root.join("source").exists());
 }
 
 #[test]
-fn video_delete_leftover_is_committed_and_hidden_from_book_inventory() {
+fn section1446_book_delete_recycles_original_tree_before_purging() {
     let f = Fixture::new();
     let video = f.page("source", "0001_clip.mp4", b"video");
+    let extra = f.page("source", "notes.txt", b"notes");
+    let folder = f.root.join("source");
+    let subfolder = folder.join("extra");
+    fs::create_dir(&subfolder).unwrap();
+    let nested = subfolder.join("file.txt");
+    fs::write(&nested, b"nested").unwrap();
     f.seed(&video, "clip", 5);
     f.bookmark(&video);
+    let mut calls = 0;
     let BookOpResult::Deleted {
         metadata,
         video_paths,
-        leftover,
+        purge_deferred,
         ..
-    } = delete_book_at_with_fs(
-        &f.data,
-        &f.root,
-        "source",
-        crate::book_fs_journal::rename_no_replace,
-        |_| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "injected cleanup failure",
-            ))
-        },
-    )
+    } = delete_book_at(&f.data, &f.root, "source", Some(42), |hwnd, paths| {
+        calls += 1;
+        assert_eq!(hwnd, 42);
+        assert_eq!(paths, [folder.clone()]);
+        assert_eq!(fs::read(&video).unwrap(), b"video");
+        assert_eq!(fs::read(&extra).unwrap(), b"notes");
+        assert_eq!(fs::read(&nested).unwrap(), b"nested");
+        f.assert_metadata(&video, Some(("clip", 5)));
+        crate::delete_worker::recycle_tree_for_test(hwnd, paths)
+    })
     .unwrap()
     else {
         panic!("expected committed deletion");
     };
+    assert_eq!(calls, 1);
+    assert!(!purge_deferred);
     assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
     assert_eq!(video_paths, [video.clone()]);
-    let (leftover_path, reason) =
-        leftover.expect("physical cleanup failure is separate from metadata");
-    assert!(reason.contains("injected cleanup failure"));
-    assert!(!f.root.join("source").exists());
-    let staging = fs::read_dir(&f.root)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    assert_eq!(leftover_path, staging);
-    assert!(
-        staging
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with(".miv-book-delete-")
-    );
-    assert_eq!(fs::read(staging.join("0001_clip.mp4")).unwrap(), b"video");
+    assert!(!folder.exists());
     assert!(list_books(&f.root).unwrap().is_empty());
-    let similar = ".miv-book-delete-holiday";
-    fs::create_dir(f.root.join(similar)).unwrap();
-    assert_eq!(list_books(&f.root).unwrap()[0].name, similar);
     f.assert_metadata(&video, None);
     f.assert_bookmark(&video);
+}
+
+#[test]
+fn section1446_book_delete_production_recycler_is_disabled_in_tests() {
+    let f = Fixture::new();
+    let page = f.page("source", "0001_clip.mp4", b"video");
+    f.seed(&page, "clip", 2);
+    let result = delete_book_at(
+        &f.data,
+        &f.root,
+        "source",
+        None,
+        crate::delete_worker::recycle_book_tree,
+    )
+    .unwrap();
+    assert!(matches!(result, BookOpResult::DeleteFailed));
+    assert_eq!(fs::read(&page).unwrap(), b"video");
+    f.assert_metadata(&page, Some(("clip", 2)));
 }
 
 #[test]
@@ -777,12 +793,23 @@ fn video_bookmark_rows_follow_swap_move_rename_and_delete_without_loss() {
     let renamed = f.root.join("renamed/0001_same.mp4");
     assert_eq!(f.video_bookmark_rows(&renamed), rows_b);
     assert!(f.video_bookmark_rows(&target).is_empty());
-    let BookOpResult::Deleted { metadata, .. } =
-        delete_book_at(&f.data, &f.root, "renamed").unwrap()
+    let BookOpResult::Deleted {
+        metadata,
+        purge_deferred,
+        ..
+    } = delete_book_at(
+        &f.data,
+        &f.root,
+        "renamed",
+        None,
+        crate::delete_worker::recycle_tree_for_test,
+    )
+    .unwrap()
     else {
         panic!("expected delete");
     };
     assert!(metadata.errors.is_empty(), "{:?}", metadata.errors);
+    assert!(!purge_deferred);
     assert!(f.video_bookmark_rows(&renamed).is_empty());
     assert_eq!(f.video_bookmark_rows(&a), rows_a);
     let remaining: usize = f
@@ -946,6 +973,7 @@ fn video_ffmpeg_input_blocks_changing_operations_until_closed() {
         let f = Fixture::new();
         let video = f.page("source", "0001_clip.mp4", &bytes);
         let image = f.page("source", "0002_still.jpg", b"image");
+        let delete_calls = std::cell::Cell::new(0);
         let invoke = || match operation {
             "reorder" => flush_reorder_at(
                 &f.data,
@@ -971,12 +999,16 @@ fn video_ffmpeg_input_blocks_changing_operations_until_closed() {
                 BookTransferKind::Copy,
             ),
             "rename" => rename_book_at(&f.data, &f.root, "source", "target"),
-            "delete" => delete_book_at(&f.data, &f.root, "source"),
+            "delete" => delete_book_at(&f.data, &f.root, "source", None, |hwnd, paths| {
+                delete_calls.set(delete_calls.get() + 1);
+                crate::delete_worker::recycle_tree_for_test(hwnd, paths)
+            }),
             _ => unreachable!(),
         };
         let input = ffmpeg_the_third::format::input(&video).unwrap();
         assert!(input.streams().count() > 0);
         let error = invoke().unwrap_err();
+        assert_eq!(delete_calls.get(), 0);
         assert!(error.contains("開かれています"), "{operation}: {error}");
         f.assert_no_journal();
         assert_eq!(fs::read(&video).unwrap(), bytes);
