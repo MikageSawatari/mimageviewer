@@ -37,10 +37,23 @@ impl App {
             }
             return;
         };
-        self.metadata_cleanup_pending = None;
+        let pending = self.metadata_cleanup_pending.take().unwrap();
+        let message = if matches!(&message, WorkerResult::Scan(_))
+            && pending.cancel.load(Ordering::Acquire)
+        {
+            WorkerResult::ScanCanceled
+        } else {
+            message
+        };
+        let idle_hold = pending.idle_hold;
         match message {
-            WorkerResult::Scan(report) => {
+            WorkerResult::Scan(mut report) => {
                 self.metadata_cleanup_result = None;
+                if self.show_metadata_cleanup
+                    && (report.orphan_total() > 0 || report.missing_folder_total() > 0)
+                {
+                    report.idle_hold = idle_hold;
+                }
                 self.metadata_cleanup_scan = Some(report);
             }
             WorkerResult::ScanCanceled => {
@@ -127,9 +140,10 @@ impl App {
         }
         self.metadata_cleanup_scan = None;
         self.metadata_cleanup_result = None;
-        self.metadata_cleanup_pending = Some(crate::metadata_cleanup::spawn_scan(
+        self.metadata_cleanup_pending = Some(crate::metadata_cleanup::spawn_scan_with_idle_hold(
             crate::data_dir::get(),
             self.book_root_path(),
+            Some(std::sync::Arc::new(self.idle_prepare.owner.hold())),
         ));
     }
 
@@ -140,7 +154,7 @@ impl App {
             );
             return;
         }
-        let Some(scan) = self.metadata_cleanup_scan.clone() else {
+        let Some(scan) = self.metadata_cleanup_scan.as_ref() else {
             return;
         };
         if scan.selected_total() == 0 {
@@ -149,6 +163,7 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
+        let scan = self.metadata_cleanup_scan.take().unwrap();
         let keys = scan.candidate_keys().collect::<HashSet<_>>();
         self.invalidate_xmp_rating_reads(|key| keys.contains(key));
         self.metadata_cleanup_result = None;
@@ -285,8 +300,9 @@ impl App {
             });
 
         if cancel {
-            if let Some(pending) = self.metadata_cleanup_pending.as_ref() {
+            if let Some(pending) = self.metadata_cleanup_pending.as_mut() {
                 pending.cancel();
+                pending.idle_hold.take();
             }
         }
         if start_scan {
@@ -299,6 +315,10 @@ impl App {
             if let Some(pending) = self.metadata_cleanup_pending.as_ref() {
                 pending.cancel();
             }
+            if let Some(pending) = self.metadata_cleanup_pending.as_mut() {
+                pending.idle_hold.take();
+            }
+            self.metadata_cleanup_scan = None;
             self.show_metadata_cleanup = false;
         }
     }
@@ -354,6 +374,33 @@ fn draw_missing_folders(ui: &mut egui::Ui, report: &mut crate::metadata_cleanup:
 #[cfg(test)]
 mod watched_tests {
     use super::*;
+
+    #[test]
+    fn idle_prepare_cleanup_scan_waits_and_cancel_returns_hold() {
+        let mut app = crate::app::setup_app_for_test();
+        let (release, exit) = app.start_blocked_idle_prepare_for_test();
+        let pending = crate::metadata_cleanup::spawn_scan_with_idle_hold(
+            app.tmp.path().to_path_buf(),
+            app.tmp.path().join("fictional-books"),
+            Some(std::sync::Arc::new(app.idle_prepare.owner.hold())),
+        );
+        app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+        assert!(pending.rx.try_recv().is_err());
+        pending.cancel();
+        app.idle_prepare.stop();
+        release.send(()).unwrap();
+        assert!(matches!(
+            pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap(),
+            WorkerResult::ScanCanceled
+        ));
+        drop(pending);
+        app.idle_prepare.owner.wait_for_hold_count_for_test(0);
+        exit.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }
 
     fn missing_folder_report() -> crate::metadata_cleanup::ScanReport {
         crate::metadata_cleanup::ScanReport {

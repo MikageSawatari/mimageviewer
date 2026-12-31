@@ -92,6 +92,7 @@ pub(super) struct BookmarkThumbnailRetention {
 pub(crate) struct ThumbnailRequests {
     pub(super) bookmark_retention: Option<BookmarkThumbnailRetention>,
     entries: HashMap<usize, Slot>,
+    idle_visible: HashSet<usize>,
     upload_order: VecDeque<(usize, ThumbnailRequestId)>,
     legacy_count: usize,
 }
@@ -113,6 +114,39 @@ pub(crate) struct ThumbnailRequestProjection {
     pub(crate) worker_pending: bool,
 }
 impl ThumbnailRequests {
+    pub(crate) fn set_idle_visible(&mut self, visible: impl IntoIterator<Item = usize>) {
+        self.idle_visible.clear();
+        self.idle_visible.extend(visible);
+    }
+    pub(crate) fn idle_visible_pending(&self, keep: &HashSet<usize>) -> bool {
+        self.idle_visible.iter().any(|idx| {
+            keep.contains(idx)
+                && self
+                    .entries
+                    .get(idx)
+                    .and_then(Slot::request)
+                    .is_some_and(|request| {
+                        matches!(
+                            request.phase,
+                            Phase::Awaiting
+                                | Phase::Queued {
+                                    terminal: ImageTerminal::SourceWaiting
+                                        | ImageTerminal::SeedWaiting,
+                                    ..
+                                }
+                                | Phase::Uploading {
+                                    terminal: ImageTerminal::SourceWaiting
+                                        | ImageTerminal::SeedWaiting
+                                }
+                                | Phase::Settled {
+                                    terminal: ImageTerminal::SourceWaiting
+                                        | ImageTerminal::SeedWaiting
+                                }
+                        )
+                    })
+        })
+    }
+
     pub(crate) fn begin_for_request(
         &mut self,
         req: &crate::thumb_loader::LoadRequest,
@@ -285,6 +319,7 @@ impl ThumbnailRequests {
             .is_some_and(|r| r.edit_preview_epoch == Some(epoch))
     }
     pub(crate) fn clear(&mut self) {
+        self.idle_visible.clear();
         self.entries.clear();
         self.upload_order.clear();
         self.legacy_count = 0;

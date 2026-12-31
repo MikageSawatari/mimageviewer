@@ -582,7 +582,8 @@ fn undo_path_moves_1353_book_delete_result_discards_only_deleted_book() {
         name: "Removed".into(),
         path: removed,
         video_paths: vec![],
-        leftover: None,
+        purge_deferred: false,
+        purged_pdf_password_paths: Vec::new(),
         metadata: Default::default(),
     }))
     .unwrap();

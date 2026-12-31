@@ -2,7 +2,7 @@
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\mimageviewer.iss
 
 #define MyAppName "mImageViewer"
-#define MyAppVersion "6.9.0"
+#define MyAppVersion "6.10.0"
 #define MyAppPublisher "Mikage Sawatari"
 #define MyAppURL "https://mikage.to/mimageviewer/"
 #ifndef MyAppId
@@ -13,6 +13,7 @@
 #endif
 
 #include "launcher_swap.iss"
+#include "startup_registration_match.iss"
 
 [Setup]
 AppId={#MyAppId}
@@ -94,31 +95,47 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-// Delete only our managed tree, never follow a junction into user data.
+// Delete a single known regular file. Keep directories and reparse points.
+function RemoveBrowserHostFile(const Path: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := True;
+  if FindFirst(Path, FindRec) then
+  begin
+    try
+      Result := (FindRec.Attributes and (FILE_ATTRIBUTE_DIRECTORY or $400)) = 0;
+    finally
+      FindClose(FindRec);
+    end;
+    if Result then Result := DeleteFile(Path);
+  end;
+end;
+
+// Remove only known registration files; leave other content and links alone.
 procedure RemoveBrowserHostTree(const Dir: String);
 var
   FindRec: TFindRec;
   Child: String;
 begin
-  if FindFirst(Dir + '\*', FindRec) then
+  if FindFirst(Dir + '\generation-*', FindRec) then
   begin
     try
       repeat
-        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+           ((FindRec.Attributes and $400) = 0) then
         begin
           Child := Dir + '\' + FindRec.Name;
-          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
-          begin
-            if (FindRec.Attributes and $400) = 0 then RemoveBrowserHostTree(Child);
-            RemoveDir(Child);
-          end
-          else DeleteFile(Child);
+          if RemoveBrowserHostFile(Child + '\mimageviewer-browser-host.exe') then
+            RemoveBrowserHostFile(Child + '\config.json');
+          RemoveDir(Child);
         end;
       until not FindNext(FindRec);
     finally
       FindClose(FindRec);
     end;
   end;
+  RemoveBrowserHostFile(Dir + '\to.mikage.mimageviewer.json');
   RemoveDir(Dir);
 end;
 
@@ -141,12 +158,23 @@ begin
   if FindFirst(Root, FindRec) then
   begin
     try
-      if (FindRec.Attributes and $400) = 0 then RemoveBrowserHostTree(Root)
-      else RemoveDir(Root);
+      if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+         ((FindRec.Attributes and $400) = 0) then RemoveBrowserHostTree(Root);
     finally
       FindClose(FindRec);
     end;
   end;
+end;
+
+procedure RemoveStartupRegistration;
+var
+  Key, Value: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if RegQueryStringValue(HKCU, Key, 'mImageViewer', Value) and
+     StartupValuePointsTo(Value, ExpandConstant('{app}\{#MyAppExeName}')) then
+    if not RegDeleteValue(HKCU, Key, 'mImageViewer') then
+      Log('Could not remove mImageViewer startup registration');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -157,13 +185,15 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     RemoveBrowserRegistration;
+    RemoveStartupRegistration;
     AppDataDir := ExpandConstant('{userappdata}\mimageviewer');
     if DirExists(AppDataDir) then
     begin
       MsgResult := MsgBox(
-        '設定ファイルとキャッシュを削除しますか？' + #13#10 +
+        'mImageViewer に保存したデータをすべて削除しますか？' + #13#10 +
         '（' + AppDataDir + '）' + #13#10 + #13#10 +
-        '「いいえ」を選ぶと、再インストール時に設定が引き継がれます。',
+        '設定とキャッシュだけでなく、タグ・レーティング・コレクション・しおり・画像の編集内容・自分で入れたフォントなど、このフォルダの中身がすべて消えます。元に戻せません。' + #13#10 + #13#10 +
+        '「いいえ」を選ぶとデータは残り、再インストール時に引き継がれます。',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2);
       if MsgResult = IDYES then
       begin

@@ -3306,7 +3306,14 @@ mod tests {
             PageIdentity::RelativePath("0001_old.jpg".to_string())
         );
         crate::books::flush_reorder_at(temp.path(), book.clone(), vec![new_page]).unwrap();
-        crate::books::delete_book_at(temp.path(), temp.path(), "story").unwrap();
+        crate::books::delete_book_at(
+            temp.path(),
+            temp.path(),
+            "story",
+            None,
+            crate::delete_worker::recycle_tree_for_test,
+        )
+        .unwrap();
         assert!(!book.exists());
     }
 

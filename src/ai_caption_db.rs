@@ -14,6 +14,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 mod normalize;
 
+pub(crate) static CAPTION_WRITES: crate::page_edit_write_epoch::EditWriteEpoch =
+    crate::page_edit_write_epoch::EditWriteEpoch::new();
+
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const REPETITION_CLEANUP: &str = "scalar_repetition_cleanup_v1";
 
@@ -27,8 +30,10 @@ pub(crate) fn schema_is_published(conn: &Connection) -> rusqlite::Result<bool> {
     }
 }
 
+pub(crate) type CancelQuery = Arc<dyn Fn() -> bool + Send + Sync>;
+
 struct CommitWait {
-    cancel: Arc<AtomicBool>,
+    cancel: CancelQuery,
     deadline: Instant,
 }
 
@@ -40,11 +45,16 @@ thread_local! {
     static COMMIT_WAIT_NOTIFY: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(crate) fn notify_busy_for_test(notify: std::sync::mpsc::Sender<()>) {
+    COMMIT_WAIT_NOTIFY.with(|slot| *slot.borrow_mut() = Some(notify));
+}
+
 fn commit_busy(_attempt: i32) -> bool {
     let remaining = COMMIT_WAIT.with(|slot| {
         let slot = slot.borrow();
         let wait = slot.as_ref()?;
-        if wait.cancel.load(Ordering::Acquire) {
+        if (wait.cancel)() {
             return None;
         }
         wait.deadline.checked_duration_since(Instant::now())
@@ -63,9 +73,9 @@ fn commit_busy(_attempt: i32) -> bool {
     // journal's commit lock. No TLS borrow spans the bounded SQLite busy wait.
     std::thread::sleep(remaining.min(Duration::from_millis(10)));
     COMMIT_WAIT.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|wait| {
-            !wait.cancel.load(Ordering::Acquire) && Instant::now() < wait.deadline
-        })
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|wait| !(wait.cancel)() && Instant::now() < wait.deadline)
     })
 }
 
@@ -77,7 +87,7 @@ struct CommitBusyGuard<'a> {
 impl<'a> CommitBusyGuard<'a> {
     fn install(
         conn: &'a Connection,
-        cancel: &Arc<AtomicBool>,
+        cancel: &CancelQuery,
         timeout: Duration,
     ) -> rusqlite::Result<Self> {
         let previous = COMMIT_WAIT.with(|slot| {
@@ -111,19 +121,33 @@ pub(crate) fn commit_unless_cancelled(
     cancel: &Arc<AtomicBool>,
     timeout: Duration,
 ) -> rusqlite::Result<bool> {
-    if cancel.load(Ordering::Acquire) {
+    let flag = cancel.clone();
+    let query: CancelQuery = Arc::new(move || flag.load(Ordering::Acquire));
+    commit_unless(conn, tx, &query, timeout)
+}
+
+fn commit_unless(
+    conn: &Connection,
+    tx: Transaction<'_>,
+    cancel: &CancelQuery,
+    timeout: Duration,
+) -> rusqlite::Result<bool> {
+    if cancel() {
         tx.rollback()?;
         return Ok(false);
     }
     let _guard = CommitBusyGuard::install(conn, cancel, timeout)?;
+    if cancel() {
+        tx.rollback()?;
+        return Ok(false);
+    }
     match tx.commit() {
         Ok(()) => Ok(true),
         // Transaction::commit drops/rolls back its transaction on error.
         // Only an interrupted busy wait is cancellation; real DB failures,
         // including an uncancelled five-second timeout, retain their error.
         Err(error)
-            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
-                && cancel.load(Ordering::Acquire) =>
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) && cancel() =>
         {
             Ok(false)
         }
@@ -236,6 +260,7 @@ pub(crate) struct CaptionDeletionCandidates {
     pub keys: Vec<String>,
     pub ok: usize,
     pub failed: usize,
+    pub recreate: bool,
 }
 
 impl CaptionDb {
@@ -581,7 +606,7 @@ impl CaptionDb {
     /// filesystem metadata call is made inside the transaction. DB failures are
     /// returned to V1-3 to stop the job and notify the user, without retrying.
     pub fn save(&self, request: &SaveRequest) -> rusqlite::Result<SaveOutcome> {
-        self.save_inner(request, None)
+        self.save_inner(request, None, false)
             .map(|result| result.expect("uncancellable save"))
     }
 
@@ -594,15 +619,26 @@ impl CaptionDb {
         request: &SaveRequest,
         cancel: &Arc<AtomicBool>,
     ) -> rusqlite::Result<Option<SaveOutcome>> {
-        self.save_inner(request, Some(cancel))
+        let flag = cancel.clone();
+        let query: CancelQuery = Arc::new(move || flag.load(Ordering::Acquire));
+        self.save_inner(request, Some(&query), false)
+    }
+
+    pub(crate) fn save_unless_interrupted(
+        &self,
+        request: &SaveRequest,
+        cancel: &CancelQuery,
+    ) -> rusqlite::Result<Option<SaveOutcome>> {
+        self.save_inner(request, Some(cancel), true)
     }
 
     fn save_inner(
         &self,
         request: &SaveRequest,
-        cancel: Option<&Arc<AtomicBool>>,
+        cancel: Option<&CancelQuery>,
+        interrupt_writer_wait: bool,
     ) -> rusqlite::Result<Option<SaveOutcome>> {
-        let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
+        let cancelled = || cancel.is_some_and(|query| query());
         if let CaptionResult::Ok {
             caption,
             text,
@@ -611,7 +647,29 @@ impl CaptionDb {
         {
             validate_caption(caption, text, keywords).map_err(|_| rusqlite::Error::InvalidQuery)?;
         }
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let _writer_wait = if interrupt_writer_wait {
+            if cancelled() {
+                return Ok(None);
+            }
+            Some(CommitBusyGuard::install(
+                &self.conn,
+                cancel.unwrap(),
+                BUSY_TIMEOUT,
+            )?)
+        } else {
+            None
+        };
+        let tx = match Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate) {
+            Ok(tx) => tx,
+            Err(error)
+                if interrupt_writer_wait
+                    && error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && cancelled() =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         if cancelled() {
             tx.rollback()?;
             return Ok(None);
@@ -620,6 +678,10 @@ impl CaptionDb {
             .ok()
             .as_ref()
             .and_then(FileSignature::from_metadata);
+        if interrupt_writer_wait && cancelled() {
+            tx.rollback()?;
+            return Ok(None);
+        }
         if current != Some(request.signature) {
             tx.rollback()?;
             return Ok(Some(SaveOutcome::Discarded));
@@ -671,9 +733,20 @@ impl CaptionDb {
                 system_time_ms(SystemTime::now()).unwrap_or(0),
                 request.rotation.degrees()
             ],
-        )?;
+        );
+        let changed = match changed {
+            Ok(changed) => changed,
+            Err(error)
+                if interrupt_writer_wait
+                    && error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && cancelled() =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(cancel) = cancel {
-            if !commit_unless_cancelled(&self.conn, tx, cancel, BUSY_TIMEOUT)? {
+            if !commit_unless(&self.conn, tx, cancel, BUSY_TIMEOUT)? {
                 return Ok(None);
             }
         } else {

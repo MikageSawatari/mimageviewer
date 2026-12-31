@@ -86,19 +86,23 @@ fn auto_tag_count(app: &mut App, ctx: &egui::Context) {
     let (tx, rx) = std::sync::mpsc::channel();
     hold(ctx, "ds_tag_count", tx);
     app.auto_tag = Some(Box::new(crate::auto_tag_job::AutoTagActivity::Removing {
+        hold: None,
         phase: crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase::Counting { rx },
     }));
 }
 fn auto_tag_confirm(app: &mut App, _: &egui::Context) {
     app.auto_tag = Some(Box::new(crate::auto_tag_job::AutoTagActivity::Removing {
+        hold: None,
         phase: crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase::Confirm {
             keys: vec!["inert".into()],
             count: 2,
+            recreate: false,
         },
     }));
 }
 fn auto_tag_deleting(app: &mut App, _: &egui::Context) {
     app.auto_tag = Some(Box::new(crate::auto_tag_job::AutoTagActivity::Removing {
+        hold: None,
         phase: crate::ui_dialogs::auto_tag_delete::AutoTagRemovalPhase::Deleting,
     }));
 }
@@ -896,7 +900,10 @@ fn extra_cases() -> Vec<Case> {
             app.settings.book_root = Some(crate::data_dir::get().join("books"));
             app.book_shelf.snapshot = Some(Default::default());
             app.show_book_manager = true;
-            app.book_manager_delete_confirm = Some("fixture".into());
+            app.book_manager_delete_confirm = Some(crate::ui_main::BookManagerDeleteConfirm::new(
+                &app.book_root_path(),
+                "fixture".into(),
+            ));
         },
     ));
     // favorites_editor.rs:1228: held refresh receiver, no scan/delete/index worker.
@@ -913,7 +920,7 @@ fn extra_cases() -> Vec<Case> {
             app.favorites_index_size_cache = Some(Default::default());
             let favorite =
                 crate::settings::FavoriteEntry::new("fixture".into(), display_path("favorite"));
-            app.favorite_delete_confirm = Some(favorite.id);
+            app.favorite_delete_confirm = Some(vec![favorite.id]);
             app.settings.favorites = vec![favorite];
             app.show_favorites_editor = true;
         },

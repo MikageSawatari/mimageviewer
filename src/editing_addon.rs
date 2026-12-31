@@ -42,6 +42,11 @@
 //! `active.json` を更新、という順で進む。
 
 use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    sync::Mutex,
+    thread::{self, JoinHandle},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -285,7 +290,14 @@ pub fn read_pack_manifest(version: &str) -> Option<PackManifest> {
 /// 軽量な status チェック (active.json と pack-manifest.json は数 KB、sentinel は stat
 /// のみ) なので UI スレッドから呼んでよい。フォント列挙のような走査は別関数。
 pub fn addon_status() -> AddonStatus {
-    let pointer = match read_active_pointer() {
+    addon_status_at(&addon_root())
+}
+
+pub(crate) fn addon_status_at(root: &Path) -> AddonStatus {
+    let pointer: ActivePointer = match fs::read_to_string(root.join("active.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
         Some(p) => p,
         None => return AddonStatus::Missing,
     };
@@ -302,15 +314,27 @@ pub fn addon_status() -> AddonStatus {
         return AddonStatus::Corrupt(format!("active.json の version が不正です: {version:?}"));
     }
     // sentinel が無ければ未導入扱い (= DL 途中で中断した残骸かもしれない)。
-    if !install_sentinel_path(&version).exists() {
+    if !root
+        .join("packs")
+        .join(&version)
+        .join("INSTALL_OK")
+        .exists()
+    {
         return AddonStatus::Missing;
     }
-    let manifest = match read_pack_manifest(&version) {
-        Some(m) => m,
-        None => {
-            return AddonStatus::Corrupt(format!("pack-manifest.json ({}) を読めません", version));
-        }
-    };
+    let manifest: PackManifest =
+        match fs::read_to_string(root.join("packs").join(&version).join("pack-manifest.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+        {
+            Some(m) => m,
+            None => {
+                return AddonStatus::Corrupt(format!(
+                    "pack-manifest.json ({}) を読めません",
+                    version
+                ));
+            }
+        };
     if manifest.schema > EXPECTED_PACK_SCHEMA {
         return AddonStatus::Corrupt(format!(
             "pack schema {} は本バージョンの mIV では非対応です (対応上限 {})",
@@ -564,9 +588,274 @@ pub fn join_pack_relpath(base: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(base.join(rel.replace('\\', "/")))
 }
 
+/// Serialize the entire background installation and removal, including staging cleanup.
+pub(crate) static PACK_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+// The UI takes the pending removal when it accepts an installation request.
+static PENDING_REMOVAL: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+pub(crate) fn take_pending_removal() -> Option<JoinHandle<()>> {
+    PENDING_REMOVAL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
+}
+
+/// Start removal on a worker, retaining its handle until the next installation.
+pub(crate) fn start_removal(root: PathBuf) {
+    let mut pending = PENDING_REMOVAL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let previous = pending.take();
+    match thread::Builder::new()
+        .name("editing-pack-uninstall".to_owned())
+        .spawn(move || {
+            wait_for_removal(previous);
+            if let Err(error) = remove_installed_files(&root) {
+                crate::logger::log(format!(
+                    "[editing pack] Removal failed: {} ({error})",
+                    root.display()
+                ));
+            }
+        }) {
+        Ok(handle) => *pending = Some(handle),
+        Err(error) => crate::logger::log(format!(
+            "[editing pack] Could not start removal worker: {error}"
+        )),
+    }
+}
+
+pub(crate) fn wait_for_removal(previous: Option<JoinHandle<()>>) {
+    if let Some(previous) = previous {
+        if previous.join().is_err() {
+            crate::logger::log("[editing pack] Removal worker stopped unexpectedly");
+        }
+    }
+}
+
+/// Only the retired or installed pack's own manifest can establish ownership.
+pub(crate) fn remove_pack_files(pack: &Path) -> Result<(), String> {
+    let label = "editing pack";
+    let path = pack.join("pack-manifest.json");
+    crate::addon::reject_pack_links(label, pack, &path)
+        .map_err(crate::addon::PackScanError::message)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Check editing pack manifest: {e}")),
+    }
+    let mut files = vec![PathBuf::from("INSTALL_OK"), PathBuf::from("INSTALL_OK.tmp")];
+    let bytes = fs::read(&path).ok();
+    let manifest = bytes
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<PackManifest>(bytes).ok());
+    // Even a malformed list may still identify another version.
+    let identity = bytes
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok());
+    let version = manifest
+        .as_ref()
+        .map(|manifest| manifest.version.as_str())
+        .or_else(|| {
+            identity
+                .as_ref()
+                .and_then(|value| value.get("version"))
+                .and_then(serde_json::Value::as_str)
+        });
+    if let Some(version) = version {
+        if !crate::owned_files::matches_pack_version(pack, version) {
+            crate::logger::log(format!(
+                "[editing pack] Keeping pack with mismatched version: {}",
+                pack.display()
+            ));
+            return Ok(());
+        }
+    }
+    if let Some(manifest) = manifest {
+        for file in manifest.files {
+            if ["INSTALL_OK", "INSTALL_OK.tmp", "pack-manifest.json"]
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&file.path))
+            {
+                continue;
+            }
+            let relative = PathBuf::from(file.path.replace('\\', "/"));
+            if validate_pack_relpath(&file.path).is_ok()
+                && crate::owned_files::is_safe_relative(&relative)
+            {
+                files.push(relative);
+            } else {
+                crate::logger::log(format!(
+                    "[editing pack] Keeping unsafe manifest path {:?} in {}",
+                    file.path,
+                    pack.display()
+                ));
+            }
+        }
+    } else {
+        crate::logger::log(format!(
+            "[editing pack] Keeping unlisted files in {}",
+            pack.display()
+        ));
+    }
+    files.push(PathBuf::from("pack-manifest.json"));
+    crate::owned_files::remove_listed(label, pack, &files, &[])?;
+    crate::owned_files::remove_empty_root(label, pack);
+    Ok(())
+}
+
+/// Work inside a root that may be a user-managed junction. Keep both the link and
+/// its target directory, even when removal leaves the target empty.
+fn with_removal_directory(
+    directory: &Path,
+    remove: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let resolved = match directory.canonicalize() {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "Resolve editing pack directory {}: {e}",
+                directory.display()
+            ));
+        }
+    };
+    let is_link = match crate::addon::reject_pack_links("editing pack", directory, directory) {
+        Ok(()) => false,
+        Err(crate::addon::PackScanError::Invalid(_)) => true,
+        Err(error) => return Err(error.message()),
+    };
+    remove(&resolved)?;
+    if !is_link {
+        crate::owned_files::remove_empty_root("editing pack", &resolved);
+    }
+    Ok(())
+}
+
+/// Linked individual packs and staging directories are outside the removal scope.
+fn skip_linked_child(root: &Path, path: &Path) -> Result<bool, String> {
+    match crate::addon::reject_pack_links("editing pack", root, path) {
+        Ok(()) => Ok(false),
+        Err(crate::addon::PackScanError::Invalid(message)) => {
+            crate::logger::log(format!(
+                "[editing pack] Keeping {}: {message}",
+                path.display()
+            ));
+            Ok(true)
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+/// Root, packs and downloads links are supported for editing packs.
+pub(crate) fn remove_installed_files(root: &Path) -> Result<(), String> {
+    let _guard = PACK_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let label = "editing pack";
+    with_removal_directory(root, |resolved| {
+        crate::owned_files::remove_listed(
+            label,
+            resolved,
+            &["active.json".into(), "active.json.tmp".into()],
+            &[],
+        )?;
+        with_removal_directory(&resolved.join("packs"), |packs| {
+            for entry in fs::read_dir(packs).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let path = entry.path();
+                if skip_linked_child(packs, &path)? {
+                    continue;
+                }
+                if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                    remove_pack_files(&path)?;
+                }
+            }
+            Ok(())
+        })?;
+        with_removal_directory(&resolved.join("downloads"), |downloads| {
+            let mut files = Vec::new();
+            for entry in fs::read_dir(downloads).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
+                if name
+                    .to_str()
+                    .and_then(|name| name.strip_suffix(".partial"))
+                    .is_some_and(|name| validate_safe_filename(name).is_ok())
+                {
+                    files.push(PathBuf::from(name));
+                }
+            }
+            crate::owned_files::remove_listed(label, downloads, &files, &[])?;
+            let staging = downloads.join("staging");
+            if !skip_linked_child(downloads, &staging)? {
+                match fs::symlink_metadata(&staging) {
+                    Ok(metadata) if metadata.is_dir() => {
+                        fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_pack_files_checks_version_and_safe_relative_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, belongs) in [
+            ("1.0", true),
+            ("1.0.old-20261231T010203Z", true),
+            ("my-backup", false),
+            ("1.0.old-memo", false),
+        ] {
+            let pack = temp.path().join(name);
+            fs::create_dir_all(pack.join("fonts")).unwrap();
+            fs::write(pack.join("INSTALL_OK"), b"owned").unwrap();
+            fs::write(pack.join("INSTALL_OK.tmp"), b"owned").unwrap();
+            fs::write(pack.join("fonts/owned.ttf"), b"owned").unwrap();
+            fs::write(pack.join("fonts/memo.ttf"), b"user").unwrap();
+            let manifest = serde_json::json!({
+                "schema": 1, "pack_id": "editing-base", "version": "1.0",
+                "files": [
+                    { "path": "fonts\\owned.ttf", "kind": "font", "sha256": "0".repeat(64) },
+                    { "path": "fonts/memo.ttf.", "kind": "font", "sha256": "0".repeat(64) },
+                    { "path": "fonts/memo.ttf ", "kind": "font", "sha256": "0".repeat(64) },
+                    { "path": "../outside.ttf", "kind": "font", "sha256": "0".repeat(64) }
+                ]
+            });
+            let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+            let manifest_path = pack.join("pack-manifest.json");
+            fs::write(&manifest_path, &manifest_bytes).unwrap();
+            remove_pack_files(&pack).unwrap();
+            assert_eq!(pack.join("INSTALL_OK").exists(), !belongs);
+            assert_eq!(pack.join("INSTALL_OK.tmp").exists(), !belongs);
+            assert_eq!(pack.join("fonts/owned.ttf").exists(), !belongs);
+            assert_eq!(fs::read(pack.join("fonts/memo.ttf")).unwrap(), b"user");
+            if belongs {
+                assert!(!manifest_path.exists());
+            } else {
+                assert_eq!(fs::read(manifest_path).unwrap(), manifest_bytes);
+            }
+        }
+        let pack = temp.path().join("broken");
+        fs::create_dir(&pack).unwrap();
+        fs::write(pack.join("INSTALL_OK"), b"owned").unwrap();
+        fs::write(pack.join("pack-manifest.json"), b"broken").unwrap();
+        fs::write(pack.join("memo.ttf"), b"user").unwrap();
+        remove_pack_files(&pack).unwrap();
+        assert!(!pack.join("INSTALL_OK").exists());
+        assert!(!pack.join("pack-manifest.json").exists());
+        assert_eq!(fs::read(pack.join("memo.ttf")).unwrap(), b"user");
+    }
 
     #[test]
     fn version_parse_and_compare() {

@@ -15,7 +15,7 @@
 //! - **メタ purge は worker 末尾で 1 回**: 各チャンクの Shell 成功 path と削除前 PDF path
 //!   を蓄積し、キャンセル時も recycle 済みの成功分だけをまとめて hard purge する。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -104,6 +104,15 @@ pub(crate) fn spawn_with_stack(
     hwnd: Option<isize>,
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
 ) -> DeletePending {
+    spawn_with_stack_and_activity(paths, source_scopes, hwnd, stack, None)
+}
+pub(crate) fn spawn_with_stack_and_activity(
+    paths: Vec<PathBuf>,
+    source_scopes: Vec<DeleteSourceScope>,
+    hwnd: Option<isize>,
+    stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
+) -> DeletePending {
     let total = paths.len();
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
@@ -115,6 +124,7 @@ pub(crate) fn spawn_with_stack(
     let spawn_result = std::thread::Builder::new()
         .name("delete-worker".into())
         .spawn(move || {
+            let _activity = activity;
             run_worker(
                 paths,
                 worker_scopes,
@@ -164,10 +174,31 @@ fn run_worker(
     stack: Option<crate::filename_stack_ui::StackDeletionSource>,
 ) {
     let data_dir = crate::data_dir::get();
-    let purge_data_dir = data_dir.clone();
-    let has_pdf_passwords = crate::pdf_passwords::PdfPasswordStore::has_entries_at(&data_dir);
-    run_worker_with_recycler_scoped(
+    run_worker_with_metadata(
         &data_dir,
+        paths,
+        source_scopes,
+        hwnd,
+        cancel,
+        tx,
+        stack,
+        recycle_chunk,
+    );
+}
+
+fn run_worker_with_metadata(
+    data_dir: &Path,
+    paths: Vec<PathBuf>,
+    source_scopes: Vec<DeleteSourceScope>,
+    hwnd: isize,
+    cancel: Arc<AtomicBool>,
+    tx: mpsc::Sender<DeleteMsg>,
+    stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    recycle: impl FnMut(isize, &[PathBuf]) -> DeleteChunkOutcome,
+) {
+    let has_pdf_passwords = crate::pdf_passwords::PdfPasswordStore::has_entries_at(data_dir);
+    run_worker_with_recycler_scoped(
+        data_dir,
         paths,
         source_scopes,
         hwnd,
@@ -175,20 +206,77 @@ fn run_worker(
         tx,
         has_pdf_passwords,
         stack,
-        recycle_chunk,
+        recycle,
         collect_pdf_paths_for_delete,
         |succeeded, pdf_paths, guard| {
             crate::rename_key_migration::purge_removed_scopes_guarded_at(
-                &purge_data_dir,
-                succeeded,
-                pdf_paths,
-                guard,
+                data_dir, succeeded, pdf_paths, guard,
             )
         },
         |succeeded, pdf_paths| {
-            crate::metadata_cleanup::journal_failed_delete_purge(&data_dir, succeeded, pdf_paths)
+            crate::metadata_cleanup::journal_failed_delete_purge(data_dir, succeeded, pdf_paths)
         },
     );
+}
+
+pub(crate) struct TreeDeleteResult {
+    pub(crate) store_mutations: crate::rename_key_migration::StoreMutationEffects,
+    pub(crate) purge_deferred: bool,
+    pub(crate) purged_pdf_password_paths: Vec<PathBuf>,
+}
+
+/// Run a single folder deletion on the caller's worker thread, including metadata purge.
+pub(crate) fn delete_tree_at(
+    data_dir: &Path,
+    path: &Path,
+    hwnd: Option<isize>,
+    recycle: impl FnMut(isize, &[PathBuf]) -> DeleteChunkOutcome,
+) -> Result<TreeDeleteResult, String> {
+    let (tx, rx) = mpsc::channel();
+    run_worker_with_metadata(
+        data_dir,
+        vec![path.to_owned()],
+        vec![DeleteSourceScope::Tree(path.to_owned())],
+        hwnd.unwrap_or_default(),
+        Arc::new(AtomicBool::new(false)),
+        tx,
+        None,
+        recycle,
+    );
+    let mut removed = false;
+    let mut purge_deferred = false;
+    let mut purged_pdf_password_paths = Vec::new();
+    for message in rx {
+        match message {
+            DeleteMsg::Batch {
+                succeeded,
+                failed,
+                purge_deferred: deferred,
+                purged_pdf_password_paths: pdf_paths,
+            } => {
+                if let Some((_, reason)) = failed.into_iter().next() {
+                    return Err(reason);
+                }
+                removed |= succeeded
+                    .iter()
+                    .any(|removed| crate::folder_tree::path_eq(removed, path));
+                purge_deferred |= deferred;
+                purged_pdf_password_paths.extend(pdf_paths);
+            }
+            DeleteMsg::Done {
+                canceled: false,
+                store_mutations,
+            } if removed => {
+                return Ok(TreeDeleteResult {
+                    store_mutations,
+                    purge_deferred,
+                    purged_pdf_password_paths,
+                });
+            }
+            _ => break,
+        }
+    }
+    Err("削除の完了を確認できません".into())
 }
 
 fn run_worker_with_recycler_scoped<F, C, P, J>(
@@ -451,35 +539,16 @@ where
     std::thread::Builder::new()
         .name("delete-worker-test".into())
         .spawn(move || {
-            // Keep data_dir and all non-recycle callbacks aligned with run_worker.
             let data_dir = crate::data_dir::get();
-            let purge_data_dir = data_dir.clone();
-            let has_pdf_passwords =
-                crate::pdf_passwords::PdfPasswordStore::has_entries_at(&data_dir);
-            run_worker_with_recycler_scoped(
+            run_worker_with_metadata(
                 &data_dir,
                 paths,
                 worker_scopes,
                 0,
                 cancel_worker,
                 tx,
-                has_pdf_passwords,
                 stack,
                 recycle,
-                collect_pdf_paths_for_delete,
-                |succeeded, pdf_paths, guard| {
-                    crate::rename_key_migration::purge_removed_scopes_guarded_at(
-                        &purge_data_dir,
-                        succeeded,
-                        pdf_paths,
-                        guard,
-                    )
-                },
-                |succeeded, pdf_paths| {
-                    crate::metadata_cleanup::journal_failed_delete_purge(
-                        &data_dir, succeeded, pdf_paths,
-                    )
-                },
             );
         })
         .expect("start test delete worker");
@@ -717,6 +786,34 @@ fn recycle_flags() -> windows::Win32::UI::Shell::FILEOPERATION_FLAGS {
 #[cfg(windows)]
 fn recycle_chunk(hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
     recycle_chunk_with_policy(hwnd, paths, false)
+}
+
+/// Production recycler for book deletion, which may use the Shell's permanent deletion warning.
+pub(crate) fn recycle_book_tree(hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
+    if cfg!(test) {
+        return DeleteChunkOutcome::all_failed(paths, "Shell recycle is disabled in tests".into());
+    }
+    recycle_chunk(hwnd, paths)
+}
+
+/// Emulate a successful folder move for tests using disposable book folders.
+#[cfg(test)]
+pub(crate) fn recycle_tree_for_test(_hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
+    assert_eq!(paths.len(), 1);
+    let temp = std::env::temp_dir();
+    assert!(paths[0].starts_with(&temp) && paths[0] != temp);
+    assert!(
+        !paths[0]
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    );
+    std::fs::remove_dir_all(&paths[0]).unwrap();
+    DeleteChunkOutcome {
+        succeeded: paths.to_vec(),
+        failed: Vec::new(),
+        shell_aborted: false,
+        retryable: false,
+    }
 }
 
 /// Append Undo must have an actual recycle item for each exact source. It never

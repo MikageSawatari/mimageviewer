@@ -177,6 +177,12 @@ impl FtsWriterDispatcher {
         }
     }
 
+    pub(crate) fn report_file_list_failure(&self) {
+        if let Some(reporter) = &self.reporter {
+            reporter.report_file_list_failure();
+        }
+    }
+
     /// 1 件 upsert を依頼して完了を待つ。
     pub fn upsert(&self, doc: IndexDoc, priority: WriterPriority) -> tantivy::Result<()> {
         self.submit_with_reply(priority, |reply| WriterJob::Upsert { doc, reply })

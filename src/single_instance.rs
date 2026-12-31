@@ -405,6 +405,32 @@ pub fn signal_activate_existing() -> bool {
     }
 }
 
+/// Request the same orderly exit as the installer, in the current data-dir namespace.
+/// Open a fresh handle: the listener can already have closed its original handle.
+#[cfg(windows)]
+pub(crate) fn signal_shutdown() -> bool {
+    signal_named_shutdown_event(&process_names().shutdown_event)
+}
+
+#[cfg(windows)]
+fn signal_named_shutdown_event(name: &str) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    unsafe {
+        match OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) {
+            Ok(handle) => {
+                let result = SetEvent(handle);
+                let _ = CloseHandle(handle);
+                result.is_ok()
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 #[cfg(windows)]
 const OPEN_PATH_MAX_U16: usize = 32_767;
 #[cfg(windows)]
@@ -834,6 +860,20 @@ fn run_activation_waiter(
     }
 }
 
+#[cfg(windows)]
+fn request_shutdown(
+    hwnd_raw: isize,
+    shutdown_requested: &std::sync::atomic::AtomicBool,
+    ref_board_service: &crate::ref_board::service::RefBoardService,
+    egui_ctx: &eframe::egui::Context,
+) {
+    ref_board_service.cancel_open_main_request();
+    crate::logger::log("single_instance: shutdown event signaled — requesting clean exit");
+    shutdown_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::window_activation::post_main_window_close(hwnd_raw, "single_instance::shutdown");
+    egui_ctx.request_repaint();
+}
+
 /// メインプロセス側のシングルインスタンスリスナーを起動する。3 種のイベントを待機:
 /// - **activate**: 2 重起動を試みた別プロセスが `signal_activate_existing()` を呼んだら、
 ///   `placement_slot` (あれば) を復元 + `ShowWindow` + `SetForegroundWindow` で前面に戻す
@@ -860,13 +900,8 @@ pub(crate) fn spawn_activation_listener(
 ) -> Option<ActivationListener> {
     #[cfg(windows)]
     {
-        use std::sync::atomic::Ordering;
-        use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
-        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+        use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Threading::CreateEventW;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            IsWindowVisible, PostMessageW, SW_SHOWNOACTIVATE, WM_CLOSE,
-        };
         use windows::core::PCWSTR;
 
         let Some(&activate_event_raw) = ACTIVATE_EVENT_RAW.get() else {
@@ -916,7 +951,6 @@ pub(crate) fn spawn_activation_listener(
                 let stop = HANDLE(handles.stop as *mut _);
                 let shutdown = (handles.shutdown != 0).then(|| HANDLE(handles.shutdown as *mut _));
                 run_activation_waiter(stop, activate, shutdown, |signal| {
-                    let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut _);
                     if signal == ActivationSignal::Activate {
                         crate::logger::log(
                             "single_instance: activate event signaled — restoring window",
@@ -928,40 +962,12 @@ pub(crate) fn spawn_activation_listener(
                             "single_instance::activate",
                         );
                     } else {
-                        ref_board_service.cancel_open_main_request();
-                        crate::logger::log(
-                            "single_instance: shutdown event signaled — requesting clean exit",
+                        request_shutdown(
+                            hwnd_raw,
+                            &shutdown_requested,
+                            &ref_board_service,
+                            &egui_ctx,
                         );
-                        shutdown_requested.store(true, Ordering::SeqCst);
-                        // トレイ常駐で非表示なら DWM cloak してから ShowWindow → WM_CLOSE。
-                        // (tray Quit と同じ経路で、終了時のウィンドウ一瞬復帰を抑制する)
-                        unsafe {
-                            if !IsWindowVisible(hwnd).as_bool() {
-                                let cloak_true: i32 = 1;
-                                let cloak_ok = DwmSetWindowAttribute(
-                                    hwnd,
-                                    DWMWA_CLOAK,
-                                    &cloak_true as *const _ as *const _,
-                                    std::mem::size_of::<i32>() as u32,
-                                )
-                                .is_ok();
-                                crate::presentation_observer::observe_dwm_cloak(
-                                    hwnd,
-                                    crate::presentation_observer::WindowRole::Main,
-                                    true,
-                                    "single_instance::shutdown",
-                                    cloak_ok,
-                                );
-                                let _ = crate::presentation_observer::show_window(
-                                    hwnd,
-                                    SW_SHOWNOACTIVATE,
-                                    crate::presentation_observer::WindowRole::Main,
-                                    "single_instance::shutdown",
-                                );
-                            }
-                            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                        }
-                        egui_ctx.request_repaint();
                     }
                 });
                 crate::logger::log("single_instance: listener thread exiting");
@@ -1023,6 +1029,20 @@ mod tests {
     };
     use windows::core::PCWSTR;
 
+    #[test]
+    fn session_end_1448_named_shutdown_event_present_and_gone() {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let (_, _, name) = section1425_test_names();
+        assert!(!signal_named_shutdown_event(&name));
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let event = unsafe { CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) }.unwrap();
+        assert!(signal_named_shutdown_event(&name));
+        assert_eq!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+        unsafe { CloseHandle(event) }.unwrap();
+        assert!(!signal_named_shutdown_event(&name));
+    }
+
     fn section1425_test_names() -> (String, String, String) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -1041,6 +1061,35 @@ mod tests {
     fn test_event(name: &str, signaled: bool) -> HANDLE {
         let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
         unsafe { CreateEventW(None, false, signaled, PCWSTR(wide.as_ptr())).unwrap() }
+    }
+
+    #[test]
+    fn quit_maximized_1439_shutdown_event_posts_close() {
+        use crate::window_activation::quit_test_window::QuitWindow;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_MAXIMIZE};
+
+        let window = QuitWindow::new();
+        let normal = window.normal_rect();
+        window.show(SW_MAXIMIZE);
+        window.show(SW_HIDE);
+        window.clear_messages();
+        let (_, activate_name, shutdown_name) = section1425_test_names();
+        let activate = test_event(&activate_name, false);
+        let shutdown = test_event(&shutdown_name, false);
+        let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()).unwrap() };
+        let shutdown_requested = AtomicBool::new(false);
+        let service = crate::ref_board::service::RefBoardService::inert();
+        let ctx = eframe::egui::Context::default();
+        unsafe { SetEvent(shutdown).unwrap() };
+        run_activation_waiter(stop, activate, Some(shutdown), |signal| {
+            assert_eq!(signal, ActivationSignal::Shutdown);
+            request_shutdown(window.raw(), &shutdown_requested, &service, &ctx);
+            unsafe { SetEvent(stop).unwrap() };
+        });
+        unsafe { CloseHandle(stop).unwrap() };
+        assert!(shutdown_requested.load(Ordering::SeqCst));
+        window.assert_maximized_and_cloaked(normal);
     }
 
     #[test]

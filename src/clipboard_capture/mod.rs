@@ -541,6 +541,7 @@ impl ClipboardCaptureService {
         dark: bool,
         ctx: &egui::Context,
         hwnd: isize,
+        idle_activity: crate::idle_prepare::owner::IdleActivitySource,
     ) {
         let config = CaptureConfig {
             images: settings.clipboard_capture_image_enabled,
@@ -594,6 +595,7 @@ impl ClipboardCaptureService {
                     self.html_epoch.clone(),
                     tx,
                     repaint,
+                    idle_activity,
                 )?;
                 started = true;
                 Ok(runtime)
@@ -698,6 +700,7 @@ impl ClipboardCaptureService {
         kind: data::ClipboardKind,
         destination: PathBuf,
         ctx: &egui::Context,
+        activity: crate::idle_prepare::owner::IdleActivity,
     ) -> Result<(), String> {
         if !matches!(kind, data::ClipboardKind::Image | data::ClipboardKind::Html) {
             return Err("取り込める画像がありません".into());
@@ -711,6 +714,7 @@ impl ClipboardCaptureService {
         let result = std::thread::Builder::new()
             .name("clipboard-capture-manual".into())
             .spawn(move || {
+                let _activity = activity;
                 let result = native::read_manual(kind)
                     .and_then(|raw| capture_manual_content(raw, kind, destination));
                 let event = result.unwrap_or_else(SelectionEvent::ManualFailed);
@@ -731,6 +735,7 @@ impl ClipboardCaptureService {
         _: data::ClipboardKind,
         _: PathBuf,
         _: &egui::Context,
+        _: crate::idle_prepare::owner::IdleActivity,
     ) -> Result<(), String> {
         Err("この環境ではクリップボードの取り込みは利用できません".into())
     }

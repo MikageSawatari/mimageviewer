@@ -475,9 +475,16 @@ impl App {
             ((cell.x - 8.0) * ctx.pixels_per_point()).round().max(1.0) as u32,
             ((cell.y - 8.0) * ctx.pixels_per_point()).round().max(1.0) as u32,
         ];
+        let activity = self.idle_prepare.owner.activity_source();
         self.list_video_preview.service(ctx, input, now, |target| {
             PreviewPermit::try_acquire().map(|permit| {
-                GridPreviewPlayer::spawn(target.path.clone(), size, PreviewWake::new(ctx), permit)
+                GridPreviewPlayer::spawn_with_activity(
+                    target.path.clone(),
+                    size,
+                    PreviewWake::new(ctx),
+                    permit,
+                    activity.begin(crate::idle_prepare::decision::AppReason::Playback),
+                )
             })
         });
     }

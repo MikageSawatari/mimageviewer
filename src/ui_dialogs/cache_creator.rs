@@ -135,7 +135,9 @@ impl App {
                         let done = self.cc.done.load(Ordering::Relaxed);
                         let size = self.cc.cache_size.load(Ordering::Relaxed);
 
-                        if counting {
+                        if self.cc.preparing.load(Ordering::Acquire) {
+                            ui.label("準備しています…");
+                        } else if counting {
                             ui.label("フォルダを列挙中…");
                         } else {
                             ui.label(format!("フォルダ: {} / {}", done, total));

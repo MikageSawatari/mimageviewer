@@ -144,11 +144,13 @@ impl App {
         let worker_target = target.clone();
         let worker_destination = destination.clone();
         let ctx = ctx.clone();
+        let activity = self.idle_file_activity();
         #[cfg(test)]
         let test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
         std::thread::Builder::new()
             .name("rename-stale-destination".into())
             .spawn(move || {
+                let _activity = activity;
                 #[cfg(test)]
                 let _test_epoch_scope =
                     test_epoch_scope.map(crate::page_edit_write_epoch::TestEpochScope::enter);

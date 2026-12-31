@@ -118,6 +118,24 @@ impl App {
         }
     }
 
+    pub(super) fn sync_auto_tag_display_generation(&mut self) {
+        let writes = &crate::auto_tags::AUTO_TAG_WRITES;
+        let generation = writes.completed_generation();
+        if generation == self.auto_tag_display_generation {
+            return;
+        }
+        match writes.changed_keys_since(self.auto_tag_display_generation, generation) {
+            Some(keys) => {
+                for key in keys {
+                    self.auto_tag_display.invalidate(&key);
+                }
+            }
+            None => self.auto_tag_display.clear(),
+        }
+        self.auto_tag_display_generation = generation;
+        self.invalidate_tag_apply_suggestions();
+    }
+
     pub(crate) fn on_auto_tags_changed(&mut self, item_key: &str) {
         self.auto_tag_display.invalidate(item_key);
         self.invalidate_tag_apply_suggestions();
@@ -178,6 +196,91 @@ mod tests {
         assert_eq!(after.name_mode, crate::settings::AutoTagNameMode::English);
         assert_eq!(before.name_mode, crate::settings::AutoTagNameMode::Both);
         assert_eq!(after.policy.ai_visible, None);
+    }
+
+    #[test]
+    fn idle_auto_tag_display_generation_invalidates_only_changed_keys_once_without_repaint() {
+        use crate::ai::{
+            auto_tag_job_worker::{self, AutoTagOutcome, AutoTagWorkerConfig},
+            caption_job_worker::CaptionTarget,
+            tagger::TaggerOutput,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut env = crate::app::setup_app_for_test();
+        let data = env.tmp.path().join("fictional-tag-write");
+        std::fs::create_dir(&data).unwrap();
+        let path = data.join("changed.png");
+        image::RgbImage::new(8, 8).save(&path).unwrap();
+        let key = crate::tags_db::item_key_for_path(&path);
+        let config = AutoTagWorkerConfig {
+            model_path: data.join("fictional.onnx"),
+            metadata_path: data.join("fictional.json"),
+            tags_db_path: data.join("tags.db"),
+            rotation_db_path: data.join("rotation.db"),
+            raw: crate::raw::RawDecodeContext::new(
+                env.raw_develop_executor.clone(),
+                Default::default(),
+            ),
+            book_cover_env: crate::app::book_cover::BookCoverEnv {
+                books_root: Some(data.join("books")),
+                ..Default::default()
+            },
+            input_seq: 0,
+        };
+        let mut tags = crate::tags_db::TagsDb::open_at(&config.tags_db_path).unwrap();
+        let run_id = auto_tag_job_worker::next_run_id(tags.connection_mut(), false).unwrap();
+        // Observe the allocation's Full before testing the actual keyed save.
+        let ctx = egui::Context::default();
+        env.service_update_registered_writers(&ctx);
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let notified = repaints.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            notified.fetch_add(1, Ordering::SeqCst);
+        });
+        env.auto_tag_display.seed_for_test(&key);
+        env.auto_tag_display.seed_for_test("sibling");
+        env.tag_apply_suggestion_key = Some("fictional".into());
+        env.tag_view.active = true;
+        let run = env.tag_view.run;
+        assert_eq!(
+            auto_tag_job_worker::process_target(
+                &config,
+                tags.connection_mut(),
+                None,
+                &Arc::new(AtomicBool::new(false)),
+                &CaptionTarget::Image(path),
+                run_id,
+                false,
+                None,
+                &mut |_| Ok(TaggerOutput {
+                    ratings: [0.1, 0.2, 0.3, 0.4],
+                    tags: vec![]
+                }),
+            )
+            .unwrap(),
+            AutoTagOutcome::Created
+        );
+        assert_eq!(repaints.load(Ordering::SeqCst), 0);
+        env.service_update_registered_writers(&ctx);
+        assert!(!env.auto_tag_display.contains_for_test(&key));
+        assert!(env.auto_tag_display.contains_for_test("sibling"));
+        assert!(env.tag_apply_suggestion_key.is_none());
+        assert!(env.tag_view.active);
+        assert_eq!(env.tag_view.run, run);
+        assert_eq!(repaints.load(Ordering::SeqCst), 0);
+        env.auto_tag_display.seed_for_test(&key);
+        env.tag_apply_suggestion_key = Some("again".into());
+        env.sync_auto_tag_display_generation();
+        assert!(env.auto_tag_display.contains_for_test(&key));
+        assert!(env.tag_apply_suggestion_key.is_some());
+        drop(crate::auto_tags::AUTO_TAG_WRITES.begin_quiet(None));
+        env.sync_auto_tag_display_generation();
+        assert!(!env.auto_tag_display.contains_for_test("sibling"));
+        assert!(env.tag_apply_suggestion_key.is_none());
     }
 
     #[test]

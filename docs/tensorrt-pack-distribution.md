@@ -179,6 +179,17 @@ sha256 がすべて一致。取り直したものを 127.0.0.1 で配った新�
 - [ ] `docs/licensing-tensorrt.md` の対象バージョン記述
 - [ ] 本書 §1〜6 のバージョン番号
 
+## パック削除と再導入 (§1.1445)
+
+環境設定の削除では retire barrier の後に、`tensorrt` 内の導入の印、配布ファイルとその途中データだけを削除する。
+旧式の `<名前>.partial` と現行の `<名前>.<16桁の16進>.partial` が対象。未知のファイル・ディレクトリと根の junction は残す。
+`manifest.json` は通信で読み、保存しないので削除対象にしない。変換結果の `tensorrt-engines` は従来どおり中身ごと削除する。
+部品の削除に失敗しても変換結果の削除は行う。
+
+配布物の名前を変更・追加する時は `src/ai/tensorrt_pack.rs` の `PACK_ASSETS` と
+`scripts/upload-trt-pack.ps1` の `$Assets` を同時に更新し、実際に配布していた旧名は `PACK_ASSETS` に残す。開発用 setup スクリプトが置く配布外の DLL は削除対象に含めない。
+配布一覧の一致テストが `manifest.json` を除いた名前を照合する。詳細は [§1.1445 の設計](addon-removal-1445-plan.md)。
+
 ## 付録: DLL trim 再検証手順 (CUDA/cuDNN/TRT 更新時)
 
 1. `setup-tensorrt-pack.ps1` 実行 → `%APPDATA%/mimageviewer/tensorrt/` を full に

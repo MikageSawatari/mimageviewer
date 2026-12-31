@@ -388,6 +388,7 @@ fn direct_session(directory: &Path, page: &str) -> CaptureFetchSession {
     let (tx, rx) = bounded(BACKLOG);
     let (cancel_tx, cancel_rx) = bounded(0);
     let owner = Arc::new(Session {
+        idle_activity: None,
         id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
         directory: directory.to_owned(),
         page_url: page.into(),

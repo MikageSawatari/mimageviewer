@@ -180,17 +180,34 @@ pub(super) fn cases() -> Vec<Case> {
     );
     cache.phases = vec![
         phase(
+            "waiting",
+            "準備しています…",
+            |app, _| {
+                app.cc.running = true;
+                app.cc
+                    .preparing
+                    .store(true, std::sync::atomic::Ordering::Release);
+                app.cc
+                    .counting
+                    .store(true, std::sync::atomic::Ordering::Release);
+            },
+            vec![Anchor::None(
+                "Start is replaced by Cancel while waiting for quiet",
+            )],
+        ),
+        phase(
             "counting",
             "フォルダを列挙中…",
             |app, _| {
+                app.cc
+                    .preparing
+                    .store(false, std::sync::atomic::Ordering::Release);
                 app.cc.running = true;
                 app.cc
                     .counting
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             },
-            vec![Anchor::None(
-                "Start is replaced by Cancel when counting begins",
-            )],
+            vec![Anchor::Widget(Role::Button, "  キャンセル  ")],
         ),
         phase(
             "running",
@@ -275,14 +292,30 @@ pub(super) fn cases() -> Vec<Case> {
         case(
             "favorite_default_clear_confirm",
             "このお気に入りの標準設定が削除されます",
-            || window("このお気に入りの標準設定が削除されます"),
+            || egui::Id::unique("favorite_default_clear_confirm_modal"),
             |app, _| {
                 app.favorite_default_clear_confirm = Some(FavoriteDefaultClearConfirm {
-                    favorite_id: uuid::Uuid::nil(),
-                    favorite_name: "検証用".into(),
+                    targets: vec![crate::app::FavoriteDefaultClearTarget {
+                        id: uuid::Uuid::nil(),
+                        name: "検証用".into(),
+                        path: display_path("favorite"),
+                    }],
+                    disappearing_count: 1,
+                    focus_transferred: false,
                 })
             },
-            vec![],
+            vec![
+                Choice::skip(
+                    Role::Button,
+                    "OK",
+                    "Would apply standard removal; keyboard activation is tested in the dedicated harness",
+                ),
+                Choice::skip(
+                    Role::Button,
+                    "キャンセル",
+                    "Would close the confirmation; keyboard cancellation is tested in the dedicated harness",
+                ),
+            ],
         ),
         case(
             "edit_bundle_paste_pending",

@@ -437,10 +437,7 @@ impl App {
     ) -> bool {
         use crate::app::root_lifecycle::RootCloseIntent;
         let application_quit = matches!(intent, RootCloseIntent::ApplicationQuit);
-        let plain_close_hides_to_tray = matches!(intent, RootCloseIntent::TrayHide)
-            || (!application_quit
-                && self.settings.minimize_to_tray_on_close
-                && self.tray_controller.is_some());
+        let plain_close_hides_to_tray = !application_quit && self.tray_residency_available();
         let Some(requested) =
             settings_family_deferred_root_close(application_quit, plain_close_hides_to_tray)
         else {
@@ -633,11 +630,12 @@ impl App {
         };
         self.settings_restore_state.pending = None;
         let repaint_ctx = ctx.clone();
-        match settings_restore::start_settings_family_operation(
+        match settings_restore::start_settings_family_operation_with_activity(
             dir,
             action,
             self.remote_settings_reader_control(),
             std::sync::Arc::new(move || repaint_ctx.request_repaint()),
+            Some(self.idle_file_activity()),
         ) {
             Ok(task) => {
                 crate::logger::log(format!(
@@ -699,6 +697,9 @@ impl App {
                         completed.reader_release,
                         completed.mutation,
                     ));
+                    if result_kind(&result) != ResultKind::FailedRecoverable {
+                        self.idle_prepare.stop();
+                    }
                     self.settings_restore_state.result = Some(result);
                     if let (Some(retry), Some(error)) =
                         (completed.remote_retry, completed.remote_resume_error)
@@ -714,6 +715,7 @@ impl App {
                     }
                 }
                 settings_restore::SettingsFamilyOperationPoll::WorkerFailed(error) => {
+                    self.idle_prepare.stop();
                     deferred_close = close_intent;
                     let action_label = describe_pending(&action).to_owned();
                     self.settings_restore_state.result = Some(ActionResult::FailedTerminal {

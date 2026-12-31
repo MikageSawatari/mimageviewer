@@ -97,6 +97,8 @@ impl App {
         self.book_shelf.snapshot = None;
         self.book_shelf.phase = Phase::Idle;
         self.book_manager_rename_inputs.clear();
+        // The confirmation describes a folder on the previous shelf.
+        self.book_manager_delete_confirm = None;
     }
 
     pub(crate) fn book_list_refresh_pending(&self) -> bool {
@@ -396,9 +398,11 @@ impl App {
             return;
         }
         let wake = ctx.clone();
+        let activity = self.idle_file_activity();
         match std::thread::Builder::new()
             .name("book-order".into())
             .spawn(move || {
+                let _activity = activity;
                 let result = crate::book_order::write_order(&root, &token, &policy);
                 let _ = tx.send(Ok(crate::books::BookOpResult::ShelfOrderSaved(result)));
                 wake.request_repaint();

@@ -54,6 +54,8 @@ mod gpu_startup_diagnostics;
 mod previous_run_diagnostics;
 mod render_failure_diagnostics;
 mod run_native_failure;
+#[cfg(windows)]
+mod session_end;
 #[cfg(all(test, windows))]
 mod startup_scale_parity_tests;
 mod ui_previous_run_notice;
@@ -135,6 +137,17 @@ pub(crate) mod auto_tag_upgrade;
 pub mod auto_tags;
 pub(crate) mod caption_display_cache;
 mod content_category_filter;
+#[cfg(test)]
+mod file_list_bench_tests;
+pub(crate) mod file_list_db;
+pub(crate) mod file_list_eligibility;
+pub(crate) mod file_list_migration;
+pub(crate) mod file_list_observation;
+pub(crate) mod file_list_places;
+pub(crate) mod file_list_scan;
+pub(crate) mod file_list_supervisor;
+pub(crate) mod idle_prepare;
+mod owned_files;
 pub use auto_tag_panel::draw_auto_tag_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::agent_integration::draw_agent_auto_tag_manual_fixture;
@@ -586,6 +599,7 @@ pub mod single_instance;
 pub mod snapshot;
 mod sns_split;
 pub mod spread_db;
+mod startup_registration;
 pub mod stats;
 pub mod susie_loader;
 pub mod sys_memory;
@@ -1327,6 +1341,7 @@ fn maybe_handle_version_or_help() -> bool {
              -V, --version  Print version and exit\n  \
              -h, --help     Print this help and exit\n  \
              --gpu-backend auto|dx12|vulkan  Select the startup graphics API\n  \
+             --start-in-tray  Start hidden in the notification area when available\n  \
              --diag-startup-windows  Record startup HWND diagnostics (Windows)\n  \
              \n\
              PATH  Open the given image file or folder on startup.\n",
@@ -1550,6 +1565,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     #[cfg(windows)]
     let _startup_windows_diagnostics = startup_windows_diag::start();
     let browser_args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let start_in_tray = mimageviewer_browser_view_ipc::start_in_tray_requested(&browser_args);
     let browser_request = match mimageviewer_browser_view_ipc::parse_cli(&browser_args) {
         Ok(request) => request,
         Err(error) => {
@@ -1737,6 +1753,15 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             }
         };
         if guard.is_none() {
+            if mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(
+                start_in_tray,
+                startup_open_path.is_some(),
+            ) {
+                eprintln!("[tray-start] already running; exiting without activation");
+                miv_startup::record_detail("process.disposition", "second-instance-tray-start");
+                entry_trace.finish(miv_startup::Outcome::Ok);
+                exit_gui_startup(0, session);
+            }
             if let Some(request) = &browser_request {
                 // The launcher may have observed no mutex before this core lost the race.
                 // Do not enter the ordinary open-path/event lane on any browser outcome.
@@ -1796,6 +1821,8 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         skip_single_instance,
     ) {
         session.diagnostics.admit(&data_dir::get());
+        #[cfg(windows)]
+        session_end::start(session.diagnostics.session_ending_handle());
     }
 
     let gpu_args: Vec<String> = std::env::args_os()
@@ -2490,6 +2517,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     .set_gui_result_wake(Arc::new(move || repaint.request_repaint()));
             }
             app.install_hq_startup(&hq_models, hq_startup_notice);
+            depth_export_workers.set_idle_activity(app.idle_prepare.owner.activity_source());
             app.depth_export_workers = Some(depth_export_workers);
             app.install_loop_anim_draft_writer(loop_anim_draft_writer, &cc.egui_ctx);
             ref_board_service.set_repaint_context(cc.egui_ctx.clone());
@@ -2578,6 +2606,17 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 remote_service_control.clone(),
             );
             emit_startup("app_default", Some(t));
+            app.start_in_tray_requested = start_in_tray;
+            let (registration, registration_error) =
+                crate::startup_registration::Registration::start(
+                    &cc.egui_ctx,
+                    app.settings.minimize_to_tray_on_close,
+                    settings_load_meta.db_loaded && !crate::settings::session_save_suppressed(),
+                );
+            app.startup_registration = registration;
+            if let Some(error) = registration_error {
+                app.report_startup_registration_error(error);
+            }
             if let Some(path) = startup_open_path.clone() {
                 app.set_startup_open_request(path);
             }
@@ -3153,6 +3192,33 @@ mod tests {
         assert!(writer.shutdown());
     }
 
+    #[test]
+    fn tray_start_1417_secondary_dispatch_policy() {
+        for (args, noop) in [
+            (vec!["core.exe", "--start-in-tray"], true),
+            (vec!["core.exe"], false),
+            (vec!["core.exe", "--start-in-tray", "book.zip"], false),
+            (
+                vec!["core.exe", "--start-in-tray", "--view", "book.zip"],
+                false,
+            ),
+            (vec!["core.exe", "--", "--start-in-tray"], false),
+            (vec!["core.exe", "--data-dir", "--start-in-tray"], false),
+        ] {
+            let args = os_args(&args);
+            let tray = mimageviewer_browser_view_ipc::start_in_tray_requested(&args[1..]);
+            let has_target = mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+                .unwrap()
+                .is_some()
+                || parse_startup_open_path_arg_from(&args).is_some();
+            assert_eq!(
+                mimageviewer_browser_view_ipc::secondary_tray_start_is_noop(tray, has_target),
+                noop,
+                "{args:?}"
+            );
+        }
+    }
+
     fn os_args(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
     }
@@ -3285,6 +3351,17 @@ pub mod dev_tool_paths;
 pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
 
 pub(crate) mod slideshow_shuffle;
+
+pub(crate) mod index_book_candidates;
+pub(crate) mod index_candidate;
+pub(crate) mod index_list_compare;
+pub(crate) mod index_reflection;
+
+pub(crate) mod file_list_runtime;
+pub(crate) mod index_list_feed;
+
+#[cfg(test)]
+pub(crate) mod file_list_test_probe;
 
 #[doc(hidden)]
 pub use ui_dialogs::preferences::operation_customize::screen::snapshots::OperationScreenSnapshot;

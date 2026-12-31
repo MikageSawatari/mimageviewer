@@ -159,7 +159,11 @@ impl App {
                 )
             }) {
                 if crate::test_script::release_checks::take_quit_after_finish() {
-                    if let Some(tray) = self.tray_controller.as_ref() {
+                    if let Some(tray) = self
+                        .tray_controller
+                        .as_ref()
+                        .filter(|_| self.tray_residency_available())
+                    {
                         if let Err(error) = tray.quit_for_smoke() {
                             crate::logger::log(format!(
                                 "[release-checks] environment: normal tray Quit failed: {error}"
@@ -247,13 +251,17 @@ impl App {
             if crate::test_script::take_smoke_action(
                 crate::test_script::UiSmokeAction::RestoreFromTray,
             ) {
-                if let Some(controller) = self.tray_controller.as_ref() {
+                if let Some(controller) = self
+                    .tray_controller
+                    .as_ref()
+                    .filter(|_| self.tray_residency_available())
+                {
                     if let Err(error) = controller.open_for_smoke() {
                         crate::logger::log(format!("[test-script] {error}"));
                     }
                 } else {
                     crate::logger::log(
-                        "[test-script] tray restore requested without a tray controller",
+                        "[test-script] tray restore requested without available tray residency",
                     );
                 }
             }
@@ -618,10 +626,9 @@ impl App {
             // 明示的な Light / Dark 選択はそのまま使う。初回セットアップダイアログでは
             // テーマ / AI 利用範囲 / ZIP/PDF の開き方をまとめて確認する。
 
+            self.default_startup_target_pending = self.startup_open_path.is_none();
             if self.startup_open_path.is_some() {
                 self.poll_deferred_startup_open_path(ctx);
-            } else {
-                self.open_default_startup_target();
             }
 
             // AI ランタイムを初期化
@@ -635,6 +642,7 @@ impl App {
         self.poll_activation_open_paths(ctx);
 
         self.poll_startup_open_path_resolve(ctx);
+        self.dispatch_pending_default_startup_target();
     }
 
     pub(super) fn service_initial_worker_results(
@@ -2167,6 +2175,7 @@ impl App {
         crate::rating_db::RATING_WRITES.register_repaint_context(ctx);
         crate::tags_db::TAG_WRITES.register_repaint_context(ctx);
         crate::auto_tags::AUTO_TAG_WRITES.register_repaint_context(ctx);
+        self.sync_auto_tag_display_generation();
         self.poll_page_edit_reconciliation(ctx);
     }
 

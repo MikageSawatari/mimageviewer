@@ -1913,6 +1913,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["pause", "スキャン", "ファイル監視"]
     ),
     entry!(
+        "tray/startup",
+        TrayResidency,
+        "Windows の起動時の常駐",
+        ["自動起動", "スタートアップ", "サインイン", "常駐"]
+    ),
+    entry!(
         "rating/xmp",
         Rating,
         "レーティングを XMP にも書き込む",

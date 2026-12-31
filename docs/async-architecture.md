@@ -30,6 +30,14 @@
 時間切れ・転送・プロキシ・名前解決・Range 再開・取り消しは各呼び出し側が引き続き所有する。
 既存 worker 内の証明書ポリシーだけを共通化するため、新しい非同期状態やモーダル操作は追加しない。
 
+## 空き時間の用意 (§1.1268 段 B〜D)
+
+App 全体に `IdlePrepareOwner` を一つ持ち、索引管理が Ready になってから専用 worker を開始する。停止理由と札による受付の同一 mutex、確定一覧の通知、worker 終端の借用返却を使い、UI の待機と終了時の join は行わない。[設計 §4.11](favorites-idle-prepare-1268-plan.md#411-段-b3-の実装記録-2026-12-29)。
+
+D1 では見直しの通知を対象種類・設定変更種類の集合と独立した印の和で持つ。作成とモデルの準備の許可ごとに取り消しの印を発行し、札・終了・設定変更・App の止める理由などを受けたら同じ mutex で立てる。照合中は実行中とし、取り消されたら候補を消費せずに次へつなぐ。GPU 使用率の確認は共用し、空きメモリで待つ種類は同じ判定で除外する。[設計 §4.14](favorites-idle-prepare-1268-plan.md)。
+
+画面は所有者の種類ごとの最新値を参照する。場所の worker は Ready の記録後に Full を通知する。枚数見積もり・サムネイル削除案内は読み取り専用の一覧を専用 worker で読み、選択変更で古い答えを捨てる。AI タグ・AI 説明文の削除案内は既存の計数 worker で確定キーを調べ、確認画面に結果を渡す。モデルの照合・推論・解放は空き時間の worker で行う。AI 説明文の子プロセスは許可単位で取り消しと操作時刻を確認し、取り消した候補を残して子プロセスの終了後に静まったことを知らせる。通常のタグ・説明文表示は書き込み世代の変化を次の描画で取り込み、裏の保存だけによる説明文の読み直しでは完了時も再描画を要求しない。説明文の対象はお気に入りの設定から作る。モデル取得は通信・検証を終え、公開する直前に札を取って静まるのを待つ。削除は受け付け時に札を取り、同じ所有者にモデルの変更を知らせる。
+
 ## パラパラ再生から本への書き出し (§1.1200 段階 3b)
 
 本の候補・現在の受付拒否・Append の予約をループアニメーションと共有する。
@@ -74,7 +82,7 @@ LoopAnimExport は書き出し結果の反映・applied 配送を先に行い、
 通知は本のフォルダと一時ファイル最大3件、失敗した処理最大2件に限定し、残りは件数で示す。内部理由とジョブIDはログだけに残す。
 filesystem_committed とその他の残存行は従来どおり保持してログだけに記録し、繰り返し通知しない。失敗後のファイル操作や再試行は追加しない。
 コピーの元の本の確定順序は維持し、通常追加のファイルコピーは一時名へ書き終えてから最終名へ公開する。
-本の削除は本棚内の専用一時名へのフォルダ改名を確定点とし、記録整理と物理削除を続ける。消し残しの自動復旧は追加しない。専用退避名に厳密に一致する名前は、場所を問わず既存の内部名述語で除く。
+本の削除は `BookStructuralOp` の worker 上で一覧と同じ `delete_worker` の本体へ元の本フォルダを `DeleteSourceScope::Tree` 1 件として渡す。Shell の削除成功後に記録を整理し、記録整理の持ち越しと削除した PDF パスワードのパスも App へ渡す。成功時に本棚の順序・追加先・ピン留めを更新する。削除失敗時は一覧と同じ警告を出す。v6.9.0 までの版の専用退避名に厳密に一致する名前は、場所を問わず既存の内部名述語で除く。
 成功の UI 完了処理は、名前の変わった動画の旧パスの窓を既存経路で閉じてから、メモリの再生位置・見終わった印・音声トラックを
 全件まとめて付け替える。コピー先・削除・追加の取り消しも動画の窓の終了保存の後に記録を消す。削除時の画像窓と、追加取消の従来の受付処理は維持する。新しい窓の状態や待機は追加しない。
 変更動画のパス鍵の保存キャッシュは成功した worker が旧・新パス分を破棄する。UI 完了処理には SQLite を追加しない。
@@ -766,6 +774,11 @@ commit 後は既存の索引通知・表示 cache 全消去、失敗はログと
 段Cでは、このworkerが前回identityに相関するnative例外をrotationより先に確保し、今回のpanic/native sinkを事前openする。panic hookの前段は固定buffer・単発raw書込み・再入skip・上限付きの別sinkで固定分類だけを残す。既存詳細ログには元本文を保持する。root device生成直後のcallbackは、そのdevice専用の理由atomicへ最初の異常をCASするだけであり、I/O・clock・wake・lock・wgpu再入を行わない。workerが活動中の採取時、既存root maintenanceからの起床時、終端時にlatchを読み、worker観測時刻を付けて別の上限付きファイルへ一度だけ保存する。即死して読む前なら記録できず、常駐監視や回復処理は追加しない。first-chance/捕捉panicも観測されるため、clean記録を覆したり終了原因と断定したりしない。
 
 panic sinkの公開前に、今回のRunningとcurrent参照を保存する。公開後から初期化完了までのpanicも次回の参照から読める。checkpointとpanicは同じ初期QPC ticks/frequencyを保持し、準備時の時計対応付けや採取間の遅延加算を行わない。新しい同期I/O・gate待機・再試行をUIへ追加しない（初期化gateは限定libtest子processだけ）。
+
+§1.1448 では Windows の終了を受けた印を `SessionEndingHandle` で共有し、writer を起こす。
+実行中の状態判定は従来どおり `RUNNING` とし、writer は印を `SessionEnding` として直ちに保存する。
+`ABANDONED` でも未保存の印を書いてから終わり、main の `ReturnedOk` / `ReturnedError` が通常どおり終端を上書きする。
+次回起動で `SessionEnding` のままなら、同じ実行の panic または native 例外が、印の時刻以降に記録されている場合に前回終了の通知を出す。
 
 段Dは既存final AIの結果採用境界だけに通知を追加する。enqueue時のDisplay/Prefetch用途と寸法をpendingが保持し、remove/Dropより前にjob ID・取消・現在のページ/世代/item/keyを確認する。有効なDisplay Failedの失敗key初回登録だけが所有contextのError feedbackを出す。retained orphan/先読み/別contextへの配送・既存の失敗key寿命・cancel/再試行方針は維持する。自由文は詳細ログのみに保持し、固定分類/既知の数値statusから作った本文をhoverと明示コピーへ渡す。actionに不変context IDを付けて別contextでの描画/コピーを防ぎ、新しいmodal、I/O、worker待ちや終了印への書込みは追加しない。
 
@@ -1637,7 +1650,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | 自動タグの表示 (§1.946 AT1b) | `App::auto_tag_display` → `AutoTagDisplayCache`、要求／結果channel | App共通lazy worker1本、最大512件 | DB・画像署名・表紙・回転はworkerで読む。元の本のキーと比較用の表紙を区別し、epoch・項目の要求世代・表示設定版を照合し、Changed通知のキーだけを失効する。別項目の保存では読み取りを捨てない。読み取り中の回転も対象キーで失効する。clearは説明文と同じ入口、STORESとChangedも接続。終了時はchannelを閉じ、UIはjoinしない |
 | 自動タグの編集 (§1.946 AT1b) | 既存 `tag_write_worker` のFIFO | 手のタグと同じwriter1本 | HideAuto・RestoreAuto・RemoveAutoRangeはAUTO_TAG_WRITESだけを進め、自動専用channelで変更キーと消去終端を返す。CopyAutoToManualは要求時に手のタグ受付・Undo登録を済ませ、実行時に自動の行とhiddenを再確認しDeltaへ渡す。自動専用結果を手のcache・サイドカー・Undo・件数集計へ流さない。改名は両方の結果を回収するまで待つ |
 | AI 説明文の表示 (V1-4a / V1-4b) | bundle外の `App::caption_display` → 説明文専用worker、要求／結果channel | App全体でlazy起動の1本、cache最大512件 | 物理画像・本の表示開始時にread-only SELECTと署名／表紙の解決を送り、root pollで `epoch`／`gen` が一致する結果だけ採用する。再入場の読み直し中は以前の値を表示し、同じ表示中は送り直さない。workerは完了時にrepaintを要求し、終了はchannelを閉じるだけでUIはjoinしない。詳細は下の §3.2.4 |
-| 自動タグの一覧の表 (§1.946 AT1d、§1.1038) | `MainAutoTagListing` → `AutoTagListing`、要求／結果channel | Main 所有の lazy worker 1 本 | 一覧のキーを UI で 1 フレーム最大 2,048 件ずつ準備し、不変 `Arc` で渡す。DB の一括読みは worker 上。世代・件数・表示設定版と要求番号が一致した結果だけを採用する。同じ stamp の読み込み中は受信口を保ち、書き込み通知を既存の `Refresh::Queued` にため、採用を先に poll してから期限／32 件の条件で後続 1 回を要求する。読み込み中は時計の repaint を予約せず、worker が成功・失敗とも Main を起こす。stamp 変更は置換し、表示設定版の変更は既存の一覧再ロードへ戻す。採用は色候補の再照合だけを予約し、適用済み signature と確認を保つ。表の交換 (旧表の破棄を含む) と公開の行数・時間を perf へ記録する。終了時は channel を閉じ、UI は join しない。詳細は [設計・実装記録](auto-tag-listing-refresh-1038-plan.md) |
+| 自動タグの一覧の表 (§1.946 AT1d、§1.1038) | `MainAutoTagListing` → `AutoTagListing`、要求／結果channel | Main 所有の lazy worker 1 本 | 一覧のキーを UI で 1 フレーム最大 2,048 件ずつ準備し、不変 `Arc` で渡す。DB の一括読みは worker 上。世代・件数・表示設定版と要求番号が一致した結果だけを採用する。同じ stamp の読み込み中は受信口を保ち、書き込み通知を既存の `Refresh::Queued` にため、結果採用後に後続 1 回を要求する。手動の書き込みは期限／32 件の条件を使い、読み込み中は時計の repaint を予約せず、worker が成功・失敗とも Main を起こす。空き時間の書き込みだけなら通常のフレームで直ちに要求し、完了時の repaint も行わない。読み込み中に手動の変更が届いたら、結果の poll より先に完了通知を有効にする。stamp 変更は置換し、表示設定版の変更は既存の一覧再ロードへ戻す。採用は色候補の再照合だけを予約し、適用済み signature と確認を保つ。表の交換 (旧表の破棄を含む) と公開の行数・時間を perf へ記録する。終了時は channel を閉じ、UI は join しない。詳細は [設計・実装記録](auto-tag-listing-refresh-1038-plan.md) |
 | 自動タグの入力補完 (§1.946 AT1c) | `auto_tag_suggestions.rs` → 専用worker、要求／結果channel | App共通lazy worker1本 | 入力と表示設定版をキーに、不変の辞書contextで英語・日本語を照合する。キューの古い入力は読み始める前にまとめ、失効・入力変更・版変更では受信口を捨てる。同じ版の作成・外す・戻す・消去・取り込みも既存の候補失効経路を通る。到着前は手の候補だけ表示。UIのDB読み取りを増やさず、終了時はchannelを閉じる |
 | ローカル AI 説明文の推論 | 別 exe `mimageviewer-vlm.exe --serve` + `ai::vlm_worker::VlmWorkerClient` + stdin writer / stdout reader / stderr logger | client ごとに子 1 本、要求は直列 1 件 | EPUB と共通の `job_process` が suspended 起動 → kill-on-close Job 割当 → resume を行い、HANDLE_LIST でその子の標準入出力だけを継承する。16MiB 上限の u32 LE 枠に JSON 長・JSON・RGB8 を格納する。ジョブスレッドだけが呼び、hello 30秒・load 120秒・初回caption 120秒・以降60秒で待つ。image_failure は続行、fatal/不正枠/切断/期限超過は Job を kill して client を退役し、再起動しない。通常の中止は現在の1件の完了後に shutdown、アプリ終了は共有 kill handle で即停止。UI で join しない。GPU の判定は --list-devices を必要時に worker スレッドで1回実行し、最大の専用 VRAM のアダプター・LUID・総量・Vulkan 対応を起動中だけ保持する。詳細は [計画 §21](local-vlm-caption-plan.md#213-v1-1-の設計) |
 | HTML 画像の取得・選択保存 | `std::thread` (`clipboard-fetch-0`〜`3`) + bounded result channel、session 最終解放後の短命 `clipboard-fetch-cleanup` | App 所有サービスごとに固定 4 worker | 起動時の一時ルート清掃、ページ区分と session 固有 Agent の準備、上限付き取得・ヘッダ寸法検査・原本ハッシュ・縮小画像準備、選択済み原本の背景保存を共通 queue で処理する。ダイアログごとに原本予算 2 GiB、画像ごとに実読取 64 MiB。保存 worker は自動 intent だけ月別保存先の背景解決を待ち、手動 intent は現在の実フォルダ直下へ保存する。最後の fetch / save owner 解放後に一時フォルダを背景削除する |
@@ -1655,6 +1668,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | フルスクリーンロード | `std::thread` (使い捨て) | 1 枚ごとに spawn | フルサイズ画像デコード + アニメ展開 |
 | RAW 現像 | App 共有 `RawDevelopExecutor` | 設定 1〜10、既定 3 | High / Normal / Background の優先度付き LibRaw Full / half 現像。RAW fullscreen worker は ZIP/verified bytes を fs scheduler permit 内で解決し、permit を返してから Full の結果 channel を待つ。fs ticket の cancel flag は permit 解放後も executor job と共有し、executor ticket は context-owned `fs_pending` が保持して prefetch → displayed の High 昇格と cancel を行う。UI drop は queued job を取消し、実行中 native call は join しない |
 | 通常／perf log | `std::thread` (`log-writer`) | processごとに一つ | 全ファイルI/O・通常batch即flush・perf250ms flush、有界非blocking受付、drop summary、barrier／snapshot、終了合計2秒 |
+| Windows の終了通知 (§1.1448) | `std::thread` (`mimv-session-end`) + 非表示トップレベル窓 (`mImageViewer.SessionEnd`) | 通常 GUI の最初の process に 1 本 | `WM_QUERYENDSESSION` は即座に許可。確定した `WM_ENDSESSION` で終了の印、単一起動 shutdown event の合図、最初の受信から最大 4.5 秒の待機を行う。取消ではログのみ。通常終了時に join しない |
 | log排出確認 | `std::thread` (`log-delivery-control`) | perf有効processごとに一つ | current-user DACLとremote拒否の専用named pipe。完了ACKだけを返し、UIやRemote operationへ配送しない |
 | 診断ZIP | `std::thread` (`diagnostics-export`) | Appに一要求 | Desktop解決・barrier待ち・snapshot読取り・圧縮・ZIP flushをworkerで実施。App終了は要求をretireしjoinしない |
 | PDF ワーカー | **別プロセス** (`--pdf-worker`) + 各プロセス専用のディスパッチャースレッド | 設定 3〜10、既定 5 (うち 1 を Critical 予約) | PDFium は非スレッドセーフ → マルチプロセスで並列化。設定は App 起動時に static snapshot へ固定し、遅延初期化時には読み直さない。要求は JobQueue に enqueue。同時 open は 3 件 (背景は 2 件) に別途制限する (下表 `pdf_pool.queue` 参照) |
@@ -1747,17 +1761,18 @@ Remote 開始では再生を再開せず先読みを解除する。裏測定の 
 
 | EPUB のページ数メタ保存 | `epub-pdf-meta` | 列挙完了ごとに短命 1 本 | 非同期列挙が返した世代 stamp とページ数を親 catalog へ保存する。既存の warm catalog があれば共有し、cold open は worker が行う。旧世代の遅れた書込も stamp 不一致で再利用されない。通常 PDF の保存経路は従来どおり |
 | Ctrl+F メタデータフィルター | `std::thread` (`metadata-search`) + request 専用 `rayon::ThreadPool` | 外側 1 本 + Pass 2 最大 8 本 | Pass 1 の構造項目は逐次、画像 / 動画の on-demand メタ読みだけ 8 並列。前面検索なので `ActivityGate` は使わない。cancel 後は未開始 item を止め、開始済み item の結果までを部分結果として返す。XMP cache miss は正規化 path ごとの `OnceLock` で重複排除 |
-| メタ索引 supervisor (Ctrl+G 用) | `std::thread` (常駐) | 実効 ownership のお気に入りごとに 1 本 | 初期スキャン + notify-rs 監視 + supervisor 内の逐次 ingest/apply を統括。Tantivy writer は単一 `FtsWriterDispatcher` が所有し、commit/reload reply 成功後に SQLite を apply する。caller が reply を放棄しても永続化失敗は共有 reporter へ届く |
+| ファイル一覧の場所 worker (§1.1268) | `std::thread` (常駐) | 入れ子を除いた一番外側の場所ごとに 1 本 | notify-rs の監視・変更の反映・フォルダを歩く処理・`file_list.db` への書き込み・完走印を所有する。1 フォルダ読むごとに停止と一時停止を見る。結果を索引の supervisor と別バージョン索引の登録へ配る。所有者は metadata 構成 worker だけ |
+| メタ索引 supervisor (Ctrl+G 用) | `std::thread` (常駐) | 実効 ownership のお気に入りごとに 1 本 | 場所 worker からの知らせの受信 + 一覧との比較 + supervisor 内の逐次 ingest/apply を統括。監視とフォルダの走査は持たない。Tantivy writer は単一 `FtsWriterDispatcher` が所有し、commit/reload reply 成功後に SQLite を apply する。caller が reply を放棄しても永続化失敗は共有 reporter へ届く |
 | メタ ingest/apply | supervisor スレッド内の逐次処理 | 各 supervisor に 1。速度プロファイルは共有 I/O permit を調整 | メタ抽出 + dispatcher への batch (100 件 or 5 秒) + commit/reload 成功後に fts_meta upsert_meta_ok / delete_paths (Tantivy First)。独立した 1/2/4 ingest worker は作らない |
-| メタ構成/startup cleanup | `metadata_reconfiguration::Runtime` worker | manager に 1 | 固定構成の ownership cleanup/Failed reconciliation→supervisor spawn、構成変更の cancel/join/cleanup/spawn を所有。constructor/result送信/overlay解除は完了を待たない。起動 count 点検は常時実行し、cleanup 前の snapshot を使い、欠落疑いは log/通知/pending。UI は共有 maintenance view だけを読む |
-| メタ walker | supervisor スレッド内の逐次処理 | 各 Full ごとに 1 | FS ↔ fts_meta.db を追加・変更・削除へ分類。Tantivy の path 全集合は照合しない |
-| メタ FsWatcher | `std::thread` (notify-rs 内部) | お気に入りごとに 1 本 | `ReadDirectoryChangesW` + 500ms debounce → `DebouncedChange` 送信 |
+| メタ構成/startup cleanup | `metadata_reconfiguration::Runtime` worker | manager に 1 | 固定構成の ownership cleanup/Failed reconciliation→場所 worker・supervisor spawn、索引から一覧への移行、構成変更の cancel/join/cleanup/spawn を所有。構成変更は、変えた所と重なる組だけを全部止めてから 1 回で作り直す。constructor/result送信/overlay解除は完了を待たない。起動 count 点検は常時実行し、cleanup 前の snapshot を使い、欠落疑いは log/通知/pending。UI は共有 maintenance view だけを読む |
+| 一覧と索引の比較 | メタ索引 supervisor スレッド内の逐次処理 | 起動・歩き終えた範囲・変わったフォルダごとに 1 | `file_list.db` ↔ `fts_meta.db` を範囲で比べ、追加・変更・削除へ分ける。フォルダは読まず、消す直前にだけ実際のファイルを確かめる。Tantivy の path 全集合は照合しない |
+| 場所の FsWatcher | `std::thread` (notify-rs 内部) | 場所 worker ごとに 1 本 | `ReadDirectoryChangesW` + 500ms debounce → `DebouncedChange` 送信 |
 | 名前索引 supervisor (Ctrl+S 用) | `std::thread` (常駐) | 有効な正規化 root ごとに 1 本 (`auto_index_structure=true`) | manager が stop/join/clear/start を直列化し、完走印も同じ root の所有。印一致の起動は watcher 開始後の初回 Full だけ省く。手動 Full は owner mailbox で構成採用後・pause 再開後に実行 |
 | Ctrl+G クエリワーカー | `std::thread` (使い捨て) | 1 入力ごとに spawn | Tantivy ページング (Searcher snapshot 固定) + token matching (post-filter で Tantivy STORED 原文を引く) + streaming 送信 |
 | タグ書き込みワーカー | `std::thread` (常駐) | 1 | UI の Toggle / Add / Remove / Clear / SetTags を serial に処理し、**`tags.db` だけ**を更新する。メディア本体 / XMP / Tantivy には書かない (`docs/tag-catalog-redesign-plan.md` D13)。サイドカー `mimageviewer.dat` へのミラーは結果を受けた UI スレッド側が行う |
 | 補正レイヤー書き込みワーカー | `std::thread` (常駐、最初の保存で遅延起動) | 1 | 補正レイヤー文書の直列化 (q8 量子化 → deflate → base64) + `local_adjust.db` 書き込み。24MP で 70.6ms、かつマスク系スライダーのドラッグ中は毎フレーム走っていた。**同じ page key は最新 generation だけ書く** (要求 1 件が原寸マスクを抱えるので、合体しないとキューにメモリが積み上がる)。サイドカー `mimageviewer.dat` へのミラーは、結果 (`EditStoreOutcome`) が `Committed` のときだけ UI スレッド側が行う (R-26、§5.7) |
 | 編集内容の一括貼り付け / リセット | `std::thread` (`edit-bundle-bulk`) + bounded mpsc + `Arc<AtomicBool>` | 一括 job ごとに 1 本。回転だけのリセットは worker 0 本 | UI は在メモリ状態だけで対象と種類別件数を確定する。開始前に補正レイヤー producer と保存 worker の非同期 fence を待ち、後着の保存が一括 transaction を上書きしないようにする。worker は対象順に、未取得の通常画像 / ZIP 内画像 / raster PDF の寸法解決、貼り付け bundle の変換、リセット時に残す 6 DB 項目の strict 読み込み、対象 1 件ごとの attached transaction を行い、結果を 1 件ずつ返す。UI は成功結果だけ runtime / cache / sidecar へ反映し、必要なら同じ対象の回転を解除する。キャンセルは次の対象へ進む前に確認し、適用済み項目は保持する。プロセス終了時は次 item を止め、進行中 item の outcome を受信・反映してから join し、既存の sidecar flush へ渡す |
-| タスクトレイ (v0.9) | `std::thread` (常駐) | 1 (設定 ON 時のみ) | `mimv-tray` スレッド。`tray-icon` クレートで隠し HWND を作成 → `PeekMessageW` ポンプ (50ms 周期) + `TrayIconEvent` / `MenuEvent` の try_recv → `TrayEvent::Open / TogglePause / Quit` を UI に送信。`ActivityGate::set_paused` + `GlobalIoSemaphore::set_throttled` はメインスレッドで適用 |
+| タスクトレイ (§1.1442) | `std::thread` (常駐) | 0 or 1 (最初の設定 ON で起動、登録失敗またはプロセス終了まで) | `mimv-tray` スレッドで Menu・イベント handler を 1 度作り、`PeekMessageW` ポンプ (50ms 周期) で最新の表示希望・tooltip・pause を読み取る。ON/OFF は TrayIcon (隠し HWND) の生成・破棄のみ。`TrayIconEvent` / `MenuEvent` の handler から Win32 操作・pause / throttle の即時反映と `TrayEvent` の try_send。UI は毎回 pause を現在の状態へ合わせる |
 
 音楽解析の進行中結果と spectrum PCM は `MusicAnalysisSource` (所有 viewer context、fs index、player、load sequence、path、`applied` stream index) に属する。所有 context が mount されたときだけ受信し、player または source が変わった結果は破棄する。live fork で同じ player / path / `applied` stream が ParkedLive に移る場合は source と進行中 worker の所有 context だけを移し、解析結果と PCM を保持する。旧 context の終了は移管済みの解析を消さない。トラック選択の確定前は旧 `applied` の表示を保ち、確定時に解析・PCM・row raster・spectrum を作り直す。波形の session / holdover は viewer bundle と一緒に移動し、worker 内 raster LRU と永続 chunk も `applied` stream index で分離する。永続 chunk は `video_wave_chunks_track` に新規保存し、既定トラックだけ旧 `video_wave_chunks` を互換読みする。
 
@@ -1963,7 +1978,9 @@ UI thread の待機は追加しない。編集の commit 後、プレビュー�
 | `VideoDynamicState.present_path` | `Arc<AtomicU8>` | native-video-presenter (= `record_present`) | UI (右パネル overlay 描画) | per-frame のプレゼン経路 (Pending / GPU / CPU)。`d3d11_shared` なら GPU、`cpu_upload` なら CPU を store。デインターレース ON で CPU 経路に落ちた場合の右パネル「フレーム表示」表示根拠 |
 | `VideoDynamicState.deinterlace_status` | `Arc<AtomicU8>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | bwdif フィルタの動的状態 (Pending / Inactive / Active / Failed)。フィルタ初期化成功 → Active、失敗 → Failed、Auto モードで素材プログレッシブ判定 → Inactive、seek 直後 → Pending。Settings = Off は decode 開始時に Inactive |
 | `VideoDynamicState.interlace_detected` | `Arc<AtomicBool>` | video-decode (`run_video_decode`) | UI (右パネル overlay 描画) | `stream_interlaced || frame_interlaced` の latched 検出。一度 true になったら同 source 再生中は維持 (= 微小な interlaced フレーム混入でも表示安定)。`VideoPlayer::open` ごとに新 Arc 生成で false 初期化 |
-| `ActivityGate.paused` (v0.9) | `AtomicBool` | UI (トレイメニュー「一時停止」 / ウィンドウ hide) | `wait_until_idle` を呼ぶ全ワーカー (walker / ingest / name_bulk_indexer) | true の間 wait ループが解除 or cancel まで抜けない。cancel は貫通 (終了時の固まり防止)。Ctrl+G 検索中は paused ではなく `bump()` を継続して、検索完了後に通常の quiet threshold で自然再開させる |
+| `ActivityGate.paused` (v0.9) | `AtomicBool` | UI / tray thread | `wait_until_idle` を呼ぶ全ワーカー (walker / ingest / name_bulk_indexer) | true の間 wait ループが解除 or cancel まで抜けない。cancel は貫通 (終了時の固まり防止)。tray thread はクリック時に即時反映し、UI は常駐 ON・窓非表示・pause 設定 ON の積へ毎回合わせる。Ctrl+G 検索中は paused ではなく `bump()` を継続して、検索完了後に通常の quiet threshold で自然再開させる |
+| `TrayController.display_request` (§1.1442) | `Arc<Mutex<TrayDisplayRequest>>` | UI | tray thread | アイコン表示希望と最新 tooltip。短いコピーの間だけ lock を持ち、Win32 / 部品操作は lock の外で行う |
+| `TrayController.pause_checked` (§1.1442) | `Arc<AtomicBool>` | UI / tray thread | UI / tray thread | 一時停止の印の正本。UI の設定同期は store、クリックは fetch_xor。checkmark は tray thread がこの値へ合わせ、UI は ON の間だけ設定へ書き戻す |
 | `resident_media_wake_enabled` / `resident_media_wake_pending` | `Arc<AtomicBool>` | App / tray thread | tray thread / App | enabled は既存 media owner の再生継続 projection。pending は posted `WM_PAINT` 1 件の claim で、tray thread は false→true を取れた場合だけ投函し、`App::update` 入口が false に戻す。可視化・enabled=false・投函失敗でも reset し、未消化 wake を高々 1 件に保つ |
 | `GlobalIoSemaphore.throttled` (v0.9) | `Mutex` ガード | UI (ウィンドウ hide/show) | 全インデクサ worker | true の間、実効 permit=1 (in_use ≥ 1 なら新規 acquire 不可)。解除で `notify_all` |
 
@@ -1986,9 +2003,11 @@ UI thread の待機は追加しない。編集の commit 後、プレビュー�
 | `pdf_enumerate_pending` | PDF 列挙スレッド → UI | waiter ごとの `PdfEnumerateHandle` receiver。同じ `(path, password)` の実行中 request は結果を全 waiter へ fan-out し、cancel 済み request には合流せず新規 request として開始する |
 | PDF ワーカー stdin/stdout | UI プロセス ↔ PDF ワーカープロセス | 長さプレフィクス付きバイナリプロトコル (Enumerate / Render / Shutdown) |
 | Ctrl+G `SearchStreamEvent` | Ctrl+G ワーカー → UI | `Batch { hits, scanned_candidates, valid_hits }` / `Done { truncated, reason }` / `Error`。毎フレーム `try_recv` を MAX_EVENTS_PER_FRAME=8 までループ消費 |
-| `DebouncedChange` (notify-rs) | FsWatcher → supervisor | 500ms ウィンドウで集約した変更イベント (`favorite_id`, `path`, `ChangeKind`) |
+| `DebouncedChange` (notify-rs) | FsWatcher → 場所 worker | 500ms ウィンドウで集約した変更イベント (`path`, `ChangeKind`) |
+| `file_list_supervisor::Command` | 構成 worker・索引 supervisor → 場所 worker | 開始・全部の確認・1 か所の見直し。停止中も受け付け、歩く仕事は再開まで待たせる |
+| `index_list_feed::Event` | 場所 worker → メタ索引 supervisor | 開始の判断・起点の読取結果・変更・部分の結果。索引の一時停止中は受信口で待つ |
 | `SupervisorCommand` | UI (`IndexerManager`) → supervisor | 一時停止 / 再開 / フル再スキャン要求 |
-| `SimilarIndexNotifier` | 既存 favorite supervisor → 別バージョン索引 scheduler | 同じ `FsWatcher` の通知を event sequence 付き dirty scope / Full へ合流する。scan / prefill commit 後の配列更新は同じ store の `SimilarArrayHandle` へ要求し、scheduler は公開済み store/seq の ack と job-current 確認後に Full 完了印を書く。構成変更は query scope を失効するが、store の初期ロードを再起動しない。更新中も公開済み snapshot で検索できる |
+| `SimilarIndexNotifier` | 場所 worker → 別バージョン索引 scheduler | 場所の `FsWatcher` の通知を、それを含む登録ごとに event sequence 付き dirty scope / Full へ合流する。scan / prefill commit 後の配列更新は同じ store の `SimilarArrayHandle` へ要求し、scheduler は公開済み store/seq の ack と job-current 確認後に Full 完了印を書く。構成変更は query scope を失効するが、store の初期ロードを再起動しない。更新中も公開済み snapshot で検索できる |
 | `similar_index` bounded work queue | 別バージョン索引 coordinator → 16 scan worker | ルーズ画像 1 枚または本 1 冊を単位に、全体 16・ドライブ文字または UNC server/share ごと 8 まで実行する。操作中は既存 `ActivityGate` で 1 / 1 へ縮退し、cancel 時は未開始を捨てても in-flight 全件の終了を待ってから Cancelled を返す。本のページ処理と generation publish は 1 worker 内に閉じる |
 | `local_adjust_write_handle` の job / result | UI ↔ 補正レイヤー書き込みワーカー | job = `LocalAdjustWriteJob { key, generation, layers }` (`layers` は `Arc` 共有なので積んでも複製しない)。result = `LocalAdjustWriteCompletion`: `Settled { key, generation, layers, outcome }` / `Superseded { key, generation }`。**`layers` を結果にも載せる**のは、UI がミラーする文書を「worker が実際に書いたもの」に固定するため (メモリから取り直すと、積んでから完了までの間に入った編集を写す)。`Superseded` は成功でも失敗でもないので、ミラーもトーストも出さない |
 | `IndexerManager.writer` | 全 FTS 書き込み経路で共有 | `Arc<FtsWriterDispatcher>` — Tantivy は Index あたり writer 1 本制約。専用ディスパッチャースレッドが優先度キュー (Interactive > Background) でジョブを直列処理する。ingest と purge/cleanup は dispatcher に job を `submit` し、writer に直接触らない (§5.5)。通常の tag_write_worker は tags.db のみを更新し、この writer を使わない。 |
@@ -2838,7 +2857,7 @@ upload待ち画像があるEvicted / Loaded-upgradeを再投入する。両終�
 | ワーカー | 発火元 | シグナル |
 | --- | --- | --- |
 | Ctrl+G クエリワーカー (`global_search::run`) | クエリ変更 / フィルタ変更 / バー閉じ / folder 遷移 / `GlobalSearchHandle` drop | `Arc<AtomicBool>` を Tantivy ページングループ頭と post-filter ループ頭で check。pending/debounce 中は App が `ActivityGate::bump()` を継続し、背景インデクサの walker/ingest を次 checkpoint で待たせる |
-| IndexerSupervisor (メタ / 別バージョン共有 watcher) | `IndexerManager::sync_with_favorites` で両方 OFF 化、App drop | 全停止対象へ先に cancel を通知し、join は専用 thread へ移す。FsWatcher はお気に入りごとに 1 本だけ持つ |
+| 場所 worker / IndexerSupervisor | 構成の変更で重なる組に入ったとき、App drop | 全停止対象へ先に cancel を通知し、join は構成 worker で行う。歩いている worker は、読んでいる 1 フォルダを終えた所で止まる。FsWatcher は場所ごとに 1 本だけ持つ |
 | 別バージョン索引 scheduler | 対象 favorite/password の変更、watch gap、App drop | 通常 watcher 通知は event sequence 付き directory scope へまとめ、Full 開始後の変更を後続 Delta で照合する。設定変更・監視欠落の repair Full と purge は epoch/最終 keep-root 集合で所有し、未実行の削除義務を引き継ぐ。取消後も必要な pending job を選び直し、DB change sequence まで検索 snapshot が公開されてから完了とする。App drop は cancel を立て、UI thread で join しない。独立ブランチの検証状況は [増分照合計画](similar-index-incremental-reconcile-plan.md) |
 | walker / ingest (supervisor 内部) | supervisor cancel | 各ループ checkpoint で `Ordering::Relaxed` read。大ファイル走査中も数百 ms 以内に抜ける |
 | tag_write_worker | App drop | `None` 送信 + cancel フラグ。commit 後のループ先頭で check |
@@ -2850,13 +2869,12 @@ dispatcher を使う。通常の tag_write_worker は tags.db のみを更新し
 
 #### Indexer shutdown の有界化 (v2.3.0 第12弾)
 
-walker の Full 観測は `ObservationCompleteness` で Complete / Incomplete を返す。
-列挙・属性取得の失敗や深さ制限を `ScanDiag` から集約し、Incomplete では削除候補を
-生成せず、観測できた新規・変更候補だけを既存 ingest 経路へ渡す。通常の取消は
-`ScanError::Cancelled` の終端であり、Complete や再構築予約として扱わない。
-inventory の SQL 読取失敗は `ScanError::Metadata` のまま共通 reporter へ進め、後着の
-cancel フラグやエラー文字列で通常取消へ変換しない。この型は FS 観測だけの結果で、Full 全体の typed な
-完了結果とは分離する。S2 の停止は既存 cancel のまま。metadata manager worker が
+場所 worker の観測は、フォルダごと・起点ごとに完全かどうかを返す。
+列挙・属性取得の失敗や深さ制限があったフォルダでは一覧の行を消さず、観測できた新規・変更だけを
+反映する。通常の取消は、完走や再構築予約として扱わない。
+索引側の SQL 読取失敗は共通 reporter へ進め、後着の cancel フラグやエラー文字列で通常取消へ
+変換しない。一覧の DB の失敗は索引の再構築を予約せず、起動ごとに 1 回だけ別の通知を出す。
+FS 観測だけの結果と、索引の Full 全体の typed な完了結果は分離する。S2 の停止は既存 cancel のまま。metadata manager worker が
 重複グループの cancel・join・cleanup・spawn を固定 snapshot で直列化し、後続要求は
 最新の1つに集約する。UI は軽量 control/view のみを持ち、再構成 worker が join handle
 を唯一所有する。Shutdown は停止中の control にも到達し、spawn 採用と同じ短時間 lock
@@ -2870,7 +2888,7 @@ transaction で消す。起動設定は最初の構成でだけ採用し、実�
 - App drop は全 supervisor に cancel を先行送信し、全 supervisor 合計 4 秒の
   manager-wide deadline までだけ join する。期限を超えた JoinHandle は detach し、
   プロセス終了を将来追加される長時間処理でも塞がない。
-- walker は entry / FS ↔ SQLite 差分の各ループ、ingest は delete / ingest の各ループで cancel を見る。
+- 場所 worker は 1 フォルダごと、索引の比較と ingest は各まとまりのループで cancel を見る。
   GlobalIoSemaphore の permit 待ちと FtsWriterDispatcher の reply 待ちは50ms timeoutで再確認する。
   cancel 後の未flush batchはsubmitせず、受信済みを含む watcher queue も処理しない。
 - final commit と dispatcher の最終所有は indexer-writer-finalizer へ移し、main thread は
@@ -3372,6 +3390,12 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 タスクトレイへ格納し、notify-rs を継続走行させる。
 
 - **エントリポイント**: `src/tray.rs` (常駐スレッド) + `src/tray_integration.rs` (App メソッド)
+- **スレッドとアイコンの寿命 (§1.1442)**: `sync_tray_with_settings` は最初の ON に controller を作り、
+  OFF/ON 後も同じ controller・Menu・イベント handler を使う。UI が置く最新値を 50ms pump で読み、
+  アイコンの作成・破棄と表示の差分だけを適用する。試験用の Open/Quit だけを bounded channel の
+  `try_send` で渡し、プロセス終了時は shutdown flag と join で終える。登録失敗は worker の終端とし、
+  ON の間は警告と窓の復帰を行う。失敗後の再 ON では警告を出し、再登録にはプロセス再起動が必要。
+  詳細は [§1.1442 の設計](tray-once-1442-plan.md)。
 - **単一インスタンス保証**: `src/single_instance.rs` の `Global\mImageViewerInstance_v1`。
   `installer/launcher_swap.iss` の `SignalAppShutdown` は shutdown event があれば立て、
   mutex が消えるまで最大 5 秒待つ。
@@ -3384,6 +3408,15 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
   `App::on_exit` の最初で stop event を立て、待ち受けは stop を最優先 (次に activate、shutdown)
   として activate / shutdown event を閉じる。join と stop handle の解放は従来どおり App の破棄時、
   mutex の解放は main の最後。詳細は [終了中の再起動計画](exit-relaunch-1425-plan.md)。
+- **Windows の終了 (§1.1448)**: `gui_diagnostics_admitted` の条件を満たす GUI 起動だけで
+  `SetProcessShutdownParameters(0x300, 0)` を呼び、専用窓を始める。確定した終了通知は
+  診断 writer に印を渡してから `process_names().shutdown_event` を新しいハンドルで開き、
+  `SetEvent` 後に閉じる。既存の `shutdown_requested` → `WM_CLOSE` の道で終了する (K1・K5)。
+  通常ログの初期化前に生じた通知・起動失敗は起動診断ログへ記録する。
+  `on_exit_inner` は従来の書き込み元の締め、mIV Sound の窓の位置の取り込み、Remote 配信停止、
+  DSP の新規受付停止を行い、再生位置・設定・編集・sidecar を保存する。その後 DSP の停止開始から
+  2 秒の期限で既存処理の終了を待ち、静止した場合に mIV Sound の最終取得と VST3 の状態・窓位置取得、
+  変更時の設定再保存、mIV Sound の最終取得の待機を行う。詳細は [終了の設計](session-end-1448-plan.md)。
 - **ウィンドウ hide/show**: `App::maybe_intercept_close` が `viewport().close_requested()`
   を検出して `ViewportCommand::CancelClose` に差し替え、Win32 `ShowWindow(SW_HIDE)`
   で隠す。`ViewportCommand::Visible(false)` は eframe/winit の `App::update` を止め、
@@ -3393,9 +3426,11 @@ spawn 失敗と panic はどちらも「以後すべての書き込みが消え�
 - **インデクサ throttle**: `hide_to_tray` から `IndexerManager::set_io_throttled(true)`。
   `GlobalIoSemaphore` の実効 permit を 1 に絞るため、ユーザーが選んだ速度プロファイル
   (Low/Medium/High) に関係なく常駐中は 1 permit 相当になる。`show_from_tray` で解除。
-- **インデクサ pause (オプトイン)**: 設定 `pause_indexer_while_minimized = true` のときだけ、
-  `hide_to_tray` から `ActivityGate::set_paused(true)`。既存の `wait_until_idle` は
-  paused 中ループブロックし、`show_from_tray` で解除されると通常動作に戻る。
+- **インデクサ pause (オプトイン)**: `sync_tray_activity` が常駐 ON・窓非表示・
+  `pause_indexer_while_minimized = true` のときだけ `ActivityGate` を pause にし、tooltip も合わせる。
+  トレイメニューのクリック時は即座に反映し、`poll_tray_events` は通知の有無によらず毎回、
+  最新の設定・窓の状態へ合わせる。常駐 OFF の間も通知は drain し、一時停止の設定は書き戻さない。
+  既存の `wait_until_idle` は paused 中ループブロックし、解除されると通常動作に戻る。
   **cancel は paused を貫通** させる (アプリ終了時に supervisor スレッドが固まらないため)。
 - **media / viewport hide**: `hide_to_tray` は transport を変更せず、mounted `fs_cache`、active detached
   bundle、全 ParkedLive bundle、source-swap pending の native output へ FIFO の
@@ -3827,6 +3862,7 @@ listener は受信時点で Remote 所有と受信順を `ActivationOpenPath::re
 成功応答の範囲は受け渡しまでで、App の採用完了を待つ channel は作らない。
 ブラウザ拡張側の取得・中断状態は拡張の責務であり、本節の worker で代行しない。
 拡張は別ブランチで実装済み・このブランチには未統合で、ストアは未公開。
+§1.1417 の Windows 起動登録は App から 1 本の専用 worker に確認・変更・解除を順に送り、完了時に実際の登録値とエラーを ROOT へ返す。UI の同期レジストリ I/O・終了時 join は行わない。
 
 ## フォルダ改名の古い行の退避 (§1.1246、検証待ち)
 

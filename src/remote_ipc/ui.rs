@@ -1110,6 +1110,7 @@ impl crate::app::App {
         self.service_remote_session_requests(ctx, &poll);
         self.continue_remote_local_display();
         self.service_remote_session_finish(ctx, &poll);
+        self.dispatch_pending_default_startup_target();
     }
 
     /// Remote progress without consuming the PC display continuation.
@@ -4821,18 +4822,14 @@ impl crate::app::App {
                         self.reload_current_folder_preserving_override();
                     }
                 } else if self.initialized
+                    && self.main_list_not_adopted()
                     && self.startup_open_path.is_none()
-                    && self.startup_open_path_resolve_pending.is_none()
-                    && matches!(
-                        self.top_level_grid_view.surface(),
-                        crate::app::top_level_grid_view::TopLevelGridSurface::Folder
-                    )
                 {
                     miv_startup::record_detail(
                         "initial-navigation.remote-return",
                         "default-target-redispatch-timeline-only",
                     );
-                    self.open_default_startup_target();
+                    self.default_startup_target_pending = true;
                 }
             }
         }

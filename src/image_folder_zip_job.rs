@@ -56,11 +56,21 @@ pub(crate) struct Worker {
     pub resources: Arc<Mutex<Resources>>,
 }
 
+#[cfg(test)]
 pub(crate) fn spawn(
     input: Inputs,
     resources: Arc<Mutex<Resources>>,
     control: Arc<ConversionControl>,
     wake: egui::Context,
+) -> Result<Worker, String> {
+    spawn_with_activity(input, resources, control, wake, None)
+}
+pub(crate) fn spawn_with_activity(
+    input: Inputs,
+    resources: Arc<Mutex<Resources>>,
+    control: Arc<ConversionControl>,
+    wake: egui::Context,
+    activity: Option<crate::idle_prepare::owner::IdleActivity>,
 ) -> Result<Worker, String> {
     let (commands, rx) = mpsc::channel();
     let (tx, events) = mpsc::sync_channel(1);
@@ -72,6 +82,7 @@ pub(crate) fn spawn(
     std::thread::Builder::new()
         .name("image-folder-zip".into())
         .spawn(move || {
+            let _activity = activity;
             #[cfg(test)]
             let _test_epoch = test_epoch.map(crate::page_edit_write_epoch::TestEpochScope::enter);
             let mut resources = retained.lock().unwrap_or_else(|e| e.into_inner());

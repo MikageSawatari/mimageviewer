@@ -5477,6 +5477,11 @@ pub(super) fn page_tray_residency(ui: &mut egui::Ui, state: &mut PreferencesStat
     });
     ui.add_space(12.0);
 
+    anchored(ui, state, "tray/startup", |ui, _state| {
+        ui.label("Windows の起動時の常駐は、お気に入り → 編集 → 索引と常駐で設定できます。");
+    });
+    ui.add_space(12.0);
+
     anchored(ui, state, "tray/pause-indexer", |ui, state| {
         let s = &mut state.settings;
         ui.add_enabled_ui(s.minimize_to_tray_on_close, |ui| {

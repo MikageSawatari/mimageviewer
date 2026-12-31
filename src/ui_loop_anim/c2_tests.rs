@@ -139,7 +139,8 @@ fn c2_reading_and_choose_draft_follow_root_close_and_tray_policy() {
             (RootCloseIntent::WindowClose, true, true),
             (RootCloseIntent::WindowClose, false, false),
             (RootCloseIntent::ApplicationQuit, true, false),
-            (RootCloseIntent::TrayHide, false, true),
+            (RootCloseIntent::TrayHide, false, false),
+            (RootCloseIntent::TrayHide, true, true),
         ] {
             let mut app = super::tests::app();
             let doc = prepare_file(&mut app);

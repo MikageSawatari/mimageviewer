@@ -108,6 +108,341 @@ fn delete_terminal(app: &mut App, paths: Vec<PathBuf>) {
     app.poll_delete_pending();
 }
 
+fn section1403_smart_fixture(
+    stars: [u8; 3],
+    allowed: [bool; 6],
+) -> (AppTestEnvForTest, PathBuf, Vec<String>) {
+    use super::smart_folder::{SmartFolderEntryKind, install_rating_rule_test_root};
+
+    let mut app = setup_app_for_test();
+    app.settings.sidecar_backup_enabled = false;
+    app.settings.tag_sidecar_backup_enabled = false;
+    app.settings.write_rating_to_xmp = false;
+    let root = app.tmp.path().join("section1403");
+    let keys = install_rating_rule_test_root(
+        &mut app,
+        root.clone(),
+        &[
+            ("a.jpg", SmartFolderEntryKind::Image, stars[0]),
+            ("b.jpg", SmartFolderEntryKind::Image, stars[1]),
+            ("c.jpg", SmartFolderEntryKind::Image, stars[2]),
+        ],
+        allowed,
+        false,
+    );
+    app.finish_page_identity_preparation_for_test();
+    assert!(app.items_are_smart_folder_view);
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    for (index, (name, stars)) in ["a.jpg", "b.jpg", "c.jpg"]
+        .into_iter()
+        .zip(stars)
+        .enumerate()
+    {
+        assert_eq!(
+            app.items[index].drag_source_path(),
+            Some(root.join(name).as_path())
+        );
+        assert_eq!(app.rating_cache.get(&index), Some(&stars));
+    }
+    (app, root, keys)
+}
+
+fn section1403_assert_survivor_ratings(app: &mut App, root: &Path, expected: [u8; 2]) {
+    assert_eq!(app.items.len(), 2);
+    assert_eq!(app.visible_indices, [0, 1]);
+    for (index, (name, stars)) in ["b.jpg", "c.jpg"].into_iter().zip(expected).enumerate() {
+        assert_eq!(
+            app.items[index].drag_source_path(),
+            Some(root.join(name).as_path())
+        );
+        assert_eq!(app.rating_cache.get(&index), Some(&stars));
+        assert_eq!(app.get_rating(index), stars);
+    }
+    assert!(!app.rating_cache.contains_key(&2));
+}
+
+#[test]
+fn section1403_smart_delete_keeps_five_star_membership() {
+    let (mut app, root, _) =
+        section1403_smart_fixture([5; 3], [false, false, false, false, false, true]);
+    let path = root.join("a.jpg");
+    std::fs::remove_file(&path).unwrap();
+    delete_terminal(&mut app, vec![path]);
+    section1403_assert_survivor_ratings(&mut app, &root, [5, 5]);
+}
+
+#[test]
+fn section1403_smart_delete_keeps_rating_edits_and_undo() {
+    use crate::keymap::{RatingEdit, RatingStepDirection};
+
+    let (mut app, root, keys) = section1403_smart_fixture([5, 3, 1], [true; 6]);
+    let path = root.join("a.jpg");
+    std::fs::remove_file(&path).unwrap();
+    delete_terminal(&mut app, vec![path]);
+    section1403_assert_survivor_ratings(&mut app, &root, [3, 1]);
+
+    app.checked.extend([0, 1]);
+    app.apply_rating_edit_to_selection(RatingEdit::Step(RatingStepDirection::Up));
+    let saved = |app: &App| {
+        let db = app.rating_db.as_ref().unwrap();
+        [db.get(&keys[1]), db.get(&keys[2])]
+    };
+    assert_eq!(saved(&app), [4, 2]);
+    app.checked.extend([0, 1]);
+    app.apply_rating_edit_to_selection(RatingEdit::Assign(5));
+    assert_eq!(saved(&app), [5, 5]);
+    app.apply_meta_undo();
+    assert_eq!(saved(&app), [4, 2]);
+    app.apply_meta_undo();
+    assert_eq!(saved(&app), [3, 1]);
+}
+
+#[test]
+fn section1403_expansion_delete_keeps_shifted_row_values() {
+    use crate::rotation_db::Rotation;
+
+    let (mut app, root, ctx) = fixture(&["a.jpg", "b.jpg", "c.jpg"]);
+    for ((name, stars), rotation) in ["a.jpg", "b.jpg", "c.jpg"].into_iter().zip([5, 3, 1]).zip([
+        Rotation::Cw90,
+        Rotation::Cw180,
+        Rotation::Cw270,
+    ]) {
+        let key = crate::adjustment_db::normalize_path(&root.join(name));
+        app.rating_db.as_ref().unwrap().set(&key, stars).unwrap();
+        app.rotation_db
+            .as_ref()
+            .unwrap()
+            .set_key(&key, rotation)
+            .unwrap();
+    }
+    app.start_subfolder_expansion_scan_roots(root.clone(), vec![root.clone()]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !app.items_are_subfolder_expansion_view || app.sidecar_restore_active() {
+        app.poll_subfolder_expansion(&ctx);
+        app.poll_sidecar_restore(&ctx);
+        assert!(Instant::now() < deadline, "subfolder input did not settle");
+        std::thread::yield_now();
+    }
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    for (index, ((name, stars), rotation)) in ["a.jpg", "b.jpg", "c.jpg"]
+        .into_iter()
+        .zip([5, 3, 1])
+        .zip([Rotation::Cw90, Rotation::Cw180, Rotation::Cw270])
+        .enumerate()
+    {
+        assert_eq!(
+            app.items[index].drag_source_path(),
+            Some(root.join(name).as_path())
+        );
+        assert_eq!(app.rating_cache.get(&index), Some(&stars));
+        assert_eq!(app.get_rotation(index), rotation);
+    }
+    let path = root.join("a.jpg");
+    std::fs::remove_file(&path).unwrap();
+    delete_terminal(&mut app, vec![path]);
+    section1403_assert_survivor_ratings(&mut app, &root, [3, 1]);
+    assert_eq!(app.rotation_cache.get(&0), Some(&Rotation::Cw180));
+    assert_eq!(app.rotation_cache.get(&1), Some(&Rotation::Cw270));
+    assert!(!app.rotation_cache.contains_key(&2));
+    assert_eq!(app.get_rotation(0), Rotation::Cw180);
+    assert_eq!(app.get_rotation(1), Rotation::Cw270);
+}
+
+#[test]
+fn section1403_book_append_undo_keeps_shifted_row_values() {
+    use crate::rotation_db::Rotation;
+
+    let (mut app, root, _) = section1403_smart_fixture([5, 3, 1], [true; 6]);
+    app.rotation_cache.insert(0, Rotation::Cw90);
+    app.rotation_cache.insert(1, Rotation::Cw180);
+    app.rotation_cache.insert(2, Rotation::Cw270);
+    let path = root.join("a.jpg");
+    std::fs::remove_file(&path).unwrap();
+    app.finish_book_append_undo(crate::book_append_undo::BookAppendUndoResult {
+        book_name: "Book".into(),
+        folder: root.clone(),
+        succeeded: vec![path],
+        failed: Vec::new(),
+        purge_errors: Vec::new(),
+        store_mutations: Default::default(),
+    });
+    section1403_assert_survivor_ratings(&mut app, &root, [3, 1]);
+    assert_eq!(app.rotation_cache.get(&0), Some(&Rotation::Cw180));
+    assert_eq!(app.rotation_cache.get(&1), Some(&Rotation::Cw270));
+    assert!(!app.rotation_cache.contains_key(&2));
+}
+
+#[cfg(windows)]
+#[test]
+fn section1403_book_delete_invalidates_deleted_row_and_keeps_survivor_values() {
+    use super::smart_folder::{SmartFolderEntryKind, install_rating_rule_test_root};
+    use crate::books::{BookOpIntent, BookOpResult};
+    use crate::rotation_db::Rotation;
+
+    let mut app = setup_app_for_test();
+    app.settings.sidecar_backup_enabled = false;
+    app.settings.tag_sidecar_backup_enabled = false;
+    let root = app.tmp.path().join("section1403");
+    let book = root.join("Book");
+    std::fs::create_dir_all(&book).unwrap();
+    install_rating_rule_test_root(
+        &mut app,
+        root.clone(),
+        &[
+            ("Book/a.jpg", SmartFolderEntryKind::Image, 5),
+            ("b.jpg", SmartFolderEntryKind::Image, 3),
+            ("c.jpg", SmartFolderEntryKind::Image, 1),
+        ],
+        [true; 6],
+        false,
+    );
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    let deleted_key = app.rating_path_key(0).unwrap();
+    assert_eq!(
+        deleted_key,
+        crate::adjustment_db::normalize_path(&book.join("a.jpg"))
+    );
+    let rotation_key = app.rotation_key_for_idx(0).unwrap();
+    assert_eq!(rotation_key, deleted_key);
+    app.rotation_db
+        .as_ref()
+        .unwrap()
+        .set_key(&rotation_key, Rotation::Cw90)
+        .unwrap();
+    assert_eq!(app.rating_db.as_ref().unwrap().get(&deleted_key), 5);
+    app.rotation_cache.insert(0, Rotation::Cw90);
+    app.rotation_cache.insert(1, Rotation::Cw180);
+    app.rotation_cache.insert(2, Rotation::Cw270);
+    // Delete a book whose page is still a row in this extracted list.
+    // The completion keeps the row until its reload, but the deleted key's
+    // durable metadata and numeric cache entries must already be gone.
+    let generation = app.items_generation;
+    let items = app.items.clone();
+    let mut ratings = app.rating_cache.clone();
+    assert_eq!(ratings.len(), 3);
+    ratings.remove(&0);
+    std::fs::remove_file(book.join("a.jpg")).unwrap();
+    std::fs::remove_dir(&book).unwrap();
+    let report = crate::rename_key_migration::purge_removed_paths_at(
+        app.tmp.path(),
+        std::slice::from_ref(&book),
+        &[],
+    );
+    assert!(report.errors.is_empty(), "{report:?}");
+    let sibling_path = app.tmp.path().join("sibling.jpg");
+    std::fs::write(&sibling_path, b"image-source").unwrap();
+    let sibling = app.build_window_context_for_test(1403001, |owner| {
+        owner.install_new_items(vec![GridItem::Image(sibling_path.clone())], vec![None]);
+        owner.rating_cache.insert(0, 2);
+        owner.rotation_cache.insert(0, Rotation::None);
+    });
+    let parked = app.build_window_context_for_test(1403002, |owner| {
+        owner.install_new_items(
+            vec![
+                GridItem::Image(root.join("c.jpg")),
+                GridItem::Image(root.join("b.jpg")),
+            ],
+            vec![None; 2],
+        );
+        owner.rating_cache = [(0, 1), (1, 3)].into_iter().collect();
+        owner.rotation_cache.insert(0, Rotation::Cw270);
+        owner.rotation_cache.insert(1, Rotation::Cw180);
+    });
+    app.with_owner_viewer_context(sibling, |owner| {
+        owner.complete_book_op_result(
+            &egui::Context::default(),
+            Ok(BookOpResult::Deleted {
+                name: "Book".into(),
+                path: book.clone(),
+                video_paths: Vec::new(),
+                purge_deferred: false,
+                purged_pdf_password_paths: Vec::new(),
+                metadata: crate::books::BookStoreSummary {
+                    store_mutations: report.store_mutations,
+                    ..Default::default()
+                },
+            }),
+            &BookOpIntent::Delete { path: book },
+            None,
+        );
+        assert_eq!(owner.rating_cache.get(&0), Some(&2));
+        assert_eq!(owner.rotation_cache.get(&0), Some(&Rotation::None));
+    })
+    .unwrap();
+    assert_eq!(app.items_generation, generation);
+    assert_eq!(app.items, items);
+    assert_eq!(app.rating_cache, ratings);
+    assert!(!app.rotation_cache.contains_key(&0));
+    assert_eq!(app.rotation_cache.get(&1), Some(&Rotation::Cw180));
+    assert_eq!(app.rotation_cache.get(&2), Some(&Rotation::Cw270));
+    let conn = rusqlite::Connection::open(app.tmp.path().join("rating.db")).unwrap();
+    let rating_row_exists = || {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ratings WHERE path = ?1)",
+            [&deleted_key],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(!rating_row_exists());
+    assert_eq!(
+        app.rotation_db
+            .as_ref()
+            .unwrap()
+            .get_key_checked(&rotation_key)
+            .unwrap(),
+        None
+    );
+    app.with_owner_viewer_context(parked, |owner| {
+        assert_eq!(
+            owner.items[0].drag_source_path(),
+            Some(root.join("c.jpg").as_path())
+        );
+        assert_eq!(
+            owner.items[1].drag_source_path(),
+            Some(root.join("b.jpg").as_path())
+        );
+        assert_eq!(owner.rating_cache.get(&0), Some(&1));
+        assert_eq!(owner.rating_cache.get(&1), Some(&3));
+        assert_eq!(owner.get_rating(0), 1);
+        assert_eq!(owner.get_rating(1), 3);
+        assert_eq!(owner.rotation_cache.get(&0), Some(&Rotation::Cw270));
+        assert_eq!(owner.rotation_cache.get(&1), Some(&Rotation::Cw180));
+    })
+    .unwrap();
+    // The stale page can still be selected before the reload. Undo must
+    // restore its now-unrated value, never the pre-deletion five stars.
+    app.checked.clear();
+    app.selected = Some(0);
+    app.apply_rating_edit_to_selection(crate::keymap::RatingEdit::Assign(2));
+    assert_eq!(app.rating_db.as_ref().unwrap().get(&deleted_key), 2);
+    app.apply_meta_undo();
+    assert!(!rating_row_exists());
+}
+
+#[test]
+fn section1403_unlisted_delete_keeps_row_values() {
+    use crate::rotation_db::Rotation;
+
+    let (mut app, _, _) = section1403_smart_fixture([5, 3, 1], [true; 6]);
+    app.rotation_cache.insert(0, Rotation::Cw90);
+    app.rotation_cache.insert(1, Rotation::Cw180);
+    app.rotation_cache.insert(2, Rotation::Cw270);
+    let path = app.tmp.path().join("unlisted.jpg");
+    std::fs::write(&path, b"image-source").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let generation = app.items_generation;
+    let ratings = app.rating_cache.clone();
+    delete_terminal(&mut app, vec![path]);
+    assert_eq!(app.items_generation, generation);
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    assert_eq!(app.rating_cache, ratings);
+    assert_eq!(app.rotation_cache.get(&0), Some(&Rotation::Cw90));
+    assert_eq!(app.rotation_cache.get(&1), Some(&Rotation::Cw180));
+    assert_eq!(app.rotation_cache.get(&2), Some(&Rotation::Cw270));
+}
+
 #[test]
 fn section1375_worker_equal_preserves_cursor_checks_scroll_and_late_thumbnail() {
     let (mut app, folder, ctx) = fixture(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);

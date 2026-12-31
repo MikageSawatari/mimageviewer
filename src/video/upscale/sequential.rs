@@ -395,32 +395,8 @@ pub(super) fn sequential_plan_matches(
 }
 
 fn reset_segment_files(work_dir: &Path) -> Result<(), String> {
-    let dir = segments_dir_for(work_dir);
-    // Do not follow a junction supplied in place of either owned directory.
-    for path in [work_dir, dir.as_path()] {
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|e| format!("cannot inspect segment directory: {e}"))?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err("segment directory is a reparse point".to_owned());
-            }
-        }
-        if metadata.file_type().is_symlink() {
-            return Err("segment directory is a link".to_owned());
-        }
-    }
-    for entry in fs::read_dir(&dir).map_err(|e| format!("cannot list segment files: {e}"))? {
-        let entry = entry.map_err(|e| format!("cannot list segment file: {e}"))?;
-        let kind = entry
-            .file_type()
-            .map_err(|e| format!("cannot inspect segment file: {e}"))?;
-        if kind.is_file() || kind.is_symlink() {
-            fs::remove_file(entry.path()).map_err(|e| format!("cannot remove old segment: {e}"))?;
-        }
-    }
-    Ok(())
+    let files = super::super::paths::listed_segment_files(work_dir)?;
+    crate::owned_files::remove_listed("VideoUpscale", &segments_dir_for(work_dir), &files, &[])
 }
 
 pub(super) fn ensure_plan(

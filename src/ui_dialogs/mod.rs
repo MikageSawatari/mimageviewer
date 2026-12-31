@@ -27,7 +27,7 @@ pub(crate) mod mangajanai_addon;
 pub(crate) mod measured_footer;
 mod modal_backdrop;
 mod steady_modal;
-pub(crate) use steady_modal::steady_modal;
+pub(crate) use steady_modal::{steady_modal, steady_modal_on};
 mod model_addon;
 mod name_part;
 pub(crate) mod sana_colorize_addon;
@@ -40,7 +40,7 @@ pub(crate) mod archive_cache_manager;
 pub(crate) mod archive_convert;
 pub(crate) mod batch_convert;
 mod cache_creator;
-mod cache_manager;
+pub(crate) mod cache_manager;
 pub use cache_manager::draw_cache_manager_snapshot_fixture;
 pub(crate) mod clipboard_capture;
 pub(crate) mod collections;
@@ -55,6 +55,7 @@ pub(crate) mod export_batch;
 mod fav_add;
 pub(crate) mod image_combine;
 pub(crate) use fav_add::FavoriteAddFlags;
+mod favorite_changes;
 pub(crate) mod favorites_editor;
 pub mod file_organize;
 mod first_setup;
@@ -130,7 +131,7 @@ mod whats_new;
 /// 長文ダイアログの縦スクロールバーが本文へ重ならないよう、floating bar の最大幅を
 /// viewport の右側へ予約する。アプリ共通 style は一覧の表示面積を優先して floating の
 /// 予約幅を 0 にしているため、折り返し本文を持つダイアログだけで局所適用する。
-fn non_overlapping_dialog_scroll_style(
+pub(crate) fn non_overlapping_dialog_scroll_style(
     mut scroll: eframe::egui::style::ScrollStyle,
 ) -> eframe::egui::style::ScrollStyle {
     if scroll.floating {

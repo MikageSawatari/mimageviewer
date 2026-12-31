@@ -2,7 +2,7 @@
 //! No retry, runtime wipe, recovery worker, or writer ownership lives here.
 
 use std::fmt::{Debug, Display};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::fts_meta::FtsMetaDb;
 
@@ -20,6 +20,8 @@ pub const UPDATE_FAILURE_NOTICE: &str =
     "索引の更新に失敗しました。mIV を再起動すると索引を作り直します。";
 pub const REBUILD_REQUEST_FAILURE_NOTICE: &str =
     "索引の更新に失敗しました。再構築を予約できませんでした。ログを確認してください。";
+pub const FILE_LIST_FAILURE_NOTICE: &str =
+    "ファイル一覧を更新できませんでした。次回の起動時に確認し直します。";
 
 #[derive(Default)]
 struct View {
@@ -30,6 +32,8 @@ struct View {
 pub struct FailureReporter {
     meta: Arc<FtsMetaDb>,
     view: Mutex<View>,
+    // Keep initialization after delivery, so later failures cannot enqueue again.
+    file_list_notice: OnceLock<Mutex<Option<&'static str>>>,
 }
 
 impl FailureReporter {
@@ -50,6 +54,7 @@ impl FailureReporter {
         Arc::new(Self {
             meta,
             view: Mutex::new(view),
+            file_list_notice: OnceLock::new(),
         })
     }
 
@@ -84,11 +89,46 @@ impl FailureReporter {
     pub fn take_notifications(&self) -> Vec<&'static str> {
         std::mem::take(&mut self.view.lock().unwrap().notifications)
     }
+
+    pub fn report_file_list_failure(&self) {
+        self.file_list_notice
+            .get_or_init(|| Mutex::new(Some(FILE_LIST_FAILURE_NOTICE)));
+    }
+
+    pub fn take_file_list_notification(&self) -> Option<&'static str> {
+        self.file_list_notice.get()?.lock().unwrap().take()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_list_notice_is_once_per_start_without_changing_index_maintenance() {
+        for rebuild_pending in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let meta = Arc::new(FtsMetaDb::open_at(&tmp.path().join("meta.db")).unwrap());
+            if rebuild_pending {
+                meta.request_item_index_rebuild().unwrap();
+            }
+            let reporter = FailureReporter::new(meta.clone());
+            let before = reporter.snapshot();
+            assert_eq!(reporter.take_file_list_notification(), None);
+            for _ in 0..3 {
+                reporter.report_file_list_failure();
+            }
+            assert_eq!(
+                reporter.take_file_list_notification(),
+                Some(FILE_LIST_FAILURE_NOTICE)
+            );
+            reporter.report_file_list_failure();
+            assert_eq!(reporter.take_file_list_notification(), None);
+            assert_eq!(reporter.snapshot(), before);
+            assert_eq!(meta.tantivy_rebuild_pending().unwrap(), rebuild_pending);
+            assert!(reporter.take_notifications().is_empty());
+        }
+    }
 
     #[test]
     fn failure_reserves_durable_rebuild_and_invalidates_scan_without_wiping_inventory() {

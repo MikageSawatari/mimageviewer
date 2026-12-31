@@ -414,11 +414,90 @@ mod lifecycle_tests {
         }],
     }];
     #[test]
+    fn idle_prepare_help_chat_waits_for_quiet_and_search_only_does_not() {
+        use std::time::Duration;
+        for cancelled in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let (release, exit) = app.start_blocked_idle_prepare_for_test();
+            let index = Bm25Index::build(PAGES);
+            let (search_tx, search_rx) = mpsc::channel();
+            let (events, results) = mpsc::channel();
+            search_tx
+                .send(Command::Configure(Configure::SearchOnly(None)))
+                .unwrap();
+            drop(search_tx);
+            run_session_with_factory(
+                search_rx,
+                events,
+                &WorkerLifetime::default(),
+                || {},
+                || &index,
+                |_, _, _| panic!("search only starts no model"),
+            );
+            assert!(matches!(
+                results.recv().unwrap(),
+                Event::Ready(Mode::SearchOnly(None))
+            ));
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+
+            let (tx, commands) = mpsc::channel();
+            let (events, results) = mpsc::channel();
+            let (started, model_started) = mpsc::channel();
+            let lifetime = Arc::new(WorkerLifetime::default());
+            let worker_lifetime = lifetime.clone();
+            tx.send(Command::Configure(Configure::Chat {
+                model_path: "fictional.gguf".into(),
+                device_luid: String::new(),
+                hold: Some(Arc::new(app.idle_prepare.owner.hold())),
+            }))
+            .unwrap();
+            let worker = std::thread::spawn(move || {
+                let index = Bm25Index::build(PAGES);
+                run_session_with_factory(
+                    commands,
+                    events,
+                    &worker_lifetime,
+                    || {},
+                    || &index,
+                    move |_, _, _| {
+                        started.send(()).unwrap();
+                        Ok(Box::new(Fake {
+                            responses: Default::default(),
+                        }))
+                    },
+                );
+            });
+            app.idle_prepare.owner.wait_for_hold_waiter_for_test();
+            assert!(model_started.try_recv().is_err());
+            assert!(results.try_recv().is_err());
+            lifetime.exit.store(cancelled, Ordering::Release);
+            app.idle_prepare.stop();
+            release.send(()).unwrap();
+            if !cancelled {
+                model_started.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert!(matches!(
+                    results.recv_timeout(Duration::from_secs(10)).unwrap(),
+                    Event::Ready(Mode::Chat)
+                ));
+                assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
+            }
+            drop(tx);
+            worker.join().unwrap();
+            if cancelled {
+                assert!(model_started.try_recv().is_err());
+            }
+            assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
+            exit.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
+    #[test]
     fn help_chat_session_ready_once_question_failure_then_answer_and_retirement() {
         for fatal in [false, true] {
             let (tx, commands) = mpsc::channel();
             let (events, rx) = mpsc::channel();
             tx.send(Command::Configure(Configure::Chat {
+                hold: None,
                 model_path: "fake".into(),
                 device_luid: String::new(),
             }))
@@ -629,6 +708,7 @@ mod revision_tests {
             assert!(window.submit());
             let (tx, rx) = mpsc::channel();
             tx.send(Command::Configure(Configure::Chat {
+                hold: None,
                 model_path: "fake".into(),
                 device_luid: String::new(),
             }))
@@ -766,6 +846,7 @@ mod revision_tests {
         let (tx, commands) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         tx.send(Command::Configure(Configure::Chat {
+            hold: None,
             model_path: "fake".into(),
             device_luid: String::new(),
         }))

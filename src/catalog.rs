@@ -518,9 +518,12 @@ impl CatalogWork {
         (&self.cache_dir, self.admission)
     }
 
-    #[cfg(test)]
     pub(crate) fn open_existing(&self, folder: &Path) -> rusqlite::Result<Option<CatalogDb>> {
         CatalogDb::open_existing_read_only_admitted(&self.cache_dir, folder, self.admission)
+    }
+
+    pub(crate) fn is_admitted(&self) -> bool {
+        self.access().is_admitted(self.admission)
     }
 
     /// Existing-file update only. Retain this job's admission; maintenance must
@@ -1571,6 +1574,46 @@ impl CatalogDb {
             .unwrap_or(CatalogProofState::Unverifiable);
         tx.commit()?;
         Ok((revision, stamp))
+    }
+
+    /// Idle preparation reads only the primary key and signature, including
+    /// legacy catalogs that have no geometry/cover/proof columns.
+    pub(crate) fn thumbnail_stamps(
+        &self,
+        names: &[&str],
+        all_names: bool,
+    ) -> rusqlite::Result<HashMap<String, (i64, i64)>> {
+        let conn = self.phase()?;
+        let mut stamps = HashMap::new();
+        if all_names {
+            let mut stmt = conn.prepare("SELECT filename,mtime,file_size FROM thumbnails")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?;
+            for row in rows {
+                let (name, stamp) = row?;
+                stamps.insert(name, stamp);
+            }
+        } else {
+            let mut stmt =
+                conn.prepare_cached("SELECT mtime,file_size FROM thumbnails WHERE filename=?1")?;
+            for &name in names {
+                if let Some(stamp) = stmt
+                    .query_row([name], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?
+                {
+                    stamps.insert(name.to_owned(), stamp);
+                }
+            }
+        }
+        Ok(stamps)
+    }
+
+    pub(crate) fn thumbnail_stamp(&self, name: &str) -> rusqlite::Result<Option<(i64, i64)>> {
+        let conn = self.phase()?;
+        let mut stmt =
+            conn.prepare_cached("SELECT mtime,file_size FROM thumbnails WHERE filename=?1")?;
+        stmt.query_row([name], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
     }
     /// cache_dir 配下の適切な場所に DB を開く（なければ作成）。
     /// サブディレクトリも自動作成する。

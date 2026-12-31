@@ -557,7 +557,7 @@ mIV が前面でなくても (ゲームの最中など) 効くキー。2 種類�
 - メインをトレイに格納しても付箋はそのまま (owner なしの窓なので)。
 - メインの窓を閉じたときにプロセスが終わる設定 (トレイ常駐 OFF) では、付箋も消える。
   付箋が出ている間はメインを閉じてもトレイへ格納する案があるが、既存の「閉じる」の挙動を変えるので Q4 で決める。
-- トレイのメニュー (トレイ常駐時) に「付箋ボードを表示 / 隠す」「動かせるようにする」と、条件に合うときだけ「付箋を手前に出す」を置く。トレイのスレッドは App を経由せず、
+- トレイのメニュー (トレイ常駐時) に「付箋ボードを表示 / 隠す」「付箋ボードを動かせるようにする」と、条件に合うときだけ「付箋を手前に出す」を置く。トレイのスレッドは App を経由せず、
   `RefBoardService::send_from(..., NoticeSource::Board)` (clone) から board へ直接送る (メインが隠れている間も遅れない。board が未起動ならここで起動が始まる。§5.3)。
   ボードの一覧はトレイに出さない。「手前に出す」だけ、トレイの既存のループで最新の snapshot に応じて insert/remove する。
 - **通知先は操作を行った場所で決める**。メイン内の「付箋にする」・ツール・管理・環境設定は MainWindow、付箋の入力・drop/paste・項目メニュー・
@@ -2486,7 +2486,7 @@ ProductDiagnostics は依存ライブラリ向けのままで filter を変更�
 | メイン窓を隠す経路 | 取消の位置 |
 | --- | --- |
 | `tray_integration.rs::hide_to_tray` (通常 close のトレイ退避、保持済み close の継続、test-script の HideToTray) | SW_HIDE の直後。App が既に非表示と判断している早期 return でも取り消す |
-| `tray.rs` の `do_quit` (終了用の DWM cloak → SW_SHOWNOACTIVATE → WM_CLOSE) | 終了要求の入口で取り消す |
+| `tray.rs` の `do_quit` (終了用の DWM cloak → SW_SHOWNA → WM_CLOSE、§1.1439) | 終了要求の入口で取り消す |
 | `single_instance.rs::spawn_activation_listener` の shutdown event (インストーラからの終了用 cloak) | shutdown の入口で取り消す。App の登録側から同じ service を渡す |
 
 main HWND・PlacementSlot・Context の service 登録は最初の App フレームで行い、eframe の初回表示完了より先になり得る。

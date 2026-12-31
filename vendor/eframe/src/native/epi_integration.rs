@@ -319,7 +319,8 @@ impl EpiIntegration {
                 window: None,
                 raw_display_handle: Err(raw_window_handle::HandleError::Unavailable),
                 raw_window_handle: Err(raw_window_handle::HandleError::Unavailable),
-                native_window_visible_commit_completed: false,
+                initial_native_visibility_settled: false,
+                initial_native_paint_returned: false,
                 activation_token: None,
                 embedded_views: crate::EmbeddedViews::detached(),
             },
@@ -370,7 +371,8 @@ impl EpiIntegration {
             window: Some(Arc::clone(window)),
             raw_display_handle: window.display_handle().map(|h| h.as_raw()),
             raw_window_handle: window.window_handle().map(|h| h.as_raw()),
-            native_window_visible_commit_completed: false,
+            initial_native_visibility_settled: false,
+            initial_native_paint_returned: false,
             activation_token: None,
             embedded_views: crate::EmbeddedViews::new(window.window_handle().map(|h| h.as_raw())),
         };
@@ -581,7 +583,10 @@ impl EpiIntegration {
                 .as_ref()
                 .is_ok_and(|root| *root == handle.as_raw())
         });
-        if is_root && !self.frame.native_window_visible_commit_completed() {
+        if is_root
+            && (!self.frame.initial_native_paint_returned
+                || !self.frame.initial_native_visibility_settled())
+        {
             #[cfg(target_os = "windows")]
             let diagnostic_hwnd = if crate::startup_window_observer::enabled() {
                 window.window_handle().ok().and_then(|handle| {
@@ -594,26 +599,37 @@ impl EpiIntegration {
             } else {
                 None
             };
-            #[cfg(target_os = "windows")]
-            if let Some(hwnd) = diagnostic_hwnd {
-                crate::startup_window_observer::emit("eframe.first_paint.call_returned", hwnd);
-            }
-            if let Some(window_settings) = &self.restored_window_settings {
-                window_settings.before_first_show(window);
-            }
-            #[cfg(target_os = "windows")]
-            if let Some(hwnd) = diagnostic_hwnd {
-                crate::startup_window_observer::emit("eframe.set_visible.begin", hwnd);
-            }
-            self.frame
-                .commit_initial_native_visibility(|| window.set_visible(true));
-            #[cfg(target_os = "windows")]
-            if let Some(hwnd) = diagnostic_hwnd {
-                crate::startup_window_observer::emit("eframe.set_visible.complete", hwnd);
-            }
-            if let Some(window_settings) = &self.restored_window_settings {
-                window_settings.after_first_show(window);
-            }
+            let restored_window_settings = &self.restored_window_settings;
+            self.frame.post_initial_native_paint(
+                || {
+                    #[cfg(target_os = "windows")]
+                    if let Some(hwnd) = diagnostic_hwnd {
+                        crate::startup_window_observer::emit(
+                            "eframe.first_paint.call_returned",
+                            hwnd,
+                        );
+                    }
+                },
+                || {
+                    if let Some(window_settings) = restored_window_settings {
+                        window_settings.before_first_show(window);
+                    }
+                    #[cfg(target_os = "windows")]
+                    if let Some(hwnd) = diagnostic_hwnd {
+                        crate::startup_window_observer::emit("eframe.set_visible.begin", hwnd);
+                    }
+                },
+                || window.set_visible(true),
+                || {
+                    #[cfg(target_os = "windows")]
+                    if let Some(hwnd) = diagnostic_hwnd {
+                        crate::startup_window_observer::emit("eframe.set_visible.complete", hwnd);
+                    }
+                    if let Some(window_settings) = restored_window_settings {
+                        window_settings.after_first_show(window);
+                    }
+                },
+            );
         }
     }
 
@@ -1417,7 +1433,7 @@ pub(super) mod tests {
             ]
         );
         assert!(root_pending.events.is_empty() && child_pending.events.is_empty());
-        assert!(!integration.frame.native_window_visible_commit_completed());
+        assert!(!integration.frame.initial_native_visibility_settled());
 
         // The same minimized child's explicit LogicOnly decision is a skip;
         // use the production acquisition selector to keep its queued input.
@@ -1464,7 +1480,7 @@ pub(super) mod tests {
         }
 
         fn logic(&mut self, ctx: &egui::Context, frame: &mut epi::Frame) {
-            assert!(!frame.native_window_visible_commit_completed());
+            assert!(!frame.initial_native_visibility_settled());
             let close = ctx.input(|input| {
                 assert_eq!(input.raw.viewport_id, ViewportId::ROOT);
                 assert_eq!(input.viewport().minimized, Some(true));
@@ -1604,7 +1620,7 @@ pub(super) mod tests {
             assert!(app.hooks.iter().all(|events| events == &ordinary));
             assert_eq!(window.pending.events, ordinary);
             assert!(window.info.events.is_empty());
-            assert!(!integration.frame.native_window_visible_commit_completed());
+            assert!(!integration.frame.initial_native_visibility_settled());
             assert!(integration.pending_full_output.textures_delta.is_empty());
         }
     }

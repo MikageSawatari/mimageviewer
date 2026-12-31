@@ -887,6 +887,7 @@ pub(crate) mod ask_ai;
 mod context_state_tests;
 pub(crate) mod external_open;
 mod help_ask;
+mod idle_prepare_connection;
 #[cfg(all(test, windows))]
 pub(crate) mod left_panel_lock_tests;
 mod logic_service;
@@ -5691,7 +5692,6 @@ impl IndexerInit {
     pub(crate) fn is_some(&self) -> bool {
         self.as_ref().is_some()
     }
-    #[cfg(test)]
     pub(crate) fn is_none(&self) -> bool {
         self.as_ref().is_none()
     }
@@ -12378,6 +12378,7 @@ pub(crate) struct AiJob {
 }
 
 pub struct LocalAiActivityLease {
+    idle_activity: Mutex<Option<crate::idle_prepare::owner::IdleActivity>>,
     diagnostic: Option<ActivityLease>,
     active: Arc<AtomicUsize>,
 }
@@ -12403,6 +12404,7 @@ struct VideoUpscaleRemoteBarrierSnapshot {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LocalAiRemoteBarrierSnapshot {
+    idle_prepare_busy: bool,
     mounted: MountedAiRemoteBarrierSnapshot,
     detached: Option<MountedAiRemoteBarrierSnapshot>,
     ai_upscale_pending: usize,
@@ -12418,7 +12420,8 @@ pub(crate) struct LocalAiRemoteBarrierSnapshot {
 
 impl LocalAiRemoteBarrierSnapshot {
     pub(crate) fn is_quiesced(self) -> bool {
-        self.mounted.is_quiesced()
+        !self.idle_prepare_busy
+            && self.mounted.is_quiesced()
             && self.detached.is_none_or(|detached| detached.is_quiesced())
             && self.ai_upscale_pending == 0
             && self.retained_final_ai_orphans == 0
@@ -12435,6 +12438,9 @@ impl LocalAiRemoteBarrierSnapshot {
 
     pub(crate) fn blocker_summary(self) -> String {
         let mut blockers = Vec::new();
+        if self.idle_prepare_busy {
+            blockers.push("idle_prepare_busy".to_owned());
+        }
         if !self.mounted.is_quiesced() {
             blockers.push(format!(
                 "mounted(final_ai_pending={},erase_inpaint_pending={})",
@@ -12498,6 +12504,20 @@ impl LocalAiRemoteBarrierSnapshot {
 }
 
 impl LocalAiActivityLease {
+    pub(crate) fn attach_idle_activity(
+        &mut self,
+        source: &crate::idle_prepare::owner::IdleActivitySource,
+    ) {
+        *self.idle_activity.get_mut().unwrap() =
+            source.begin(crate::idle_prepare::decision::AppReason::LocalAi);
+    }
+
+    /// Some viewer phases retain an Arc until UI adoption for the Remote
+    /// barrier. The worker independently releases the actual idle activity
+    /// at its terminal, even if there is no frame to adopt the result.
+    pub(crate) fn worker_execution(self: &Arc<Self>) -> LocalAiWorkerExecution {
+        LocalAiWorkerExecution(self.clone())
+    }
     /// 借用を 1 つ立てる。**数える相手 (`active`) を必ず伴う。**
     ///
     /// 本体は [`App::local_ai_activity_lease`] から取る。crate 外の呼び出し (統合テストや
@@ -12508,6 +12528,7 @@ impl LocalAiActivityLease {
         Self {
             active,
             diagnostic: None,
+            idle_activity: Mutex::new(None),
         }
     }
 }
@@ -12515,6 +12536,14 @@ impl LocalAiActivityLease {
 impl Drop for LocalAiActivityLease {
     fn drop(&mut self) {
         self.active.fetch_sub(1, Ordering::AcqRel);
+        self.idle_activity.get_mut().unwrap().take();
+    }
+}
+
+pub(crate) struct LocalAiWorkerExecution(Arc<LocalAiActivityLease>);
+impl Drop for LocalAiWorkerExecution {
+    fn drop(&mut self) {
+        self.0.idle_activity.lock().unwrap().take();
     }
 }
 
@@ -14758,8 +14787,16 @@ pub(crate) struct AdjustmentStandardDragSession {
 /// お気に入り専用の標準を解除する前の確認対象。
 #[derive(Debug, Clone)]
 pub(crate) struct FavoriteDefaultClearConfirm {
-    pub favorite_id: uuid::Uuid,
-    pub favorite_name: String,
+    pub targets: Vec<FavoriteDefaultClearTarget>,
+    pub disappearing_count: usize,
+    pub focus_transferred: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FavoriteDefaultClearTarget {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub path: std::path::PathBuf,
 }
 
 /// 編集内容を正本 (中央 DB) へ書いた結果。
@@ -15087,6 +15124,9 @@ pub(crate) struct ThumbQualityState {
 // -----------------------------------------------------------------------
 
 pub(crate) struct CacheCreatorState {
+    /// Worker has been admitted and is waiting for the idle hold to become quiet.
+    pub preparing: Arc<AtomicBool>,
+    pub worker_active: Arc<AtomicBool>,
     pub show: bool,
     /// 各お気に入りのチェック状態（settings.favorites と同じ長さ）
     pub checked: Vec<bool>,
@@ -15116,6 +15156,8 @@ impl Default for CacheCreatorState {
             show: false,
             checked: Vec::new(),
             running: false,
+            preparing: Arc::new(AtomicBool::new(false)),
+            worker_active: Arc::new(AtomicBool::new(false)),
             counting: Arc::new(AtomicBool::new(false)),
             total: Arc::new(AtomicUsize::new(0)),
             done: Arc::new(AtomicUsize::new(0)),
@@ -18570,6 +18612,7 @@ pub struct App {
     /// Normal size correction and one optional maximize after ROOT's visible commit.
     /// The startup owner replaces pending_initial_size / created_maximized (1.327).
     pub(crate) startup_window_geometry: crate::startup_window_geometry::StartupWindowGeometry,
+    pub(crate) initial_tray_visibility: crate::startup_window_geometry::InitialTrayVisibility,
 
     /// キャッシュ生成進捗：新規デコードが必要だった画像の総数
     pub(crate) cache_gen_total: usize,
@@ -18957,8 +19000,9 @@ pub struct App {
 
     // ── お気に入り編集ポップアップ ────────────────────────────────
     pub(crate) show_favorites_editor: bool,
+    pub(crate) favorites_editor_state: crate::ui_dialogs::favorites_editor::FavoritesEditorState,
     /// お気に入り編集ダイアログ内で削除確認中の favorite id。
-    pub(crate) favorite_delete_confirm: Option<uuid::Uuid>,
+    pub(crate) favorite_delete_confirm: Option<Vec<uuid::Uuid>>,
     /// インデックスサイズ表示用のキャッシュ。ダイアログ open 時に計算し、
     /// close で None に戻す。毎フレーム `std::fs::metadata` + `read_dir` を
     /// 叩かないようにするため。
@@ -19316,7 +19360,7 @@ pub struct App {
     pub(crate) book_manager_new_name: String,
     pub(crate) book_manager_rename_name: String,
     pub(crate) book_manager_rename_inputs: std::collections::BTreeMap<String, String>,
-    pub(crate) book_manager_delete_confirm: Option<String>,
+    pub(crate) book_manager_delete_confirm: Option<crate::ui_main::BookManagerDeleteConfirm>,
     pub(crate) book_shelf: Box<book_shelf::BookShelfOwner>,
     saved_group_open_sequence: u64,
     saved_group_open: Option<Box<saved_group_actions::SavedGroupOpenTransition>>,
@@ -19402,8 +19446,10 @@ pub struct App {
     pub(crate) cache_manager_result: Option<String>,
     /// 「すべてのキャッシュを削除」の確認ステップ
     pub(crate) cache_manager_confirm_delete_all: bool,
+    pub(crate) cache_idle_warnings: crate::ui_dialogs::cache_manager::CacheIdleWarnings,
     /// 集計 / 削除のバックグラウンド実行ハンドル。保持中はダイアログのボタンを無効化する。
     pub(crate) cache_maint_pending: Option<crate::cache_maintenance::CacheMaintPending>,
+    pub(crate) idle_prepare: idle_prepare_connection::IdlePrepareApp,
     /// 変換済みアーカイブキャッシュ管理ダイアログのロード / 削除ワーカーのハンドル。
     pub(crate) archive_cache_maint_pending: Option<crate::cache_maintenance::ArchiveMaintPending>,
     pub(crate) epub_cache_maint_pending: Option<crate::cache_maintenance::EpubMaintPending>,
@@ -19512,6 +19558,7 @@ pub struct App {
     /// All viewer contexts read this one cache; never move it into ViewerContextBundle.
     pub(crate) caption_display: crate::caption_display_cache::CaptionDisplayCache,
     pub(crate) auto_tag_display: Box<crate::auto_tag_display_cache::AutoTagDisplayCache>,
+    auto_tag_display_generation: u64,
     /// Main owns this table even while a sibling viewer payload is mounted.
     pub(crate) main_auto_tag_listing: Box<auto_tag_listing::MainAutoTagListing>,
     /// 表示値だけを共有し、panel session の scroll/follow はここへ入れない。
@@ -20441,6 +20488,10 @@ pub struct App {
 
     // ── 起動時の前回フォルダ復元フラグ ──────────────────────────
     pub(crate) initialized: bool,
+    /// Consumed by the first visibility decision.
+    pub(crate) start_in_tray_requested: bool,
+    /// The one default startup dispatch still owed after initialization or Remote return.
+    pub(crate) default_startup_target_pending: bool,
     /// ショートカット D&D / SendTo / CLI で指定された起動時の開く対象。
     /// `Settings` には保存せず、初回 update で通常の起動復元より優先して消費する。
     pub(crate) startup_open_path: Option<ExplicitOpenPath>,
@@ -21923,6 +21974,7 @@ pub struct App {
     // ── タスクトレイ常駐 (v0.9) ──────────────────────────────────
     /// タスクトレイコントローラ (専用スレッドで動作)。設定 ON のときだけ初期化される。
     pub(crate) tray_controller: Option<crate::tray::TrayController>,
+    pub(crate) startup_registration: crate::startup_registration::Registration,
     /// ウィンドウが現在可視か。[×] による hide で false、トレイ「開く」で true。
     /// 遷移検出で throttle/pause の on/off を切り替える。
     pub(crate) list_video_preview: list_video_preview::ListVideoPreviewOwner,
@@ -22183,10 +22235,11 @@ pub struct App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.idle_prepare.stop();
+        self.cc.cancel.store(true, Ordering::Release);
         self.range_fill.take();
         self.finish_preparation(PreparationFinishReason::DiscardPlayer);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
-
         self.ref_board_service.retire();
         // Export workers may retain an Arc; application shutdown still closes admission now.
         self.sana_colorize.shutdown();
@@ -22361,6 +22414,7 @@ impl App {
             ctx.global_style().visuals.dark_mode,
             ctx,
             hwnd,
+            self.idle_prepare.owner.activity_source(),
         );
     }
 
@@ -23201,6 +23255,7 @@ impl App {
             last_window_title: None,
             last_pixels_per_point: 1.0,
             startup_window_geometry: Default::default(),
+            initial_tray_visibility: Default::default(),
             cache_gen_total: 0,
             cache_gen_done: Arc::new(AtomicUsize::new(0)),
             image_metas: Vec::new(),
@@ -23345,6 +23400,7 @@ impl App {
             items_are_smart_folder_view: false,
             items_are_drive_list: false,
             show_favorites_editor: false,
+            favorites_editor_state: Default::default(),
             favorite_delete_confirm: None,
             favorites_index_size_cache: None,
             favorites_index_count_cache: None,
@@ -23543,7 +23599,9 @@ impl App {
             cache_manager_auto_aspect_entries: None,
             cache_manager_result: None,
             cache_manager_confirm_delete_all: false,
+            cache_idle_warnings: Default::default(),
             cache_maint_pending: None,
+            idle_prepare: Default::default(),
             archive_cache_maint_pending: None,
             epub_cache_maint_pending: None,
             archive_cache_db,
@@ -23596,6 +23654,7 @@ impl App {
             sidecar_display_cache: std::collections::HashMap::new(),
             caption_display: crate::caption_display_cache::CaptionDisplayCache::default(),
             auto_tag_display: Default::default(),
+            auto_tag_display_generation: 0,
             main_auto_tag_listing: Box::default(),
             transcript_display: Box::default(),
             music_transcript_panel: Box::default(),
@@ -23944,6 +24003,8 @@ impl App {
             analysis_hist_cache: None,
             analysis_sv_cache: None,
             initialized: false,
+            start_in_tray_requested: false,
+            default_startup_target_pending: false,
             startup_open_path: None,
             startup_open_path_resolve_pending: None,
             ask_ai_registration: Box::new(Default::default()),
@@ -24489,6 +24550,7 @@ impl App {
             sidecars: std::collections::HashMap::new(),
             page_edit_tool_had_canvas: false,
             tray_controller: None,
+            startup_registration: Default::default(),
             list_video_preview: Default::default(),
             window_visible: true,
             show_tray_enabled_notice: false,
@@ -37274,6 +37336,8 @@ impl App {
 
     fn refresh_similar_index_password_config(&mut self) {
         let excluded = vec![self.settings.books_root_path()];
+        self.idle_prepare.remember_books_root(excluded[0].clone());
+        self.sync_idle_prepare_settings();
         if let Some(manager) = self.indexer_init.as_mut() {
             manager.sync_with_configuration_and_passwords(
                 &self.settings.favorites,
@@ -38600,8 +38664,25 @@ impl App {
         }
     }
 
-    fn reconcile_startup_visibility(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        if !frame.native_window_visible_commit_completed() {
+    fn reconcile_startup_visibility(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !frame.initial_native_visibility_settled() {
+            if std::mem::take(&mut self.start_in_tray_requested) {
+                let reason = if self.startup_open_path.is_some() {
+                    Some("explicit_open")
+                } else if !self.tray_residency_available() {
+                    Some("tray_unavailable")
+                } else {
+                    self.modal_dialog_block_reason()
+                };
+                if let Some(reason) = reason {
+                    crate::logger::log(format!("[tray-start] shown reason={reason}"));
+                } else {
+                    frame.settle_initial_native_visibility_hidden();
+                    self.enter_tray_residency(ctx, false);
+                    self.suspend_initial_dispatch_watch();
+                    crate::logger::log("[tray-start] hidden");
+                }
+            }
             return;
         }
         if self.settings.minimize_to_tray_on_close || self.tray_controller.is_some() {
@@ -38613,7 +38694,24 @@ impl App {
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
                 let is_visible_now = unsafe { IsWindowVisible(HWND(hwnd_raw as *mut _)).as_bool() };
+                self.prepare_initial_tray_placement(ctx, is_visible_now);
                 self.reconcile_main_window_visibility(ctx, is_visible_now);
+            }
+        }
+    }
+
+    fn prepare_initial_tray_placement(&mut self, ctx: &egui::Context, native_visible: bool) {
+        if self
+            .initial_tray_visibility
+            .take_placement_opportunity(ctx.cumulative_frame_nr())
+            && !self.window_visible
+            && !native_visible
+            && self.startup_window_geometry.awaiting_visible_maximize()
+            && !self.sidecar_restore_root_lifecycle_close_requested()
+        {
+            if let Some(slot) = &self.placement_slot {
+                *slot.lock().unwrap() = Some(crate::tray::TrayPlacement::MaximizeOnShow);
+                crate::logger::log("[tray-start] first show will be maximized");
             }
         }
     }
@@ -38631,6 +38729,7 @@ impl App {
             self.sync_after_restore(ctx);
         } else if !is_visible_now && self.window_visible {
             self.window_visible = false;
+            self.sync_idle_prepare_reasons();
             let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
             crate::set_ui_heartbeat_suspended(
                         !keep_heartbeat_alive,
@@ -38764,6 +38863,7 @@ impl App {
         self.housekeeping_armed = self.indexer_init.is_some();
         self.publish_agent_index();
         self.sync_shared_favorite_indexers();
+        self.start_idle_prepare_after_index_ready();
         if full_check_requested {
             self.request_index_full_check_shared();
         }
@@ -39022,9 +39122,12 @@ impl App {
             .as_ref()
             .map(|manager| manager.take_notifications())
             .unwrap_or_default();
-        // Do not start the one-shot name notice's toast clock until normal UI
+        // Do not start one-shot name/list notices' toast clocks until normal UI
         // can draw it. This projection never acquires the SQLite connection.
         if !self.indexer_init.overlay_active() && self.window_visible && !minimized {
+            if let Some(manager) = self.indexer_init.as_ref() {
+                notifications.extend(manager.take_file_list_notification());
+            }
             if let Some(db) = &self.search_index_db {
                 notifications.extend(db.take_failure_notifications());
             }
@@ -56510,13 +56613,29 @@ impl App {
         }
     }
 
-    /// Only the owner whose existing reload replaces its rows may discard these
-    /// context-local caches during a book operation. Generic deletion keeps its
-    /// existing behavior by calling both cleanup helpers above.
+    /// Purge path-keyed context metadata, including deleted keys in retained rows.
+    /// Surviving numeric row values are remapped only by remove_items_batch.
     fn purge_current_context_metadata_for_removed_paths(&mut self, removed: &[PathBuf]) {
         let matches_key = removed_path_key_matcher(removed);
-        self.rating_cache.clear();
-        self.clear_rotation_cache_for_reload();
+        for idx in 0..self.items.len() {
+            // Only cached rows need their key built.
+            if self.rating_cache.contains_key(&idx)
+                && self
+                    .rating_path_key(idx)
+                    .is_some_and(|key| matches_key(&key))
+            {
+                self.rating_cache.remove(&idx);
+            }
+            if self.rotation_cache.contains_key(&idx)
+                && self
+                    .rotation_key_for_idx(idx)
+                    .is_some_and(|key| matches_key(&key))
+            {
+                self.rotation_cache.remove(&idx);
+            }
+        }
+        self.spread_display_units_cache
+            .mark_all_rotations_for_recheck(self.items_generation);
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
         self.retain_tags_cache(|key| !matches_key(key));
         self.folder_pin_map.retain(|key, _| !matches_key(key));
@@ -58803,8 +58922,13 @@ impl App {
                             &old_rating_key,
                             &new_rating_key,
                         );
-                        // ★ / タグの path-keyed 表示キャッシュはグローバルに引き直す (安全)。
-                        self.rating_cache.clear();
+                        let rating_matches = removed_path_key_matcher(&[
+                            mapping.old_path.clone(),
+                            mapping.new_path.clone(),
+                        ]);
+                        if !self.rating_cache_miss_is_unrated() {
+                            self.refresh_rating_cache_after_path_change(&rating_matches);
+                        }
                         self.invalidate_rating_counts_cache();
                         self.refresh_rename_tags_for_contexts(
                             &mapping.old_path,
@@ -58834,6 +58958,7 @@ impl App {
                         self.apply_converted_archive_rename_completion_with_memory_adoption(
                             &report.converted_cache_pairs,
                             job.shell_memory_adopted,
+                            &rating_matches,
                         );
                         self.book_resume_meters
                             .remove_scopes(&[mapping.old_path.clone(), mapping.new_path.clone()]);
@@ -58928,8 +59053,8 @@ impl App {
     }
 
     /// リネーム移行の完了後、影響を受ける文脈 (mounted main / active detached /
-    /// parked bundle) の idx キー編集 state と★キャッシュを DB から再構築する
-    /// (角度⑦ P1/P2)。無関係な文脈には一切触れない。
+    /// parked bundle) の idx キー編集 state を再構築し、通常一覧の★を失効させる
+    /// (角度⑦ P1/P2)。Smart / サブ展開の★は同じ完了の後段でまとめて採用する。
     ///
     /// - main: 改名アイテムの親フォルダを表示中 (または改名フォルダ配下) のときだけ。
     ///   補正スライダーのドラッグ中は据え置き、ドラッグ終了後のフレームで実行する
@@ -59050,7 +59175,11 @@ impl App {
         } else {
             self.rehydrate_page_edit_state_for_current_items(&folder);
         }
-        self.rating_cache.clear();
+        // Sparse ratings belong to the migration completion, not this
+        // edit-state rebuild (which can be deferred by a drag).
+        if !self.rating_cache_miss_is_unrated() {
+            self.refresh_rating_cache_after_path_change(&|_| false);
+        }
         self.container_rating_state = crate::app::container_rating::ContainerRatingState::Empty;
     }
 
@@ -59294,7 +59423,16 @@ impl App {
         ctx: &egui::Context,
         targets: Vec<crate::ui_dialogs::context_menu::DeleteTarget>,
     ) {
-        self.start_delete_files_with(ctx, targets, crate::delete_worker::spawn_with_stack);
+        let activity = self.idle_file_activity();
+        self.start_delete_files_with(ctx, targets, move |paths, scopes, hwnd, stack| {
+            crate::delete_worker::spawn_with_stack_and_activity(
+                paths,
+                scopes,
+                hwnd,
+                stack,
+                Some(activity),
+            )
+        });
     }
 
     pub(crate) fn start_delete_files_with(
@@ -59461,7 +59599,7 @@ impl App {
                 "[delete] first failed = {}",
                 first.unwrap_or_default()
             ));
-            self.show_feedback_warning(format!("{} 件の削除に失敗しました", failed_count));
+            self.show_delete_failure_warning(failed_count);
         }
 
         if succeeded.is_empty() {
@@ -59470,23 +59608,7 @@ impl App {
 
         // delete-worker は全 Shell 成功 path を末尾で hard purge してから Done を送る。
         // UI 側は Done 後に disk I/O なしで presence set / cache を同じ path 境界で整合させる。
-        let preserve_physical_rows = self.folder_observation.as_ref().is_some_and(|record| {
-            record.generation == self.items_generation
-                && self.current_folder.as_ref() == Some(&record.source)
-        });
-        let survivor_ratings = if preserve_physical_rows {
-            std::mem::take(&mut self.rating_cache)
-        } else {
-            HashMap::new()
-        };
-        let survivor_rotations = if preserve_physical_rows {
-            self.rotation_cache.take_values()
-        } else {
-            HashMap::new()
-        };
         self.purge_in_memory_metadata_for_removed_paths(&succeeded, &purged_pdf_password_paths);
-        self.rating_cache = survivor_ratings;
-        self.rotation_cache = survivor_rotations.into();
 
         // 消えた path の再生位置記録を破棄する (角度④ (A)。窓のクローズは
         // `start_delete_files` が worker spawn 前に済ませている)。
@@ -59645,9 +59767,11 @@ impl App {
         let n_total = paths.len();
         let (tx, rx) = std::sync::mpsc::channel::<crate::ui_dialogs::context_menu::CopyOutcome>();
         let hwnd = self.main_hwnd;
+        let activity = self.idle_file_activity();
         let spawn_result = std::thread::Builder::new()
             .name("file-drop-validate".into())
             .spawn(move || {
+                let _activity = activity;
                 let outcome = crate::file_drag::copy_dropped_paths_blocking(
                     hwnd,
                     paths,
@@ -62734,6 +62858,17 @@ impl App {
     }
 
     pub(crate) fn start_book_delete(&mut self, ctx: &egui::Context, name: String) {
+        self.start_book_delete_with(ctx, name, crate::delete_worker::recycle_book_tree);
+    }
+
+    pub(crate) fn start_book_delete_with(
+        &mut self,
+        ctx: &egui::Context,
+        name: String,
+        recycle: impl FnMut(isize, &[PathBuf]) -> crate::delete_worker::DeleteChunkOutcome
+        + Send
+        + 'static,
+    ) {
         if !self.admit_existing_book_name(&name) {
             return;
         }
@@ -62742,11 +62877,12 @@ impl App {
         }
         let root = self.book_root_path();
         let path = crate::books::book_folder(&root, &name);
+        let hwnd = self.main_hwnd;
         self.start_book_op(
             ctx,
             "book-delete",
             crate::books::BookOpIntent::Delete { path },
-            move || crate::books::delete_book(&root, &name),
+            move || crate::books::delete_book(&root, &name, hwnd, recycle),
         );
     }
 
@@ -63078,8 +63214,16 @@ impl App {
     /// idx-keyed page edit state を caller が clear / rehydrate 済みのときに使う共通終端。
     /// content-identity restore は現在の物理フォルダを DB から rehydrate するため、
     /// clear 固定の `finish_book_page_edit_mapping` ではなくこちらへ合流する。
-    fn finish_book_page_edit_mapping_after_idx_refresh(&mut self, op: &str, errors: Vec<String>) {
-        self.rating_cache.clear();
+    fn finish_book_page_edit_mapping_after_idx_refresh(
+        &mut self,
+        op: &str,
+        errors: Vec<String>,
+        matches: &impl Fn(&str) -> bool,
+    ) {
+        if !self.rating_cache_miss_is_unrated() {
+            self.refresh_rating_cache_after_path_change(matches);
+        }
+        self.refresh_sparse_rating_caches_for_contexts(matches);
         self.invalidate_rating_counts_cache();
         self.report_book_page_edit_mapping_errors(op, errors);
     }
@@ -63163,9 +63307,11 @@ impl App {
             intent,
             shelf_scope: Some(scope),
         });
+        let activity = self.idle_file_activity();
         match std::thread::Builder::new()
             .name(thread_name.into())
             .spawn(move || {
+                let _activity = activity;
                 let _ = tx.send(f());
             }) {
             Ok(_) => {
@@ -63568,18 +63714,29 @@ impl App {
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本名を変更しました: {old_name} → {new_name}"));
             }
+            Ok(crate::books::BookOpResult::DeleteFailed) => {
+                self.show_delete_failure_warning(1);
+            }
             Ok(crate::books::BookOpResult::Deleted {
                 name,
                 path,
                 video_paths,
-                leftover,
+                purge_deferred,
+                purged_pdf_password_paths,
                 metadata,
             }) => {
                 self.discard_undo_paths(std::slice::from_ref(&path));
                 self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
                 self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
                 self.adopt_book_store_summary(metadata);
-                self.purge_shared_metadata_for_removed_paths(std::slice::from_ref(&path), &[]);
+                if purge_deferred {
+                    self.delete_purge_retry_needed = true;
+                    self.delete_purge_retry_after = None;
+                }
+                self.purge_shared_metadata_for_removed_paths(
+                    std::slice::from_ref(&path),
+                    &purged_pdf_password_paths,
+                );
                 self.with_owner_viewer_context(self.viewer_context_main(), |app| {
                     if !app.is_snapshot_active() && app.current_folder.is_some() {
                         app.purge_current_context_metadata_for_removed_paths(std::slice::from_ref(
@@ -63617,12 +63774,6 @@ impl App {
                 }
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本を削除しました: {name}"));
-                if let Some((path, reason)) = leftover {
-                    self.show_feedback_warning(format!(
-                        "本は削除しましたが、ファイルが残っています: {}: {reason}",
-                        path.display()
-                    ));
-                }
             }
             Ok(crate::books::BookOpResult::Reordered {
                 folder,
@@ -63749,6 +63900,7 @@ impl App {
         use crate::auto_aspect_cache::CollectionAutoAspectMaintenance;
         use crate::cache_maintenance::CacheMaintTask;
 
+        let hold = (!matches!(task, CacheMaintTask::Stats)).then(|| self.idle_prepare.owner.hold());
         let operation = match &task {
             CacheMaintTask::Stats | CacheMaintTask::DeleteFolder { .. } => {
                 CollectionAutoAspectMaintenance::Count
@@ -63763,11 +63915,12 @@ impl App {
             .as_mut()
             .ok_or_else(|| "Collection Auto 比率 cache worker を利用できません".to_owned())
             .and_then(|cache| cache.begin_maintenance(operation));
-        crate::cache_maintenance::spawn(
+        crate::cache_maintenance::spawn_with_idle_hold(
             task,
             cache_dir,
             self.video_tile_cache.clone(),
             collection_reply,
+            hold,
         )
     }
 
@@ -65539,6 +65692,9 @@ impl App {
         ctx: &egui::Context,
         pages: &[usize],
     ) {
+        if self.page_overview.session().is_none() {
+            self.requested.set_idle_visible(pages.iter().copied());
+        }
         self.ensure_foreground_thumbnail_requests(
             ctx,
             pages,
@@ -65859,6 +66015,8 @@ impl App {
             }
         }
         if self.settings.grid_view_mode == crate::settings::GridViewMode::Details {
+            self.requested
+                .set_idle_visible(self.details_hover_thumb_idx.into_iter());
             if !navigation_pages.is_empty() {
                 self.ensure_navigation_target_thumbnail_requests(ctx, &navigation_pages);
             }
@@ -65926,6 +66084,11 @@ impl App {
             vis_keep_start_capped,
             vis_keep_end,
         } = self.grid_thumbnail_retention_geometry(ctx);
+        self.requested.set_idle_visible(
+            self.visible_indices[vis_first..strict_visible_end]
+                .iter()
+                .copied(),
+        );
 
         // Build the shared owner projection from the already capped grid slice. Do not derive the
         // grid owner from the previous aggregate keep_set: that would keep released hover/seek
@@ -72074,27 +72237,122 @@ impl App {
         ctx: &egui::Context,
         frame: &eframe::Frame,
     ) {
-        if !self.startup_window_geometry.awaiting_visible_maximize()
-            || !frame.native_window_visible_commit_completed()
+        if !(self.startup_window_geometry.awaiting_maximize()
+            || self.initial_tray_visibility.pending())
+            || !frame.initial_native_visibility_settled()
         {
             return;
         }
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         #[cfg(windows)]
-        let (visible, minimized) = {
+        let (visible, minimized, foreground) = {
             use windows::Win32::Foundation::HWND;
-            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, IsIconic, IsWindowVisible,
+            };
             let Some(hwnd) = self.main_hwnd else { return };
             let hwnd = HWND(hwnd as *mut _);
             unsafe {
                 (
-                    self.window_visible && IsWindowVisible(hwnd).as_bool(),
+                    IsWindowVisible(hwnd).as_bool(),
                     minimized || IsIconic(hwnd).as_bool(),
+                    !self.startup_window_geometry.awaiting_foreground_maximize()
+                        || GetForegroundWindow() == hwnd,
                 )
             }
         };
         #[cfg(not(windows))]
-        let visible = self.window_visible;
+        let (visible, foreground) = (
+            self.window_visible,
+            ctx.input(|i| i.viewport().focused.unwrap_or(false)),
+        );
+        self.commit_startup_maximize_after_native_restore(
+            ctx,
+            frame,
+            visible,
+            minimized,
+            crate::window_activation::main_window_restore_in_progress(),
+            foreground,
+        );
+    }
+
+    fn commit_startup_maximize_after_native_restore(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        native_visible: bool,
+        minimized: bool,
+        restore_in_progress: bool,
+        foreground: bool,
+    ) {
+        // Initial tray residency left winit's visibility flag unset. A native
+        // restore may deliver WM_SIZE after making the window visible. Adopt
+        // the flag only after restore has returned, independently of focus/MAX.
+        if self
+            .initial_tray_visibility
+            .take_visible_sync(native_visible, restore_in_progress)
+        {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        }
+        // The first WM_SIZE from native restore can still reset winit's
+        // maximized flag. The restore's existing repaint will revisit the request.
+        if !self.startup_window_geometry.awaiting_maximize() || restore_in_progress {
+            return;
+        }
+        // Native success has already fulfilled the initial maximize, even if
+        // the user restored the ordinary size or requested exit since then.
+        if self.consume_native_startup_maximize(ctx) {
+            return;
+        }
+        if self.sidecar_restore_root_lifecycle_close_requested() {
+            // Both native quit paths publish their intent before showing the
+            // window. Keep the startup maximize request for exit persistence.
+            return;
+        }
+        let visible = self.window_visible && native_visible;
+        if self.startup_window_geometry.awaiting_foreground_maximize() {
+            // SW_MAXIMIZE activates the HWND. PreserveForeground remains in
+            // effect until the root is already foreground and ready to maximize.
+            if !foreground || !visible || minimized || !frame.initial_native_visibility_settled() {
+                return;
+            }
+            self.startup_window_geometry.foreground_reached();
+        }
+        self.commit_startup_maximize_for_visibility(ctx, frame, visible, minimized);
+    }
+
+    pub(crate) fn consume_native_startup_maximize(&mut self, ctx: &egui::Context) -> bool {
+        use crate::startup_window_geometry::StartupWindowGeometry;
+        use crate::tray::TrayPlacement;
+        if !self.startup_window_geometry.awaiting_maximize() {
+            return false;
+        }
+        let Some(slot) = self.placement_slot.clone() else {
+            return false;
+        };
+        if !matches!(*slot.lock().unwrap(), Some(TrayPlacement::MaximizedOnShow)) {
+            return false;
+        }
+        // The normal grid tracks this earlier, but overlay-only frames do not.
+        // Keep the awaiting geometry while recording the current native state.
+        self.track_window_rect(ctx);
+        let mut placement = slot.lock().unwrap();
+        if !matches!(*placement, Some(TrayPlacement::MaximizedOnShow)) {
+            return false;
+        }
+        *placement = None;
+        self.startup_window_geometry = StartupWindowGeometry::Complete;
+        true
+    }
+
+    /// Apply the initial maximize using the visibility sampled at the root UI tail.
+    fn commit_startup_maximize_for_visibility(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        visible: bool,
+        minimized: bool,
+    ) {
         if !visible || minimized {
             return;
         }
@@ -72102,7 +72360,7 @@ impl App {
         // rect before marking MAX queued, including overlay-only startup frames.
         self.track_window_rect(ctx);
         if self.startup_window_geometry.take_post_visible_maximize(
-            frame.native_window_visible_commit_completed(),
+            frame.initial_native_visibility_settled(),
             visible,
             minimized,
             ctx.cumulative_frame_nr(),
@@ -72121,6 +72379,33 @@ impl App {
         }
     }
 
+    /// Read current ROOT HWND facts for diagnostic logging only. The normal rect
+    /// is the raw rcNormalPosition (left, top, right, bottom), in native coordinates.
+    fn native_window_state_for_log(&self) -> (Option<bool>, Option<bool>, Option<[i32; 4]>) {
+        #[cfg(windows)]
+        if let Some(hwnd_raw) = self.main_hwnd.filter(|&hwnd| hwnd != 0) {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetWindowPlacement, IsWindowVisible, IsZoomed, WINDOWPLACEMENT,
+            };
+            let hwnd = HWND(hwnd_raw as *mut _);
+            let mut placement = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let normal = unsafe { GetWindowPlacement(hwnd, &mut placement) }
+                .is_ok()
+                .then(|| {
+                    let rect = placement.rcNormalPosition;
+                    [rect.left, rect.top, rect.right, rect.bottom]
+                });
+            return (Some(visible), Some(zoomed), normal);
+        }
+        (None, None, None)
+    }
+
     /// ウィンドウの矩形を記録する。**2 つの値を別々に持つ。**
     ///
     /// - [`Self::last_window_rect`] = いま居る場所。最大化・最小化中も更新する
@@ -72129,6 +72414,27 @@ impl App {
     /// 畳み込むと、最大化で起動して一度も戻していない間ずっと「いま居る場所」が
     /// 分からなくなる (2026-09-02: F11 の全画面が既定値サイズで左上に出た)。
     fn track_window_rect(&mut self, ctx: &egui::Context) {
+        self.track_window_rect_with_native_zoomed(ctx, |app| {
+            #[cfg(windows)]
+            {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+                app.main_hwnd
+                    .is_some_and(|hwnd| unsafe { IsZoomed(HWND(hwnd as *mut _)).as_bool() })
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = app;
+                false
+            }
+        });
+    }
+
+    fn track_window_rect_with_native_zoomed(
+        &mut self,
+        ctx: &egui::Context,
+        native_zoomed: impl FnOnce(&Self) -> bool,
+    ) {
         let (outer_rect, inner_rect, pixels_per_point, minimized, reported_maximized) =
             ctx.input(|i| {
                 let vp = i.viewport();
@@ -72167,13 +72473,23 @@ impl App {
         // has not reported yet, which is not the same as "not maximized" — reading it
         // as false here saved the maximized geometry as the size to restore to, on
         // every unreported frame of a maximized start.
-        let window_state = if self.startup_window_geometry.maximize_queued() {
-            // Repeated layout passes belong to the same frame, before native commands
-            // run. Do not overwrite the MAX intent or its restore rect with stale input.
+        let window_state = if self.startup_window_geometry.maximize_queued()
+            || (self.startup_window_geometry.awaiting_maximize() && native_zoomed(self))
+        {
+            // Native first show can already be maximized while egui's flag is stale.
+            // Repeated layout passes also precede command application. Neither may
+            // overwrite the MAX intent or its normal restore rect.
             read_window_state(true, minimized, None)
         } else {
             read_window_state(self.last_window_maximized, minimized, reported_maximized)
         };
+        if self.last_window_maximized != window_state.maximized {
+            let (_, native_zoomed, _) = self.native_window_state_for_log();
+            crate::logger::log(format!(
+                "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?}",
+                self.last_window_maximized, window_state.maximized,
+            ));
+        }
         self.last_window_maximized = window_state.maximized;
 
         if window_state.rect_is_restorable {
@@ -72579,10 +72895,12 @@ impl App {
                             );
                             return;
                         }
-                        if let Err(error) = app
-                            .clipboard_capture_service
-                            .manual_capture(kind, folder, ctx)
-                        {
+                        if let Err(error) = app.clipboard_capture_service.manual_capture(
+                            kind,
+                            folder,
+                            ctx,
+                            app.idle_file_activity(),
+                        ) {
                             app.show_feedback_warning_on(error, ActionSurface::MainWindow);
                         }
                     }
@@ -72644,8 +72962,19 @@ impl App {
         )
     }
 
+    /// Search result rows can retain the preceding container's path even after closing search.
+    fn current_rows_are_global_search_results(&self) -> bool {
+        self.extracted_result_surface()
+            == Some(book_materialization::ExtractedSurface::Search(
+                top_level_grid_view::TopLevelSearchView::Global,
+            ))
+    }
+
     /// Resume, its FIFO fence and editor intents share one book identity.
     pub(super) fn current_book_resume_key(&self) -> Option<crate::book_resume_key::BookResumeKey> {
+        if self.current_rows_are_global_search_results() {
+            return None;
+        }
         let legacy = self.current_folder.as_deref()?;
         if let Some(nav) = &self.zip_nav {
             let logical = self
@@ -87928,6 +88257,14 @@ impl App {
         if changed.is_empty() {
             return;
         }
+        self.idle_prepare.owner.invalidate_kinds(
+            crate::idle_prepare::decision::KindSet::one(
+                crate::idle_prepare::decision::Kind::AutoTag,
+            )
+            .union(crate::idle_prepare::decision::KindSet::one(
+                crate::idle_prepare::decision::Kind::Caption,
+            )),
+        );
         #[cfg(windows)]
         self.sync_video_source_rotations_for_keys(&changed);
         self.caption_display
@@ -88588,6 +88925,77 @@ impl App {
         }
     }
 
+    /// Smart / サブ展開の prepare 済み sparse cache では miss が未評価を表す。
+    fn rating_cache_miss_is_unrated(&self) -> bool {
+        self.items_are_subfolder_expansion_view || self.items_are_smart_folder_view
+    }
+
+    fn refresh_rating_cache_after_path_change(&mut self, matches: &impl Fn(&str) -> bool) {
+        if !self.rating_cache_miss_is_unrated() {
+            self.rating_cache.clear();
+            return;
+        }
+        // Use the installed row's current key. Unchanged rows need no DB read,
+        // and a stale name reused by another file must acquire that file's rating.
+        let (indices, keys): (Vec<_>, Vec<_>) = (0..self.items.len())
+            .filter_map(|idx| {
+                let key = self.rating_path_key(idx)?;
+                matches(&key).then_some((idx, key))
+            })
+            .unzip();
+        if keys.is_empty() {
+            return;
+        }
+        let write_generation = self.rating_session_write_generation;
+        let ratings = self
+            .rating_db
+            .as_ref()
+            .ok_or_else(|| "rating DB unavailable".to_owned())
+            .and_then(|db| {
+                db.get_many_complete(&keys, write_generation)
+                    .map_err(|error| error.to_string())
+            });
+        let ratings = match ratings {
+            Ok(ratings) => ratings,
+            Err(error) => {
+                crate::logger::log(format!(
+                    "rating refresh read failed: count={} error={error}",
+                    keys.len()
+                ));
+                for (idx, key) in indices.into_iter().zip(keys) {
+                    if let Some(write) = self.rating_session_writes.get(&key) {
+                        self.rating_cache.insert(idx, write.stars);
+                    } else {
+                        self.rating_cache.remove(&idx);
+                    }
+                }
+                return;
+            }
+        };
+        for (idx, key) in indices.into_iter().zip(keys) {
+            let stars = ratings.value_for_requested(&key);
+            self.rating_cache.insert(idx, stars);
+            // get_rating and context publication consult the path-keyed session
+            // writes too. Keep an existing entry consistent with the durable value.
+            if let Some(write) = self.rating_session_writes.get_mut(&key) {
+                write.stars = stars;
+            }
+        }
+    }
+
+    fn refresh_sparse_rating_caches_for_contexts(&mut self, matches: &impl Fn(&str) -> bool) {
+        for id in self.viewer_context_ids() {
+            self.with_viewer_context_state(id, |app| {
+                if app.rating_cache_miss_is_unrated() {
+                    app.refresh_rating_cache_after_path_change(matches);
+                }
+            })
+            .unwrap_or_else(|error| {
+                panic!("rating refresh context {id:?} failed to mount: {error:?}")
+            });
+        }
+    }
+
     /// 指定 idx のレーティング (0..=5) を取得する (キャッシュ + DB)。
     /// 動画 / セパレータ等は常に 0 を返す (レーティング対象外)。
     /// フォルダ / ZIP / PDF ファイル本体も対象 (コンテナレーティング)。
@@ -88601,9 +89009,9 @@ impl App {
         if let Some(&v) = self.rating_cache.get(&idx) {
             return v;
         }
-        // サブ展開は準備 worker が DB の全対象キーを一括確認し、非ゼロだけを sparse
+        // Smart / サブ展開は準備 worker が DB の全対象キーを一括確認し、非ゼロだけを sparse
         // cache に載せる。miss は未評価と確定しているので UI スレッドから点 query しない。
-        if self.items_are_subfolder_expansion_view || self.items_are_smart_folder_view {
+        if self.rating_cache_miss_is_unrated() {
             return 0;
         }
         let accepts = matches!(self.items.get(idx), Some(it) if it.accepts_rating());
@@ -94651,6 +95059,14 @@ impl App {
     }
 
     pub(crate) fn begin_local_ai_remote_barrier(&mut self, ctx: &egui::Context) -> bool {
+        if self.idle_prepare.remote_hold.is_none() {
+            let hold = self.idle_prepare.owner.hold();
+            if !hold.is_quiet() {
+                let ctx = ctx.clone();
+                hold.notify_when_quiet(move || ctx.request_repaint_of(egui::ViewportId::ROOT));
+            }
+            self.idle_prepare.remote_hold = Some(hold);
+        }
         // Close the single admission owner before a barrier can observe an idle queue.
         self.reconcile_sana_colorize_service(ctx);
         if let Some(bridge) = self.remote_ai_execution_bridge() {
@@ -94810,6 +95226,7 @@ impl App {
     pub(crate) fn local_ai_activity_lease(&self) -> LocalAiActivityLease {
         {
             let mut lease = LocalAiActivityLease::new(Arc::clone(&self.local_ai_activity));
+            lease.attach_idle_activity(&self.idle_prepare.owner.activity_source());
             lease.diagnostic = self
                 .diagnostic_checkpoint
                 .as_ref()
@@ -94835,6 +95252,11 @@ impl App {
                     paused_idle: running.paused_idle.load(Ordering::Acquire),
                 });
         LocalAiRemoteBarrierSnapshot {
+            idle_prepare_busy: self
+                .idle_prepare
+                .remote_hold
+                .as_ref()
+                .is_some_and(|hold| !hold.is_quiet()),
             mounted,
             detached,
             ai_upscale_pending: self.ai_upscale_pending.len(),
@@ -94858,6 +95280,7 @@ impl App {
     }
 
     pub(crate) fn release_local_ai_remote_barrier(&mut self, resume_video_upscale: bool) {
+        self.idle_prepare.remote_hold.take();
         if resume_video_upscale && let Some(running) = self.video_upscale_running.as_ref() {
             running
                 .pause
@@ -96240,6 +96663,9 @@ impl App {
         &self,
         trigger: crate::content_identity::ContentIdentityTrigger,
     ) {
+        if self.current_rows_are_global_search_results() {
+            return;
+        }
         let path = if let Some(nav) = self.zip_nav.as_ref() {
             zip_pin_root_path(
                 &nav.tree.zip_path,
@@ -97031,9 +97457,11 @@ impl App {
         // ただではないし (backlog §1.0b)、次回起動が要るのは終了時点の 1 つだけ。
         // **対で書き、対で捨てる。** 片方だけ残ると、名前は前回のもので位置は前々回、
         // という組み合わせが生まれる。
-        let cursor = self.cursor_to_persist();
-        self.settings.last_cursor_name = cursor.as_ref().map(|(name, _)| name.clone());
-        self.settings.last_cursor_rows_above = cursor.map(|(_, rows)| rows);
+        if !self.main_list_not_adopted() {
+            let cursor = self.cursor_to_persist();
+            self.settings.last_cursor_name = cursor.as_ref().map(|(name, _)| name.clone());
+            self.settings.last_cursor_rows_above = cursor.map(|(_, rows)| rows);
+        }
         // スマートフォルダ管理画面は TextEdit 中の値をローカル draft に保持する。
         // 終了 / トレイ退避はダイアログ描画より先にこの経路へ来るため、Settings.save
         // より前に正規化・検証・反映だけを行う（再走査 worker は開始しない）。
@@ -97095,6 +97523,15 @@ impl App {
         self.settings.window_maximized = self
             .startup_window_geometry
             .maximized_to_save(self.last_window_maximized);
+        let (native_visible, native_zoomed, native_normal) = self.native_window_state_for_log();
+        crate::logger::log(format!(
+            "[window] save state: scope={scope:?} maximized={} tracked={} geometry={:?} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
+            self.settings.window_maximized,
+            self.last_window_maximized,
+            self.startup_window_geometry,
+            self.settings.window_size,
+            self.settings.window_pos,
+        ));
         self.prepare_page_edit_history_boundary();
         if scope.waits_for_sidecar_writer() {
             let commits = self.take_parked_page_edit_exit_commits();
@@ -106298,6 +106735,10 @@ impl App {
         }
     }
 
+    fn show_delete_failure_warning(&mut self, failed_count: usize) {
+        self.show_feedback_warning(format!("{failed_count} 件の削除に失敗しました"));
+    }
+
     pub(crate) fn show_feedback_warning(&mut self, text: String) {
         self.publish_feedback_toast(
             text,
@@ -107231,7 +107672,7 @@ impl App {
     ///
     /// Undo/Redo: `capture_adjust_full` がここでの削除も Page 差分として記録し、
     /// 復元は Global → Favorite → Page の順に流れるので、個別は元に戻る。
-    fn prune_page_params_matching_default(&mut self) {
+    fn prune_page_params_matching_default_after_admission(&mut self) {
         let redundant: Vec<usize> = (0..self.items.len())
             .filter(|idx| {
                 self.smart_folder_rule_qualifies_index(*idx)
@@ -107241,13 +107682,17 @@ impl App {
                         .is_some_and(|p| p == self.effective_default_for_idx(*idx))
             })
             .collect();
-        self.clear_page_params_for_indices(&redundant);
+        self.clear_page_params_for_indices_after_admission(&redundant);
     }
 
     fn clear_page_params_for_indices(&mut self, indices: &[usize]) {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
+        self.clear_page_params_for_indices_after_admission(indices);
+    }
+
+    fn clear_page_params_for_indices_after_admission(&mut self, indices: &[usize]) {
         let writes: Vec<_> = indices
             .iter()
             .filter_map(|idx| {
@@ -107279,7 +107724,7 @@ impl App {
         self.settings.global_preset = params;
         self.settings.save();
         let ai_changed_indices = self.inherited_default_ai_changed_indices(&default_params_before);
-        self.prune_page_params_matching_default();
+        self.prune_page_params_matching_default_after_admission();
         self.clear_color_caches_for_standard_change(&effective_before);
         self.clear_ai_caches_for_indices(&ai_changed_indices);
     }
@@ -107318,38 +107763,50 @@ impl App {
         favorite_id: uuid::Uuid,
         new_value: Option<crate::adjustment::AdjustParams>,
     ) {
+        self.apply_favorite_defaults_after_admission([(favorite_id, new_value)]);
+    }
+
+    /// Apply an already admitted operation before pruning against the final inherited defaults.
+    /// `None` は標準設定の解除で、配下はさらに外側の最近祖先の ON お気に入り標準か global へ
+    /// フォールバックする。
+    pub(crate) fn apply_favorite_defaults_after_admission(
+        &mut self,
+        changes: impl IntoIterator<Item = (uuid::Uuid, Option<crate::adjustment::AdjustParams>)>,
+    ) {
         let effective_before = self.snapshot_standard_resource_params();
         let default_params_before = self.snapshot_inherited_default_params();
-        crate::logger::log(match &new_value {
-            Some(p) => format!(
-                "[adjust scope] favorite {favorite_id} <- {}",
-                crate::adjustment::color_log_summary(p)
-            ),
-            None => format!("[adjust scope] favorite {favorite_id} cleared"),
-        });
-        // `favorite_params` 行の存在自体が「独自標準 ON」を表す。内容が無補正や
-        // global と同一でも行を間引かず、明示的な OFF 操作 (`None`) だけで削除する。
-        match &new_value {
-            Some(p) => {
-                self.adjustment_favorite_params
-                    .insert(favorite_id, p.clone());
-                // ここには sidecar mirror が無いので発散はしないが、失敗を黙って
-                // 飲むと「この標準にする」が無言で効かない。
-                let written = Self::edit_store_write(
-                    self.adjustment_db
-                        .as_ref()
-                        .map(|db| db.set_favorite_params(favorite_id, p)),
-                );
-                let _ = self.edit_store_write_succeeded("お気に入りの標準", written);
-            }
-            None => {
-                self.adjustment_favorite_params.remove(&favorite_id);
-                let written = Self::edit_store_write(
-                    self.adjustment_db
-                        .as_ref()
-                        .map(|db| db.remove_favorite_params(favorite_id)),
-                );
-                let _ = self.edit_store_write_succeeded("お気に入りの標準の解除", written);
+        for (favorite_id, new_value) in changes {
+            crate::logger::log(match &new_value {
+                Some(p) => format!(
+                    "[adjust scope] favorite {favorite_id} <- {}",
+                    crate::adjustment::color_log_summary(p)
+                ),
+                None => format!("[adjust scope] favorite {favorite_id} cleared"),
+            });
+            // `favorite_params` 行の存在自体が「独自標準 ON」を表す。内容が無補正や
+            // global と同一でも行を間引かず、明示的な OFF 操作 (`None`) だけで削除する。
+            match &new_value {
+                Some(p) => {
+                    self.adjustment_favorite_params
+                        .insert(favorite_id, p.clone());
+                    // ここには sidecar mirror が無いので発散はしないが、失敗を黙って
+                    // 飲むと「この標準にする」が無言で効かない。
+                    let written = Self::edit_store_write(
+                        self.adjustment_db
+                            .as_ref()
+                            .map(|db| db.set_favorite_params(favorite_id, p)),
+                    );
+                    let _ = self.edit_store_write_succeeded("お気に入りの標準", written);
+                }
+                None => {
+                    self.adjustment_favorite_params.remove(&favorite_id);
+                    let written = Self::edit_store_write(
+                        self.adjustment_db
+                            .as_ref()
+                            .map(|db| db.remove_favorite_params(favorite_id)),
+                    );
+                    let _ = self.edit_store_write_succeeded("お気に入りの標準の解除", written);
+                }
             }
         }
         let ai_changed_indices = self.inherited_default_ai_changed_indices(&default_params_before);
@@ -107358,7 +107815,7 @@ impl App {
         // 維持する。これをやらないと「このお気に入りの標準にする」押下後もページが
         // PageOverride スコープに残り、スコープ表示や U/N/P ショートカットの挙動が
         // 想定外になる (Codex P2 指摘)。
-        self.prune_page_params_matching_default();
+        self.prune_page_params_matching_default_after_admission();
         self.clear_color_caches_for_standard_change(&effective_before);
         self.clear_ai_caches_for_indices(&ai_changed_indices);
     }
@@ -107374,15 +107831,6 @@ impl App {
             return;
         }
         self.apply_favorite_change(favorite_id, Some(params));
-    }
-
-    /// お気に入りの標準設定を解除する。
-    /// 配下は、さらに外側の最近祖先の ON お気に入り標準または global へフォールバックする。
-    pub(crate) fn clear_favorite_default(&mut self, favorite_id: uuid::Uuid) {
-        if !self.admit_book_append_followup_mutation() {
-            return;
-        }
-        self.apply_favorite_change(favorite_id, None);
     }
 
     /// 起動時に `adjustment_db` からお気に入り標準を全件ロードし、
@@ -107889,51 +108337,47 @@ impl App {
         existed
     }
 
-    /// The immediate-apply editor aggregates this rebuild with its crop-policy edits.
-    pub(crate) fn remove_favorite_view_state_without_reload(
-        &mut self,
-        favorite_id: uuid::Uuid,
-    ) -> bool {
-        self.remove_favorite_view_state_deferred(favorite_id).1
-    }
-
-    pub(crate) fn reset_favorite_view_state_without_reload(
-        &mut self,
-        favorite_id: uuid::Uuid,
-    ) -> bool {
-        let (existed, reload) = self.remove_favorite_view_state_deferred(favorite_id);
-        if existed {
-            self.show_feedback_toast("お気に入りの表示状態をリセットしました".to_owned());
-        }
-        reload
-    }
-
     fn remove_favorite_view_state_deferred(&mut self, favorite_id: uuid::Uuid) -> (bool, bool) {
         if !self.admit_book_append_followup_mutation() {
             return (false, false);
         }
-        self.favorite_view_writes.remove(favorite_id);
-        let existed = self.favorite_view_states.remove(&favorite_id).is_some();
-        if let Err(error) = self.submit_favorite_view_store(
-            crate::favorite_view_state::FavoriteViewStoreCommand::Remove { id: favorite_id },
-        ) {
-            crate::logger::log(format!(
-                "favorite view state remove submit failed id={favorite_id}: {error}"
-            ));
-            self.show_feedback_warning(
-                "お気に入りの表示状態を保存データから削除できませんでした".to_owned(),
-            );
+        let (removed, reload) = self.remove_favorite_view_states_after_admission(&[favorite_id]);
+        (removed != 0, reload)
+    }
+
+    /// Remove every target before resolving the final view overlay. The caller owns admission.
+    pub(crate) fn remove_favorite_view_states_after_admission(
+        &mut self,
+        targets: &[uuid::Uuid],
+    ) -> (usize, bool) {
+        let mut removed = 0;
+        for &favorite_id in targets {
+            self.favorite_view_writes.remove(favorite_id);
+            removed += usize::from(self.favorite_view_states.remove(&favorite_id).is_some());
+            if let Err(error) = self.submit_favorite_view_store(
+                crate::favorite_view_state::FavoriteViewStoreCommand::Remove { id: favorite_id },
+            ) {
+                crate::logger::log(format!(
+                    "favorite view state remove submit failed id={favorite_id}: {error}"
+                ));
+                self.show_feedback_warning(
+                    "お気に入りの表示状態を保存データから削除できませんでした".to_owned(),
+                );
+            }
         }
-        let reload = self.settings.active_favorite_view_id() == Some(favorite_id)
+        let reload = self
+            .settings
+            .active_favorite_view_id()
+            .is_some_and(|id| targets.contains(&id))
             && self.reapply_favorite_view_without_seed_without_reload();
-        (existed, reload)
+        (removed, reload)
     }
 
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "Retain the favorite view-state reset lifecycle entry; favorites_editor runtime resets call reset_favorite_view_state_without_reload, then remove_favorite_view_state_deferred"
+            reason = "Retain the favorite view-state reset lifecycle entry; favorites_editor runtime resets call remove_favorite_view_states_after_admission"
         )
     )]
     pub(crate) fn reset_favorite_view_state(&mut self, favorite_id: uuid::Uuid) {
@@ -116493,6 +116937,7 @@ impl eframe::App for App {
         self.poll_folder_order_completions();
         self.publish_diagnostic_display();
         self.service_app_logic(ctx, frame);
+        self.sync_idle_prepare_reasons();
         if !self.root_hover_eligible(ctx) {
             self.list_video_preview.cancel("ineligible");
         }
@@ -116630,6 +117075,11 @@ impl eframe::App for App {
         self.post_render_favorite_writes(ctx);
         self.render_update_external_tool_checkpoint(ctx);
         self.poll_search_input_quiet_after_actions(ctx);
+        // Late worker/dialog terminals can release the pending default after the
+        // initial-open checkpoint. One more ROOT pass consumes that request.
+        if !self.indexer_init.overlay_active() && self.default_startup_target_ready() {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         self.maximize_startup_window_after_visible_commit(ctx, frame);
         if !self.indexer_init.overlay_active() && self.fullscreen_idx.is_some() {
             if let Some(watch) = miv_startup::watch_handle(miv_startup::WatchSlot::NormalPresent) {
@@ -116659,6 +117109,7 @@ impl eframe::App for App {
             trace.finish(miv_startup::Outcome::Ok);
         }
         self.publish_main_drop_geometry(ctx, main_drop_geometry);
+        self.sync_idle_prepare_reasons();
         self.end_root_input_gate_pass();
         #[cfg(all(windows, feature = "test-script"))]
         crate::test_script::publish_tail(ctx, self.test_script_snapshot(ctx));
@@ -116669,6 +117120,8 @@ impl eframe::App for App {
             listener.request_stop();
         }
         self.ref_board_service.retire();
+        self.idle_prepare.stop();
+        self.cc.cancel.store(true, Ordering::Release);
         self.close_flipbook(crate::ui_flipbook::FlipbookCloseReason::AppExit);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
         self.retire_depth_export_for_exit();
@@ -119996,6 +120449,8 @@ mod search_nav_boundary_tests;
 mod search_nav_entry_inventory_tests;
 #[cfg(test)]
 mod search_nav_pane_frame_tests;
+#[cfg(all(test, windows))]
+mod section1404_tests;
 #[cfg(test)]
 mod section375_c1_tests;
 #[cfg(test)]
@@ -120704,6 +121159,79 @@ mod index_full_check_tests {
         let shown_at = toast.1;
         app.poll_startup_diagnostics_notice(false, take_notice);
         assert_eq!(app.fs_feedback_toast.as_ref().unwrap().1, shown_at);
+    }
+
+    #[test]
+    fn file_list_failure_notice_waits_for_drawable_ui_and_survives_index_drains_once() {
+        let mut env = setup_app_for_test();
+        let app = &mut env.app;
+        let manager = crate::indexer_manager::IndexerManager::new_at(
+            &env.tmp.path().join("file-list-notice"),
+            &[],
+            crate::settings::IndexerSpeedProfile::default(),
+            Arc::clone(&app.activity_gate),
+            Vec::new(),
+        )
+        .unwrap();
+        let reporter = manager.failure_reporter_for_test();
+        reporter.report_file_list_failure();
+        let (_tx, rx) = mpsc::channel();
+        app.indexer_init = IndexerInit::Pending(StartupInitPending {
+            rx,
+            started_at: Instant::now(),
+            full_check_requested: false,
+            disposal_witness: None,
+        });
+        app.window_visible = true;
+        app.poll_indexer_notifications(false);
+        assert!(
+            app.fs_feedback_toast.is_none(),
+            "startup cover retains the notice"
+        );
+        assert!(
+            manager.take_notifications().is_empty(),
+            "item notice drain must not consume the list notice"
+        );
+        app.indexer_init = IndexerInit::Ready(manager);
+        for (visible, minimized) in [(false, false), (true, true), (false, true)] {
+            app.window_visible = visible;
+            app.poll_indexer_notifications(minimized);
+            assert!(
+                app.fs_feedback_toast.is_none(),
+                "non-drawable UI retains the notice"
+            );
+            assert!(
+                app.indexer_init
+                    .as_ref()
+                    .unwrap()
+                    .take_notifications()
+                    .is_empty()
+            );
+        }
+        app.window_visible = true;
+        app.poll_indexer_notifications(false);
+        let toast = app.fs_feedback_toast.as_ref().unwrap();
+        assert_eq!(toast.0, crate::fts_integrity::FILE_LIST_FAILURE_NOTICE);
+        assert_eq!(toast.2, 5.0);
+        let shown_at = toast.1;
+        reporter.report_file_list_failure();
+        app.poll_indexer_notifications(false);
+        assert_eq!(app.fs_feedback_toast.as_ref().unwrap().1, shown_at);
+        assert!(
+            app.indexer_init
+                .as_ref()
+                .unwrap()
+                .take_file_list_notification()
+                .is_none()
+        );
+        assert!(
+            !app.indexer_init
+                .as_ref()
+                .unwrap()
+                .clone_fts_meta()
+                .tantivy_rebuild_pending()
+                .unwrap()
+        );
     }
 
     #[test]

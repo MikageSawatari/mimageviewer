@@ -101,6 +101,49 @@ pub(crate) fn fit_created_startup_window(hwnd_raw: isize, size: [f32; 2]) {
     }
 }
 
+/// Only hidden startup leaves winit's VISIBLE flag unset. The same owner also
+/// records the single opportunity to arm native maximize after the initial
+/// normal geometry's commands have been applied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InitialTrayVisibility {
+    #[default]
+    Synced,
+    InitialFrame {
+        frame_nr: u64,
+    },
+    AwaitingNativeShow,
+}
+
+impl InitialTrayVisibility {
+    pub(crate) fn pending(&self) -> bool {
+        *self != Self::Synced
+    }
+
+    pub(crate) fn take_placement_opportunity(&mut self, frame_nr: u64) -> bool {
+        if matches!(*self, Self::InitialFrame { frame_nr: initial } if frame_nr > initial) {
+            *self = Self::AwaitingNativeShow;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn adopted(&mut self) {
+        if matches!(self, Self::InitialFrame { .. }) {
+            *self = Self::AwaitingNativeShow;
+        }
+    }
+
+    pub(crate) fn take_visible_sync(&mut self, native_visible: bool, restoring: bool) -> bool {
+        if self.pending() && native_visible && !restoring {
+            *self = Self::Synced;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum StartupWindowGeometry {
     #[default]
@@ -110,6 +153,7 @@ pub(crate) enum StartupWindowGeometry {
         maximize_after_show: bool,
     },
     AwaitingVisibleMaximize,
+    AwaitingForegroundMaximize,
     /// Commands run after egui finishes the frame, including all its layout passes.
     MaximizeQueued {
         frame_nr: u64,
@@ -158,6 +202,30 @@ impl StartupWindowGeometry {
         matches!(self, Self::AwaitingVisibleMaximize)
     }
 
+    pub(crate) fn awaiting_foreground_maximize(&self) -> bool {
+        matches!(self, Self::AwaitingForegroundMaximize)
+    }
+
+    pub(crate) fn awaiting_maximize(&self) -> bool {
+        self.awaiting_visible_maximize() || self.awaiting_foreground_maximize()
+    }
+
+    pub(crate) fn adopt_restore_policy(&mut self, requests_focus: bool) {
+        if self.awaiting_maximize() {
+            *self = if requests_focus {
+                Self::AwaitingVisibleMaximize
+            } else {
+                Self::AwaitingForegroundMaximize
+            };
+        }
+    }
+
+    pub(crate) fn foreground_reached(&mut self) {
+        if self.awaiting_foreground_maximize() {
+            *self = Self::AwaitingVisibleMaximize;
+        }
+    }
+
     pub(crate) fn take_post_visible_maximize(
         &mut self,
         visible_commit_completed: bool,
@@ -187,7 +255,9 @@ impl StartupWindowGeometry {
                 maximize_after_show,
                 ..
             } => *maximize_after_show || tracked_maximized,
-            Self::AwaitingVisibleMaximize | Self::MaximizeQueued { .. } => true,
+            Self::AwaitingVisibleMaximize
+            | Self::AwaitingForegroundMaximize
+            | Self::MaximizeQueued { .. } => true,
             Self::Complete => tracked_maximized,
         }
     }

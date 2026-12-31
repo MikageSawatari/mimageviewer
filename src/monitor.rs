@@ -270,3 +270,19 @@ pub fn get_monitor_logical_rect_at(x: f32, y: f32) -> Option<egui::Rect> {
         None
     }
 }
+
+/// Fix the process DPI default. Call this before creating any window ahead of
+/// winit: Windows locks the default at the first HWND, and a window made too
+/// early would leave the whole UI DPI-unaware. The order matches winit
+/// 0.30.13 (PMv2, then PMv1); an already configured process is left as it is.
+#[cfg(windows)]
+pub(crate) fn establish_process_dpi_awareness() {
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        SetProcessDpiAwarenessContext,
+    };
+    if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }.is_err()
+    {
+        let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) };
+    }
+}

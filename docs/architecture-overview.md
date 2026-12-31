@@ -1,5 +1,9 @@
 # アーキテクチャ概観
 
+## 空き時間の用意
+
+App の所有者は共通のファイル一覧を使い、サムネイルキャッシュ・AI タグ・AI 説明文の保存先へ種類ごとの処理を行う。画面は種類ごとの Remaining と最新の計数を参照し、一覧を持つ場所の状態は書き手が管理する。容量見積もりと削除案内のための一覧の読み取りは worker で行う。AI タグ・AI 説明文の削除案内は削除件数を数える既存 worker が作成済みの確定キーで調べる。モデルの有無は画面を開いた時と取得・削除の通知後の裏の照会で active.json の有無を確認し、照合結果は所有者から読む。
+
 ## 製本ページの元の場所 (§1.1345 段階 1〜3、実装済み・検証待ち)
 
 `book_page_origin` がデータフォルダの `book_page_origin.db` と `PageOrigin` を所有する。
@@ -641,9 +645,12 @@ fork先は空、元contextはcacheと証明を保持し、所有分類・viewpor
 検索索引の所有判定は `metadata_ownership`、metadata の構成変更は
 `metadata_reconfiguration`、名前索引の root 所有は `name_index_manager` に集約する。
 UI は snapshot 提出と進捗参照を行い、停止・join・DB cleanup は各 manager worker が担う。
-起動確認の省略には既存の `fts_meta.db`・`search_index.db`・`similar.db` 内の追加テーブル
-`scanned_once` を使う。fts/name は root 単位、similar は有効 root 集合全体で1つの完走印を持ち、
-永続ストアの追加や保存先の変更はない。
+アイテム索引と別バージョン索引の監視、フォルダを歩く処理、ファイル一覧 `file_list.db` は、
+お気に入りごとではなく一番外側の場所ごとの worker (`file_list_runtime` / `file_list_supervisor`) が所有する
+(§1.1268、[設計](file-list-base-1268-plan.md))。アイテム索引は、一覧と `fts_meta.db` を比べて追いつく。
+起動確認の省略には、アイテム索引は `file_list.db` の場所ごとの `walked`、名前索引は `search_index.db` の root 単位の
+`scanned_once`、別バージョン索引は `similar.db` の有効 root 集合全体で1つの `scanned_once` を使う。
+`fts_meta.db` の `scanned_once` は、一覧への移行のときに読む。
 
 live一覧のcursor／Shift起点は `App::move_grid_cursor(target, GridCursorIntent)` が所有する。
 入力callerは明示Move/Extendまたは受理no-opのExplicitKeep、自動採用callerはAutomaticを
@@ -963,6 +970,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `clipboard_capture/` | App が process に 1 つ所有する画像・HTML の取り込み。`mod.rs` が不変設定・最新通知・検出時の HTML snapshot・typed event と手動要求を所有し、`native.rs` が listener / reader / 自動画像保存 worker、`popup.rs` が非アクティブ Win32 / GDI 小窓を担当する。`data.rs` は形式分類・上限付き画像デコード・ファイル名・保存公開・Zone.Identifier、`html.rs` は CF_HTML の context / fragment 分離と候補抽出、`fetch.rs` は App 所有 `CaptureFetchService` の固定 4 worker、session ごとの Agent / resolver / pool、原本ハッシュ・一時予算・背景保存・cleanup を所有する。既定保存先は起動後に背景解決し、通知は reader 上で 300 ms 合流して sequence / 世代を検査する。DIB 解釈は製本と共有し、寸法制限は取り込み入口だけで適用する。切り取り表示や viewer bundle から独立する。詳細は [clipboard-capture-plan.md](clipboard-capture-plan.md) |
 | `ui_dialogs/clipboard_capture.rs` | App 所有の `CaptureSelection` と `Fetching` → `Saving` のモーダル。監視小窓・Ctrl+V の HTML snapshot を同じ受付へ集約し、現在の実フォルダ / 自動取り込みの月別フォルダを intent で区別する。原本内容による統合・最小サイズ・選択・取得失敗の表示・1 frame 最大 2 枚の texture upload・保存中の閉じる操作拒否を担当し、背景サービスの完了をメインのトーストへ返す。最小サイズは live Settings へ反映し、既存の設定保存境界で永続化する |
 | `window_activation.rs` | トレイ・2 重起動・取り込み event を受理した App が共有するメイン HWND の前面化。小窓 thread は前面化しない。配置スロットの lock を外してから、非表示・通常の最小化・表示中を分けて復帰する。App の `sync_after_restore` と viewer の経路は既存の所有者に残す |
+| 同上 (§1.1439) | トレイの終了とインストーラの shutdown event が `post_main_window_close` を共有する。非表示の場合は DWM cloak → `SW_SHOWNA` (最大化・最小化状態を保つ非前面化表示) → `WM_CLOSE` の順に処理し、通常の終了と設定保存へ合流する。表示中の場合は `WM_CLOSE` のみ。終了直前の状態読取り・保存を今の経路に揃える |
 | `book_fs_journal.rs` | 製本の改名・並べ替え・別本移動を crash-safe な filesystem step plan として実行する。永続 temp 名、copy/move の SHA-256 identity、冪等な forward / rollback 判定を所有し、phase と進捗の SQLite 永続化は `book_bookmarks.rs` に委譲する |
 | `reading_history_db.rs` | 閲覧履歴 (`%APPDATA%/mimageviewer/reading_history.db`)。ユーザーが開いた画像本 / 動画 / 音声を MRU として保持し、`reading-history-writer` で upsert / prune、メディア進捗更新、file metadata 補完を行う |
 | `rename_key_migration.rs` | アプリ内リネーム後の path-keyed 永続データ移行と回復ジャーナル、および content-identity 復元用の非破壊 copy。rename / hard purge / copy は同じ `STORES` descriptor を正本とし、copy は `unique: true` のストアだけを `INSERT OR IGNORE` で複製する。copy の generic SQL は store 非依存のまま、`rating.source_path`、`reading_history.path`、edit-preview の所有 WebP + path 列を per-store fixup する。descriptor transaction の成功境界は path-keyed snapshot の共通 mutation effect も生成し、`edit_origin.file_key` の rewrite / delete 完了時は App が旧 content-identity index を Loading で gate して Low-priority cancellable worker から全件再読込する。未完了 rename 集合の正本は App の in-flight + FIFO queue + boot-retry に置き、ジャーナル書き出しは App-global の単一 latest-value worker が直列化する。起動時の初回 enqueue / poll 前だけ同期 load し、終了時は最新 revision の完了まで flush する |
@@ -1154,6 +1162,7 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | `ai_caption_db.rs` | ローカル AI 説明文の保存基盤。作成ジョブの保存役が worker thread 上で `BEGIN IMMEDIATE` 後に入力署名を照合し、成功／失敗の上書き規則を適用する。DB trigger が全体 revision と索引反映待ちを管理し、STORES 経由の改名・削除・復元にも適用する。表示 worker は DB を作らない読み取り専用 open を使う。検索接続は後段 |
 | `caption_display_cache.rs` | bundle外の共有 `CaptionDisplayCache`、最大512件の保持と `epoch`／`gen`、専用の単一read-only SELECT＋画像署名／本の表紙照合workerを持つ。Appがroot pollと書き手・固定表紙の変更の採用点から接続する |
 | `app/book_cover.rs` | 本の AI 説明文用の表紙解決。既存の一覧計画・固定表紙・変換 cache 候補とサムネイルの2段の解決をworkerから呼び、読む位置・`cover_ref`・元ファイルの署名と世代leaseを返す。未変換・パスワード不足・動画の表紙を値で区別し、変換や入力画面は起動しない |
+| `owned_files.rs` | §1.1445 の共通削除・配置処理。根からの安全な相対パスとリンク検査、一覧の順でファイルを削除し空の親を整理、同じ版の入れ直しは旧ディレクトリを退避してから配置する。追加モデル・編集パック・TensorRT・動画の途中データ・自作拡大モデル・ブラウザ連携・メタデータ世代で利用 |
 | `addon.rs` / `vlm_addon_download.rs` | VLM / 深度アドオン共通の schema・HTTP・分割結合・SHA-256・一時ファイルからの配置・取消・再開。`AddonKind` と App 所有の管理 owner が導入／取消／削除を完了通知まで排他にし、状態確認・HTTP・配置・削除は worker 上だけで行う。リンクの拒否は追加モデルの置き場所の根から下に限る (根そのものも拒否、データフォルダ・`addons` を含む根より上は許す。§1.1081)。起動時の確認失敗は未導入 (TRT は破損) とし、削除の印を確認した後の削除失敗だけを削除待ちにする |
 | `vlm_addon.rs` / `depth_addon.rs` | 種別ごとの配布契約。VLM の GGUF / model ID / 4 ファイル検証と互換 API を残し、深度は固定 ONNX / LICENSE / NOTICE を検証。深度保存先は `<data_dir>/addons/depth/` |
 | `depth_export.rs` / `depth_parallax_wgpu/export.rs` / `app/depth_export.rs` / `ui_depth_export.rs` | 3D写真のモーダル書き出し。操作 owner が表示素材・設定とRemote leaseを保持し、workerが画面と同じWGSLでGPU描画・読み戻し・GIF/APNG/映像だけのMP4出力を行う。進行通知で再描画し、一時ファイルは完了時だけ公開する |
@@ -1396,10 +1405,15 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `ingest_text.rs` | `PerSourceText` (filename / exif / xmp_tweet / png_prompt / pdf_meta / video_meta / sidecar / ai_caption / transcript、旧 tags は移行専用) のビルダー |
 | `derived_text.rs` | `STORES` に登録した索引用の派生テキスト（AI 説明文・文字起こし）の読取、範囲内の反映待ちと revision 一致による確認を共用する。既存の索引 worker 上で使う |
 | `ingest_worker.rs` | メタ抽出 + Tantivy buffer + バッチ commit + commit 成功フレームでのみ SQLite を更新 (Tantivy First 書き込み順序) |
-| `indexer_manager.rs` | 全お気に入りの `SupervisorHandle` 統括。アイテム索引または別バージョン索引が有効なお気に入りごとに 1 本だけ立て、Ctrl+G ワーカー spawn、App drop 時の停止を担う |
-| `indexer_supervisor.rs` | お気に入り単位の共有 supervisor。初期メタ走査 + FsWatcher + ingest を担い、同じ watcher の変更通知を別バージョン索引の差分照合にも渡す |
+| `indexer_manager.rs` | 索引の構成 worker への設定の提出、進捗の参照、Ctrl+G ワーカー spawn、App drop 時の停止を担う |
+| `file_list_db.rs` | `file_list.db` (SQLite) ラッパ。監視する場所にあるファイルの一覧と、場所ごとの完走印 |
+| `file_list_runtime.rs` | 監視と一覧の場所を決め、場所ごとの worker を所有し、変更を索引と別バージョン索引の登録へ配る |
+| `file_list_supervisor.rs` | 場所単位の worker。FsWatcher + 変更の反映 + フォルダを歩く処理。一時停止と停止を 1 フォルダごとに見る |
+| `file_list_migration.rs` | 更新後の最初の起動で `fts_meta.db` の行から一覧を写す |
+| `index_list_feed.rs` / `index_list_compare.rs` | 土台の知らせの受信と、一覧と `fts_meta.db` の範囲の比較 |
+| `indexer_supervisor.rs` | アイテム索引が有効なお気に入り単位の supervisor。土台の知らせを受けて比較・ingest・派生文の反映を担う |
 | `indexer_progress.rs` | Supervisor → UI への進捗 `ProgressReporter` |
-| `search_walker.rs` | 起動時の再帰 walk + 3-way diff (FS と fts_meta.db の突き合わせ) |
+| `search_walker.rs` | 1 フォルダずつ読む歩き方と、種類・除外・リンクの判定 |
 | `search_watcher.rs` | notify-rs `ReadDirectoryChangesW` ラッパ + 500ms debounce + rename 正規化 |
 | `name_index_supervisor.rs` | Ctrl+S 用 名前索引 supervisor (初期バルク + notify-rs 追従) |
 | `name_bulk_indexer.rs` | Ctrl+S 初期バルクスキャンの本体 |
@@ -1516,6 +1530,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `search_index.db` | Ctrl+S 用。お気に入り配下のフォルダ/ZIP/PDF/動画名索引 | `search_index_db.rs` |
 | `fts_index/` | Ctrl+G 用 Tantivy index (複数 segment + meta.json)。bigram 候補絞り込み。旧 `tags` STORED は tags.db 移行専用 | `fts_index.rs` → `ingest_worker.rs` |
 | `fts_meta.db` | ファイル単位の管理メタ (path / mtime / size / status=Ok\|Failed / index_generation)。検索原文は持たず Tantivy STORED に集約 | `fts_meta.rs` |
+| `file_list.db` | 監視する場所にある画像・PDF・EPUB・動画・音声の一覧 (場所・種類・日時・大きさ) と、場所ごとの完走印。再作成できる | `file_list_db.rs` |
 | `similar.db` / `similar.base` | 別バージョン検索用。`similar.db` が唯一の正本で、item ID・revision・PDQ-256・品質・寸法・保存場所とCompleteな本generation、変更履歴を保存する。`similar.base` は1行48byteの不変baseとheaderを持つ派生配列で、store ID・形式version・順序・SHAを検証する。`similar.compact` は旧形式で現行検索には使わない。追加・変更・削除は既存favorite watcherから差分照合を要求する | `similar_db.rs` + `similar_search_array.rs` + `similar_index.rs` |
 | `adjustment.db` | ページ個別補正 (`page_params`)、お気に入り標準補正 (`favorite_params`)、お気に入り別表示状態 (`favorite_view_states`)。表示状態の行は独自状態を持つこと自体を表し、既存テーブルを変更せず追加テーブルとして共存する | `adjustment_db.rs` || `mask.db` | 消しゴムマスク (deflate 圧縮 1bit/pixel + ベクタオブジェクト JSON) | `mask_db.rs` |
 | `conceal.db` | 隠蔽加工マスク (deflate 圧縮 1bit/pixel + ベクタオブジェクト JSON) とマスクスロット | `conceal_db.rs` |

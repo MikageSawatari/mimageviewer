@@ -164,6 +164,9 @@ mod tests {
             auto_index_structure: false,
             auto_index_metadata: false,
             auto_index_thumbs: false,
+            idle_prepare_auto_tags: false,
+            idle_prepare_captions: false,
+            idle_prepare_range: crate::settings::IdlePrepareRange::All,
             auto_index_similar: false,
         }];
         env.settings.toolbar_favorites_display = crate::settings::ToolbarSectionDisplay::Buttons;

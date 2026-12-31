@@ -177,8 +177,17 @@ impl AiRuntimeInitOwner {
 
     /// DirectML runtime worker を一度だけ開始する。呼び出し元は待たない。
     pub fn start(self: &Arc<Self>, repaint: impl Fn() + Send + Sync + 'static) -> bool {
+        self.start_runtime(Some(Arc::new(repaint)))
+    }
+
+    /// Idle work may initialize the shared runtime without installing a UI callback.
+    pub(crate) fn start_quiet(self: &Arc<Self>) -> bool {
+        self.start_runtime(None)
+    }
+
+    fn start_runtime(self: &Arc<Self>, repaint: Option<Arc<dyn Fn() + Send + Sync>>) -> bool {
         let trt_worker_lifecycle = Arc::clone(&self.trt_worker_lifecycle);
-        self.start_with(
+        self.start_with_optional_repaint(
             "ai-runtime-init",
             move || {
                 let created = AiRuntime::new_with_backend_and_trt_lifecycle(
@@ -200,9 +209,11 @@ impl AiRuntimeInitOwner {
                 created
             },
             repaint,
+            |builder, task| builder.spawn(task),
         )
     }
 
+    #[cfg(test)]
     fn start_with<F, R>(self: &Arc<Self>, thread_name: &str, initialize: F, repaint: R) -> bool
     where
         F: FnOnce() -> Result<AiRuntime, AiError> + Send + 'static,
@@ -213,6 +224,7 @@ impl AiRuntimeInitOwner {
         })
     }
 
+    #[cfg(test)]
     fn start_with_spawner<F, R, S>(
         self: &Arc<Self>,
         thread_name: &str,
@@ -228,15 +240,35 @@ impl AiRuntimeInitOwner {
             Box<dyn FnOnce() + Send>,
         ) -> std::io::Result<std::thread::JoinHandle<()>>,
     {
+        self.start_with_optional_repaint(thread_name, initialize, Some(Arc::new(repaint)), spawn)
+    }
+
+    fn start_with_optional_repaint<F, S>(
+        self: &Arc<Self>,
+        thread_name: &str,
+        initialize: F,
+        repaint: Option<Arc<dyn Fn() + Send + Sync>>,
+        spawn: S,
+    ) -> bool
+    where
+        F: FnOnce() -> Result<AiRuntime, AiError> + Send + 'static,
+        S: FnOnce(
+            std::thread::Builder,
+            Box<dyn FnOnce() + Send>,
+        ) -> std::io::Result<std::thread::JoinHandle<()>>,
+    {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            // A foreground caller can install the first real callback even
+            // when quiet initialization has already started.
+            if let Some(repaint) = repaint {
+                let _ = self.repaint.set(repaint);
+            }
             if !matches!(*state, AiRuntimeInitState::Dormant) {
                 return false;
             }
             *state = AiRuntimeInitState::Initializing;
         }
-        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
-        let _ = self.repaint.set(Arc::clone(&repaint));
         self.changed.notify_all();
         super::idle_release::start(
             Arc::downgrade(self),
@@ -244,7 +276,6 @@ impl AiRuntimeInitOwner {
         );
 
         let owner = Arc::clone(self);
-        let repaint_worker = Arc::clone(&repaint);
         let activity = self.diagnostic_activity();
         let task: Box<dyn FnOnce() + Send> = Box::new(move || {
             // Retained through init, terminal publication, and repaint; a spawn
@@ -260,7 +291,9 @@ impl AiRuntimeInitOwner {
                 });
             owner.publish_terminal(created);
             drop(memory);
-            repaint_worker();
+            if let Some(repaint) = owner.repaint.get() {
+                repaint();
+            }
         });
         let spawned = spawn(
             std::thread::Builder::new().name(thread_name.to_owned()),
@@ -270,7 +303,9 @@ impl AiRuntimeInitOwner {
             let error = AiError::Io(error);
             crate::logger::log(format!("[AI] Runtime init worker spawn failed: {error}"));
             self.publish_terminal(Err(error));
-            repaint();
+            if let Some(repaint) = self.repaint.get() {
+                repaint();
+            }
         }
         true
     }
@@ -337,6 +372,19 @@ impl AiRuntimeInitOwner {
         initialize: impl FnOnce() -> Result<AiRuntime, AiError> + Send + 'static,
     ) -> bool {
         self.start_with("ai-runtime-fixture-test", initialize, || {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_quiet_for_test(
+        self: &Arc<Self>,
+        initialize: impl FnOnce() -> Result<AiRuntime, AiError> + Send + 'static,
+    ) -> bool {
+        self.start_with_optional_repaint(
+            "idle-ai-runtime-fixture",
+            initialize,
+            None,
+            |builder, task| builder.spawn(task),
+        )
     }
 
     #[cfg(test)]

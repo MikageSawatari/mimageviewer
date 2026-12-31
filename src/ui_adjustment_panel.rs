@@ -27,10 +27,10 @@ use rayon::prelude::*;
 use crate::adjustment::{AdjustParams, AutoMode, PostFilter, PresetSlot};
 use crate::app::{
     AdjustScopeSelection, AdjustSpreadTarget, AdjustmentStandard, AdjustmentStandardDragSession,
-    AdjustmentStandardScope, App, FavoriteDefaultClearConfirm, LocalAdjustEdgePreviewCache,
-    LocalAdjustEdgePreviewKey, LocalAdjustGeneratedMask, LocalAdjustMaskColorPreset,
-    LocalAdjustMaskEditTarget, LocalAdjustMaskShapeDrag, LocalAdjustMaskTool,
-    LocalAdjustRegionSegmentationScope, PageEditTool,
+    AdjustmentStandardScope, App, FavoriteDefaultClearConfirm, FavoriteDefaultClearTarget,
+    LocalAdjustEdgePreviewCache, LocalAdjustEdgePreviewKey, LocalAdjustGeneratedMask,
+    LocalAdjustMaskColorPreset, LocalAdjustMaskEditTarget, LocalAdjustMaskShapeDrag,
+    LocalAdjustMaskTool, LocalAdjustRegionSegmentationScope, PageEditTool,
 };
 use crate::displayed_image_transform::DisplayedImageTransform;
 use crate::keymap::KeyAction;
@@ -532,6 +532,14 @@ fn adjust_scope_standard_label_with_limit(
             crate::ui_helpers::truncate_name(name, max_chars)
         ),
         None => "標準（共通）".to_string(),
+    }
+}
+
+fn favorite_standard_change_summary(targets: &[(uuid::Uuid, String)], action: &str) -> String {
+    if let [(_, name)] = targets {
+        format!("お気に入り「{name}」用の標準を{action}")
+    } else {
+        format!("お気に入り {} 件用の標準を{action}", targets.len())
     }
 }
 
@@ -16742,96 +16750,207 @@ impl App {
 
     pub(crate) fn create_favorite_specific_default(
         &mut self,
-        favorite_id: uuid::Uuid,
-        favorite_name: &str,
+        targets: &[uuid::Uuid],
         seed: AdjustParams,
     ) {
-        if self.adjustment_favorite_params.contains_key(&favorite_id) {
+        let targets: Vec<_> = self
+            .settings
+            .favorites
+            .iter()
+            .filter(|favorite| {
+                targets.contains(&favorite.id)
+                    && !self.adjustment_favorite_params.contains_key(&favorite.id)
+            })
+            .map(|favorite| (favorite.id, favorite.name.clone()))
+            .collect();
+        if targets.is_empty() || !self.admit_book_append_followup_mutation() {
             return;
         }
-        self.capture_adjust_full(
-            format!("お気に入り「{favorite_name}」用の標準を作成"),
-            |app| app.set_favorite_default(favorite_id, seed),
-        );
-        self.show_feedback_toast(format!("お気に入り「{favorite_name}」用の標準を作成"));
+        let summary = favorite_standard_change_summary(&targets, "作成");
+        self.capture_adjust_full(summary.clone(), |app| {
+            app.apply_favorite_defaults_after_admission(
+                targets.iter().map(|(id, _)| (*id, Some(seed.clone()))),
+            );
+        });
+        self.show_feedback_toast(summary);
     }
 
-    fn clear_favorite_specific_default(&mut self, favorite_id: uuid::Uuid, favorite_name: &str) {
-        if !self.adjustment_favorite_params.contains_key(&favorite_id) {
+    fn clear_favorite_specific_default(&mut self, mut targets: Vec<(uuid::Uuid, String)>) {
+        targets.retain(|(id, _)| {
+            self.settings.favorite_by_id(*id).is_some()
+                && self.adjustment_favorite_params.contains_key(id)
+        });
+        if targets.is_empty() || !self.admit_book_append_followup_mutation() {
             return;
         }
-        self.capture_adjust_full(
-            format!("お気に入り「{favorite_name}」用の標準を解除"),
-            |app| app.clear_favorite_default(favorite_id),
-        );
-        self.show_feedback_toast(format!("お気に入り「{favorite_name}」用の標準を解除"));
+        let summary = favorite_standard_change_summary(&targets, "解除");
+        self.capture_adjust_full(summary.clone(), |app| {
+            app.apply_favorite_defaults_after_admission(targets.iter().map(|(id, _)| (*id, None)));
+        });
+        self.show_feedback_toast(summary);
     }
 
     pub(crate) fn request_favorite_specific_default_clear(
         &mut self,
-        favorite_id: uuid::Uuid,
-        favorite_name: String,
+        targets: &[uuid::Uuid],
         fallback: AdjustParams,
     ) {
-        let Some(current) = self.adjustment_favorite_params.get(&favorite_id) else {
-            return;
-        };
-        if favorite_default_clear_needs_confirmation(current, &fallback) {
+        let mut disappearing_count = 0;
+        let targets: Vec<_> = self
+            .settings
+            .favorites
+            .iter()
+            .filter(|favorite| targets.contains(&favorite.id))
+            .filter_map(|favorite| {
+                let current = self.adjustment_favorite_params.get(&favorite.id)?;
+                disappearing_count += usize::from(favorite_default_clear_needs_confirmation(
+                    current, &fallback,
+                ));
+                Some(FavoriteDefaultClearTarget {
+                    id: favorite.id,
+                    name: favorite.name.clone(),
+                    path: favorite.path.clone(),
+                })
+            })
+            .collect();
+        if disappearing_count != 0 {
             self.favorite_default_clear_confirm = Some(FavoriteDefaultClearConfirm {
-                favorite_id,
-                favorite_name,
+                targets,
+                disappearing_count,
+                focus_transferred: false,
             });
         } else {
-            self.clear_favorite_specific_default(favorite_id, &favorite_name);
+            self.clear_favorite_specific_default(
+                targets
+                    .into_iter()
+                    .map(|target| (target.id, target.name))
+                    .collect(),
+            );
         }
     }
 
     pub(crate) fn draw_favorite_default_clear_confirm_dialog(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.favorite_default_clear_confirm.clone() else {
+        if self.favorite_default_clear_confirm.is_none() {
             return;
-        };
-
-        // IME 判定は Window closure の前に確定する (共通ダイアログ規約)。
-        let enter_pressed = self.dialog_enter_pressed(ctx);
+        }
         let escape_pressed = self.dialog_escape_pressed(ctx);
-        let mut confirmed = false;
-        let mut canceled = false;
-        crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Window::new("このお気に入りの標準設定が削除されます")
-                .drag_area(egui::WindowDrag::Anywhere)
-                .order(egui::Order::Debug)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    crate::os_theme::apply_dark_ui(ui);
-                    ui.set_min_width(420.0);
+        let pending = self
+            .favorite_default_clear_confirm
+            .as_mut()
+            .expect("pending confirmation");
+        let id = egui::Id::unique("favorite_default_clear_confirm_modal");
+        let title = if pending.targets.len() == 1 {
+            "このお気に入りの標準設定が削除されます"
+        } else {
+            "お気に入りの標準設定が削除されます"
+        };
+        let response = crate::os_theme::with_dark_context_style(ctx, || {
+            crate::ui_dialogs::steady_modal_on(ctx, id, egui::Order::Debug).show(ctx, |ui| {
+                crate::os_theme::apply_dark_ui(ui);
+                ui.set_min_width(420.0);
+                ui.heading(title);
+                ui.add_space(8.0);
+                if let [target] = pending.targets.as_slice() {
                     ui.label(format!(
                         "お気に入り「{}」の標準設定を解除します。",
-                        pending.favorite_name
+                        target.name
                     ));
                     ui.label("このお気に入りの標準設定が削除されます");
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
-                            confirmed = true;
-                        }
-                        if ui.button("キャンセル").clicked() {
-                            canceled = true;
-                        }
+                } else {
+                    ui.set_max_width(500.0);
+                    ui.label(format!(
+                        "選んだ {} 件のお気に入りの標準設定を解除します。",
+                        pending.targets.len()
+                    ));
+                    ui.label(format!(
+                        "{} 件の専用の標準設定が消えます",
+                        pending.disappearing_count
+                    ));
+                    ui.spacing_mut().scroll =
+                        crate::ui_dialogs::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for target in &pending.targets {
+                                ui.add(egui::Label::new(&target.name).wrap());
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(target.path.to_string_lossy())
+                                            .monospace()
+                                            .weak(),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                // Confirming or canceling requires a new press, not an OS key repeat.
+                // InputState has already classified repeats from keys_down. Keep releases
+                // and fresh presses intact, and leave input owned by higher layers alone.
+                if ctx.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+                    ctx.input_mut(|input| {
+                        input.events.retain(|event| {
+                            !matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter | egui::Key::Space,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        });
                     });
-                });
+                }
+                ui.horizontal(|ui| {
+                    let ok = ui.button("OK");
+                    let cancel = ui.button("キャンセル");
+                    // Evaluate both buttons with the focus that existed on entry. Only then
+                    // transfer focus, so the key that opened this modal cannot activate OK.
+                    // The invisible sizing pass must not mark the transfer as complete.
+                    if !pending.focus_transferred
+                        && !ui.is_sizing_pass()
+                        && ui.is_visible()
+                        && ctx.memory(|memory| memory.allows_interaction(ok.layer_id))
+                    {
+                        ok.request_focus();
+                        pending.focus_transferred = true;
+                    }
+                    (ok.clicked(), cancel.clicked())
+                })
+                .inner
+            })
         });
-
-        confirmed |= enter_pressed;
-        canceled |= escape_pressed;
-        if confirmed {
-            self.favorite_default_clear_confirm = None;
-            self.clear_favorite_specific_default(pending.favorite_id, &pending.favorite_name);
-        } else if canceled {
-            self.favorite_default_clear_confirm = None;
+        let (confirmed, canceled) = response.inner;
+        let canceled =
+            canceled || (response.is_top_modal && !response.any_popup_open && escape_pressed);
+        // Buttons have already received their keyboard activation. Own these presses in
+        // the closing pass too, before any later grid/viewer shortcut consumer runs.
+        if ctx.memory(|memory| memory.allows_interaction(response.response.layer_id)) {
+            Self::consume_dialog_key(ctx, egui::Key::Enter);
+            Self::consume_dialog_key(ctx, egui::Key::Space);
+        }
+        if canceled && escape_pressed {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
+        if confirmed || canceled {
+            let pending = self
+                .favorite_default_clear_confirm
+                .take()
+                .expect("pending confirmation");
+            if confirmed && !canceled {
+                self.clear_favorite_specific_default(
+                    pending
+                        .targets
+                        .into_iter()
+                        .map(|target| (target.id, target.name))
+                        .collect(),
+                );
+            }
         }
     }
 
@@ -17854,7 +17973,7 @@ impl App {
             self.adjust_scope_selection,
         );
 
-        if let (Some(enabled), Some((favorite_id, favorite_name))) =
+        if let (Some(enabled), Some((favorite_id, _))) =
             (favorite_default_toggle, fav_info.as_ref())
         {
             if enabled {
@@ -17862,16 +17981,12 @@ impl App {
                 // effective_default を使うことで、入れ子の外側標準が ON の場合も
                 // 見た目を保ったまま内側を独立させられる。
                 let seed = self.effective_default_for_idx(fs_idx).clone();
-                self.create_favorite_specific_default(*favorite_id, favorite_name, seed);
+                self.create_favorite_specific_default(&[*favorite_id], seed);
             } else {
                 let fallback = self
                     .favorite_default_fallback_after_clear_for_idx(fs_idx, *favorite_id)
                     .clone();
-                self.request_favorite_specific_default_clear(
-                    *favorite_id,
-                    favorite_name.clone(),
-                    fallback,
-                );
+                self.request_favorite_specific_default_clear(&[*favorite_id], fallback);
             }
         }
 

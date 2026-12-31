@@ -40804,7 +40804,7 @@ mod favorite_adjustment_defaults_tests {
             matches!(app.resolve_adjust_scope(idx), AdjustScope::FavoriteDefault(id) if id == favorite_id)
         );
 
-        app.clear_favorite_default(favorite_id);
+        app.apply_favorite_defaults_after_admission([(favorite_id, None)]);
         assert!(!app.adjustment_favorite_params.contains_key(&favorite_id));
         assert!(matches!(app.resolve_adjust_scope(idx), AdjustScope::Global));
     }
@@ -41047,7 +41047,7 @@ mod favorite_adjustment_defaults_tests {
         // favorite 未設定のとき effective_default は global なので、個別は当初から冗長
         // (ただし UI 経路では set_page_params が弾くのでここでは手動 insert)。
         // favorite 解除後は「global が新しい default」に戻り、同値の個別は冗長になる。
-        app.clear_favorite_default(fav_id);
+        app.apply_favorite_defaults_after_admission([(fav_id, None)]);
 
         assert!(
             !app.adjustment_page_params.contains_key(&idx),
@@ -47566,7 +47566,9 @@ mod favorite_adjustment_defaults_tests {
         assert_eq!(delete_calls, 0);
         assert!(app.delete_pending.is_none());
         app.start_book_rename(&ctx, "Before".into(), "After".into());
-        app.start_book_delete(&ctx, "Before".into());
+        app.start_book_delete_with(&ctx, "Before".into(), |_, _| {
+            panic!("rejected book delete reached recycler")
+        });
         assert!(app.book_op_pending.is_none());
         assert!(app.book_structural_op.is_none());
         let book_folder = app.tmp.path().to_path_buf();
@@ -48403,7 +48405,14 @@ mod favorite_adjustment_defaults_tests {
             false,
         );
         app.rename_migration_queue.push_back(job);
-        let result = crate::books::delete_book_at(&data_dir, &actual_root, "Book").unwrap();
+        let result = crate::books::delete_book_at(
+            &data_dir,
+            &actual_root,
+            "Book",
+            None,
+            crate::delete_worker::recycle_tree_for_test,
+        )
+        .unwrap();
         app.settings.book_root = Some(app.tmp.path().join("changed-books-setting"));
         let (tx, rx) = std::sync::mpsc::channel();
         app.book_structural_op = Some(
@@ -70749,7 +70758,13 @@ mod native_video_rating_key_tests {
                 let ctx = egui::Context::default();
                 let recycle_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 if book_delete {
-                    app.start_book_delete(&ctx, "Book".into());
+                    let worker_calls = std::sync::Arc::clone(&recycle_calls);
+                    let expected_target = target.clone();
+                    app.start_book_delete_with(&ctx, "Book".into(), move |hwnd, paths| {
+                        worker_calls.lock().unwrap().push(paths.to_vec());
+                        assert_eq!(paths, [expected_target.clone()]);
+                        crate::delete_worker::recycle_tree_for_test(hwnd, paths)
+                    });
                     assert!(app.book_structural_op.is_some());
                 } else {
                     let delete_target = DeleteTarget::from_grid_item(&app.items[0]).unwrap();
@@ -70810,9 +70825,7 @@ mod native_video_rating_key_tests {
                     );
                     std::thread::yield_now();
                 }
-                if !book_delete {
-                    assert_eq!(*recycle_calls.lock().unwrap(), vec![vec![target.clone()]]);
-                }
+                assert_eq!(*recycle_calls.lock().unwrap(), vec![vec![target.clone()]]);
                 assert!(!target.exists());
                 assert!(!untouched_ticket.load(std::sync::atomic::Ordering::Acquire));
                 assert_eq!(app.rating_db.as_ref().unwrap().get(&key), 0);
@@ -85715,6 +85728,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::remote_ipc::session::RemoteControlPhase::AcquiringRemote,
             "remote work must wait for the local worker terminal lease"
         );
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
         drop(local_ai_activity);
         app.poll_remote_session(&ctx);
         assert_eq!(
@@ -85722,6 +85736,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::remote_ipc::session::RemoteControlPhase::RemoteActive
         );
 
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 1);
         let control_before = handle.snapshot().control_return_sequence;
         handle.local_disconnect();
         assert_eq!(
@@ -85746,6 +85761,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             control_before.wrapping_add(1)
         );
         assert!(!app.remote_session_blocks_local_control());
+        assert_eq!(app.idle_prepare.owner.hold_count_for_test(), 0);
 
         // A later frame must not observe the completed drain as another release/reload.
         app.poll_remote_session(&ctx);
@@ -86533,6 +86549,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     fn local_ai_remote_barrier_snapshot_names_every_closed_condition() {
         let snapshot = LocalAiRemoteBarrierSnapshot {
+            idle_prepare_busy: true,
             sana_colorize_pending: 0,
             mounted: MountedAiRemoteBarrierSnapshot {
                 final_ai_pending: 2,
@@ -86559,6 +86576,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(!snapshot.is_quiesced());
         let blockers = snapshot.blocker_summary();
         for expected in [
+            "idle_prepare_busy",
             "mounted(final_ai_pending=2,erase_inpaint_pending=1)",
             "detached(final_ai_pending=1,erase_inpaint_pending=0)",
             "ai_upscale_pending=3",
@@ -89312,7 +89330,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // These paths also run after completion and after a drag's deferred rebuild.
         // They must not invalidate tags again, including unrelated local cache values.
         app.rehydrate_mounted_context_after_rename();
-        app.apply_converted_archive_rename_completion_with_memory_adoption(&pairs, false);
+        app.apply_converted_archive_rename_completion_with_memory_adoption(&pairs, false, &|_| {
+            false
+        });
         assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
         assert_tags(app);
         app.with_window_viewer_context_state(1227, assert_tags)

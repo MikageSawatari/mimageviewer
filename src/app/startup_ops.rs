@@ -1,6 +1,11 @@
 use super::*;
 use miv_startup::{Lane, Outcome, Stage, WatchHandle, WatchSlot, event_span};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static INITIAL_DISPATCH_RETIRE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One timestamp, shared with the existing resolver owner. Zero means resolving.
 pub(super) struct StartupScanPhase {
     origin: std::time::Instant,
@@ -1830,10 +1835,16 @@ impl App {
         held
     }
 
-    pub(crate) fn cancel_unresolved_open_for_remote_session(&mut self) {
+    pub(super) fn suspend_initial_dispatch_watch(&self) {
+        #[cfg(test)]
+        INITIAL_DISPATCH_RETIRE_REQUESTS.with(|requests| requests.set(requests.get() + 1));
         if let Some(watch) = miv_startup::watch_handle(WatchSlot::InitialDispatch) {
             watch.retire(Outcome::SuspendedNotWatched);
         }
+    }
+
+    pub(crate) fn cancel_unresolved_open_for_remote_session(&mut self) {
+        self.suspend_initial_dispatch_watch();
         // The worker result is stale after Remote acquires, but the explicit command line
         // target must remain pending until Local owns the viewer again.
         let mut held = self.startup_open_path_resolve_pending.as_deref();
@@ -2767,6 +2778,42 @@ impl App {
         ));
         ctx.request_repaint();
         true
+    }
+
+    pub(crate) fn main_list_not_adopted(&self) -> bool {
+        self.current_folder.is_none()
+            && matches!(
+                self.top_level_grid_view.surface(),
+                super::top_level_grid_view::TopLevelGridSurface::Folder
+            )
+            && !self.items_are_drive_list
+    }
+
+    /// The initially empty grid is still waiting for its first startup target.
+    pub(crate) fn startup_list_loading(&self) -> bool {
+        self.main_list_not_adopted()
+            && (self.default_startup_target_pending
+                || self.startup_open_path_resolve_pending.is_some())
+    }
+
+    pub(super) fn default_startup_target_ready(&self) -> bool {
+        self.default_startup_target_pending
+            && self.window_visible
+            && !self.sidecar_restore_root_lifecycle_close_requested()
+            && !self.remote_session_blocks_local_control()
+            && !self.accepted_open_pending()
+    }
+
+    pub(crate) fn dispatch_pending_default_startup_target(&mut self) {
+        if !self.default_startup_target_ready() {
+            return;
+        }
+        self.default_startup_target_pending = false;
+        if self.main_list_not_adopted() {
+            self.open_default_startup_target();
+        } else {
+            self.suspend_initial_dispatch_watch();
+        }
     }
 
     pub(crate) fn open_default_startup_target(&mut self) {

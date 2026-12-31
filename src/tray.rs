@@ -3,9 +3,9 @@
 //! 目的: ウィンドウ [×] ボタンでプロセス終了する代わりにタスクトレイに収め、
 //! notify-rs によるファイル監視を継続することで次回起動時の再スキャン負荷を避ける。
 //!
-//! ## 設計上の要点 (eframe 0.33 + tray-icon 0.20 の制約)
+//! ## 設計上の要点 (eframe 0.38 + tray-icon 0.20 の制約)
 //!
-//! upstream eframe 0.33.3 では、hidden HWND へ要求した OS redraw が配送されないため、
+//! hidden HWND へ要求した OS redraw が配送されないため、
 //! repaint の期限が来ても `App::update` へ到達しない。vendored scheduler はアプリが既に
 //! 要求した hidden repaint を 100 ms 以上の間隔で direct UI pass として消化するが、要求の
 //! 無い window に heartbeat は作らない。トレイの open / quit と active media の cadence は
@@ -17,11 +17,10 @@
 //!   トレイスレッドから直接呼ぶ。ウィンドウが可視になれば winit/eframe は `update` を
 //!   再開する。同時に App 側の事後処理 (throttle/pause 解除、ログ、ツールチップ) のために
 //!   イベントも送信する。
-//! - **一時停止**: `Arc<ActivityGate>` と `Arc<GlobalIoSemaphore>` をトレイスレッドに
-//!   共有してあり、クリック即座に状態反転する。App 側は設定保存 + ツールチップ更新用に
-//!   イベントも受信する (遅延反映でも OK)。
-//! - **終了**: `quit_flag` を立てた後 `ShowWindow(SW_SHOW)` (update 再開保証) +
-//!   `PostMessageW(hwnd, WM_CLOSE)`。winit が `CloseRequested` を発火 → `maybe_intercept_close`
+//! - **一時停止**: 共有 atomic の印をクリックで反転し、`Arc<ActivityGate>` へ即時反映する。
+//!   App 側はイベントを受信し、毎回印・設定・窓の状態から pause とツールチップを同期する。
+//! - **終了**: `quit_flag` を立てた後、非表示なら DWM cloak + `ShowWindow(SW_SHOWNA)`、
+//!   続いて `PostMessageW(hwnd, WM_CLOSE)`。winit が `CloseRequested` を発火 → `maybe_intercept_close`
 //!   が `quit_flag=true` を見て interception をスキップ → 通常の close flow で `on_exit` 実行。
 //! - **常駐中の再生**: App が既存 media owner から「再生 intent または連続 EOF 遷移中」を
 //!   projection している間だけ、トレイスレッドの既存 50ms pump が hidden main HWND へ
@@ -34,10 +33,12 @@
 //!
 //! ## スレッドモデル
 //!
-//! - `mimv-tray` 専用スレッドで TrayIcon の隠し HWND を作成
+//! - §1.1442: 最初の ON で `mimv-tray` スレッドと Menu を作成し、プロセス終了まで保持
+//! - ON/OFF では TrayIcon の隠し HWND だけを作成・破棄。登録失敗時はスレッドを終了
 //! - `PeekMessageW` + `DispatchMessageW` で Win32 メッセージをポンプ
 //! - `MenuEvent::set_event_handler` / `TrayIconEvent::set_event_handler` でイベント受信
-//! - コマンドは `cmd_rx` 経由で受信 (チェック状態更新、ツールチップ更新、shutdown)
+//! - アイコン表示希望・ツールチップ・pause の最新値を 50ms ごとに読み、表示差分だけを適用
+//! - `cmd_rx` は試験用の Open/Quit のみ。終了は shutdown flag
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -61,8 +62,17 @@ pub struct SavedWindowPlacement {
     bytes: [u8; std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>()],
 }
 
+/// A regular hide saves native placement; first tray startup can instead ask
+/// the restore owner to maximize using the then-current normal placement.
+#[derive(Clone, Copy, Debug)]
+pub enum TrayPlacement {
+    Saved(SavedWindowPlacement),
+    MaximizeOnShow,
+    MaximizedOnShow,
+}
+
 /// 共有プレースメントスロット。hide 側がセット、show 側が take する。
-pub type PlacementSlot = Arc<Mutex<Option<SavedWindowPlacement>>>;
+pub type PlacementSlot = Arc<Mutex<Option<TrayPlacement>>>;
 
 pub fn new_placement_slot() -> PlacementSlot {
     Arc::new(Mutex::new(None))
@@ -122,14 +132,37 @@ pub(crate) fn restore_window_placement_with_policy(
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn show_maximized_from_current_placement(
+    hwnd_raw: isize,
+) -> Result<(), windows::core::Error> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SW_SHOWMAXIMIZED, SetWindowPlacement, WINDOWPLACEMENT,
+    };
+    let hwnd = HWND(hwnd_raw as *mut _);
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetWindowPlacement(hwnd, &mut placement)?;
+    }
+    placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+    unsafe { SetWindowPlacement(hwnd, &placement) }
+}
+
 /// UI スレッドが受け取るトレイイベント (状態同期用、重要な副作用は既にトレイスレッドで完了済)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
+    /// One notification of the terminal registration failure. Availability is
+    /// owned by the controller, independently of event delivery.
+    RegistrationFailed,
     /// 左クリック or メニュー「開く」。ShowWindow はトレイスレッドが既に実行済み。
     /// App は window_visible フラグ更新 + throttle 解除ログ + ツールチップ更新のみ。
     OpenRequested,
-    /// 一時停止トグル (muda の CheckMenuItem が自動トグルした新状態を同梱)。
-    /// `pause_indexer_while_minimized` 設定とトレイ checkmark は App 側で反映する。
+    /// 一時停止トグル (共有 atomic を反転した新状態を同梱)。
+    /// `pause_indexer_while_minimized` 設定は App 側で反映し、checkmark はトレイスレッドで同期する。
     /// activity_gate はトレイスレッドが既に反転済みだが、「ウィンドウ表示中は強制 false」等
     /// の統合判断は App 側で行うため、ここでは hint に留める。
     TogglePauseRequested { new_checked: bool },
@@ -138,34 +171,98 @@ pub enum TrayEvent {
     QuitRequested,
 }
 
-/// UI スレッドからトレイスレッドへの制御コマンド。
+/// 試験用の操作だけを配送する。通常の表示更新は最新値を共有する。
+#[cfg(any(test, feature = "test-script"))]
 #[derive(Clone, Debug)]
 enum TrayCommand {
-    /// 「一時停止」メニュー項目のチェック表示を更新 (App 側から状態同期したいとき用)
-    SetPausedCheck(bool),
-    /// ツールチップを更新 ("mImageViewer — インデックス一時停止中" 等)
-    SetTooltip(String),
     /// Drive the tray icon's Open closure from an unattended disposable smoke run.
     #[cfg(feature = "test-script")]
     OpenForSmoke,
     /// Route an approved disposable smoke shutdown through the normal tray Quit action.
     #[cfg(feature = "test-script")]
     QuitForSmoke,
-    /// スレッド終了
-    Shutdown,
+}
+
+#[derive(Clone)]
+struct TrayDisplayRequest {
+    visible: bool,
+    tooltip: String,
+}
+
+impl TrayDisplayRequest {
+    fn new(visible: bool) -> Self {
+        Self {
+            visible,
+            tooltip: "mImageViewer".into(),
+        }
+    }
+}
+
+/// One pass over the latest desired display. The icon owns its last requested
+/// tooltip; absent icons have no applied display state. Native calls are supplied
+/// by the tray thread and can be replaced by in-memory operations in tests.
+#[cfg(any(windows, test))]
+fn sync_tray_icon<T>(
+    tray: &mut Option<(T, String)>,
+    desired: &TrayDisplayRequest,
+    create: impl FnOnce(&str) -> Result<T, ()>,
+    set_tooltip: impl FnOnce(&T, &str),
+) -> Result<(), ()> {
+    if !desired.visible {
+        *tray = None;
+    } else if let Some((icon, tooltip)) = tray {
+        if *tooltip != desired.tooltip {
+            set_tooltip(icon, &desired.tooltip);
+            tooltip.clone_from(&desired.tooltip);
+        }
+    } else {
+        *tray = Some((create(&desired.tooltip)?, desired.tooltip.clone()));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn sync_tray_checkmark(
+    pause_checked: &AtomicBool,
+    displayed: bool,
+    set_checked: impl FnOnce(bool),
+) {
+    let desired = pause_checked.load(Ordering::Relaxed);
+    if displayed != desired {
+        set_checked(desired);
+    }
+}
+
+#[cfg(windows)]
+fn toggle_tray_pause(
+    pause_checked: &AtomicBool,
+    activity_gate: &ActivityGate,
+    event_tx: &Sender<TrayEvent>,
+    ctx: &eframe::egui::Context,
+) {
+    // muda has already toggled the visible checkmark. Only this atomic owns
+    // the logical value; the next pass projects it back to the menu.
+    let new_checked = !pause_checked.fetch_xor(true, Ordering::Relaxed);
+    activity_gate.set_paused(new_checked);
+    let _ = event_tx.try_send(TrayEvent::TogglePauseRequested { new_checked });
+    ctx.request_repaint();
+    crate::logger::log(format!("tray: Pause toggled → new_checked = {new_checked}"));
 }
 
 /// タスクトレイ制御ハンドル。App から保持し、Drop でトレイスレッドを join する。
 pub struct TrayController {
     event_rx: Receiver<TrayEvent>,
+    #[cfg(any(test, feature = "test-script"))]
     cmd_tx: Sender<TrayCommand>,
+    display_request: Arc<Mutex<TrayDisplayRequest>>,
     shutdown: Arc<AtomicBool>,
+    registration_failed: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// トレイ「終了」が押されたら true。`App::maybe_intercept_close` が読み、
     /// true なら close インターセプトをスキップして通常終了経路に抜ける。
     quit_flag: Arc<AtomicBool>,
-    /// CheckMenuItem (pause) の現在状態。トレイスレッドがユーザークリックで反転し、
-    /// `SetPausedCheck` コマンドでも同期される (= 常に表示中の checkmark と一致)。
+    /// 一時停止の印の正本。UI が設定値を store し、クリック時はトレイスレッドが反転する。
+    /// CheckMenuItem はトレイスレッドがこの値に表示を合わせる。
     /// App 側は `TogglePauseRequested` イベントの取りこぼし対策としてこれを reconcile
     /// ソースに使う (bounded(16) で drop されても設定が stale にならない)。
     pause_checked: Arc<AtomicBool>,
@@ -200,9 +297,17 @@ impl TrayController {
         ref_board_service: RefBoardService,
     ) -> Option<Self> {
         let (event_tx, event_rx) = bounded::<TrayEvent>(16);
+        #[cfg(any(test, feature = "test-script"))]
         let (cmd_tx, cmd_rx) = bounded::<TrayCommand>(16);
+        #[cfg(all(test, not(feature = "test-script")))]
+        drop(cmd_rx);
+        // App が設定値と tooltip を置いてから表示を要求する。
+        let display_request = Arc::new(Mutex::new(TrayDisplayRequest::new(false)));
+        let display_request_th = Arc::clone(&display_request);
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_th = Arc::clone(&shutdown);
+        let registration_failed = Arc::new(AtomicBool::new(false));
+        let registration_failed_th = Arc::clone(&registration_failed);
         let quit_flag = Arc::new(AtomicBool::new(false));
         let quit_flag_th = Arc::clone(&quit_flag);
         let pause_checked = Arc::new(AtomicBool::new(false));
@@ -212,15 +317,21 @@ impl TrayController {
         let resident_media_wake_pending = Arc::new(AtomicBool::new(false));
         let resident_media_wake_pending_th = Arc::clone(&resident_media_wake_pending);
 
+        let spawn_failure_repaint_ctx = egui_ctx.clone();
+        let failure_event_tx = event_tx.clone();
+        let spawn_failure_event_tx = event_tx.clone();
         let thread = std::thread::Builder::new()
             .name("mimv-tray".into())
             .spawn(move || {
-                run_tray_thread(
+                let failure_repaint_ctx = egui_ctx.clone();
+                if run_tray_thread(
                     icon_rgba,
                     icon_w,
                     icon_h,
                     event_tx,
+                    #[cfg(feature = "test-script")]
                     cmd_rx,
+                    display_request_th,
                     shutdown_th,
                     egui_ctx,
                     main_hwnd,
@@ -232,15 +343,38 @@ impl TrayController {
                     resident_media_wake_enabled_th,
                     resident_media_wake_pending_th,
                     ref_board_service,
+                )
+                .is_err()
+                {
+                    // The receiver has already been dropped by the failed worker.
+                    publish_registration_failure(
+                        &registration_failed_th,
+                        &failure_event_tx,
+                        &failure_repaint_ctx,
+                    );
+                }
+            });
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                crate::logger::log(format!("tray: controller thread spawn failed: {error}"));
+                publish_registration_failure(
+                    &registration_failed,
+                    &spawn_failure_event_tx,
+                    &spawn_failure_repaint_ctx,
                 );
-            })
-            .ok()?;
+                None
+            }
+        };
 
         Some(Self {
             event_rx,
+            #[cfg(any(test, feature = "test-script"))]
             cmd_tx,
+            display_request,
             shutdown,
-            thread: Some(thread),
+            registration_failed,
+            thread,
             quit_flag,
             pause_checked,
             resident_media_wake_enabled,
@@ -263,7 +397,20 @@ impl TrayController {
         None
     }
 
-    /// トレイメニュー pause の現在 checkmark を読む (Codex P3 の reconcile 用)。
+    /// Registration may still be in progress; a failed worker is terminal.
+    pub fn is_available(&self) -> bool {
+        !self.registration_failed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn wants_icon(&self) -> bool {
+        self.display_request.lock().unwrap().visible
+    }
+
+    pub(crate) fn set_icon_wanted(&self, visible: bool) {
+        self.display_request.lock().unwrap().visible = visible;
+    }
+
+    /// 一時停止の印の正本を読む。
     /// `TogglePauseRequested` イベントが bounded channel overflow でドロップされても、
     /// App はこれを見て `settings.pause_indexer_while_minimized` に反映できる。
     pub fn pause_checked_snapshot(&self) -> bool {
@@ -278,21 +425,17 @@ impl TrayController {
     /// 「一時停止」メニュー項目のチェック状態を更新。
     /// App 側から設定ページなど経由で paused が変化したときの同期用。
     ///
-    /// 共有 atomic を**即時**更新してから command を送る点に注意 (Codex P2)。
-    /// `cmd_tx` は bounded channel + tray thread の 50ms ポーリングで遅延があるため、
-    /// command 処理前に `poll_tray_events` の `reconcile_pause_state` が走ると、
-    /// 古い atomic 値で `settings.pause_indexer_while_minimized` を巻き戻す race が
-    /// 起きる。atomic を先に書き換えれば次フレームの reconcile は no-op になり、
-    /// tray thread 側の `item_pause.set_checked` だけ遅延適用される (見た目だけ
-    /// 数十ミリ秒遅れる) 形に収まる。同 atomic への二重 store は冪等。
+    /// 共有 atomic を即時更新する。トレイスレッドは表示だけを後で合わせる。
     pub fn set_paused_check(&self, paused: bool) {
         self.pause_checked.store(paused, Ordering::Relaxed);
-        let _ = self.cmd_tx.send(TrayCommand::SetPausedCheck(paused));
     }
 
     /// ツールチップを更新。「mImageViewer — インデックス一時停止中」等の表示に使う。
-    pub fn set_tooltip(&self, text: String) {
-        let _ = self.cmd_tx.send(TrayCommand::SetTooltip(text));
+    pub fn set_tooltip(&self, text: &str) {
+        let mut request = self.display_request.lock().unwrap();
+        if request.tooltip != text {
+            text.clone_into(&mut request.tooltip);
+        }
     }
 
     #[cfg(feature = "test-script")]
@@ -337,6 +480,17 @@ impl TrayController {
     }
 }
 
+#[cfg(windows)]
+fn publish_registration_failure(
+    registration_failed: &AtomicBool,
+    event_tx: &Sender<TrayEvent>,
+    ctx: &eframe::egui::Context,
+) {
+    registration_failed.store(true, Ordering::Release);
+    let _ = event_tx.try_send(TrayEvent::RegistrationFailed);
+    ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+}
+
 fn resident_media_wake_transition(
     main_window_visible: bool,
     resident_media_wake_enabled: bool,
@@ -353,8 +507,8 @@ fn resident_media_wake_transition(
 
 #[cfg(test)]
 impl TrayController {
-    /// テスト専用: 実トレイスレッドを起動せずに、atomic + channel だけ持つコントローラを
-    /// 組み立てる。`set_paused_check` の atomic 即時更新セマンティクス検証用。
+    /// テスト専用: 実トレイスレッドを起動せずに、共有値 + channel だけ持つ ON の
+    /// コントローラを組み立てる。
     /// 返り値の `Sender<TrayEvent>` は test 側で `_event_tx` として束縛しておくこと
     /// (drop すると `event_rx` 側が disconnected になるが、テスト本体はチャネル受信を
     /// しないので影響は無い。leak 回避目的で明示的に持つ)。
@@ -364,7 +518,9 @@ impl TrayController {
         let ctrl = Self {
             event_rx,
             cmd_tx,
+            display_request: Arc::new(Mutex::new(TrayDisplayRequest::new(true))),
             shutdown: Arc::new(AtomicBool::new(false)),
+            registration_failed: Arc::new(AtomicBool::new(false)),
             thread: None,
             quit_flag: Arc::new(AtomicBool::new(false)),
             pause_checked: Arc::new(AtomicBool::new(false)),
@@ -379,6 +535,10 @@ impl TrayController {
         controller
     }
 
+    pub(crate) fn fail_registration_for_test(&self) {
+        self.registration_failed.store(true, Ordering::Release);
+    }
+
     pub(crate) fn quitting_controller_for_test() -> Self {
         let controller = Self::controller_for_test();
         controller.quit_flag.store(true, Ordering::SeqCst);
@@ -388,6 +548,10 @@ impl TrayController {
     pub(crate) fn controller_with_events_for_test() -> (Self, Sender<TrayEvent>) {
         let (controller, _commands, events) = Self::new_for_test();
         (controller, events)
+    }
+
+    pub(crate) fn tooltip_for_test(&self) -> String {
+        self.display_request.lock().unwrap().tooltip.clone()
     }
 }
 
@@ -399,8 +563,8 @@ pub fn load_embedded_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
 impl Drop for TrayController {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
-        let _ = self.cmd_tx.send(TrayCommand::Shutdown);
         if let Some(th) = self.thread.take() {
+            th.thread().unpark();
             let _ = th.join();
         }
     }
@@ -453,13 +617,30 @@ fn sync_ref_board_bring_menu(
 }
 
 #[cfg(windows)]
+fn request_tray_quit(
+    hwnd_raw: isize,
+    quit_flag: &AtomicBool,
+    ref_board_service: &RefBoardService,
+    event_tx: &Sender<TrayEvent>,
+    ctx: &eframe::egui::Context,
+) {
+    ref_board_service.cancel_open_main_request();
+    quit_flag.store(true, Ordering::SeqCst);
+    crate::window_activation::post_main_window_close(hwnd_raw, "tray::quit");
+    let _ = event_tx.try_send(TrayEvent::QuitRequested);
+    ctx.request_repaint();
+    crate::logger::log("tray: Quit → WM_CLOSE (hidden: DWM cloak + SW_SHOWNA first)");
+}
+
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn run_tray_thread(
     icon_rgba: Vec<u8>,
     icon_w: u32,
     icon_h: u32,
     event_tx: Sender<TrayEvent>,
-    cmd_rx: Receiver<TrayCommand>,
+    #[cfg(feature = "test-script")] cmd_rx: Receiver<TrayCommand>,
+    display_request: Arc<Mutex<TrayDisplayRequest>>,
     shutdown: Arc<AtomicBool>,
     egui_ctx: eframe::egui::Context,
     main_hwnd: isize,
@@ -471,13 +652,13 @@ fn run_tray_thread(
     resident_media_wake_enabled: Arc<AtomicBool>,
     resident_media_wake_pending: Arc<AtomicBool>,
     ref_board_service: RefBoardService,
-) {
+) -> Result<(), ()> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-        SW_SHOWNOACTIVATE, TranslateMessage, WM_CLOSE, WM_PAINT,
+        TranslateMessage, WM_PAINT,
     };
 
     // HWND (`*mut c_void`) は Send/Sync ではないので、クロージャでキャプチャするときは
@@ -490,7 +671,7 @@ fn run_tray_thread(
         Ok(i) => i,
         Err(e) => {
             crate::logger::log(format!("tray: icon load failed: {e}"));
-            return;
+            return Err(());
         }
     };
 
@@ -499,7 +680,7 @@ fn run_tray_thread(
     let item_open = MenuItem::new("開く", true, None);
     let item_pause = CheckMenuItem::new("常駐時のスキャンを一時停止", true, false, None);
     let item_ref_board_toggle = MenuItem::new("付箋ボードを表示 / 隠す", true, None);
-    let item_ref_board_movable = MenuItem::new("動かせるようにする", true, None);
+    let item_ref_board_movable = MenuItem::new("付箋ボードを動かせるようにする", true, None);
     let mut item_ref_board_bring = Some(MenuItem::new("付箋を手前に出す (&F)", true, None));
     let item_sep = PredefinedMenuItem::separator();
     let item_quit = MenuItem::new("終了", true, None);
@@ -527,8 +708,8 @@ fn run_tray_thread(
     );
 
     // CheckMenuItem (Rc<...> を含み !Send) は MenuEvent 用の 'static + Send closure に
-    // 持ち込めないので、checkmark の現状態を Send+Sync な AtomicBool (TrayController から
-    // 共有) で並行追跡する。App 側はこれを snapshot して設定値と reconcile できる
+    // 持ち込めないので、一時停止の印は Send+Sync な AtomicBool (TrayController から
+    // 共有) に置く。App 側はこれを snapshot して設定値と reconcile できる
     // (bounded channel overflow で TogglePauseRequested が drop された場合の保険)。
 
     // --- Win32 アクションをクロージャ化してイベントハンドラから呼ぶ ---
@@ -569,48 +750,7 @@ fn run_tray_thread(
         let event_tx = event_tx.clone();
         let ctx = egui_ctx.clone();
         move || {
-            ref_board_service.cancel_open_main_request();
-            quit_flag.store(true, Ordering::SeqCst);
-            let hwnd = make_hwnd(hwnd_raw);
-            // 常に eframe の通常 close 経路を通って on_exit / Drop を走らせる。
-            // 非表示状態では winit が hidden window に対して `update` を回さないため
-            // close_requested が処理されない。そこで以下の手順で「winit は可視と見るが
-            // 画面には出ない」状態に持っていく:
-            //   1. DWM の DWMWA_CLOAK を有効化 → コンポジットされないので画面に出ない
-            //   2. ShowWindow(SW_SHOWNOACTIVATE) → Win32 的に可視に (winit が update を回す)
-            //   3. PostMessage(WM_CLOSE) → 通常の close フロー
-            // 結果として黒フラッシュ / 復元アニメーションを完全に抑制しつつ、インデクサや
-            // tag writer 等の graceful shutdown を保証できる。
-            unsafe {
-                use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-                if !IsWindowVisible(hwnd).as_bool() {
-                    let cloak_true: i32 = 1;
-                    let cloak_ok = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_CLOAK,
-                        &cloak_true as *const _ as *const _,
-                        std::mem::size_of::<i32>() as u32,
-                    )
-                    .is_ok();
-                    crate::presentation_observer::observe_dwm_cloak(
-                        hwnd,
-                        crate::presentation_observer::WindowRole::Main,
-                        true,
-                        "tray::quit",
-                        cloak_ok,
-                    );
-                    let _ = crate::presentation_observer::show_window(
-                        hwnd,
-                        SW_SHOWNOACTIVATE,
-                        crate::presentation_observer::WindowRole::Main,
-                        "tray::quit",
-                    );
-                }
-                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            let _ = event_tx.try_send(TrayEvent::QuitRequested);
-            ctx.request_repaint();
-            crate::logger::log("tray: Quit → DWM cloak + SW_SHOWNOACTIVATE + WM_CLOSE");
+            request_tray_quit(hwnd_raw, &quit_flag, &ref_board_service, &event_tx, &ctx);
         }
     };
 
@@ -633,18 +773,7 @@ fn run_tray_thread(
             if ev.id == open_id {
                 do_show_window();
             } else if ev.id == pause_id {
-                // muda が CheckMenuItem を既にトグル済み。item_pause は !Send なので
-                // 直接参照できないが、AtomicBool で反転を追跡する (SetPausedCheck
-                // コマンドとも同期される)。`fetch_xor` で原子的に反転し、反転前の値の
-                // 否定が新値。これで高速連打や SetPausedCheck との競合でも状態が drift
-                // しない。
-                let prev = pause_checked.fetch_xor(true, Ordering::Relaxed);
-                let new_checked = !prev;
-                activity_gate.set_paused(new_checked);
-                // try_send ドロップに備え、App は `pause_checked_snapshot` で reconcile する。
-                let _ = event_tx.try_send(TrayEvent::TogglePauseRequested { new_checked });
-                ctx.request_repaint();
-                crate::logger::log(format!("tray: Pause toggled → new_checked = {new_checked}"));
+                toggle_tray_pause(&pause_checked, &activity_gate, &event_tx, &ctx);
             } else if ev.id == quit_id {
                 do_quit();
             }
@@ -673,24 +802,7 @@ fn run_tray_thread(
         }));
     }
 
-    // 左クリックでメニューは出さない (直接ウィンドウ復帰)。右クリックだけメニュー表示。
-    let tray = match TrayIconBuilder::new()
-        .with_menu(Box::new(menu.clone()))
-        .with_menu_on_left_click(false)
-        .with_tooltip("mImageViewer")
-        .with_icon(icon)
-        .build()
-    {
-        Ok(t) => t,
-        Err(e) => {
-            crate::logger::log(format!("tray: build failed: {e}"));
-            // set_event_handler で登録した global handler が生き残ったままになるので
-            // 明示的にクリアしてから return する (無効な HWND への send を避ける)。
-            MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
-            TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
-            return;
-        }
-    };
+    let mut tray = None;
 
     crate::logger::log(format!(
         "tray: controller thread started (hwnd={main_hwnd:#x})"
@@ -722,29 +834,40 @@ fn run_tray_thread(
             }
         }
 
-        // UI からのコマンド処理
+        // 最新値をコピーするだけ。Win32 / tray-icon / muda 呼び出し中には lock を持たない。
+        let desired = display_request.lock().unwrap().clone();
+        sync_tray_checkmark(&pause_checked, item_pause.is_checked(), |checked| {
+            item_pause.set_checked(checked);
+        });
+        sync_tray_icon(
+            &mut tray,
+            &desired,
+            |tooltip| {
+                // 同じ Menu を新しい隠し HWND に取り付ける (build が subclass を登録する)。
+                // 左クリックでメニューは出さず直接復帰する。
+                TrayIconBuilder::new()
+                    .with_menu(Box::new(menu.clone()))
+                    .with_menu_on_left_click(false)
+                    .with_tooltip(tooltip)
+                    .with_icon(icon.clone())
+                    .build()
+                    .map_err(|error| {
+                        crate::logger::log(format!("tray: build failed: {error}"));
+                    })
+            },
+            |tray, tooltip| {
+                if let Err(error) = tray.set_tooltip(Some(tooltip)) {
+                    crate::logger::log(format!("tray: set_tooltip failed: {error}"));
+                }
+            },
+        )?;
+
+        // 試験用コマンドだけを処理する。
+        #[cfg(feature = "test-script")]
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
-                TrayCommand::SetPausedCheck(p) => {
-                    item_pause.set_checked(p);
-                    pause_checked.store(p, Ordering::Relaxed);
-                }
-                TrayCommand::SetTooltip(t) => {
-                    if let Err(e) = tray.set_tooltip(Some(t)) {
-                        crate::logger::log(format!("tray: set_tooltip failed: {e}"));
-                    }
-                }
-                #[cfg(feature = "test-script")]
                 TrayCommand::OpenForSmoke => do_show_window(),
-                #[cfg(feature = "test-script")]
                 TrayCommand::QuitForSmoke => do_quit(),
-                TrayCommand::Shutdown => {
-                    MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
-                    TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
-                    drop(tray);
-                    crate::logger::log("tray: controller thread exiting");
-                    return;
-                }
             }
         }
 
@@ -782,22 +905,74 @@ fn run_tray_thread(
         }
 
         // 30 秒に 1 回「生きている」ログ (iter * 50ms = 600 で 30 秒)
-        if iter.is_multiple_of(600) {
+        if tray.is_some() && iter.is_multiple_of(600) {
             crate::logger::log(format!("tray: thread alive (iter={iter})"));
         }
 
-        std::thread::sleep(Duration::from_millis(50));
+        // Drop の unpark で起きるので、終了時に周期の残りを待たせない。
+        std::thread::park_timeout(Duration::from_millis(50));
     }
 
-    MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
-    TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
     drop(tray);
     crate::logger::log("tray: controller thread exiting (shutdown flag)");
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_start_1417_failed_controller_accepts_latest_values() {
+        let controller = TrayController::controller_for_test();
+        controller.fail_registration_for_test();
+        assert!(!controller.is_available());
+        // controller_for_test has dropped the receiver. More than the old
+        // bounded channel capacity must still return immediately.
+        for _ in 0..32 {
+            controller.set_paused_check(true);
+            controller.set_tooltip("test");
+        }
+        assert!(controller.pause_checked_snapshot());
+        assert_eq!(controller.tooltip_for_test(), "test");
+        drop(controller);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_start_1417_registration_failure_publishes_terminal_and_notice() {
+        let (controller, commands, events) = TrayController::new_for_test();
+        drop(commands);
+        publish_registration_failure(
+            &controller.registration_failed,
+            &events,
+            &eframe::egui::Context::default(),
+        );
+        assert!(!controller.is_available());
+        assert_eq!(controller.try_recv(), Some(TrayEvent::RegistrationFailed));
+        assert!(controller.try_recv().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quit_maximized_1439_tray_quit_posts_close_and_event() {
+        use crate::window_activation::quit_test_window::QuitWindow;
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_MAXIMIZE};
+
+        let window = QuitWindow::new();
+        let normal = window.normal_rect();
+        window.show(SW_MAXIMIZE);
+        window.show(SW_HIDE);
+        window.clear_messages();
+        let quit_flag = AtomicBool::new(false);
+        let (event_tx, event_rx) = bounded(1);
+        let service = RefBoardService::inert();
+        let ctx = eframe::egui::Context::default();
+        request_tray_quit(window.raw(), &quit_flag, &service, &event_tx, &ctx);
+        assert!(quit_flag.load(Ordering::SeqCst));
+        assert!(matches!(event_rx.try_recv(), Ok(TrayEvent::QuitRequested)));
+        window.assert_maximized_and_cloaked(normal);
+    }
 
     #[cfg(windows)]
     #[test]
@@ -846,16 +1021,9 @@ mod tests {
         assert!(service.take_commands_for_test().is_empty());
     }
 
-    /// `set_paused_check` は **atomic を即時更新してから** command を送信すること。
-    /// 順序が逆転すると、command 送信〜tray スレッドの 50ms ポーリング待機の間に
-    /// `App::reconcile_pause_state` が古い atomic を読んで `settings` を巻き戻す
-    /// race が再発する (Codex P2 修正)。
-    ///
-    /// 本テストはコマンド送信先 receiver を test 側で保持し、`set_paused_check`
-    /// 直後に `pause_checked_snapshot()` が新しい値を返していることを assert する
-    /// (= atomic store が同期的に終わっている)。
+    /// `set_paused_check` は atomic を即時更新し、コマンドの待ちを作らない。
     #[test]
-    fn set_paused_check_updates_atomic_synchronously_before_send() {
+    fn tray_once_1442_set_paused_check_updates_atomic_synchronously() {
         let (ctrl, cmd_rx, _event_tx) = TrayController::new_for_test();
         assert!(!ctrl.pause_checked_snapshot(), "初期は false");
 
@@ -865,19 +1033,29 @@ mod tests {
             ctrl.pause_checked_snapshot(),
             "set_paused_check return 直後に atomic は新しい値を反映していること"
         );
-        // command も channel に積まれている (= 後段の tray thread が読み取り可能)。
-        match cmd_rx.try_recv() {
-            Ok(TrayCommand::SetPausedCheck(true)) => {}
-            other => panic!("SetPausedCheck(true) コマンドが届かない: {other:?}"),
-        }
+        assert!(cmd_rx.is_empty());
 
         // 反転も同様
         ctrl.set_paused_check(false);
         assert!(!ctrl.pause_checked_snapshot());
-        match cmd_rx.try_recv() {
-            Ok(TrayCommand::SetPausedCheck(false)) => {}
-            other => panic!("SetPausedCheck(false) が届かない: {other:?}"),
-        }
+        assert!(cmd_rx.is_empty());
+    }
+
+    #[test]
+    fn tray_once_1442_checkmark_is_only_a_projection_of_atomic() {
+        let (controller, _commands, _events) = TrayController::new_for_test();
+        controller.set_paused_check(true);
+        sync_tray_checkmark(&controller.pause_checked, false, |checked| {
+            assert!(checked);
+            // UI can publish the next setting while the tray applies its
+            // sampled display value. The display must never store it back.
+            controller.set_paused_check(false);
+        });
+        assert!(!controller.pause_checked_snapshot());
+        sync_tray_checkmark(&controller.pause_checked, true, |checked| assert!(!checked));
+        sync_tray_checkmark(&controller.pause_checked, false, |_| {
+            panic!("already in sync")
+        });
     }
 
     #[test]
@@ -917,19 +1095,434 @@ mod tests {
         assert!(!ctrl.resident_media_wake_pending.load(Ordering::Acquire));
     }
 
-    /// 同じ値で 2 回叩いても冪等 (atomic への二重 store は無害、command 2 通は届く)。
+    /// 同じ値で 2 回叩いても冪等で、コマンドは発生しない。
     #[test]
     fn set_paused_check_is_idempotent_for_same_value() {
         let (ctrl, cmd_rx, _event_tx) = TrayController::new_for_test();
         ctrl.set_paused_check(true);
         ctrl.set_paused_check(true);
         assert!(ctrl.pause_checked_snapshot());
-        // command channel には 2 個積まれている
-        let mut count = 0;
-        while cmd_rx.try_recv().is_ok() {
-            count += 1;
+        assert!(cmd_rx.is_empty());
+    }
+
+    #[test]
+    fn tray_once_1442_controller_survives_off_on_without_a_consumer() {
+        let mut app = crate::app::setup_app_for_test();
+        let (controller, commands, _events) = TrayController::new_for_test();
+        let original = Arc::clone(&controller.display_request);
+        app.tray_controller = Some(controller);
+        app.settings.minimize_to_tray_on_close = true;
+        app.window_visible = true;
+        let ctx = eframe::egui::Context::default();
+        for turn in 0..64 {
+            let enabled = turn % 2 != 0;
+            app.settings.minimize_to_tray_on_close = enabled;
+            app.settings.pause_indexer_while_minimized = enabled;
+            app.sync_tray_with_settings(&ctx);
+            let controller = app.tray_controller.as_ref().unwrap();
+            assert!(Arc::ptr_eq(&original, &controller.display_request));
+            assert_eq!(controller.wants_icon(), enabled);
+            assert_eq!(app.tray_residency_available(), enabled);
+            if enabled {
+                assert!(controller.pause_checked_snapshot());
+            }
+            assert!(commands.is_empty());
+            assert!(controller.cmd_tx.is_empty());
+            // A second sync without a change must do nothing, even if the
+            // atomic changed in the meantime (the next event poll owns it).
+            controller.set_paused_check(false);
+            app.sync_tray_with_settings(&ctx);
+            assert!(
+                !app.tray_controller
+                    .as_ref()
+                    .unwrap()
+                    .pause_checked_snapshot()
+            );
+            assert!(commands.is_empty());
         }
-        assert_eq!(count, 2, "同値でも command 2 通は積まれる");
+        // The live receiver has never consumed a command, including on Drop.
+        drop(app);
+        assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn tray_once_1442_display_pass_applies_only_latest_differences() {
+        let (controller, commands, _events) = TrayController::new_for_test();
+        let mut shown = None;
+        let snapshot = || controller.display_request.lock().unwrap().clone();
+        let never_create = |_: &str| -> Result<u32, ()> { panic!("unexpected creation") };
+        let never_update = |_: &u32, _: &str| panic!("unexpected tooltip update");
+        controller.set_icon_wanted(false);
+        sync_tray_icon(&mut shown, &snapshot(), never_create, never_update).unwrap();
+        assert!(shown.is_none());
+
+        // More than the old queue capacity without draining: only the final
+        // tooltip survives. Check after each write so a queued regression fails
+        // immediately, before reaching a blocking send on a full queue.
+        for n in 0..64 {
+            controller.set_tooltip(&format!("tooltip {n}"));
+            assert!(commands.is_empty());
+        }
+        controller.set_icon_wanted(true);
+        sync_tray_icon(
+            &mut shown,
+            &snapshot(),
+            |text| {
+                assert_eq!(text, "tooltip 63");
+                Ok(1)
+            },
+            never_update,
+        )
+        .unwrap();
+        sync_tray_icon(&mut shown, &snapshot(), never_create, never_update).unwrap();
+        controller.set_tooltip("new");
+        sync_tray_icon(&mut shown, &snapshot(), never_create, |icon, text| {
+            assert_eq!((*icon, text), (1, "new"));
+        })
+        .unwrap();
+        controller.set_icon_wanted(false);
+        sync_tray_icon(&mut shown, &snapshot(), never_create, never_update).unwrap();
+        assert!(shown.is_none());
+        controller.set_icon_wanted(true);
+        sync_tray_icon(
+            &mut shown,
+            &snapshot(),
+            |text| {
+                assert_eq!(text, "new");
+                Ok(2)
+            },
+            never_update,
+        )
+        .unwrap();
+        assert_eq!(shown, Some((2, "new".to_string())));
+        controller.set_icon_wanted(false);
+        sync_tray_icon(&mut shown, &snapshot(), never_create, never_update).unwrap();
+        controller.set_icon_wanted(true);
+        assert_eq!(
+            sync_tray_icon(&mut shown, &snapshot(), |_| Err(()), never_update),
+            Err(())
+        );
+        assert!(shown.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_once_1442_same_menu_routes_commands_after_window_reattachment() {
+        use crate::ref_board::{
+            board_state::{RuntimeDisplayState, ShownPhase},
+            model::{Workspace, WorkspaceId},
+            service::{Availability, RefBoardSnapshot, ServiceCommand},
+        };
+        use tray_icon::menu::{CheckMenuItem, ContextMenu, IsMenuItem, Menu, MenuEvent, MenuItem};
+        use windows::Win32::Foundation::{HWND, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WM_COMMAND, WS_POPUP,
+        };
+        use windows::core::w;
+
+        struct HiddenWindow(HWND);
+        impl HiddenWindow {
+            fn new() -> Self {
+                Self(unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE::default(),
+                        w!("STATIC"),
+                        w!(""),
+                        WS_POPUP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                })
+            }
+            fn command(&self, item: &dyn IsMenuItem) {
+                let id: u16 = item.id().0.parse().unwrap();
+                unsafe { SendMessageW(self.0, WM_COMMAND, Some(WPARAM(id as usize)), None) };
+            }
+        }
+        impl Drop for HiddenWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+        // Model the native builder/drop boundary without registering a shell
+        // icon. tray-icon attaches and detaches this same muda subclass.
+        struct AttachedMenu<'a> {
+            menu: Menu,
+            window: &'a HiddenWindow,
+        }
+        impl<'a> AttachedMenu<'a> {
+            fn new(menu: &Menu, window: &'a HiddenWindow) -> Self {
+                let menu = menu.clone();
+                unsafe { menu.attach_menu_subclass_for_hwnd(window.0.0 as isize) };
+                Self { menu, window }
+            }
+        }
+        impl Drop for AttachedMenu<'_> {
+            fn drop(&mut self) {
+                unsafe {
+                    self.menu
+                        .detach_menu_subclass_from_hwnd(self.window.0.0 as isize)
+                };
+            }
+        }
+
+        let menu = Menu::new();
+        let open = MenuItem::new("open", true, None);
+        let pause = CheckMenuItem::new("pause", true, false, None);
+        let toggle = MenuItem::new("toggle", true, None);
+        let movable = MenuItem::new("movable", true, None);
+        let bring = MenuItem::new("bring", true, None);
+        for item in [&open as &dyn IsMenuItem, &pause, &toggle, &movable] {
+            menu.append(item).unwrap();
+        }
+        let board = WorkspaceId(1);
+        let available = RefBoardSnapshot {
+            display: Some(RuntimeDisplayState::Shown {
+                workspace: board,
+                phase: ShownPhase::Ready,
+            }),
+            availability: Availability::Available,
+            workspaces: vec![Workspace {
+                id: board,
+                name: "test".into(),
+                sort_order: 0,
+                topmost: false,
+            }],
+            shown_item_count: 1,
+            ..Default::default()
+        };
+        sync_ref_board_bring_menu(&menu, &bring, &available).unwrap();
+        let service = RefBoardService::inert();
+        let handler = ref_board_menu_event_handler(
+            service.clone(),
+            toggle.id().clone(),
+            movable.id().clone(),
+            bring.id().clone(),
+        );
+        // The only test using native muda menu events installs the handler
+        // once, just as the production thread does. SendMessageW is synchronous.
+        let (event_tx, events) = crossbeam_channel::unbounded();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            handler(&event);
+            let _ = event_tx.try_send(event.id);
+        }));
+        let dispatch = |window: &HiddenWindow, item: &dyn IsMenuItem| {
+            window.command(item);
+            let id = events
+                .try_recv()
+                .expect("WM_COMMAND must reach the menu event handler");
+            assert_eq!(&id, item.id());
+            assert!(events.is_empty());
+        };
+
+        let first = HiddenWindow::new();
+        let second = HiddenWindow::new();
+        let mut shown = None;
+        let mut desired = TrayDisplayRequest::new(true);
+        let no_update = |_: &AttachedMenu<'_>, _: &str| panic!("unexpected tooltip update");
+        sync_tray_icon(
+            &mut shown,
+            &desired,
+            |_| Ok(AttachedMenu::new(&menu, &first)),
+            no_update,
+        )
+        .unwrap();
+        dispatch(&first, &toggle);
+        desired.visible = false;
+        sync_tray_icon(
+            &mut shown,
+            &desired,
+            |_| panic!("unexpected creation"),
+            no_update,
+        )
+        .unwrap();
+        first.command(&toggle);
+        assert!(events.is_empty());
+        desired.visible = true;
+        sync_tray_icon(
+            &mut shown,
+            &desired,
+            |_| Ok(AttachedMenu::new(&menu, &second)),
+            no_update,
+        )
+        .unwrap();
+        dispatch(&second, &toggle);
+        dispatch(&second, &open);
+        dispatch(&second, &pause);
+        assert!(pause.is_checked(), "muda toggles the displayed checkmark");
+        sync_tray_checkmark(&AtomicBool::new(false), pause.is_checked(), |checked| {
+            pause.set_checked(checked);
+        });
+        assert!(!pause.is_checked());
+        first.command(&toggle);
+        assert!(events.is_empty());
+
+        dispatch(&second, &bring);
+        sync_ref_board_bring_menu(&menu, &bring, &RefBoardSnapshot::default()).unwrap();
+        second.command(&bring);
+        assert!(events.is_empty());
+        sync_ref_board_bring_menu(&menu, &bring, &available).unwrap();
+        dispatch(&second, &bring);
+        assert!(matches!(
+            service.take_commands_for_test().as_slice(),
+            [
+                ServiceCommand::ToggleDisplay,
+                ServiceCommand::ToggleDisplay,
+                ServiceCommand::BringToFront,
+                ServiceCommand::BringToFront,
+            ]
+        ));
+        service.retire();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_once_1442_late_pause_click_before_reenable_converges_without_notice() {
+        let mut app = crate::app::setup_app_for_test();
+        let (controller, _commands, events) = TrayController::new_for_test();
+        let atomic = Arc::clone(&controller.pause_checked);
+        app.tray_controller = Some(controller);
+        app.window_visible = true;
+        app.settings.minimize_to_tray_on_close = false;
+        app.settings.pause_indexer_while_minimized = false;
+        let ctx = eframe::egui::Context::default();
+        app.sync_tray_with_settings(&ctx);
+        // Right-click menu still open after OFF. The real click path updates
+        // the atomic and stops indexing before the App receives its notice.
+        toggle_tray_pause(&atomic, &app.activity_gate, &events, &ctx);
+        assert!(atomic.load(Ordering::Relaxed));
+        assert!(app.activity_gate.is_paused());
+        app.settings.minimize_to_tray_on_close = true;
+        app.sync_tray_with_settings(&ctx);
+        app.poll_tray_events(&ctx);
+        assert!(!app.settings.pause_indexer_while_minimized);
+        assert!(!atomic.load(Ordering::Relaxed));
+        assert!(!app.activity_gate.is_paused());
+        assert_eq!(
+            app.tray_controller.as_ref().unwrap().tooltip_for_test(),
+            "mImageViewer"
+        );
+
+        // A stale immediate reflection can also exist when no notice arrives
+        // and the logical pause value already equals the setting.
+        app.activity_gate.set_paused(true);
+        app.poll_tray_events(&ctx);
+        assert!(!app.activity_gate.is_paused());
+    }
+
+    #[test]
+    fn tray_once_1442_pause_reconciliation_table_and_off_setting_ownership() {
+        let mut app = crate::app::setup_app_for_test();
+        let (controller, _commands, events) = TrayController::new_for_test();
+        app.tray_controller = Some(controller);
+        let ctx = eframe::egui::Context::default();
+        for enabled in [false, true] {
+            for visible in [false, true] {
+                for pause in [false, true] {
+                    app.settings.minimize_to_tray_on_close = enabled;
+                    app.window_visible = visible;
+                    app.settings.pause_indexer_while_minimized = pause;
+                    let controller = app.tray_controller.as_ref().unwrap();
+                    controller.set_icon_wanted(enabled);
+                    // While OFF the settings owner may change the preference
+                    // independently of the tray's stale atomic.
+                    controller.set_paused_check(if enabled { pause } else { !pause });
+                    if !enabled {
+                        events
+                            .try_send(TrayEvent::TogglePauseRequested {
+                                new_checked: !pause,
+                            })
+                            .unwrap();
+                    }
+                    controller.set_tooltip("stale");
+                    let expected = enabled && !visible && pause;
+                    app.activity_gate.set_paused(!expected);
+                    app.poll_tray_events(&ctx);
+                    assert_eq!(app.settings.pause_indexer_while_minimized, pause);
+                    let controller = app.tray_controller.as_ref().unwrap();
+                    assert!(controller.try_recv().is_none());
+                    assert_eq!(
+                        controller.pause_checked_snapshot(),
+                        if enabled { pause } else { !pause }
+                    );
+                    assert_eq!(app.activity_gate.is_paused(), expected);
+                    assert_eq!(
+                        controller.tooltip_for_test(),
+                        if expected {
+                            "mImageViewer — インデックス一時停止中"
+                        } else if !visible {
+                            "mImageViewer — タスクトレイ常駐中"
+                        } else {
+                            "mImageViewer"
+                        }
+                    );
+                }
+            }
+        }
+        // ON also adopts a changed atomic when the click notification was lost.
+        app.settings.minimize_to_tray_on_close = true;
+        app.window_visible = false;
+        for pause in [true, false] {
+            app.settings.pause_indexer_while_minimized = !pause;
+            app.tray_controller
+                .as_ref()
+                .unwrap()
+                .set_paused_check(pause);
+            app.poll_tray_events(&ctx);
+            assert_eq!(app.settings.pause_indexer_while_minimized, pause);
+            assert_eq!(app.activity_gate.is_paused(), pause);
+        }
+        // First-start OFF has no controller and no tray pause reconciliation.
+        app.tray_controller = None;
+        app.settings.minimize_to_tray_on_close = false;
+        app.activity_gate.set_paused(true);
+        app.sync_tray_with_settings(&ctx);
+        app.poll_tray_events(&ctx);
+        assert!(app.tray_controller.is_none());
+        assert!(app.activity_gate.is_paused());
+    }
+
+    #[test]
+    fn tray_once_1442_registration_failed_while_off_and_reenabled() {
+        let mut app = crate::app::setup_app_for_test();
+        let (controller, _commands, events) = TrayController::new_for_test();
+        app.tray_controller = Some(controller);
+        let ctx = eframe::egui::Context::default();
+        app.settings.minimize_to_tray_on_close = false;
+        app.window_visible = true;
+        app.sync_tray_with_settings(&ctx);
+        app.tray_controller
+            .as_ref()
+            .unwrap()
+            .fail_registration_for_test();
+        events.try_send(TrayEvent::RegistrationFailed).unwrap();
+        // OFF does not adopt a registration-failure restore or show a warning.
+        app.window_visible = false;
+        app.feedback_toasts_for_test.clear();
+        app.poll_tray_events(&ctx);
+        assert!(!app.window_visible);
+        assert!(app.feedback_toasts_for_test.is_empty());
+        assert!(app.tray_controller.as_ref().unwrap().try_recv().is_none());
+        app.window_visible = true;
+        app.settings.minimize_to_tray_on_close = true;
+        app.sync_tray_with_settings(&ctx);
+        assert!(!app.tray_residency_available());
+        assert!(app.tray_controller.as_ref().unwrap().wants_icon());
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
+        assert_eq!(
+            app.feedback_toasts_for_test[0].0,
+            "タスクトレイに登録できませんでした"
+        );
+        app.sync_tray_with_settings(&ctx);
+        app.poll_tray_events(&ctx);
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
     }
 
     #[cfg(feature = "test-script")]

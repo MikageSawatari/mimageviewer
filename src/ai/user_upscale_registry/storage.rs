@@ -143,11 +143,10 @@ fn reject_tree(root: &Path, path: &Path) -> Result<(), String> {
 }
 
 fn remove_folder(root: &Path, path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
-    reject_tree(root, path)?;
-    fs::remove_dir_all(path).map_err(io)
+    reject_links(root, path)?;
+    crate::owned_files::remove_listed("user upscale model", path, &["model.onnx".into()], &[])?;
+    crate::owned_files::remove_empty_root("user upscale model", path);
+    Ok(())
 }
 
 fn validate_document(document: &Document) -> Result<(), String> {
@@ -494,6 +493,18 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_folder_keeps_user_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("model");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("model.onnx"), b"owned").unwrap();
+        fs::write(path.join("memo.txt"), b"user").unwrap();
+        remove_folder(temp.path(), &path).unwrap();
+        assert!(!path.join("model.onnx").exists());
+        assert_eq!(fs::read(path.join("memo.txt")).unwrap(), b"user");
+    }
 
     #[test]
     fn streamed_copy_rejects_growth_truncation_and_cancellation() {

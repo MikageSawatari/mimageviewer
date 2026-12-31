@@ -39,6 +39,8 @@ struct SelectedAdapter {
     shared_bytes: u64,
 }
 
+const NO_HARDWARE_ADAPTER: &str = "no hardware D3D12 adapter";
+
 /// The ORT DML device ID is the unfiltered EnumAdapters1 index, never a
 /// high-performance rank or an index after removing unsuitable candidates.
 fn select_adapter(
@@ -48,7 +50,7 @@ fn select_adapter(
     let candidate = high_performance
         .iter()
         .find(|adapter| !adapter.software && adapter.d3d12.is_ok())
-        .ok_or_else(|| "no hardware D3D12 adapter".to_owned())?;
+        .ok_or_else(|| NO_HARDWARE_ADAPTER.to_owned())?;
     let index = original_order
         .iter()
         .position(|adapter| adapter.luid == candidate.luid)
@@ -72,14 +74,31 @@ fn select_adapter(
 static SELECTED_ADAPTER: OnceLock<Result<SelectedAdapter, String>> = OnceLock::new();
 
 /// Worker-only lookup. Shares inference's selection, without changing display state.
-pub(crate) fn selected_adapter_for_pressure() -> Option<((u32, i32), u64)> {
-    let selected = cached_adapter(&SELECTED_ADAPTER, enumerate_and_select)
-        .as_ref()
-        .ok()?;
-    Some((
-        (selected.luid.low, selected.luid.high),
-        selected.dedicated_bytes,
-    ))
+pub(crate) fn selected_adapter_for_pressure() -> Result<Option<((u32, i32), u64)>, ()> {
+    pressure_adapter(cached_adapter(&SELECTED_ADAPTER, enumerate_and_select))
+}
+
+fn pressure_adapter(
+    selection: &Result<SelectedAdapter, String>,
+) -> Result<Option<((u32, i32), u64)>, ()> {
+    match selection {
+        Ok(selected) => Ok(Some((
+            (selected.luid.low, selected.luid.high),
+            selected.dedicated_bytes,
+        ))),
+        Err(reason) if reason == NO_HARDWARE_ADAPTER => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pressure_adapter_distinguishes_no_supported_hardware_from_query_failure() {
+    assert_eq!(pressure_adapter(&Err(NO_HARDWARE_ADAPTER.into())), Ok(None));
+    assert_eq!(
+        pressure_adapter(&Err("fictional DXGI query error".into())),
+        Err(())
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

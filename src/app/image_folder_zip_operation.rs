@@ -307,16 +307,15 @@ impl App {
         intent: super::root_lifecycle::RootCloseIntent,
     ) -> bool {
         use super::root_lifecycle::RootCloseIntent;
+        #[cfg(windows)]
+        let hides_to_tray =
+            !matches!(intent, RootCloseIntent::ApplicationQuit) && self.tray_residency_available();
         let Some(op) = self.image_folder_zip_operation.as_mut() else {
             return false;
         };
         op.exit = Exit::Root;
         #[cfg(windows)]
-        if matches!(intent, RootCloseIntent::TrayHide)
-            || (matches!(intent, RootCloseIntent::WindowClose)
-                && self.settings.minimize_to_tray_on_close
-                && self.tray_controller.is_some())
-        {
+        if hides_to_tray {
             op.exit = Exit::TrayHide;
         }
         #[cfg(not(windows))]
@@ -517,10 +516,14 @@ impl App {
                         let edits = std::mem::take(&mut resources.source_edits);
                         drop(resources);
                         if let Ok(success) = &result {
+                            let before = self.settings.favorites.len();
                             for favorite in &success.favorites {
                                 if !self.settings.favorites.iter().any(|f| f.id == favorite.id) {
                                     self.settings.favorites.push(favorite.clone());
                                 }
+                            }
+                            if self.settings.favorites.len() != before {
+                                self.sync_idle_prepare_settings();
                             }
                             for (id, params) in &success.favorite_params {
                                 self.adjustment_favorite_params.insert(*id, params.clone());
@@ -877,11 +880,12 @@ impl App {
             std::mem::take(&mut self.sidecars),
             self.tags_db.take(),
         )));
-        match job::spawn(
+        match job::spawn_with_activity(
             input,
             Arc::clone(&resources),
             Arc::clone(&op.control),
             ctx.clone(),
+            Some(self.idle_file_activity()),
         ) {
             Ok(worker) => Ok(Phase::Worker {
                 worker,
