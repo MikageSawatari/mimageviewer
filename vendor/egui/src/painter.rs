@@ -492,6 +492,7 @@ impl Painter {
         color: crate::Color32,
         wrap_width: f32,
     ) -> Arc<Galley> {
+        let text = crate::widget_text::translate_text_owned(text);
         self.fonts_mut(|f| f.layout(text, font_id, color, wrap_width))
     }
 
@@ -506,6 +507,7 @@ impl Painter {
         font_id: FontId,
         color: crate::Color32,
     ) -> Arc<Galley> {
+        let text = crate::widget_text::translate_text_owned(text);
         self.fonts_mut(|f| f.layout(text, font_id, color, f32::INFINITY))
     }
 
@@ -515,6 +517,7 @@ impl Painter {
     #[inline]
     #[must_use]
     pub fn layout_job(&self, layout_job: LayoutJob) -> Arc<Galley> {
+        let layout_job = crate::widget_text::translate_layout_job(layout_job);
         self.fonts_mut(|f| f.layout_job(layout_job))
     }
 

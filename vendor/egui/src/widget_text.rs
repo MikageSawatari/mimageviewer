@@ -800,7 +800,7 @@ impl WidgetText {
     ) -> Arc<LayoutJob> {
         match self {
             Self::Text(text) => Arc::new(LayoutJob::simple_format(
-                text,
+                translate_text_owned(text),
                 TextFormat {
                     font_id: FontSelection::Default.resolve(style),
                     color: crate::Color32::PLACEHOLDER,
@@ -808,12 +808,12 @@ impl WidgetText {
                     ..Default::default()
                 },
             )),
-            Self::RichText(text) => Arc::new(Arc::unwrap_or_clone(text).into_layout_job(
-                style,
-                fallback_font,
-                default_valign,
-            )),
-            Self::LayoutJob(job) => job,
+            Self::RichText(text) => {
+                let mut rich = Arc::unwrap_or_clone(text);
+                rich.text = translate_text_owned(rich.text);
+                Arc::new(rich.into_layout_job(style, fallback_font, default_valign))
+            }
+            Self::LayoutJob(job) => Arc::new(translate_layout_job(Arc::unwrap_or_clone(job))),
             Self::Galley(galley) => Arc::clone(&galley.job),
         }
     }
@@ -847,6 +847,7 @@ impl WidgetText {
     ) -> Arc<Galley> {
         match self {
             Self::Text(text) => {
+                let text = translate_text_owned(text);
                 let color = style
                     .visuals
                     .override_text_color
@@ -871,22 +872,84 @@ impl WidgetText {
                 ctx.fonts_mut(|f| f.layout_job(layout_job))
             }
             Self::RichText(text) => {
-                let mut layout_job = Arc::unwrap_or_clone(text).into_layout_job(
-                    style,
-                    fallback_font,
-                    default_valign,
-                );
+                let mut rich = Arc::unwrap_or_clone(text);
+                rich.text = translate_text_owned(rich.text);
+                let mut layout_job =
+                    rich.into_layout_job(style, fallback_font, default_valign);
                 layout_job.wrap = text_wrapping;
                 ctx.fonts_mut(|f| f.layout_job(layout_job))
             }
             Self::LayoutJob(job) => {
-                let mut job = Arc::unwrap_or_clone(job);
+                let mut job = translate_layout_job(Arc::unwrap_or_clone(job));
                 job.wrap = text_wrapping;
                 ctx.fonts_mut(|f| f.layout_job(job))
             }
             Self::Galley(galley) => galley,
         }
     }
+}
+
+static TEXT_TRANSLATOR: std::sync::OnceLock<fn(&str) -> Cow<'_, str>> =
+    std::sync::OnceLock::new();
+
+pub fn set_widget_text_translator(translator: fn(&str) -> Cow<'_, str>) {
+    let _ = TEXT_TRANSLATOR.set(translator);
+}
+
+pub(crate) fn translate_text_owned(text: String) -> String {
+    if let Some(translator) = TEXT_TRANSLATOR.get() {
+        let translated = translator(&text);
+        if !std::ptr::eq(translated.as_ref(), text.as_str()) {
+            return translated.into_owned();
+        }
+    }
+    text
+}
+
+pub(crate) fn translate_layout_job(mut job: LayoutJob) -> LayoutJob {
+    let Some(translator) = TEXT_TRANSLATOR.get() else {
+        return job;
+    };
+    if job.text.is_empty() || job.sections.is_empty() {
+        return job;
+    }
+    let full_range = epaint::text::ByteIndex(0)..epaint::text::ByteIndex(job.text.len());
+    if job.sections.len() == 1 && job.sections[0].byte_range == full_range {
+        let translated = translator(&job.text);
+        if !std::ptr::eq(translated.as_ref(), job.text.as_str()) {
+            job.text = translated.into_owned();
+            job.sections[0].byte_range =
+                epaint::text::ByteIndex(0)..epaint::text::ByteIndex(job.text.len());
+        }
+        return job;
+    }
+    let mut changed = false;
+    let mut new_text = String::with_capacity(job.text.len());
+    let mut new_ranges = Vec::with_capacity(job.sections.len());
+    for section in &job.sections {
+        let Some(slice) = job
+            .text
+            .get(section.byte_range.start.0..section.byte_range.end.0)
+        else {
+            return job;
+        };
+        let start = new_text.len();
+        let translated = translator(slice);
+        if !std::ptr::eq(translated.as_ref(), slice) {
+            changed = true;
+            new_text.push_str(translated.as_ref());
+        } else {
+            new_text.push_str(slice);
+        }
+        new_ranges.push(epaint::text::ByteIndex(start)..epaint::text::ByteIndex(new_text.len()));
+    }
+    if changed {
+        job.text = new_text;
+        for (section, range) in job.sections.iter_mut().zip(new_ranges) {
+            section.byte_range = range;
+        }
+    }
+    job
 }
 
 impl From<&str> for WidgetText {

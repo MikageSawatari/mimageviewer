@@ -543,7 +543,7 @@ pub use self::{
         WindowLevel, X11WindowType,
     },
     widget_rect::{InteractOptions, WidgetRect, WidgetRects},
-    widget_text::{RichText, WidgetText},
+    widget_text::{RichText, WidgetText, set_widget_text_translator},
     widgets::{
         BoxedWidget, Button, Checkbox, CompletionOutput, CompletionPopup, CompletionQuery,
         DragValue, DragValueSettings, FrameDurations, Hyperlink, Image, ImageFit, ImageOptions,
