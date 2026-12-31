@@ -453,8 +453,8 @@ mod tests {
         runtime.flush(false);
         let reports = reports.borrow();
         assert_eq!(reports.len(), 2);
-        assert_eq!(reports[1].extras[1].1["begin_draw"]["count"], 1);
-        assert_eq!(reports[1].extras[1].1["commit"]["count"], 1);
+        assert_eq!(reports[1].extras[1].1.as_value()["begin_draw"]["count"], 1);
+        assert_eq!(reports[1].extras[1].1.as_value()["commit"]["count"], 1);
     }
 
     #[test]
@@ -491,7 +491,7 @@ mod tests {
         let report = output.borrow();
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].kind, "board_window");
-        let stages = &report[0].extras[1].1;
+        let stages = report[0].extras[1].1.as_value();
         assert_eq!(stages["begin_draw"]["count"], 2);
         assert_eq!(stages["begin_draw"]["sum_ms"], 20.0);
         assert_eq!(stages["notice_paint"]["max_ms"], 10.0);
@@ -501,7 +501,10 @@ mod tests {
         drop(Span::new(Kind::Commit));
         drop(session);
         assert_eq!(output.borrow().len(), 2);
-        assert_eq!(output.borrow()[1].extras[0].1, true);
+        assert_eq!(
+            output.borrow()[1].extras[0].1.as_value(),
+            &serde_json::Value::Bool(true)
+        );
         ENABLED.with(|e| e.set(None));
     }
     #[test]

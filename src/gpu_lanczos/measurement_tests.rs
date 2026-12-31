@@ -397,7 +397,7 @@ fn measure_776_dx12_fxc_first_resampler_and_upscale_jobs() {
             "source": work.source_size(), "target": work.target_size(), "source_region_px": work.visible_source_region(),
         });
         if let Some(breakdown) = timings.creation_breakdown() {
-            value["resampler_create_breakdown"] = breakdown;
+            value["resampler_create_breakdown"] = breakdown.into_value();
         }
         if branch == "visible_upscale" {
             value["encode_ms"] = encode_ms.into();
@@ -411,7 +411,7 @@ fn measure_776_dx12_fxc_first_resampler_and_upscale_jobs() {
         Anime4kResampler::new(&device, STILL_IMAGE_ANIME4K_VARIANT)
     });
     emit(
-        serde_json::json!({"phase": "anime4k_new", "total_ms": total_ms, "steps": anime.creation_timings.perf_value()}),
+        serde_json::json!({"phase": "anime4k_new", "total_ms": total_ms, "steps": anime.creation_timings.perf_value().into_value()}),
     );
 }
 

@@ -11568,13 +11568,15 @@ fn update_perf_timer_does_not_read_clock_or_cycles_when_disabled() {
 
 #[test]
 fn update_perf_cycle_event_fields_pair_with_wall_clock_fields() {
-    let cycle_fields = UpdatePerfBreakdown::EVENT_FIELDS.map(|(field, _)| {
-        format!(
+    let cycle_fields = UpdatePerfBreakdown::EVENT_FIELDS.map(|(field, cycle_field, _)| {
+        let expected = format!(
             "{}_cycles",
             field
                 .strip_suffix("_ms")
                 .expect("wall-clock field must end in _ms")
-        )
+        );
+        assert_eq!(cycle_field, expected);
+        cycle_field
     });
 
     assert_eq!(cycle_fields.len(), UPDATE_PERF_STAGE_COUNT);

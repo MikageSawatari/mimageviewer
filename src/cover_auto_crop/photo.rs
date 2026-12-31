@@ -4,6 +4,7 @@ pub(crate) enum PhotoLikeReason {
     ShotExif,
 }
 
+#[cfg(test)]
 impl PhotoLikeReason {
     pub(crate) fn as_str(self) -> &'static str {
         match self {

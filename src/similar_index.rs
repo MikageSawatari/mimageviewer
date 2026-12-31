@@ -7004,7 +7004,7 @@ mod tests {
         assert_eq!(telemetry.kind, "full");
         assert_eq!(telemetry.reason, "watch_recovery");
         assert_eq!(
-            telemetry.prefix(),
+            telemetry.prefix().as_str(),
             "job=7:41 kind=full reason=watch_recovery"
         );
         assert_eq!(ReconcileJobKind::Delta.label(), "delta");

@@ -356,7 +356,7 @@ impl BookResumeDb {
     ) -> Option<PositionReadReply> {
         let (before, writer_status) = reader.observation()?;
         ResumeReadProof::for_transaction(cutoff, before, before)?;
-        let result = (|| {
+        let result: Result<_, String> = (|| {
             let tx = self
                 .conn
                 .unchecked_transaction()

@@ -30,11 +30,10 @@ pub(crate) fn classify_panic(payload: &(dyn Any + Send)) -> PanicKind {
 
 /// The persistent fatal classification stays unchanged; the detailed log uses fixed categories.
 pub(crate) fn classify_log_panic(payload: &(dyn Any + Send)) -> mimageviewer_safe_log::SafeText {
-    use crate::safe_format;
     match classify_panic(payload) {
-        PanicKind::GraphicsOutOfMemory => return safe_format!("graphics-out-of-memory"),
-        PanicKind::GraphicsValidation => return safe_format!("graphics-validation"),
-        PanicKind::GraphicsInternal => return safe_format!("graphics-internal"),
+        PanicKind::GraphicsOutOfMemory => return crate::safe_format!("graphics-out-of-memory"),
+        PanicKind::GraphicsValidation => return crate::safe_format!("graphics-validation"),
+        PanicKind::GraphicsInternal => return crate::safe_format!("graphics-internal"),
         PanicKind::Rust => {}
     }
     mimageviewer_safe_log::classify_panic_payload(payload)

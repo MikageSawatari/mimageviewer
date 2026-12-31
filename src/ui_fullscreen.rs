@@ -15477,7 +15477,7 @@ impl App {
         {
             trace.emit(
                 "route_admitted",
-                &[("route", serde_json::Value::from("existing_display"))],
+                &[("route", crate::perf_value!("existing_display"))],
             );
         }
         true
@@ -16288,7 +16288,7 @@ impl App {
         {
             trace.emit(
                 "route_admitted",
-                &[("route", serde_json::Value::from("folder_display_owner"))],
+                &[("route", crate::perf_value!("folder_display_owner"))],
             );
         }
         true
@@ -34133,16 +34133,6 @@ impl App {
         let last = summary.last_return;
         let key_idx = last.map_or(fs_idx, |record| record.idx);
         let perf_key = self.perf_item_key(key_idx);
-        let optional_u64 = |value: Option<u64>| {
-            value
-                .map(serde_json::Value::from)
-                .unwrap_or(serde_json::Value::Null)
-        };
-        let optional_bool = |value: Option<bool>| {
-            value
-                .map(serde_json::Value::from)
-                .unwrap_or(serde_json::Value::Null)
-        };
         {
             let fields = crate::perf_fields!(    "viewport": format!("{viewport:?}"),
     "checks": summary.checks,

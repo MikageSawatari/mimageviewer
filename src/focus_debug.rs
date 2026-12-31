@@ -6,7 +6,6 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::{perf_fields, perf_value, safe_format};
 use egui::{Context, Event, Id, PointerButton};
 use mimageviewer_safe_log::{SafeText, SafeValue};
 #[cfg(test)]
@@ -104,7 +103,7 @@ impl egui::Plugin for FocusTrace {
                 let widget = ctx.viewport(|viewport| {
                     id.and_then(|id| viewport.prev_pass.widgets.get(id).copied())
                 });
-                perf_fields!(
+                crate::perf_fields!(
                     "pos": [pos.x, pos.y], "id": format_id(id), "allowed": allowed,
                     "enabled": widget.map(|widget| widget.enabled),
                     "sense_click": widget.map(|widget| widget.sense.senses_click()),
@@ -178,7 +177,7 @@ fn address_id() -> Id {
 /// An egui ID is computed from names and stays the same across runs, so it goes
 /// through `String` on purpose: the log gets a number that is valid for one run.
 fn id_token(id: Id) -> SafeText {
-    safe_format!("{}", mimageviewer_safe_log::StableId::new(id.value()))
+    crate::safe_format!("{}", mimageviewer_safe_log::StableId::new(id.value()))
 }
 
 fn format_id(id: Option<Id>) -> Option<SafeText> {
@@ -190,7 +189,7 @@ fn format_rect(rect: egui::Rect) -> [f32; 4] {
 }
 
 fn format_address(widget: Option<egui::WidgetRect>) -> SafeValue {
-    perf_fields!(
+    crate::perf_fields!(
         "id": format_id(Some(address_id())), "drawn": widget.is_some(),
         "enabled": widget.map(|widget| widget.enabled),
         "rect": widget.map(|widget| format_rect(widget.rect)),
@@ -200,7 +199,7 @@ fn format_address(widget: Option<egui::WidgetRect>) -> SafeValue {
 }
 
 fn format_modifiers(modifiers: egui::Modifiers) -> SafeValue {
-    perf_fields!(
+    crate::perf_fields!(
         "alt": modifiers.alt, "ctrl": modifiers.ctrl, "shift": modifiers.shift,
         "mac_cmd": modifiers.mac_cmd, "command": modifiers.command,
     )
@@ -251,54 +250,54 @@ fn diagnostic_chord(key: egui::Key, modifiers: egui::Modifiers) -> bool {
 
 fn key_label(key: egui::Key) -> SafeText {
     match key {
-        egui::Key::A => safe_format!("A"),
-        egui::Key::C => safe_format!("C"),
-        egui::Key::V => safe_format!("V"),
-        egui::Key::X => safe_format!("X"),
-        egui::Key::Z => safe_format!("Z"),
-        egui::Key::Y => safe_format!("Y"),
-        egui::Key::F => safe_format!("F"),
-        egui::Key::L => safe_format!("L"),
-        egui::Key::F1 => safe_format!("F1"),
-        egui::Key::F2 => safe_format!("F2"),
-        egui::Key::F3 => safe_format!("F3"),
-        egui::Key::F4 => safe_format!("F4"),
-        egui::Key::F5 => safe_format!("F5"),
-        egui::Key::F6 => safe_format!("F6"),
-        egui::Key::F7 => safe_format!("F7"),
-        egui::Key::F8 => safe_format!("F8"),
-        egui::Key::F9 => safe_format!("F9"),
-        egui::Key::F10 => safe_format!("F10"),
-        egui::Key::F11 => safe_format!("F11"),
-        egui::Key::F12 => safe_format!("F12"),
-        egui::Key::F13 => safe_format!("F13"),
-        egui::Key::F14 => safe_format!("F14"),
-        egui::Key::F15 => safe_format!("F15"),
-        egui::Key::F16 => safe_format!("F16"),
-        egui::Key::F17 => safe_format!("F17"),
-        egui::Key::F18 => safe_format!("F18"),
-        egui::Key::F19 => safe_format!("F19"),
-        egui::Key::F20 => safe_format!("F20"),
-        egui::Key::F21 => safe_format!("F21"),
-        egui::Key::F22 => safe_format!("F22"),
-        egui::Key::F23 => safe_format!("F23"),
-        egui::Key::F24 => safe_format!("F24"),
-        egui::Key::F25 => safe_format!("F25"),
-        egui::Key::F26 => safe_format!("F26"),
-        egui::Key::F27 => safe_format!("F27"),
-        egui::Key::F28 => safe_format!("F28"),
-        egui::Key::F29 => safe_format!("F29"),
-        egui::Key::F30 => safe_format!("F30"),
-        egui::Key::F31 => safe_format!("F31"),
-        egui::Key::F32 => safe_format!("F32"),
-        egui::Key::F33 => safe_format!("F33"),
-        egui::Key::F34 => safe_format!("F34"),
-        egui::Key::F35 => safe_format!("F35"),
-        egui::Key::ArrowLeft => safe_format!("ArrowLeft"),
-        egui::Key::ArrowRight => safe_format!("ArrowRight"),
-        egui::Key::ArrowUp => safe_format!("ArrowUp"),
-        egui::Key::ArrowDown => safe_format!("ArrowDown"),
-        other => safe_format!("{}", other.name()),
+        egui::Key::A => crate::safe_format!("A"),
+        egui::Key::C => crate::safe_format!("C"),
+        egui::Key::V => crate::safe_format!("V"),
+        egui::Key::X => crate::safe_format!("X"),
+        egui::Key::Z => crate::safe_format!("Z"),
+        egui::Key::Y => crate::safe_format!("Y"),
+        egui::Key::F => crate::safe_format!("F"),
+        egui::Key::L => crate::safe_format!("L"),
+        egui::Key::F1 => crate::safe_format!("F1"),
+        egui::Key::F2 => crate::safe_format!("F2"),
+        egui::Key::F3 => crate::safe_format!("F3"),
+        egui::Key::F4 => crate::safe_format!("F4"),
+        egui::Key::F5 => crate::safe_format!("F5"),
+        egui::Key::F6 => crate::safe_format!("F6"),
+        egui::Key::F7 => crate::safe_format!("F7"),
+        egui::Key::F8 => crate::safe_format!("F8"),
+        egui::Key::F9 => crate::safe_format!("F9"),
+        egui::Key::F10 => crate::safe_format!("F10"),
+        egui::Key::F11 => crate::safe_format!("F11"),
+        egui::Key::F12 => crate::safe_format!("F12"),
+        egui::Key::F13 => crate::safe_format!("F13"),
+        egui::Key::F14 => crate::safe_format!("F14"),
+        egui::Key::F15 => crate::safe_format!("F15"),
+        egui::Key::F16 => crate::safe_format!("F16"),
+        egui::Key::F17 => crate::safe_format!("F17"),
+        egui::Key::F18 => crate::safe_format!("F18"),
+        egui::Key::F19 => crate::safe_format!("F19"),
+        egui::Key::F20 => crate::safe_format!("F20"),
+        egui::Key::F21 => crate::safe_format!("F21"),
+        egui::Key::F22 => crate::safe_format!("F22"),
+        egui::Key::F23 => crate::safe_format!("F23"),
+        egui::Key::F24 => crate::safe_format!("F24"),
+        egui::Key::F25 => crate::safe_format!("F25"),
+        egui::Key::F26 => crate::safe_format!("F26"),
+        egui::Key::F27 => crate::safe_format!("F27"),
+        egui::Key::F28 => crate::safe_format!("F28"),
+        egui::Key::F29 => crate::safe_format!("F29"),
+        egui::Key::F30 => crate::safe_format!("F30"),
+        egui::Key::F31 => crate::safe_format!("F31"),
+        egui::Key::F32 => crate::safe_format!("F32"),
+        egui::Key::F33 => crate::safe_format!("F33"),
+        egui::Key::F34 => crate::safe_format!("F34"),
+        egui::Key::F35 => crate::safe_format!("F35"),
+        egui::Key::ArrowLeft => crate::safe_format!("ArrowLeft"),
+        egui::Key::ArrowRight => crate::safe_format!("ArrowRight"),
+        egui::Key::ArrowUp => crate::safe_format!("ArrowUp"),
+        egui::Key::ArrowDown => crate::safe_format!("ArrowDown"),
+        other => crate::safe_format!("{}", other.name()),
     }
 }
 
@@ -314,18 +313,18 @@ fn button_label(button: PointerButton) -> &'static str {
 
 fn owner_label(owner: &KeyboardOwner) -> SafeValue {
     let label = match owner {
-        KeyboardOwner::Modal => safe_format!("Modal"),
+        KeyboardOwner::Modal => crate::safe_format!("Modal"),
         KeyboardOwner::MainPopup { viewport } => {
-            safe_format!("MainPopup viewport={}", id_token(viewport.0))
+            crate::safe_format!("MainPopup viewport={}", id_token(viewport.0))
         }
         KeyboardOwner::TextInput {
             viewport,
             widget_id,
             phase,
-        } => safe_format!(
+        } => crate::safe_format!(
             "TextInput viewport={} widget_id={} phase={}",
             id_token(viewport.0),
-            format_id(Some(*widget_id)).unwrap_or_else(|| safe_format!("none")),
+            format_id(Some(*widget_id)).unwrap_or_else(|| crate::safe_format!("none")),
             match phase {
                 crate::keyboard_input::TextInputPhase::Focused => "Focused",
                 crate::keyboard_input::TextInputPhase::PendingFocus => "PendingFocus",
@@ -336,13 +335,13 @@ fn owner_label(owner: &KeyboardOwner) -> SafeValue {
         KeyboardOwner::FocusedUi {
             viewport,
             widget_id,
-        } => safe_format!(
+        } => crate::safe_format!(
             "FocusedUi viewport={} widget_id={}",
             id_token(viewport.0),
-            format_id(Some(*widget_id)).unwrap_or_else(|| safe_format!("none"))
+            format_id(Some(*widget_id)).unwrap_or_else(|| crate::safe_format!("none"))
         ),
         KeyboardOwner::ApplicationShortcut { scope } => {
-            safe_format!(
+            crate::safe_format!(
                 "ApplicationShortcut viewport={} surface={}",
                 id_token(scope.viewport.0),
                 match scope.surface {
@@ -351,9 +350,9 @@ fn owner_label(owner: &KeyboardOwner) -> SafeValue {
                 }
             )
         }
-        KeyboardOwner::Unclaimed => safe_format!("Unclaimed"),
+        KeyboardOwner::Unclaimed => crate::safe_format!("Unclaimed"),
     };
-    perf_value!(label)
+    crate::perf_value!(label)
 }
 
 fn format_event(event: &Event) -> SafeValue {
@@ -371,7 +370,7 @@ fn format_event(event: &Event) -> SafeValue {
             let key_name = if show_key {
                 key_label(*key)
             } else {
-                safe_format!("printable")
+                crate::safe_format!("printable")
             };
             let physical_name = physical_key.map(|physical| {
                 if show_key
@@ -379,10 +378,10 @@ fn format_event(event: &Event) -> SafeValue {
                 {
                     key_label(physical)
                 } else {
-                    safe_format!("printable")
+                    crate::safe_format!("printable")
                 }
             });
-            perf_fields!(
+            crate::perf_fields!(
                 "kind": "Key", "key": key_name, "physical_key": physical_name,
                 "pressed": pressed, "repeat": repeat, "modifiers": format_modifiers(*modifiers),
             )
@@ -393,28 +392,28 @@ fn format_event(event: &Event) -> SafeValue {
             button,
             pressed,
             modifiers,
-        } => perf_fields!(
+        } => crate::perf_fields!(
             "kind": "PointerButton", "button": button_label(*button), "pressed": pressed,
             "pos": [pos.x, pos.y], "modifiers": format_modifiers(*modifiers),
         )
         .into_safe_value(),
-        Event::PointerButtonReleased { button, modifiers } => perf_fields!(
+        Event::PointerButtonReleased { button, modifiers } => crate::perf_fields!(
             "kind": "PointerButtonReleased", "button": button_label(*button),
             "pressed": false, "pos": None::<u32>, "modifiers": format_modifiers(*modifiers),
         )
         .into_safe_value(),
         Event::PointerMoved(pos) => {
-            perf_fields!( "kind": "PointerMoved", "pos": [pos.x, pos.y] ).into_safe_value()
+            crate::perf_fields!( "kind": "PointerMoved", "pos": [pos.x, pos.y] ).into_safe_value()
         }
-        Event::ModifiersChanged(modifiers) => perf_fields!(
+        Event::ModifiersChanged(modifiers) => crate::perf_fields!(
             "kind": "ModifiersChanged", "modifiers": format_modifiers(*modifiers),
         )
         .into_safe_value(),
         Event::WindowFocused(focused) => {
-            perf_fields!( "kind": "WindowFocused", "focused": focused ).into_safe_value()
+            crate::perf_fields!( "kind": "WindowFocused", "focused": focused ).into_safe_value()
         }
         // Preserve order/kind without writing clipboard, text, or IME contents.
-        other => perf_fields!( "kind": match other {
+        other => crate::perf_fields!( "kind": match other {
             Event::Copy => "Copy",
             Event::Cut => "Cut",
             Event::Paste(_) => "Paste",
@@ -437,9 +436,9 @@ fn format_event(event: &Event) -> SafeValue {
 }
 
 fn format_line(pass: &RootPass, focus_end: Option<Id>) -> SafeText {
-    safe_format!(
+    crate::safe_format!(
         "[focus-trace] {}",
-        perf_fields!(
+        crate::perf_fields!(
             "kind": "root_pass", "pass": pass.number, "raw_focused": pass.raw_focused,
             "events": SafeValue::array(pass.events.iter().cloned()), "focus_start": format_id(pass.focus_start),
             "focus_end": format_id(focus_end),
@@ -478,13 +477,13 @@ fn format_main_activation(
         4 => "MA_NOACTIVATEANDEAT",
         _ => "unknown",
     });
-    safe_format!(
+    crate::safe_format!(
         "[focus-trace] {}",
-        perf_fields!(
+        crate::perf_fields!(
             "kind": "win32_activation", "source": "main_key_input_subclass",
-            "hwnd": safe_format!("0x{hwnd:x}"),
+            "hwnd": crate::safe_format!("0x{hwnd:x}"),
             "message": if message == 0x0006 { "WM_ACTIVATE" } else { "WM_MOUSEACTIVATE" },
-            "wparam": safe_format!("0x{wparam:x}"), "lparam": safe_format!("0x{lparam:x}"),
+            "wparam": crate::safe_format!("0x{wparam:x}"), "lparam": crate::safe_format!("0x{lparam:x}"),
             "result": result, "mouse_activate_result": mouse_activate_result,
         )
         .into_safe_value()
@@ -744,7 +743,7 @@ mod tests {
                 },
             ],
             primary_hits: vec![
-                perf_fields!("id": format_id(Some(address_id())),
+                crate::perf_fields!("id": format_id(Some(address_id())),
                 "enabled": false, "sense_click": true, "allowed": false, "pos": [500.0f32, 110.0])
                 .into_safe_value(),
             ],

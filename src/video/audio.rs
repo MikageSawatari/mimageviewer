@@ -754,7 +754,7 @@ impl Drop for SharedStream {
                 "stream_end",
                 self.opened_request_id,
                 self.stream_id,
-                &[("backend", "SharedCpal".into())],
+                &[("backend", crate::perf_value!("SharedCpal"))],
             );
         }
     }

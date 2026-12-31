@@ -5,6 +5,7 @@ use crate::folder_thumb_pins::CoverCrop;
 use crate::rotation_db::Rotation;
 use crate::settings::ReadingDirection;
 use image::{DynamicImage, RgbImage};
+#[cfg(test)]
 use std::borrow::Cow;
 
 mod layout;
@@ -91,6 +92,7 @@ pub(crate) enum TwoPanelTrigger {
     WeakFront,
 }
 
+#[cfg(test)]
 impl TwoPanelTrigger {
     fn decline(self) -> AutoCropDecline {
         match self {
@@ -113,6 +115,7 @@ pub(crate) enum TwoPanelDecline {
     RicherElsewhere,
 }
 
+#[cfg(test)]
 impl TwoPanelDecline {
     fn as_str(self) -> &'static str {
         match self {
@@ -128,6 +131,7 @@ impl TwoPanelDecline {
 }
 
 impl AutoCropDecline {
+    #[cfg(test)]
     pub(crate) fn as_str(self) -> Cow<'static, str> {
         let label = match self {
             Self::RawAspectGate => "not-wide-raw",
@@ -202,6 +206,7 @@ pub(crate) enum AutoCropMethod {
     LayoutReplaced(AutoCropLayout),
 }
 
+#[cfg(test)]
 impl AutoCropMethod {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -220,6 +225,7 @@ pub(crate) struct AutoCropSuccess {
 }
 
 impl AutoCropSuccess {
+    #[cfg(test)]
     pub(crate) fn layout(self) -> Option<AutoCropLayout> {
         match self.method {
             AutoCropMethod::Current => None,
@@ -229,6 +235,7 @@ impl AutoCropSuccess {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn as_str(self) -> Cow<'static, str> {
         match self.layout() {
             None => "crop".into(),

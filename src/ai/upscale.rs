@@ -1238,8 +1238,8 @@ fn run_tiled_pipeline(
     let tile_timings = timing_slots.into_inner().unwrap();
     let cleanup_ms = t_cleanup.elapsed().as_secs_f64() * 1000.0;
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
-    let blend_ms_sum = tile_timings.iter().map(|t| t.blend_ms).sum();
-    let convert_ms_sum = tile_timings.iter().map(|t| t.convert_ms).sum();
+    let blend_ms_sum: f64 = tile_timings.iter().map(|t| t.blend_ms).sum();
+    let convert_ms_sum: f64 = tile_timings.iter().map(|t| t.convert_ms).sum();
     let output_check_ms_sum: f64 = tile_timings.iter().map(|t| t.output_check_ms).sum();
     let tiles_ms = tile_timings.iter().map(TileTiming::accounted_ms).sum();
     let unaccounted_ms = upscale_unaccounted_ms(

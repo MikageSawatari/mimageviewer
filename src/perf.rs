@@ -20,9 +20,7 @@
 //! - `seq`: 相関する input_seq (省略時は 0)
 //! - その他: 呼び出し側が任意キーで追加できる (extras)
 
-use mimageviewer_safe_log::{
-    SafeFields, SafeText, legacy_value, path_key, path_value, perf_fields, perf_value,
-};
+use mimageviewer_safe_log::{SafeFields, SafeText, legacy_value, path_key, path_value};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -89,7 +87,7 @@ pub fn init_with_path(
     let log_path =
         log_path_override.unwrap_or_else(|| crate::data_dir::logs_dir().join("perf_events.jsonl"));
     let t = START.get().unwrap().elapsed().as_secs_f64();
-    let mut session = perf_fields!("pid": std::process::id());
+    let mut session = mimageviewer_safe_log::perf_fields!("pid": std::process::id());
     session.event_header(
         (t * 1000.0).round() / 1000.0,
         crate::logger::current_thread_id_num().unwrap_or(0),
@@ -99,7 +97,10 @@ pub fn init_with_path(
         0,
     );
     if let Some(created) = process_start_unix_ms() {
-        session.insert("process_start_unix_ms", perf_value!(created));
+        session.insert(
+            "process_start_unix_ms",
+            mimageviewer_safe_log::perf_value!(created),
+        );
     }
     if let Some(anchor) = wall_clock_anchor(SystemTime::now(), START.get().unwrap().elapsed()) {
         for (k, v) in anchor {

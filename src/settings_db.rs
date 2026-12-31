@@ -142,21 +142,20 @@ pub enum SettingsDbError {
 
 impl SettingsDbError {
     pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
-        use crate::safe_format;
         match self {
-            Self::Transient(error) => safe_format!("Transient {error}"),
-            Self::Permission(error) => safe_format!("Permission {error}"),
-            Self::Rusqlite(error) => safe_format!("Rusqlite {error}"),
-            Self::Corrupted(_) => safe_format!("Corrupted"),
-            Self::Incompatible(_) => safe_format!("Incompatible"),
-            Self::AlreadyBootstrapped => safe_format!("AlreadyBootstrapped"),
-            Self::AmbiguousFamilyPresence => safe_format!("AmbiguousFamilyPresence"),
-            Self::SaveSuppressed => safe_format!("SaveSuppressed"),
-            Self::SettingsFamilyQuiescing => safe_format!("SettingsFamilyQuiescing"),
+            Self::Transient(error) => crate::safe_format!("Transient {error}"),
+            Self::Permission(error) => crate::safe_format!("Permission {error}"),
+            Self::Rusqlite(error) => crate::safe_format!("Rusqlite {error}"),
+            Self::Corrupted(_) => crate::safe_format!("Corrupted"),
+            Self::Incompatible(_) => crate::safe_format!("Incompatible"),
+            Self::AlreadyBootstrapped => crate::safe_format!("AlreadyBootstrapped"),
+            Self::AmbiguousFamilyPresence => crate::safe_format!("AmbiguousFamilyPresence"),
+            Self::SaveSuppressed => crate::safe_format!("SaveSuppressed"),
+            Self::SettingsFamilyQuiescing => crate::safe_format!("SettingsFamilyQuiescing"),
             Self::Serde(error) => {
-                safe_format!("Serde line={} column={}", error.line(), error.column())
+                crate::safe_format!("Serde line={} column={}", error.line(), error.column())
             }
-            Self::Poisoned => safe_format!("Poisoned"),
+            Self::Poisoned => crate::safe_format!("Poisoned"),
         }
     }
 }

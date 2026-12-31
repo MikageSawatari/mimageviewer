@@ -1670,10 +1670,7 @@ mod tests {
             let source = std::fs::read_to_string(&path).expect("read Rust source as UTF-8");
             let lines: Vec<&str> = source.lines().collect();
             for (line_idx, line) in lines.iter().enumerate() {
-                if !raw_patterns
-                    .iter()
-                    .any(|pattern| line.as_str().contains(pattern))
-                {
+                if !raw_patterns.iter().any(|pattern| line.contains(pattern)) {
                     continue;
                 }
                 let matches: Vec<usize> = RAW_TEXT_EDIT_EXEMPTIONS
@@ -1681,7 +1678,7 @@ mod tests {
                     .enumerate()
                     .filter_map(|(idx, exemption)| {
                         (exemption.path == relative
-                            && line.as_str().contains(exemption.line_anchor)
+                            && line.contains(exemption.line_anchor)
                             && !exemption.reason.trim().is_empty())
                         .then_some(idx)
                     })

@@ -1,5 +1,5 @@
 //! Read-only diagnostics for the video upscale task window (§1.1130).
-use mimageviewer_safe_log::{SafeText, safe_format};
+use mimageviewer_safe_log::SafeText;
 use std::collections::VecDeque;
 
 use eframe::egui;
@@ -57,7 +57,7 @@ impl DrawFlags {
     }
 
     fn fields(self) -> SafeText {
-        safe_format!(
+        mimageviewer_safe_log::safe_format!(
             "class={} returned={} visible={} sizing_pass={} collapsed={} zero_size={} off_screen={}",
             self.class().as_str(),
             self.returned,
@@ -71,7 +71,7 @@ impl DrawFlags {
 }
 
 pub(crate) fn line(event: TaskWindowEvent, fields: SafeText) -> SafeText {
-    safe_format!(
+    mimageviewer_safe_log::safe_format!(
         "[TaskWindow] window=VideoUpscaleTasks event={} {fields}",
         event.as_str()
     )
@@ -103,30 +103,39 @@ impl Screen {
 
     fn fields(self, prefix: &str) -> SafeText {
         let prefix = if prefix == "last_" {
-            safe_format!("last_")
+            mimageviewer_safe_log::safe_format!("last_")
         } else {
-            safe_format!("")
+            mimageviewer_safe_log::safe_format!("")
         };
-        safe_format!(
+        mimageviewer_safe_log::safe_format!(
             "{prefix}content_rect={} {prefix}ppp={} {prefix}native_ppp={} {prefix}minimized={} {prefix}focused={}",
             rect_field(Some(self.content_rect)),
             self.ppp,
-            optional(self.native_ppp.map(|v| safe_format!("{v}"))),
-            optional(self.minimized.map(|v| safe_format!("{v}"))),
-            optional(self.focused.map(|v| safe_format!("{v}")))
+            optional(
+                self.native_ppp
+                    .map(|v| mimageviewer_safe_log::safe_format!("{v}"))
+            ),
+            optional(
+                self.minimized
+                    .map(|v| mimageviewer_safe_log::safe_format!("{v}"))
+            ),
+            optional(
+                self.focused
+                    .map(|v| mimageviewer_safe_log::safe_format!("{v}"))
+            )
         )
     }
 }
 
 fn optional(value: Option<SafeText>) -> SafeText {
-    value.unwrap_or_else(|| safe_format!("Unknown"))
+    value.unwrap_or_else(|| mimageviewer_safe_log::safe_format!("Unknown"))
 }
 
 fn rect_field(rect: Option<egui::Rect>) -> SafeText {
     rect.map_or_else(
-        || safe_format!("None"),
+        || mimageviewer_safe_log::safe_format!("None"),
         |r| {
-            safe_format!(
+            mimageviewer_safe_log::safe_format!(
                 "[{:.1},{:.1},{:.1},{:.1}]",
                 r.min.x,
                 r.min.y,
@@ -248,7 +257,7 @@ impl TaskWindowDiag {
         let suppressed = std::mem::take(&mut self.suppressed);
         Some(line(
             TaskWindowEvent::Outcome,
-            safe_format!(
+            mimageviewer_safe_log::safe_format!(
                 "{} frame={frame} rect={} {} suppressed={suppressed}",
                 flags.fields(),
                 rect_field(rect),
@@ -258,17 +267,20 @@ impl TaskWindowDiag {
     }
 
     fn history_fields(&self) -> SafeText {
-        let flags = self.last_flags.map_or_else(|| safe_format!("last_flags=Unknown"), |f| {
-            safe_format!("last_returned={} last_visible={} last_sizing_pass={} last_collapsed={} last_zero_size={} last_off_screen={}",
+        let flags = self.last_flags.map_or_else(|| mimageviewer_safe_log::safe_format!("last_flags=Unknown"), |f| {
+            mimageviewer_safe_log::safe_format!("last_returned={} last_visible={} last_sizing_pass={} last_collapsed={} last_zero_size={} last_off_screen={}",
                 f.returned, f.visible, f.sizing_pass, f.collapsed, f.zero_size, f.off_screen)
         });
-        safe_format!(
+        mimageviewer_safe_log::safe_format!(
             "last_drawn_frame={} last_class={} {flags} rect={} {} minimized_seen={} screen_size_changes={} ppp_changes={}",
-            optional(self.last_drawn_frame.map(|v| safe_format!("{v}"))),
+            optional(
+                self.last_drawn_frame
+                    .map(|v| mimageviewer_safe_log::safe_format!("{v}"))
+            ),
             self.last_flags.map_or("Unknown", |f| f.class().as_str()),
             rect_field(self.last_rect),
             self.last_screen.map_or_else(
-                || safe_format!("last_screen=Unknown"),
+                || mimageviewer_safe_log::safe_format!("last_screen=Unknown"),
                 |s| s.fields("last_")
             ),
             self.minimized_seen,
@@ -312,9 +324,11 @@ impl crate::app::App {
             .last_rect
             .or(area_rect)
             .and_then(|rect| ctx.layer_id_at(rect.center()));
-        let rank =
-            rank_from_top.map_or_else(|| safe_format!("None"), |rank| safe_format!("{rank}"));
-        safe_format!(
+        let rank = rank_from_top.map_or_else(
+            || mimageviewer_safe_log::safe_format!("None"),
+            |rank| mimageviewer_safe_log::safe_format!("{rank}"),
+        );
+        mimageviewer_safe_log::safe_format!(
             "frame={} {} {} memory_area_rect={} visible_last_frame={visible_last_frame} area_visible={area_visible} rank_from_top={rank} visible_middle_count={count} top_middle_is_window={} center_hit={} center_is_window={} modal_layer={} tasks={} running={} paused={}",
             self.frame_counter,
             self.video_upscale_task_window_diag.history_fields(),
@@ -333,7 +347,7 @@ impl crate::app::App {
     pub(crate) fn record_video_upscale_tasks_menu_request(&mut self, ctx: &egui::Context) {
         crate::logger::write(line(
             TaskWindowEvent::MenuRequest,
-            safe_format!(
+            mimageviewer_safe_log::safe_format!(
                 "was_open={} {}",
                 self.show_video_upscale_tasks,
                 self.video_upscale_task_window_observation(ctx)
@@ -354,7 +368,7 @@ impl crate::app::App {
         {
             crate::logger::write(line(
                 event,
-                safe_format!(
+                mimageviewer_safe_log::safe_format!(
                     "show={} {}",
                     show.as_str(),
                     self.video_upscale_task_window_observation(ctx)
@@ -363,7 +377,10 @@ impl crate::app::App {
             if !self.show_video_upscale_tasks {
                 crate::logger::write(line(
                     TaskWindowEvent::NotShown,
-                    safe_format!("reason={}", NotShownReason::FlagOff.as_str()),
+                    mimageviewer_safe_log::safe_format!(
+                        "reason={}",
+                        NotShownReason::FlagOff.as_str()
+                    ),
                 ));
             }
         }
@@ -372,7 +389,7 @@ impl crate::app::App {
 
 fn layer_field(layer: Option<egui::LayerId>) -> SafeText {
     layer.map_or_else(
-        || safe_format!("None"),
+        || mimageviewer_safe_log::safe_format!("None"),
         |l| {
             let order = match l.order {
                 egui::Order::Background => "Background",
@@ -381,7 +398,7 @@ fn layer_field(layer: Option<egui::LayerId>) -> SafeText {
                 egui::Order::Tooltip => "Tooltip",
                 egui::Order::Debug => "Debug",
             };
-            safe_format!(
+            mimageviewer_safe_log::safe_format!(
                 "{order}:{}",
                 mimageviewer_safe_log::StableId::new(l.id.value())
             )
@@ -402,7 +419,7 @@ mod tests {
             let cause = diag.enter(true).unwrap();
             crate::logger::write(line(
                 TaskWindowEvent::Opened,
-                safe_format!("cause={}", cause.as_str()),
+                mimageviewer_safe_log::safe_format!("cause={}", cause.as_str()),
             ));
         });
         assert_eq!(
@@ -421,7 +438,8 @@ mod tests {
         let field = layer_field(Some(egui::LayerId::new(egui::Order::Middle, id)));
         assert_eq!(
             field.as_str(),
-            safe_format!("Middle:{}", format!("0x{:016x}", id.value())).as_str()
+            mimageviewer_safe_log::safe_format!("Middle:{}", format!("0x{:016x}", id.value()))
+                .as_str()
         );
         assert!(field.as_str().starts_with("Middle:<s "));
         assert_eq!(layer_field(None).as_str(), "None");
