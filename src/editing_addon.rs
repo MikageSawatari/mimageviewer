@@ -705,50 +705,78 @@ pub(crate) fn remove_pack_files(pack: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Root links are supported for editing packs. Follow only that root, not links below it.
+/// Work inside a root that may be a user-managed junction. Keep both the link and
+/// its target directory, even when removal leaves the target empty.
+fn with_removal_directory(
+    directory: &Path,
+    remove: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let resolved = match directory.canonicalize() {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "Resolve editing pack directory {}: {e}",
+                directory.display()
+            ));
+        }
+    };
+    let is_link = match crate::addon::reject_pack_links("editing pack", directory, directory) {
+        Ok(()) => false,
+        Err(crate::addon::PackScanError::Invalid(_)) => true,
+        Err(error) => return Err(error.message()),
+    };
+    remove(&resolved)?;
+    if !is_link {
+        crate::owned_files::remove_empty_root("editing pack", &resolved);
+    }
+    Ok(())
+}
+
+/// Linked individual packs and staging directories are outside the removal scope.
+fn skip_linked_child(root: &Path, path: &Path) -> Result<bool, String> {
+    match crate::addon::reject_pack_links("editing pack", root, path) {
+        Ok(()) => Ok(false),
+        Err(crate::addon::PackScanError::Invalid(message)) => {
+            crate::logger::log(format!(
+                "[editing pack] Keeping {}: {message}",
+                path.display()
+            ));
+            Ok(true)
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+/// Root, packs and downloads links are supported for editing packs.
 pub(crate) fn remove_installed_files(root: &Path) -> Result<(), String> {
     let _guard = PACK_WRITE_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let label = "editing pack";
-    let resolved = match root.canonicalize() {
-        Ok(path) => path,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("Resolve editing pack root: {e}")),
-    };
-    let root_is_link = crate::addon::reject_pack_links(label, root, root).is_err();
-    crate::owned_files::remove_listed(
-        label,
-        &resolved,
-        &["active.json".into(), "active.json.tmp".into()],
-        &[],
-    )?;
-    let packs = resolved.join("packs");
-    crate::addon::reject_pack_links(label, &resolved, &packs)
-        .map_err(crate::addon::PackScanError::message)?;
-    match fs::read_dir(&packs) {
-        Ok(entries) => {
-            for entry in entries {
+    with_removal_directory(root, |resolved| {
+        crate::owned_files::remove_listed(
+            label,
+            resolved,
+            &["active.json".into(), "active.json.tmp".into()],
+            &[],
+        )?;
+        with_removal_directory(&resolved.join("packs"), |packs| {
+            for entry in fs::read_dir(packs).map_err(|e| e.to_string())? {
                 let entry = entry.map_err(|e| e.to_string())?;
                 let path = entry.path();
-                crate::addon::reject_pack_links(label, &resolved, &path)
-                    .map_err(crate::addon::PackScanError::message)?;
+                if skip_linked_child(packs, &path)? {
+                    continue;
+                }
                 if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
                     remove_pack_files(&path)?;
                 }
             }
-            crate::owned_files::remove_empty_root(label, &packs);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    let downloads = resolved.join("downloads");
-    crate::addon::reject_pack_links(label, &resolved, &downloads)
-        .map_err(crate::addon::PackScanError::message)?;
-    match fs::read_dir(&downloads) {
-        Ok(entries) => {
+            Ok(())
+        })?;
+        with_removal_directory(&resolved.join("downloads"), |downloads| {
             let mut files = Vec::new();
-            for entry in entries {
+            for entry in fs::read_dir(downloads).map_err(|e| e.to_string())? {
                 let entry = entry.map_err(|e| e.to_string())?;
                 let name = entry.file_name();
                 if name
@@ -759,27 +787,21 @@ pub(crate) fn remove_installed_files(root: &Path) -> Result<(), String> {
                     files.push(PathBuf::from(name));
                 }
             }
-            crate::owned_files::remove_listed(label, &downloads, &files, &[])?;
+            crate::owned_files::remove_listed(label, downloads, &files, &[])?;
             let staging = downloads.join("staging");
-            crate::addon::reject_pack_links(label, &resolved, &staging)
-                .map_err(crate::addon::PackScanError::message)?;
-            match fs::symlink_metadata(&staging) {
-                Ok(metadata) if metadata.is_dir() => {
-                    fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+            if !skip_linked_child(downloads, &staging)? {
+                match fs::symlink_metadata(&staging) {
+                    Ok(metadata) if metadata.is_dir() => {
+                        fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.to_string()),
                 }
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
             }
-            crate::owned_files::remove_empty_root(label, &downloads);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    if !root_is_link {
-        crate::owned_files::remove_empty_root(label, &resolved);
-    }
-    Ok(())
+            Ok(())
+        })
+    })
 }
 
 #[cfg(test)]

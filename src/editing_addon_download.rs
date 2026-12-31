@@ -1043,6 +1043,166 @@ mod tests {
             fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
             0
         );
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert!(target.is_dir());
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "second.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        fs::write(target.join("1.0/fonts/user.ttf"), b"user").unwrap();
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert_eq!(
+            editing_addon::addon_status_at(&root),
+            editing_addon::AddonStatus::Missing
+        );
+        assert!(!target.join("1.0/fonts/second.ttf").exists());
+        assert!(!target.join("1.0/INSTALL_OK").exists());
+        assert!(!target.join("1.0/pack-manifest.json").exists());
+        assert_eq!(
+            fs::read(target.join("1.0/fonts/user.ttf")).unwrap(),
+            b"user"
+        );
+        assert!(target.is_dir());
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "third.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert_eq!(
+            fs::read(target.join("1.0/fonts/third.ttf")).unwrap(),
+            b"owned"
+        );
+        assert!(
+            fs::read_dir(&target)
+                .unwrap()
+                .any(|entry| { entry.unwrap().path().join("fonts/user.ttf").is_file() })
+        );
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_remove_and_reinstall_through_downloads_junction() {
+        use std::os::windows::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        let target = temp.path().join("target");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&target).unwrap();
+        let downloads = root.join("downloads");
+        let _junction = crate::addon::TestJunction::new(&downloads, &target);
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "first.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        fs::write(target.join("memo.txt"), b"user").unwrap();
+        fs::write(target.join("model.zip.partial"), b"owned").unwrap();
+        stage_fixture(&root, "partial.ttf");
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert_eq!(
+            editing_addon::addon_status_at(&root),
+            editing_addon::AddonStatus::Missing
+        );
+        assert!(!root.join("packs/1.0").exists());
+        assert!(!target.join("staging").exists());
+        assert!(!target.join("model.zip.partial").exists());
+        assert_eq!(fs::read(target.join("memo.txt")).unwrap(), b"user");
+        assert!(target.is_dir());
+        assert_ne!(
+            fs::symlink_metadata(&downloads).unwrap().file_attributes() & 0x400,
+            0
+        );
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "second.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert_eq!(
+            fs::read(root.join("packs/1.0/fonts/second.ttf")).unwrap(),
+            b"owned"
+        );
+        assert_eq!(fs::read(target.join("memo.txt")).unwrap(), b"user");
+        assert_ne!(
+            fs::symlink_metadata(&downloads).unwrap().file_attributes() & 0x400,
+            0
+        );
+
+        // An empty linked download directory must also survive removal.
+        fs::remove_file(target.join("memo.txt")).unwrap();
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert!(target.is_dir());
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        assert_ne!(
+            fs::symlink_metadata(&downloads).unwrap().file_attributes() & 0x400,
+            0
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_removal_skips_linked_pack_and_staging_but_removes_other_owned_files() {
+        use std::os::windows::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "first.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+        let outside_pack = temp.path().join("linked");
+        let outside_staging = temp.path().join("other-staging");
+        fs::create_dir_all(outside_pack.join("fonts")).unwrap();
+        fs::write(outside_pack.join("fonts/linked.ttf"), b"owned elsewhere").unwrap();
+        fs::write(outside_pack.join("INSTALL_OK"), b"1").unwrap();
+        let manifest = serde_json::json!({
+            "schema": 1, "pack_id": "editing-base", "version": "linked",
+            "files": [{ "path": "fonts/linked.ttf", "kind": "font", "sha256": "0".repeat(64) }]
+        });
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        fs::write(outside_pack.join("pack-manifest.json"), &manifest_bytes).unwrap();
+        fs::create_dir(&outside_staging).unwrap();
+        fs::write(outside_staging.join("memo.txt"), b"user").unwrap();
+        let linked_pack = root.join("packs/linked");
+        let linked_staging = root.join("downloads/staging");
+        let _pack_junction = crate::addon::TestJunction::new(&linked_pack, &outside_pack);
+        let _staging_junction = crate::addon::TestJunction::new(&linked_staging, &outside_staging);
+        let partial = root.join("downloads/model.zip.partial");
+        fs::write(&partial, b"owned").unwrap();
+        editing_addon::remove_installed_files(&root).unwrap();
+        assert_eq!(
+            editing_addon::addon_status_at(&root),
+            editing_addon::AddonStatus::Missing
+        );
+        assert!(!root.join("packs/1.0").exists());
+        assert!(!partial.exists());
+        for link in [&linked_pack, &linked_staging] {
+            assert_ne!(
+                fs::symlink_metadata(link).unwrap().file_attributes() & 0x400,
+                0
+            );
+        }
+        assert_eq!(fs::read(outside_staging.join("memo.txt")).unwrap(), b"user");
+        assert_eq!(
+            fs::read(outside_pack.join("fonts/linked.ttf")).unwrap(),
+            b"owned elsewhere"
+        );
+        assert_eq!(fs::read(outside_pack.join("INSTALL_OK")).unwrap(), b"1");
+        assert_eq!(
+            fs::read(outside_pack.join("pack-manifest.json")).unwrap(),
+            manifest_bytes
+        );
     }
 
     #[cfg(windows)]
