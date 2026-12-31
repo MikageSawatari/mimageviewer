@@ -751,6 +751,7 @@ mod tests {
         app.poll_stem_lookups();
         let player = app.fs_video_player(idx).unwrap();
         player.complete_audio_readiness_for_test(20.02);
+        player.consume_post_seek_output_for_test();
         assert!(player.is_playing());
         player.set_frozen_position_for_test(20.02);
         app.tick_stem_boundary(idx);
@@ -1160,8 +1161,10 @@ mod tests {
                     .stem_table()
                     .set(1, Source::Original(Reason::Cancelled));
                 player.complete_seek_for_test(0.0);
+                player.consume_post_seek_output_for_test();
                 player.set_playing(play);
                 player.set_frozen_position_for_test(8.0);
+                assert_eq!(player.position_secs(), 8.0);
                 let serial = player.current_seek_serial();
                 assert!(app.prepare_stems_manually(idx));
                 let player = app.fs_video_player(idx).unwrap();
