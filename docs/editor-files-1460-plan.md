@@ -195,7 +195,7 @@ psd.rs    clip.rs    zip_based.rs (kra / ora)
 | ZIP / 予測 | 必要な量だけ展開し、それ以上は展開しない |
 | .clip の `CHNKSQLi` | 256 MiB。位置と長さがファイルの中に収まること |
 | SQLite | 接続を開いた直後、表を調べる前に設定する: 値の長さ 64 MiB・SQL の長さ・列の数・式の深さの上限、`trusted_schema` を無効、防御モード、`cell_size_check=ON`、命令数の打ち切り (`progress_handler`)。`PRAGMA table_list` で種類が `table` の物だけを読む (ビュー・仮想表は読まない)。生成列は `table_xinfo` で除く |
-| .kra / .ora | ファイル 2 GiB まで、項目 100,000 件まで。`mergedimage.png` は、書かれている大きさと、実際に読んだ量の両方を 512 MiB で切る。XML は 4 MiB まで、外部の実体は使わない |
+| .kra / .ora | ZIP の読み取りは `zip` crate を使わず、上限付きの小さい読み取りを自前で持つ。`zip` 2.4.2 は、件数を調べる前に、ファイルが名乗る項目数の分のメモリーを確保するため (`src/read.rs:706`)。必要なのは名前の決まった数件だけ。終端の記録は末尾 65,557 バイトの中だけを探す。ファイル 2 GiB・目次 64 MiB・項目 65,534 件まで、ZIP64 の終端・分割・暗号化は読まない。圧縮は無圧縮と Deflate だけ (`flate2`)。`mergedimage.png` は、書かれている大きさと実際に読んだ量の両方を 512 MiB で切り、CRC を確かめる。XML は 4 MiB まで、外部の実体は使わない |
 | PNG (.clip / .kra / .ora の中身) | 見出しを読んだ時点で画素と辺を調べ、`image` の `Limits` に確保の上限を渡してからデコードする。16bit は 8bit へ |
 | 呼び出し元の `budget` | 出力の上限をこの値まで下げる |
 
@@ -227,7 +227,7 @@ psd.rs    clip.rs    zip_based.rs (kra / ora)
 
 - `rusqlite` 0.31 に機能 `serialize` と `limits` を足す。crate のソースで確かめた: `bundled` が既に `modern_sqlite` を含むので、SQLite (3.45.0) の組み立て方は変わらない。ダウンロードも無い。
 - `moxcms = "0.8.2"` を直接の依存に書く。今も `image` 経由で入っていて、版は変わらない。
-- `zip`・`flate2`・`png`・`quick-xml` は今あるもの。
+- `flate2`・`image`・`quick-xml` は今あるもの。
 - 新しい DLL / exe は無い。
 
 ## 9. 確かめ方
