@@ -1771,6 +1771,19 @@ mod tests {
         std::fs::write(&panic_path, &panic_event).unwrap();
         std::fs::write(&native_path, &native_event).unwrap();
         assert!(report().is_none(), "only trouble during the exit warns");
+
+        // The report about a panic during the exit leaves out the older events.
+        let late = panic_event.replace(
+            &format!(" {ending} 20 1 1"),
+            &format!(" {} 20 1 1", ending + 1),
+        );
+        std::fs::write(&panic_path, late).unwrap();
+        let summary = report()
+            .expect("panic during the exit")
+            .summary()
+            .to_owned();
+        assert!(!summary.contains("画面表示の機能（GPU）"), "{summary}");
+        assert!(summary.contains("プログラム内部のエラー"), "{summary}");
     }
 
     #[test]
