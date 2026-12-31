@@ -159,13 +159,13 @@
 
 ## 3. 決まった後に入れる所
 
-まだ入れていない。CLAUDE.md と AGENTS.md は、利用者の了承を得てから変える。
+「追加済み」のほかは、まだ入れていない。CLAUDE.md と AGENTS.md は、利用者の了承を得てから変える。
 
 | 入れる所 | 文の案 |
 |---|---|
 | `CLAUDE.md`「動きを決めるときは、判断基準に従う」の節の末尾 | `- マウスの操作・ダイアログ・共通の部品を作る / 直すときは、[docs/ui-rules.md](docs/ui-rules.md) の決まりと手本に合わせる。外れるなら理由を設計書に書く。` |
 | `AGENTS.md`「UI And Tests」、behavior-principles の行の次 (今 22,709 バイト、上限 24,000) | `- For mouse actions, dialogs and shared controls, follow docs/ui-rules.md and copy the listed model; state any deviation.` (文書名はバッククォートで囲む。約 130 バイト) |
-| [ui-review-checklist.md](ui-review-checklist.md) §3 に 1 項 | `### 3.10 操作とダイアログの決まり` と、`[ui-rules.md](ui-rules.md) §5 の 7 つを確かめる` の 1 行だけ (中身は写さない) |
+| [ui-review-checklist.md](ui-review-checklist.md) §3 に 1 項 | `### 3.10 操作とダイアログの決まり` と、`[ui-rules.md](ui-rules.md) §5 の 7 つを確かめる` の 1 行だけ (中身は写さない)。**追加済み** |
 | 実装の指示書 (画面を触るもの全部) | `画面: docs/ui-rules.md の「<形の名前>」。手本は <path:関数>。違えてよい所: <なし / 理由>。` |
 | [codex-cli-usage.md](codex-cli-usage.md) のレビュー依頼の UI の段 | `docs/ui-rules.md §5 も確かめ、外れている所を指摘する。ただし今ある画面の、差分が触っていない例外は指摘しない。` |
 | [docs/README.md](README.md) | 3 文書の行を索引に追加済み |
