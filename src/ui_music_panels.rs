@@ -7387,6 +7387,123 @@ mod playback_overflow_tests {
     }
 
     #[test]
+    fn norm_secondary_1377_music_matches_speed_without_changing_normalize_or_popup() {
+        use crate::ring_shortcut::{RightDragContext, RightDragMode, ViewerShortRightClickAction};
+        use crate::ui_fullscreen::side_panel_secondary_input_tests::{
+            frame_with_seek_panel, right,
+        };
+
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+        let hud = egui::Rect::from_min_max(
+            egui::pos2(full.left(), full.bottom() - MUSIC_HUD_HEIGHT),
+            full.max,
+        );
+        for enabled in [false, true] {
+            for initial_popup in [
+                PlaybackPopup::Closed,
+                PlaybackPopup::child(PlaybackChildKind::Norm, MusicControlPlace::Bar),
+            ] {
+                for short_action in [
+                    ViewerShortRightClickAction::ContextMenu,
+                    ViewerShortRightClickAction::CloseFullscreen,
+                ] {
+                    let mut destinations = Vec::new();
+                    for item in [MusicHudItem::Norm, MusicHudItem::Speed] {
+                        let mut app = crate::app::setup_app_for_test();
+                        let path = app.tmp.path().join("1377.flac");
+                        app.items = vec![GridItem::Audio(path)];
+                        app.fullscreen_idx = Some(0);
+                        app.settings.audio_normalize_enabled = enabled;
+                        let boost_level = app.settings.audio_normalize_boost_level;
+                        assert!(!app.fullscreen_seek_overlay_allowed(0, false));
+                        app.music_playback_popup = initial_popup;
+                        app.settings.ring_shortcuts.set_right_drag_mode(
+                            RightDragContext::VideoFullscreen,
+                            RightDragMode::Disabled,
+                        );
+                        app.settings
+                            .ring_shortcuts
+                            .set_viewer_short_right_click_action(
+                                RightDragContext::VideoFullscreen,
+                                short_action.clone(),
+                            );
+                        let ctx = egui::Context::default();
+                        crate::ui_fonts::configure_fonts(&ctx);
+                        let mut pos = egui::Pos2::ZERO;
+                        let mut release_destination = None;
+                        for step in 0..6 {
+                            let events = match step {
+                                4 => vec![egui::Event::PointerMoved(pos), right(pos, true)],
+                                5 => vec![right(pos, false)],
+                                _ => Vec::new(),
+                            };
+                            let (facts, output) = frame_with_seek_panel(
+                                &mut app,
+                                &ctx,
+                                step as f64 / 60.0,
+                                events,
+                                full,
+                                hud,
+                                // Audio has no interactive still-image seek overlay.
+                                false,
+                                |app, ui| {
+                                    app.prepare_music_hud_for_wheel(ui, full, hud, 0);
+                                    let prepared = app.music_hud_runtime.frame.as_ref().unwrap();
+                                    pos = prepared.layout.rects[item as usize].unwrap().center();
+                                    let mut chrome = app.active_music_chrome_view_state(
+                                        0,
+                                        String::new(),
+                                        0.0,
+                                        0.0,
+                                        false,
+                                        false,
+                                    );
+                                    chrome.normalize_ui_state = if enabled {
+                                        crate::video::normalize_types::NormalizeUiState::OnApplied {
+                                            gain_db: -1.0,
+                                        }
+                                    } else {
+                                        crate::video::normalize_types::NormalizeUiState::Off
+                                    };
+                                    app.draw_music_bottom_hud(
+                                        ui,
+                                        hud,
+                                        0,
+                                        &chrome,
+                                        true,
+                                        MusicHudPresentation::Interactive,
+                                    );
+                                },
+                            );
+                            crate::egui_output::discard_headless_output(output);
+                            assert_eq!(app.settings.audio_normalize_enabled, enabled);
+                            assert_eq!(app.settings.audio_normalize_boost_level, boost_level);
+                            assert_eq!(app.music_playback_popup, initial_popup);
+                            if step == 5 {
+                                assert_eq!(facts.egui_click_at, Some(pos));
+                                release_destination = Some((
+                                    facts.short_tap_at == Some(pos),
+                                    facts.close_requested,
+                                    facts.continued,
+                                    app.fs_context_menu_idx == Some(0),
+                                ));
+                            }
+                        }
+                        destinations.push(release_destination.unwrap());
+                    }
+                    assert_eq!(destinations[0], destinations[1]);
+                    let expected = match short_action {
+                        ViewerShortRightClickAction::ContextMenu => (true, false, true, true),
+                        ViewerShortRightClickAction::CloseFullscreen => (true, true, false, false),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(destinations[0], expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn norm_popup_1377_suspended_music_child_does_not_follow_source_change() {
         let mut app = crate::app::setup_app_for_test();
         let old = std::path::PathBuf::from("old.flac");

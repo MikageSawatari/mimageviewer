@@ -2441,6 +2441,23 @@ impl NativeBottomFrontRegions {
             || wheel.is_none_or(|m| !(m.alt || m.ctrl || m.shift || m.mac_cmd || m.command))
                 && self.bar_speed.is_some_and(|r| r.contains(pos))
     }
+    fn child_button_target(
+        self,
+        pos: egui::Pos2,
+        panel_button: Option<egui::Rect>,
+        bar_button: Option<egui::Rect>,
+    ) -> bool {
+        if self.child.is_some_and(|rect| rect.contains(pos)) {
+            return false;
+        }
+        if let Some(panel) = self.panel
+            && panel.contains(pos)
+        {
+            return panel_button.is_some_and(|rect| rect.intersect(panel).contains(pos));
+        }
+        bar_button.is_some_and(|rect| rect.contains(pos))
+    }
+
     fn rectangles(self) -> impl Iterator<Item = egui::Rect> {
         [self.child, self.panel, self.bar_speed]
             .into_iter()
@@ -3283,6 +3300,8 @@ struct NativeEguiOverlayState {
     pending_pointer_termination: Option<NativePointerTermination>,
     /// Start by deferring to App; only this overlay's swallowed presses block a pair.
     previous_primary_press_forwarded: bool,
+    /// The current right-button pair belongs to the Norm control (1377).
+    norm_secondary_press_owned: bool,
     native_touch: crate::video::native_touch::NativeTouchAdapter,
     panorama_pose: Option<PanoPose>,
     video_zoom_scale: Option<f32>,
@@ -6721,7 +6740,10 @@ trait NativeLogicalBatchTarget {
     fn batch_prepare(&mut self) -> Result<(), String>;
     fn batch_input_routing(&self) -> NativeOverlayInputRouting;
     fn batch_take_escape_consumed(&mut self) -> bool;
-    fn batch_push_event(&mut self, event: crate::video::native_window::NativeVideoWindowEvent);
+    fn batch_push_event(
+        &mut self,
+        event: crate::video::native_window::NativeVideoWindowEvent,
+    ) -> NativeOverlayInputDisposition;
     fn batch_push_wheel(
         &mut self,
         wheel: crate::video::native_window::NativeVideoMouseWheelEvent,
@@ -6758,8 +6780,9 @@ pub enum NativeOverlayInputDisposition {
     Routing(NativeOverlayInputRouting),
     /// The presenter converted this wheel into one semantic command.
     Command,
-    /// Presenter-local input (including the OS second press of an overlay-owned
-    /// left press) must not be forwarded to App. Local egui delivery is unchanged.
+    /// Presenter-local input (including the Norm right-button pair and the OS
+    /// second press of an overlay-owned left press) must not be forwarded to App.
+    /// Local egui delivery is unchanged.
     OverlayRegion,
     /// No presenter owner accepted this wheel. The App may receive it only if
     /// the routing snapshot from the same logical segment permits forwarding.
@@ -6883,7 +6906,7 @@ fn run_native_event_batch<T: NativeLogicalBatchTarget>(
             segment_routing = NativeOverlaySegmentRouting::new(target.batch_input_routing());
             logical_input_pending = false;
         } else {
-            target.batch_push_event(event.clone());
+            event_dispositions[event_index] = target.batch_push_event(event.clone());
             segment_routing.observe(target.batch_input_routing());
             ownership_commit_pending |= native_event_requires_ownership_commit(event);
             logical_input_pending |= target.batch_needs_render();
@@ -6953,8 +6976,11 @@ impl NativeLogicalBatchTarget for NativeEguiOverlay {
         std::mem::take(&mut self.side_panel_escape_consumed)
     }
 
-    fn batch_push_event(&mut self, event: crate::video::native_window::NativeVideoWindowEvent) {
-        self.push_native_event(event);
+    fn batch_push_event(
+        &mut self,
+        event: crate::video::native_window::NativeVideoWindowEvent,
+    ) -> NativeOverlayInputDisposition {
+        self.push_native_event(event)
     }
 
     fn batch_push_wheel(
@@ -13077,6 +13103,7 @@ impl NativeEguiOverlayState {
             pending_events: Vec::new(),
             pending_pointer_termination: None,
             previous_primary_press_forwarded: true,
+            norm_secondary_press_owned: false,
             native_touch: crate::video::native_touch::NativeTouchAdapter::default(),
             panorama_pose: None,
             video_zoom_scale: None,
@@ -13844,16 +13871,46 @@ impl NativeEguiOverlayState {
             return false;
         }
         let front = self.bottom_front_regions();
-        if front.child.is_some_and(|rect| rect.contains(pos)) {
+        front.child_button_target(
+            pos,
+            self.bottom_control_placements.child_buttons[PlaybackChildKind::Speed as usize],
+            front.bar_speed,
+        )
+    }
+
+    fn norm_secondary_target(&self, pos: egui::Pos2) -> bool {
+        let kind = PlaybackChildKind::Norm;
+        let panel_button = (self.bottom_control_placements.places
+            [native_child_item(kind) as usize]
+            == Some(NativeControlPlace::Panel))
+        .then_some(self.bottom_control_placements.child_buttons[kind as usize])
+        .flatten();
+        if self.hud_dimmed
+            || !self.bottom_front_regions().child_button_target(
+                pos,
+                panel_button,
+                self.bottom_bar_child_button(kind),
+            )
+        {
             return false;
         }
-        if let Some(panel) = front.panel
-            && panel.contains(pos)
-        {
-            return self.bottom_control_placements.child_buttons[PlaybackChildKind::Speed as usize]
-                .is_some_and(|rect| rect.intersect(panel).contains(pos));
-        }
-        front.bar_speed.is_some_and(|rect| rect.contains(pos))
+        let front_layer = self.egui_ctx.layer_id_at(pos);
+        // A side panel can extend behind the overflow at small viewport sizes.
+        let over_scroll_panel = front_layer.is_some_and(|layer| {
+            layer.order == egui::Order::Foreground
+                && [
+                    egui::Id::unique("native_video_jump_panel"),
+                    egui::Id::unique("native_video_metadata_panel"),
+                ]
+                .contains(&layer.id)
+        });
+        // Egui-owned menus (e.g. the tag context menu) are separate front areas.
+        let egui_menu_covers_button =
+            egui::Popup::current_open_id_for(&self.egui_ctx, self.egui_ctx.viewport_id())
+                .is_some_and(|id| {
+                    front_layer == Some(egui::LayerId::new(egui::Order::Foreground, id))
+                });
+        !self.front_ui_owns_bottom_input(pos, over_scroll_panel) && !egui_menu_covers_button
     }
 
     fn seek_wheel_target(&self, pos: egui::Pos2) -> Option<egui::Rect> {
@@ -13921,6 +13978,48 @@ impl NativeEguiOverlayState {
             || self.window_observation.global_lbutton_down
     }
 
+    fn front_ui_owns_bottom_input(&self, pos: egui::Pos2, over_scroll_panel: bool) -> bool {
+        let modal_dialog_visible = self.bulk_bookmark_dialog.is_some()
+            || self.bookmark_title_edit.is_some()
+            || self.shortcut_help_open;
+        modal_dialog_visible
+            || [
+                native_panorama_projection_popup_hud_rect(
+                    self.more_popup_open,
+                    self.last_drawn_more_popup_rect,
+                ),
+                native_panorama_projection_popup_hud_rect(
+                    self.panorama_projection_popup_open,
+                    self.last_drawn_panorama_projection_popup_rect,
+                ),
+                self.ring_picker_overlay
+                    .as_ref()
+                    .and(self.last_drawn_ring_picker_rect),
+                self.ring_guide_overlay
+                    .as_ref()
+                    .and(self.last_drawn_ring_guide_rect),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|rect| rect.contains(pos))
+            || self.native_touch.first_run_help_visible()
+            || (self.vst3_panel.is_some()
+                && self
+                    .last_drawn_vst3_panel_rect
+                    .is_some_and(|rect| rect.contains(pos)))
+            || over_scroll_panel
+            || audio_track_menu_owns_wheel(
+                self.audio_track_menu_open,
+                self.last_drawn_audio_track_menu_rect,
+                pos,
+            )
+            || audio_track_menu_owns_wheel(
+                self.seek_strip_menu_open,
+                self.last_drawn_seek_strip_menu_rect,
+                pos,
+            )
+    }
+
     fn push_native_wheel_event(
         &mut self,
         wheel: crate::video::native_window::NativeVideoMouseWheelEvent,
@@ -13960,46 +14059,8 @@ impl NativeEguiOverlayState {
         // latches as the logical pass that will consume this event.
         self.update_side_panel_hover_latches();
         let over_scroll_panel = self.pointer_over_scroll_panel(pos);
-        let modal_dialog_visible = self.bulk_bookmark_dialog.is_some()
-            || self.bookmark_title_edit.is_some()
-            || self.shortcut_help_open;
         let pixels_per_point = self.pixels_per_point.max(f32::MIN_POSITIVE);
-        let front_ui_owns_wheel = modal_dialog_visible
-            || [
-                native_panorama_projection_popup_hud_rect(
-                    self.more_popup_open,
-                    self.last_drawn_more_popup_rect,
-                ),
-                native_panorama_projection_popup_hud_rect(
-                    self.panorama_projection_popup_open,
-                    self.last_drawn_panorama_projection_popup_rect,
-                ),
-                self.ring_picker_overlay
-                    .as_ref()
-                    .and(self.last_drawn_ring_picker_rect),
-                self.ring_guide_overlay
-                    .as_ref()
-                    .and(self.last_drawn_ring_guide_rect),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|rect| rect.contains(pos))
-            || self.native_touch.first_run_help_visible()
-            || (self.vst3_panel.is_some()
-                && self
-                    .last_drawn_vst3_panel_rect
-                    .is_some_and(|rect| rect.contains(pos)))
-            || over_scroll_panel
-            || audio_track_menu_owns_wheel(
-                self.audio_track_menu_open,
-                self.last_drawn_audio_track_menu_rect,
-                pos,
-            )
-            || audio_track_menu_owns_wheel(
-                self.seek_strip_menu_open,
-                self.last_drawn_seek_strip_menu_rect,
-                pos,
-            );
+        let front_ui_owns_wheel = self.front_ui_owns_bottom_input(pos, over_scroll_panel);
         if front_ui_owns_wheel {
             self.wheel_remainder = WheelRemainder::None;
             self.pending_events.push(egui::Event::PointerMoved(pos));
@@ -14121,7 +14182,44 @@ impl NativeEguiOverlayState {
         self.dirty = true;
     }
 
-    fn push_native_event(&mut self, event: crate::video::native_window::NativeVideoWindowEvent) {
+    fn push_native_event(
+        &mut self,
+        event: crate::video::native_window::NativeVideoWindowEvent,
+    ) -> NativeOverlayInputDisposition {
+        use crate::video::native_window::{NativeVideoMouseButton, NativeVideoWindowEvent};
+        let mut disposition = NativeOverlayInputDisposition::default();
+        if let NativeVideoWindowEvent::MouseButton(button) = &event
+            && button.button == NativeVideoMouseButton::Right
+        {
+            let pos = self.native_pos(button.x, button.y);
+            let owned = if button.down {
+                self.norm_secondary_press_owned = self.norm_secondary_target(pos);
+                self.norm_secondary_press_owned
+            } else {
+                let owned = std::mem::take(&mut self.norm_secondary_press_owned);
+                if owned
+                    && !matches!(
+                        button.receipt.origin,
+                        crate::mouse_seek_debug::NativeVideoInputOrigin::Win32MouseCleanup { .. }
+                    )
+                    && !self.normalize_state.ui_state.modal_active()
+                    && self.norm_secondary_target(pos)
+                {
+                    self.pending_overlay_commands
+                        .push(NativeOverlayCommand::NormPopup(NormPopupAction::Disable));
+                    self.dirty = true;
+                }
+                owned
+            };
+            if owned {
+                disposition = NativeOverlayInputDisposition::OverlayRegion;
+            }
+        }
+        self.deliver_native_event(event);
+        disposition
+    }
+
+    fn deliver_native_event(&mut self, event: crate::video::native_window::NativeVideoWindowEvent) {
         use crate::video::native_window::{
             NativeVideoImeEvent, NativeVideoMouseButton, NativeVideoWindowEvent as NativeEvent,
         };
@@ -14799,19 +14897,21 @@ impl NativeEguiOverlayState {
         )
     }
 
-    fn bottom_front_regions(&self) -> NativeBottomFrontRegions {
-        let speed = (self.bottom_hud_visible
+    fn bottom_bar_child_button(&self, kind: PlaybackChildKind) -> Option<egui::Rect> {
+        (self.bottom_hud_visible
             && !self.hud_dimmed
             && self.tile_overlay.is_none()
             && self.navigation_preview.is_none()
-            && !matches!(
-                self.normalize_state.ui_state,
-                crate::video::normalize_types::NormalizeUiState::Scanning
-            )
-            && self.bottom_control_placements.places[super::bottom_hud::Item::Speed as usize]
+            && self.bottom_control_placements.places[native_child_item(kind) as usize]
                 == Some(NativeControlPlace::Bar))
-        .then_some(self.bottom_control_placements.child_buttons[PlaybackChildKind::Speed as usize])
-        .flatten();
+        .then_some(self.bottom_control_placements.child_buttons[kind as usize])
+        .flatten()
+    }
+
+    fn bottom_front_regions(&self) -> NativeBottomFrontRegions {
+        let speed = (!self.normalize_state.ui_state.modal_active())
+            .then(|| self.bottom_bar_child_button(PlaybackChildKind::Speed))
+            .flatten();
         native_bottom_front_regions(
             self.visible_playback_popup(),
             self.last_drawn_child_popup_rect,
@@ -21035,14 +21135,10 @@ fn draw_native_falling_control(
             );
             let before = popup.child_open(PlaybackChildKind::Norm);
             let mut open = before;
-            if !is_scanning {
-                if norm_resp.clicked() {
-                    open = !open;
-                    if open && !view.norm_popup.enabled {
-                        commands.push(NativeOverlayCommand::NormPopup(NormPopupAction::Enable));
-                    }
-                } else if norm_resp.secondary_clicked() {
-                    commands.push(NativeOverlayCommand::NormPopup(NormPopupAction::Disable));
+            if !is_scanning && norm_resp.clicked() {
+                open = !open;
+                if open && !view.norm_popup.enabled {
+                    commands.push(NativeOverlayCommand::NormPopup(NormPopupAction::Enable));
                 }
             }
             if !open {
@@ -21758,6 +21854,322 @@ mod chrome_suppression_interaction_tests {
                 .center()
         }
 
+        fn right_1377(pos: egui::Pos2, down: bool) -> NativeVideoWindowEvent {
+            NativeVideoWindowEvent::MouseButton(NativeVideoMouseButtonEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(1377),
+                owner: crate::video::native_window::test_mouse_input_owner(),
+                button: NativeVideoMouseButton::Right,
+                down,
+                double_click: false,
+                x: pos.x.round() as i32,
+                y: pos.y.round() as i32,
+                shift: false,
+                ctrl: false,
+                #[cfg(feature = "test-script")]
+                smoke_metadata: None,
+            })
+        }
+
+        fn right_batch_1377(
+            target: &mut CpuOverlayBatchTarget,
+            events: &[NativeVideoWindowEvent],
+            together: bool,
+            forwarding: &[bool],
+        ) -> usize {
+            assert_eq!(events.len(), forwarding.len());
+            let mut disables = 0;
+            let chunk_size = if together { events.len() } else { 1 };
+            for (chunk, expected) in events.chunks(chunk_size).zip(forwarding.chunks(chunk_size)) {
+                let run = run_native_event_batch(target, chunk).unwrap();
+                let outcome = NativeOverlayInputOutcome {
+                    routing: run.routing,
+                    event_dispositions: run.event_dispositions,
+                    commands: run.commands,
+                    window_intents: run.window_intents,
+                    hud_regions: Vec::new(),
+                    #[cfg(feature = "test-script")]
+                    ui_smoke_command_attributions: Vec::new(),
+                };
+                for (index, event) in chunk.iter().enumerate() {
+                    assert_eq!(
+                        outcome.should_forward_to_ui(index, event),
+                        expected[index],
+                        "{event:?}"
+                    );
+                    if !expected[index] {
+                        assert_eq!(
+                            outcome.event_dispositions[index],
+                            NativeOverlayInputDisposition::OverlayRegion
+                        );
+                    }
+                }
+                for command in outcome.commands {
+                    if let NativeOverlayCommand::NormPopup(action) = command {
+                        assert_eq!(action, NormPopupAction::Disable);
+                        assert!(chunk.iter().any(|event| matches!(
+                            event,
+                            NativeVideoWindowEvent::MouseButton(button) if !button.down
+                        )));
+                        disables += 1;
+                    }
+                }
+            }
+            disables
+        }
+
+        fn right_target_1377(place: NativeControlPlace) -> CpuOverlayBatchTarget {
+            let mut state = narrow();
+            if place == NativeControlPlace::Panel {
+                open_panel(&mut state);
+            } else {
+                state.resize_dimensions(2000, 720);
+                for _ in 0..4 {
+                    frame(&mut state);
+                }
+            }
+            let mut target = CpuOverlayBatchTarget::new(false);
+            target.state = state;
+            target
+        }
+
+        #[test]
+        fn norm_secondary_1377_bar_and_overflow_batch_forwarding() {
+            use crate::video::normalize_types::{NormalizeOverlayState, NormalizeUiState};
+            for place in [NativeControlPlace::Bar, NativeControlPlace::Panel] {
+                for together in [true, false] {
+                    for enabled in [true, false] {
+                        let mut target = right_target_1377(place);
+                        let mut normalize = NormalizeOverlayState::default();
+                        normalize.popup.enabled = enabled;
+                        normalize.ui_state = if enabled {
+                            NormalizeUiState::OnApplied { gain_db: -1.0 }
+                        } else {
+                            NormalizeUiState::Off
+                        };
+                        target.state.set_normalize_state(normalize);
+                        for _ in 0..4 {
+                            frame(&mut target.state);
+                        }
+                        let norm = control(&target.state, Item::Norm, place);
+                        let speed = control(&target.state, Item::Speed, place);
+                        let norm_rect = target.state.bottom_control_placements.child_buttons
+                            [PlaybackChildKind::Norm as usize]
+                            .unwrap();
+                        // Egui may expand a widget's interaction hitbox into this gap.
+                        let norm_edge_outside = egui::pos2(norm_rect.left().ceil() - 1.0, norm.y);
+                        let margin = if place == NativeControlPlace::Panel {
+                            target.state.last_drawn_overflow_panel_rect.unwrap().min
+                                + egui::vec2(3.0, 3.0)
+                        } else {
+                            egui::pos2(2.0, norm.y)
+                        };
+                        for (pos, forwarded, count) in [
+                            (norm, false, 1),
+                            (speed, true, 0),
+                            (norm_edge_outside, true, 0),
+                            (margin, true, 0),
+                        ] {
+                            let events = [right_1377(pos, true), right_1377(pos, false)];
+                            assert_eq!(
+                                right_batch_1377(
+                                    &mut target,
+                                    &events,
+                                    together,
+                                    &[forwarded, forwarded],
+                                ),
+                                count,
+                                "{place:?}, {pos:?}, together={together}, enabled={enabled}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn norm_secondary_1377_press_owner_survives_crossing_and_cleanup() {
+            for place in [NativeControlPlace::Bar, NativeControlPlace::Panel] {
+                for together in [true, false] {
+                    let mut target = right_target_1377(place);
+                    let norm = control(&target.state, Item::Norm, place);
+                    let speed = control(&target.state, Item::Speed, place);
+                    for (down, up, forwarded) in [(norm, speed, false), (speed, norm, true)] {
+                        assert_eq!(
+                            right_batch_1377(
+                                &mut target,
+                                &[right_1377(down, true), right_1377(up, false)],
+                                together,
+                                &[forwarded, forwarded],
+                            ),
+                            0
+                        );
+                    }
+
+                    let mut cleanup = right_1377(norm, false);
+                    if let NativeVideoWindowEvent::MouseButton(button) = &mut cleanup {
+                        button.receipt.origin =
+                            crate::mouse_seek_debug::NativeVideoInputOrigin::Win32MouseCleanup {
+                                window_source: NativeVideoWindowSource::Hud,
+                                receiver_hwnd: 1,
+                                cause_message: 0x0215,
+                            };
+                    }
+                    assert_eq!(
+                        right_batch_1377(
+                            &mut target,
+                            &[right_1377(norm, true), cleanup],
+                            together,
+                            &[false, false],
+                        ),
+                        0
+                    );
+                    assert!(!target.state.norm_secondary_press_owned);
+
+                    // A second OS press must classify its own position, even when marked double-click.
+                    let mut second_down = right_1377(speed, true);
+                    if let NativeVideoWindowEvent::MouseButton(button) = &mut second_down {
+                        button.double_click = true;
+                    }
+                    assert_eq!(
+                        right_batch_1377(
+                            &mut target,
+                            &[
+                                right_1377(norm, true),
+                                right_1377(norm, false),
+                                second_down,
+                                right_1377(speed, false),
+                            ],
+                            together,
+                            &[false, false, true, true],
+                        ),
+                        1
+                    );
+                    assert!(!target.state.norm_secondary_press_owned);
+
+                    let mut second_down = right_1377(norm, true);
+                    if let NativeVideoWindowEvent::MouseButton(button) = &mut second_down {
+                        button.double_click = true;
+                    }
+                    assert_eq!(
+                        right_batch_1377(
+                            &mut target,
+                            &[
+                                right_1377(speed, true),
+                                right_1377(speed, false),
+                                second_down,
+                                right_1377(norm, false),
+                            ],
+                            together,
+                            &[true, true, false, false],
+                        ),
+                        1
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn norm_secondary_1377_press_owner_survives_leaving_the_hud() {
+            for place in [NativeControlPlace::Bar, NativeControlPlace::Panel] {
+                for together in [true, false] {
+                    for starts_on_norm in [true, false] {
+                        let mut target = right_target_1377(place);
+                        let norm = control(&target.state, Item::Norm, place);
+                        let canvas = egui::pos2(10.0, 100.0);
+                        let (down, up) = if starts_on_norm {
+                            (norm, canvas)
+                        } else {
+                            (canvas, norm)
+                        };
+                        assert_eq!(
+                            right_batch_1377(
+                                &mut target,
+                                &[right_1377(down, true), right_1377(up, false)],
+                                together,
+                                &[!starts_on_norm, !starts_on_norm],
+                            ),
+                            0
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn norm_secondary_1377_scanning_dimmed_and_front_popup() {
+            use crate::video::normalize_types::{NormalizeOverlayState, NormalizeUiState};
+            let mut target = right_target_1377(NativeControlPlace::Bar);
+            target.state.set_normalize_state(NormalizeOverlayState {
+                ui_state: NormalizeUiState::Scanning,
+                progress: Some(Default::default()),
+                ..Default::default()
+            });
+            for _ in 0..4 {
+                frame(&mut target.state);
+            }
+            let norm = control(&target.state, Item::Norm, NativeControlPlace::Bar);
+            let events = [right_1377(norm, true), right_1377(norm, false)];
+            assert_eq!(
+                right_batch_1377(&mut target, &events, true, &[false, false]),
+                0
+            );
+            target
+                .state
+                .set_normalize_state(NormalizeOverlayState::default());
+            for _ in 0..4 {
+                frame(&mut target.state);
+            }
+            assert_eq!(
+                right_batch_1377(&mut target, &events[..1], true, &[false]),
+                0
+            );
+            target.state.set_hud_dimmed(true, 41);
+            assert_eq!(
+                right_batch_1377(&mut target, &events[1..], true, &[false]),
+                0
+            );
+            assert_eq!(
+                right_batch_1377(&mut target, &events, false, &[true, true]),
+                0
+            );
+
+            for place in [NativeControlPlace::Bar, NativeControlPlace::Panel] {
+                let mut target = right_target_1377(place);
+                let norm = control(&target.state, Item::Norm, place);
+                // Simulate an actual drawn child frame overlapping the Norm hit rect.
+                target.state.playback_popup = PlaybackPopup::child(PlaybackChildKind::Speed, place);
+                target.state.last_drawn_child_popup_rect =
+                    target.state.bottom_control_placements.child_buttons
+                        [PlaybackChildKind::Norm as usize];
+                assert_eq!(
+                    right_batch_1377(
+                        &mut target,
+                        &[right_1377(norm, true), right_1377(norm, false)],
+                        true,
+                        &[true, true],
+                    ),
+                    0
+                );
+                if place == NativeControlPlace::Panel {
+                    target.state.playback_popup = PlaybackPopup::Overflow;
+                    let panel = target.state.last_drawn_overflow_panel_rect.unwrap();
+                    target.state.last_drawn_overflow_panel_rect = Some(egui::Rect::from_min_max(
+                        panel.min,
+                        egui::pos2(panel.right(), norm.y - 2.0),
+                    ));
+                    assert_eq!(
+                        right_batch_1377(
+                            &mut target,
+                            &[right_1377(norm, true), right_1377(norm, false)],
+                            true,
+                            &[true, true],
+                        ),
+                        0
+                    );
+                }
+            }
+        }
+
         #[test]
         fn playback_overflow_native_more_child_selection_regions_and_toggle() {
             let mut state = narrow();
@@ -22096,7 +22508,7 @@ mod chrome_suppression_interaction_tests {
         }
 
         #[test]
-        fn playback_overflow_native_panel_loop_ab_frame_volume_and_norm() {
+        fn playback_overflow_native_panel_loop_ab_frame_volume_and_norm_1377() {
             let mut state = narrow();
             open_panel(&mut state);
             for (item, expected) in [(Item::Loop, 0), (Item::AbRepeat, 1), (Item::NextFrame, 2)] {
@@ -22140,16 +22552,18 @@ mod chrome_suppression_interaction_tests {
                     .all(|c| !matches!(c, NativeOverlayCommand::SetVolume { persist: true, .. }))
             );
             // Compare the complete native secondary-button path on both placements.
+            let mut target = CpuOverlayBatchTarget::new(false);
+            target.state = state;
             let mut counts = Vec::new();
             for panel in [true, false] {
                 if !panel {
-                    state.resize_dimensions(2000, 720);
+                    target.state.resize_dimensions(2000, 720);
                     for _ in 0..4 {
-                        frame(&mut state);
+                        frame(&mut target.state);
                     }
                 }
                 let pos = control(
-                    &state,
+                    &target.state,
                     Item::Norm,
                     if panel {
                         NativeControlPlace::Panel
@@ -22157,30 +22571,13 @@ mod chrome_suppression_interaction_tests {
                         NativeControlPlace::Bar
                     },
                 );
-                pointer(&mut state, pos);
-                frame(&mut state);
-                let mut commands = Vec::new();
-                for pressed in [true, false] {
-                    state.pending_events.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Secondary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                    commands.extend(frame(&mut state).commands.clone());
-                }
-                assert!(!commands.iter().any(|c| matches!(
-                    c,
-                    NativeOverlayCommand::NormPopup(NormPopupAction::Enable)
-                )));
-                counts.push(
-                    commands
-                        .iter()
-                        .filter(|c| {
-                            matches!(c, NativeOverlayCommand::NormPopup(NormPopupAction::Disable))
-                        })
-                        .count(),
-                );
+                let events = [right_1377(pos, true), right_1377(pos, false)];
+                counts.push(right_batch_1377(
+                    &mut target,
+                    &events,
+                    false,
+                    &[false, false],
+                ));
             }
             assert_eq!(counts, vec![1, 1]);
         }
@@ -27077,8 +27474,11 @@ mod chrome_suppression_interaction_tests {
         fn batch_take_escape_consumed(&mut self) -> bool {
             std::mem::take(&mut self.state.side_panel_escape_consumed)
         }
-        fn batch_push_event(&mut self, event: NativeVideoWindowEvent) {
-            self.state.push_native_event(event);
+        fn batch_push_event(
+            &mut self,
+            event: NativeVideoWindowEvent,
+        ) -> NativeOverlayInputDisposition {
+            self.state.push_native_event(event)
         }
         fn batch_push_wheel(
             &mut self,
@@ -33097,7 +33497,10 @@ let ctx = &root_ui.ctx().clone();
             std::mem::take(&mut self.escape_consumed)
         }
 
-        fn batch_push_event(&mut self, event: NativeVideoWindowEvent) {
+        fn batch_push_event(
+            &mut self,
+            event: NativeVideoWindowEvent,
+        ) -> NativeOverlayInputDisposition {
             if let NativeVideoWindowEvent::MouseButton(button) = &event {
                 let pos = egui::pos2(button.x as f32, button.y as f32);
                 let egui_button = match button.button {
@@ -33147,15 +33550,16 @@ let ctx = &root_ui.ctx().clone();
                     self.shortcut_help_open = false;
                     self.escape_consumed = true;
                     self.dirty = true;
-                    return;
+                    return NativeOverlayInputDisposition::default();
                 }
                 if key.virtual_key == 0x70 {
                     self.shortcut_help_open = true;
                     self.dirty = true;
-                    return;
+                    return NativeOverlayInputDisposition::default();
                 }
             }
             self.dirty = true;
+            NativeOverlayInputDisposition::default()
         }
 
         fn batch_push_wheel(
