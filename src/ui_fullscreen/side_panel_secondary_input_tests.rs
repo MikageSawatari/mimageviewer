@@ -76,6 +76,7 @@ pub(crate) fn frame(
         viewport(),
         StillSeekGeometry::bar_only().panel_rect(viewport()),
         true,
+        false,
         |_, ui| draw_panel(ui),
     )
 }
@@ -89,6 +90,8 @@ pub(crate) fn frame_with_seek_panel(
     full_rect: egui::Rect,
     seek_panel_rect: egui::Rect,
     seek_panel_interactive: bool,
+    // The music view still draws the frame that requested the close.
+    draw_on_close: bool,
     mut draw_panel: impl FnMut(&mut App, &mut egui::Ui),
 ) -> (FrameFacts, egui::FullOutput) {
     let mut facts = FrameFacts::default();
@@ -143,7 +146,7 @@ pub(crate) fn frame_with_seek_panel(
             let outcome = app.apply_fs_secondary_input(&ctx, action, chrome);
             facts.close_requested = matches!(outcome, FsSecondaryInputOutcome::CloseRequested);
             facts.continued = matches!(outcome, FsSecondaryInputOutcome::Continue);
-            if facts.continued {
+            if facts.continued || draw_on_close {
                 draw_panel(app, ui);
             }
         },

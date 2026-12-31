@@ -7446,6 +7446,7 @@ mod playback_overflow_tests {
                                 hud,
                                 // Audio has no interactive still-image seek overlay.
                                 false,
+                                true,
                                 |app, ui| {
                                     app.prepare_music_hud_for_wheel(ui, full, hud, 0);
                                     let prepared = app.music_hud_runtime.frame.as_ref().unwrap();
