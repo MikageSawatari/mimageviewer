@@ -20833,6 +20833,41 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn section1453_remote_reads_stored_conceal_mask_before_shrinking() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let page = data.path().join("conceal-page.png");
+        let key = crate::edit_source::page_key_for_remote(&page, &RemoteSubresource::File).unwrap();
+        let db = crate::conceal_db::ConcealDb::open_at(&data.path().join("conceal.db")).unwrap();
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        db.set(&key, &bitmap, &[], 7, 5).unwrap();
+        drop(db);
+        let settings = crate::settings::Settings::default();
+        let mut render_settings =
+            crate::settings_db::AdjustmentRenderSettings::from_settings(&settings);
+        render_settings.conceal_preset.conceal_type = crate::conceal::ConcealType::BlackFill;
+        render_settings.conceal_preset.fill_opacity_percent = 100;
+        let engine = ContainerEngine::new(settings);
+        let context = WorkerContext::open();
+        let edits = engine
+            .prepare_remote_edits(&key, &render_settings, &context)
+            .unwrap();
+        let loaded = edits.conceal.as_ref().unwrap();
+        assert_eq!(loaded.size, [7, 5]);
+        assert_eq!(loaded.bitmap, bitmap);
+        let source = Arc::new(egui::ColorImage::filled([3, 2], egui::Color32::WHITE));
+        let result = engine
+            .execute_remote_edits(source, edits, &Arc::new(AtomicBool::new(false)))
+            .unwrap();
+        assert_eq!(result.pixels.pixels()[5], egui::Color32::BLACK);
+        assert!(
+            result.pixels.pixels()[..5]
+                .iter()
+                .all(|p| *p == egui::Color32::WHITE)
+        );
+    }
+
+    #[test]
     fn remote_virtual_page_identity_uses_the_app_adjustment_keys_and_container_location() {
         let container = PathBuf::from("C:/books/nested/book.zip");
         let zip_address = RemoteAddress {

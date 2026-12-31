@@ -45810,7 +45810,9 @@ impl App {
 
         let applied = match owner {
             EditBrushRadiusOwner::Conceal => {
-                let max = (self.conceal_mask_size[0].max(self.conceal_mask_size[1]) as f32 / 5.0)
+                let max = (self.conceal_tool_image_size()[0].max(self.conceal_tool_image_size()[1])
+                    as f32
+                    / 5.0)
                     .max(1.0);
                 crate::ui_helpers::apply_brush_radius_wheel(
                     ctx,
@@ -68892,8 +68894,14 @@ impl App {
         }
         let key = self.page_path_key(idx)?;
         let db = self.conceal_db.as_ref()?;
-        let (mut bitmap, shapes) = db.get_full(&key, w, h)?;
-        crate::mask_db::rasterize_shapes_into(&mut bitmap, &shapes, w, h);
+        let (bitmap, shapes, size) = db.get_full_checked(&key).ok().flatten()?;
+        let bitmap = crate::conceal_db::composite_for_image(
+            &bitmap,
+            &shapes,
+            size,
+            [w, h],
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
         if bitmap.iter().any(|&b| b) {
             Some(bitmap)
         } else {
@@ -72288,6 +72296,27 @@ mod standalone_taskbar_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn section1453_capture_export_mask_preserves_odd_edge() {
+        let mut env = crate::app::setup_app_for_test();
+        let page = env.tmp.path().join("capture-mask.png");
+        let app = &mut env.app;
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        let key = app.page_path_key(0).unwrap();
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        app.conceal_db
+            .as_ref()
+            .unwrap()
+            .set(&key, &bitmap, &[], 7, 5)
+            .unwrap();
+        app.conceal_pages.insert(0);
+        assert_eq!(
+            app.conceal_composite_mask_for_export(0, 3, 2),
+            Some(vec![false, false, false, false, false, true])
+        );
+    }
+
     #[test]
     fn depth_panel_shortcut_suffix_preserves_plain_and_bracket_keys() {
         assert_eq!(

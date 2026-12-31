@@ -459,6 +459,40 @@ fn mask_detect_zero_and_cancel_do_not_change_masks_documents_or_history() {
 }
 
 #[test]
+fn section1453_conceal_detection_accepts_mismatched_size_and_maps_box_and_patch() {
+    let mut app = mask_detect_fixture(MaskDetectTool::Conceal);
+    app.conceal_mask_size = [13, 11];
+    app.conceal_mask = Some(vec![false; 143]);
+    let request = app
+        .capture_mask_detect_request(MaskDetectTool::Conceal)
+        .unwrap();
+    let mut output = mask_detect_output();
+    let expected_shape = mask_detect_output()
+        .boxes
+        .into_iter()
+        .next()
+        .unwrap()
+        .into_shape();
+    let mut expected_shape = expected_shape;
+    expected_shape.scale_xy(13.0 / 8.0, 11.0 / 8.0);
+    output.patches.push(MaskPatch {
+        x: 7,
+        y: 7,
+        w: 1,
+        h: 1,
+        bits: vec![true],
+    });
+    mask_detect_queue(&mut app, request, output);
+    app.poll_mask_detect(&egui::Context::default());
+    assert_eq!(app.conceal_shapes, vec![expected_shape]);
+    assert!(app.conceal_mask.as_ref().unwrap()[142]);
+    assert!(app.undo_conceal());
+    assert!(app.conceal_shapes.is_empty());
+    assert_eq!(app.conceal_mask_size, [13, 11]);
+    assert!(app.conceal_mask.as_ref().unwrap().iter().all(|b| !b));
+}
+
+#[test]
 fn mask_detect_stale_identity_size_source_and_edit_session_are_discarded() {
     for tool in MASK_DETECT_TOOLS {
         for mismatch in 0..6 {

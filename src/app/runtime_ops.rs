@@ -591,6 +591,7 @@ impl App {
         self.save_all_video_resume_positions();
         #[cfg(windows)]
         self.save_detached_video_resume_positions_for_exit();
+        self.commit_open_page_edits_for_exit();
         self.persist_window_state_and_flush(crate::app::PersistScope::ProcessIsStopping);
         // Metadata cancellation has harvested its committed batch and the last normal
         // resume has been enqueued. Only the outer process owner joins the shift FIFO.

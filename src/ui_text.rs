@@ -2124,6 +2124,29 @@ impl App {
         self.save_comic_objects(idx, &key, &objs);
     }
 
+    /// Process exit needs a save only when the working document differs from disk.
+    pub(crate) fn commit_text_page_for_exit(&mut self) -> bool {
+        if !self.text_mode {
+            return false;
+        }
+        let Some(key) = self.fullscreen_idx.and_then(|idx| self.page_path_key(idx)) else {
+            return false;
+        };
+        let Some(objects) = self.comic_docs.get(&key) else {
+            return false;
+        };
+        let unchanged = match self.comic_db.as_ref().map(|db| db.get_checked_strict(&key)) {
+            Some(Ok(Some(saved))) => &saved == objects,
+            Some(Ok(None)) => objects.is_empty(),
+            _ => false,
+        };
+        if unchanged {
+            return false;
+        }
+        self.commit_text_page();
+        true
+    }
+
     pub(crate) fn reset_text_mode(&mut self) {
         self.cancel_original_material_entry_intents(None);
         let was_text_mode = self.text_mode;

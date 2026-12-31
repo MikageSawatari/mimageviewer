@@ -312,27 +312,28 @@ pub(crate) fn materialize_conceal(
     edit: ConcealMaterialize,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Arc<egui::ColorImage>, EditSourceError> {
-    let mut mask = resize_mask_snapshot(edit.mask, source.resolution(), cancel)?;
-    if !crate::mask_db::rasterize_shapes_into_cancel(
-        &mut mask.bitmap,
-        &mask.shapes,
-        source.resolution()[0],
-        source.resolution()[1],
-        cancel,
-    ) {
-        return Ok(Arc::clone(source));
-    }
-    if !mask.bitmap.iter().any(|&bit| bit) {
-        return Ok(Arc::clone(source));
-    }
-    Ok(crate::conceal_compose::compose_with_preset_cancel(
-        source,
-        &mask.bitmap,
-        &edit.preset,
+    let mask = crate::conceal_db::composite_for_image(
+        &edit.mask.bitmap,
+        &edit.mask.shapes,
+        edit.mask.size,
+        source.resolution(),
         cancel,
     )
-    .map(Arc::new)
-    .unwrap_or_else(|| Arc::clone(source)))
+    .ok_or_else(|| {
+        if cancel.load(Ordering::Relaxed) {
+            EditSourceError::Cancelled
+        } else {
+            EditSourceError::InvalidMask("mask size mismatch".into())
+        }
+    })?;
+    if !mask.iter().any(|&bit| bit) {
+        return Ok(Arc::clone(source));
+    }
+    Ok(
+        crate::conceal_compose::compose_with_preset_cancel(source, &mask, &edit.preset, cancel)
+            .map(Arc::new)
+            .unwrap_or_else(|| Arc::clone(source)),
+    )
 }
 
 pub(crate) fn resize_mask_snapshot(
@@ -555,6 +556,44 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(result, EditSourceResult::Pending));
+    }
+
+    #[test]
+    fn section1453_remote_and_export_keep_single_pixel_from_large_mask() {
+        let raw = Arc::new(egui::ColorImage::filled([3, 2], egui::Color32::WHITE));
+        let mut preset = crate::conceal::ConcealPreset::default();
+        preset.conceal_type = crate::conceal::ConcealType::BlackFill;
+        preset.fill_opacity_percent = 100;
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        let mask = MaskSnapshot {
+            bitmap: bitmap.clone(),
+            shapes: vec![],
+            size: [7, 5],
+        };
+        let actual = materialize_conceal(
+            &raw,
+            ConcealMaterialize { mask, preset },
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(actual.pixels()[5], egui::Color32::BLACK);
+        assert!(
+            actual.pixels()[..5]
+                .iter()
+                .all(|p| *p == egui::Color32::WHITE)
+        );
+        assert!(
+            crate::books::book_mask_has_covered_pixel(
+                &crate::books::BookMaskSnapshot {
+                    bitmap,
+                    shapes: vec![],
+                    size: [7, 5]
+                },
+                [3, 2]
+            )
+            .unwrap()
+        );
     }
 
     #[test]

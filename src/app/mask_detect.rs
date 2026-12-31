@@ -840,7 +840,9 @@ impl App {
             return None;
         }
         let (idx, source, mask_size, source_kind) = self.mask_detect_source(tool)?;
-        if source.resolution() != mask_size || mask_size.contains(&0) {
+        if (tool != MaskDetectTool::Conceal && source.resolution() != mask_size)
+            || mask_size.contains(&0)
+        {
             self.show_mask_detect_error("画像とマスクの大きさが一致しません".to_string());
             return None;
         }
@@ -1015,7 +1017,7 @@ impl App {
         };
         if self.page_path_key(idx).as_deref() != Some(request.page_key.as_str())
             || size != request.mask_size
-            || source.resolution() != size
+            || (tool != MaskDetectTool::Conceal && source.resolution() != size)
             || !Arc::ptr_eq(&source, &request.source)
         {
             return false;
@@ -1066,9 +1068,11 @@ impl App {
             MaskDetectTarget::Erase { .. } => {
                 self.apply_mask_detect_to_erase(shapes, &output.patches)
             }
-            MaskDetectTarget::Conceal { .. } => {
-                self.apply_mask_detect_to_conceal(shapes, &output.patches)
-            }
+            MaskDetectTarget::Conceal { .. } => self.apply_mask_detect_to_conceal(
+                shapes,
+                &output.patches,
+                request.source.resolution(),
+            ),
             MaskDetectTarget::LocalAdjust {
                 owner,
                 document,
