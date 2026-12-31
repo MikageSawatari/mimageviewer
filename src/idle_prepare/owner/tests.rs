@@ -1614,6 +1614,73 @@ fn gpu_candidate_survives_warmup_and_running_model_releases_before_next_search()
 }
 
 #[test]
+fn gpu_transient_failure_releases_running_model_and_resumes_after_two_low_samples() {
+    use super::super::gpu::{CounterFailure, Counters, FailureSite, GpuGate, MemoryByKind, Sample};
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Samples(VecDeque<Sample>, Arc<AtomicUsize>);
+    impl Counters for Samples {
+        fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.pop_front().expect("unexpected GPU sample")
+        }
+    }
+    let low = Sample::Valid {
+        utilization: 1.0,
+        video_decode_busy: false,
+        memory: MemoryByKind::auto_tag(u64::MAX),
+    };
+    let failure = Sample::Unavailable(CounterFailure {
+        site: FailureSite::Collect,
+        code: 1,
+    });
+    let reads = Arc::new(AtomicUsize::new(0));
+    let h = MultiHarness::with_options(
+        policy(),
+        &[Kind::AutoTag],
+        false,
+        None,
+        Some(GpuGate::new(Box::new(Samples(
+            VecDeque::from([low, low, failure, low, low]),
+            reads.clone(),
+        )))),
+    );
+    let interval = Duration::from_secs(5);
+    let start = *h.clock.now.lock().unwrap();
+    let advance = |deadline| {
+        while h.deadlines.recv_timeout(LIMIT).unwrap() != deadline {}
+        *h.clock.now.lock().unwrap() = deadline;
+        h.owner.condition_waker()();
+    };
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|r| *r == WaitReason::GpuMeasuring);
+    advance(start + interval);
+    let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+        panic!("expected initial creation")
+    };
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    *h.clock.now.lock().unwrap() = start + interval * 2;
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
+    h.wait(|r| *r == WaitReason::GpuMeasuring);
+    advance(start + interval * 3);
+    // A single successful sample must still leave the model released.
+    advance(start + interval * 4);
+    let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {
+        panic!("expected creation after two valid low samples")
+    };
+    assert_eq!(reads.load(Ordering::SeqCst), 5);
+    reply.send(Ok(CreateOutcome::Created)).unwrap();
+    h.search(Kind::AutoTag).send(Ok(Search::Exhausted)).unwrap();
+    h.release().send(Ok(())).unwrap();
+    h.wait(|r| *r == WaitReason::NoRemaining);
+    h.finish();
+}
+
+#[test]
 fn gpu_inventory_notices_preserve_consecutive_low_samples() {
     use super::super::gpu::{Counters, GpuGate, Sample};
     use std::sync::atomic::AtomicUsize;
@@ -2090,7 +2157,7 @@ fn auto_tag_recovers_memory_before_caption_gpu_warmup_finishes() {
 
 #[test]
 fn gpu_wait_keeps_both_candidates_and_inventory_supersedes_both() {
-    use super::super::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    use super::super::gpu::{CounterFailure, Counters, FailureSite, GpuGate, MemoryByKind, Sample};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     struct Samples {
         blocked: Arc<AtomicBool>,
@@ -2101,7 +2168,10 @@ fn gpu_wait_keeps_both_candidates_and_inventory_supersedes_both() {
         fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
             self.reads.fetch_add(1, Ordering::SeqCst);
             if self.blocked.load(Ordering::SeqCst) && self.unavailable {
-                return Sample::Unavailable;
+                return Sample::Unavailable(CounterFailure {
+                    site: FailureSite::Collect,
+                    code: 1,
+                });
             }
             Sample::Valid {
                 utilization: if self.blocked.load(Ordering::SeqCst) {
@@ -2140,16 +2210,41 @@ fn gpu_wait_keeps_both_candidates_and_inventory_supersedes_both() {
             h.search(Kind::AutoTag).send(Ok(Search::Found(()))).unwrap();
             h.search(Kind::Caption).send(Ok(Search::More)).unwrap();
             h.search(Kind::Caption).send(Ok(Search::Found(()))).unwrap();
+            if unavailable && !notify {
+                h.wait(|r| *r == WaitReason::GpuMeasuring);
+                let start = *h.clock.now.lock().unwrap();
+                for i in 1..=2 {
+                    let deadline = start + Duration::from_secs(5) * i;
+                    while h.deadlines.recv_timeout(LIMIT).unwrap() != deadline {}
+                    assert_eq!(reads.load(Ordering::SeqCst), i as usize);
+                    *h.clock.now.lock().unwrap() = deadline;
+                    h.owner.condition_waker()();
+                }
+            }
             h.wait(|r| *r == reason);
-            assert_eq!(reads.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                if unavailable { 3 } else { 1 }
+            );
             assert!(h.events.try_recv().is_err());
-            h.deadlines.recv_timeout(LIMIT).unwrap();
+            if unavailable {
+                let deadline = *h.clock.now.lock().unwrap() + CONDITION_INTERVAL;
+                while h.deadlines.recv_timeout(LIMIT).unwrap() != deadline {}
+            } else {
+                h.deadlines.recv_timeout(LIMIT).unwrap();
+            }
         }
         blocked.store(false, Ordering::SeqCst);
         *h.clock.now.lock().unwrap() += CONDITION_INTERVAL;
         h.owner.condition_waker()();
         h.wait(|r| *r == WaitReason::GpuMeasuring);
-        let deadline = h.deadlines.recv_timeout(LIMIT).unwrap();
+        let deadline = if unavailable {
+            let deadline = *h.clock.now.lock().unwrap() + Duration::from_secs(5);
+            while h.deadlines.recv_timeout(LIMIT).unwrap() != deadline {}
+            deadline
+        } else {
+            h.deadlines.recv_timeout(LIMIT).unwrap()
+        };
         *h.clock.now.lock().unwrap() = deadline;
         h.owner.condition_waker()();
         let MultiEvent::Create(Kind::AutoTag, reply) = h.event() else {

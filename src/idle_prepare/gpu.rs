@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+const UNAVAILABLE_AFTER: u8 = 3;
 // RTX 4060 Ti measurement: mIV and children used 199-243 MB idle,
 // 1262 MB at tagger peak (~1.0 GB increase).
 const AUTO_TAG_MODEL_BYTES: u64 = 3 * 1024 * 1024 * 1024 / 2;
@@ -18,6 +19,62 @@ const STOP_AT: f64 = 30.0;
 type Luid = (u32, i32);
 type Engine = (Luid, u32, u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FailureSite {
+    OpenQuery,
+    AddEngineCounter,
+    AddMemoryCounter,
+    Collect,
+    EngineSize,
+    EngineData,
+    MemorySize,
+    MemoryData,
+    Processes,
+    NoUsableEngineRows,
+    MemoryRowsMissing(Kind),
+    MemoryValueInvalid(Kind),
+    AutoTagAdapter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CounterFailure {
+    pub(super) site: FailureSite,
+    pub(super) code: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FailureStreak {
+    count: u64,
+    last: Option<CounterFailure>,
+}
+impl FailureStreak {
+    fn failed(&mut self, failure: CounterFailure) -> Option<String> {
+        let previous = self.count;
+        self.count = self.count.saturating_add(1);
+        let changed = self.last.replace(failure) != Some(failure);
+        let threshold = u64::from(UNAVAILABLE_AFTER);
+        (changed || previous < threshold && self.count == threshold).then(|| {
+            format!(
+                "idle_prepare: GPU counters failed at {:?} 0x{:08X} ({} in a row)",
+                failure.site, failure.code, self.count
+            )
+        })
+    }
+
+    fn recovered(&mut self) -> Option<String> {
+        let count = std::mem::take(self).count;
+        (count != 0).then(|| format!("idle_prepare: GPU counters recovered after {count}"))
+    }
+
+    fn reason(self) -> WaitReason {
+        if self.count >= u64::from(UNAVAILABLE_AFTER) {
+            WaitReason::GpuUnavailable
+        } else {
+            WaitReason::GpuMeasuring
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Sample {
     NoAdapter,
@@ -28,21 +85,21 @@ pub(super) enum Sample {
         video_decode_busy: bool,
         memory: MemoryByKind,
     },
-    Unavailable,
-    UnavailableExceptAutoTag,
+    Unavailable(CounterFailure),
+    UnavailableExceptAutoTag(CounterFailure),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MemoryByKind {
     free: [Option<u64>; Kind::PRIORITY.len()],
-    unavailable: KindSet,
+    unavailable: [Option<CounterFailure>; Kind::PRIORITY.len()],
     bypass: KindSet,
 }
 impl MemoryByKind {
     fn new() -> Self {
         Self {
             free: [None; Kind::PRIORITY.len()],
-            unavailable: KindSet::empty(),
+            unavailable: [None; Kind::PRIORITY.len()],
             bypass: KindSet::empty(),
         }
     }
@@ -71,6 +128,14 @@ impl MemoryByKind {
             })
             .fold(KindSet::empty(), |set, kind| set.union(KindSet::one(kind)))
     }
+
+    fn record(&mut self, kind: Kind, value: Result<u64, CounterFailure>) {
+        let index = kind as usize - 1;
+        match value {
+            Ok(free) => self.free[index] = Some(free),
+            Err(failure) => self.unavailable[index] = Some(failure),
+        }
+    }
 }
 
 pub(super) trait Counters: Send {
@@ -81,6 +146,7 @@ pub(super) struct GpuGate {
     counters: Box<dyn Counters>,
     last: Option<(Instant, Sample)>,
     low: u8,
+    failures: [FailureStreak; Kind::PRIORITY.len()],
     caption_luid: Option<String>,
 }
 impl GpuGate {
@@ -89,12 +155,43 @@ impl GpuGate {
             counters,
             last: None,
             low: 0,
+            failures: [FailureStreak::default(); Kind::PRIORITY.len()],
             caption_luid: None,
         }
     }
     pub(super) fn interrupt(&mut self) {
         self.low = 0;
     }
+    fn record_sample(&mut self, sample: Sample) {
+        let mut previous_log = None;
+        for kind in [Kind::AutoTag, Kind::Caption] {
+            let index = kind as usize - 1;
+            let streak = &mut self.failures[index];
+            let message = match sample {
+                Sample::Unavailable(failure) | Sample::UnavailableExceptAutoTag(failure) => {
+                    streak.failed(failure)
+                }
+                Sample::Valid { memory, .. } => {
+                    if let Some(failure) = memory.unavailable[index] {
+                        streak.failed(failure)
+                    } else if memory.free[index].is_some() {
+                        streak.recovered()
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            // A global failure or recovery can produce the same message for both kinds.
+            if let Some(message) = message
+                && previous_log.as_ref() != Some(&message)
+            {
+                crate::logger::log(&message);
+                previous_log = Some(message);
+            }
+        }
+    }
+
     fn waits(&self, at: Instant, sample: Sample, retained: Option<Kind>, cpu: bool) -> GpuWait {
         let mut result = GpuWait::default();
         if cpu {
@@ -110,10 +207,22 @@ impl GpuGate {
                 result.bypass = result.bypass.union(KindSet::one(Kind::AutoTag));
                 Some(WaitReason::GpuMeasuring)
             }
-            Sample::Unavailable => Some(WaitReason::GpuUnavailable),
-            Sample::UnavailableExceptAutoTag => {
-                result.bypass = result.bypass.union(KindSet::one(Kind::AutoTag));
-                Some(WaitReason::GpuUnavailable)
+            Sample::Unavailable(_) | Sample::UnavailableExceptAutoTag(_) => {
+                if matches!(sample, Sample::UnavailableExceptAutoTag(_)) {
+                    result.bypass = result.bypass.union(KindSet::one(Kind::AutoTag));
+                }
+                // The common deadline is the earliest one; individual kinds may
+                // have different failure streaks and later deadlines.
+                let mut common = WaitReason::GpuUnavailable;
+                for kind in [Kind::AutoTag, Kind::Caption] {
+                    let reason = self.failures[kind as usize - 1].reason();
+                    if !result.bypass.contains(kind) && reason == WaitReason::GpuMeasuring {
+                        common = WaitReason::GpuMeasuring;
+                    }
+                    let until = at + sample_interval(&reason);
+                    result.wait_for_kind(kind, reason, until);
+                }
+                Some(common)
             }
             Sample::Valid {
                 utilization,
@@ -121,12 +230,13 @@ impl GpuGate {
                 memory,
             } => {
                 result.bypass = result.bypass.union(memory.bypass);
-                for kind in memory
-                    .unavailable
-                    .iter()
-                    .filter(|kind| Some(*kind) != retained)
-                {
-                    result.wait_for_kind(kind, WaitReason::GpuUnavailable, at + CONDITION_INTERVAL);
+                for kind in [Kind::AutoTag, Kind::Caption] {
+                    let index = kind as usize - 1;
+                    if memory.unavailable[index].is_some() && Some(kind) != retained {
+                        let reason = self.failures[index].reason();
+                        let until = at + sample_interval(&reason);
+                        result.wait_for_kind(kind, reason, until);
+                    }
                 }
                 if video_decode_busy
                     || utilization
@@ -202,6 +312,7 @@ impl GpuGate {
             }
             self.last = None;
             self.caption_luid = caption.map(|gpu| gpu.luid.clone());
+            self.failures[Kind::Caption as usize - 1] = FailureStreak::default();
         }
         if let Some((at, sample)) = self.last {
             // Retain the streak across other kinds only within one condition interval.
@@ -228,6 +339,7 @@ impl GpuGate {
         }
         let sample = self.counters.sample(caption);
         self.last = Some((now, sample));
+        self.record_sample(sample);
         // Preserve the existing warm-up after a memory wait when no AI kind
         // has enough memory. Otherwise the low-utilization streak is shared.
         let low_enough = match sample {
@@ -241,7 +353,7 @@ impl GpuGate {
                     kind.is_ai()
                         && active.contains(kind)
                         && !insufficient.contains(kind)
-                        && !memory.unavailable.contains(kind)
+                        && memory.unavailable[kind as usize - 1].is_none()
                         && !memory.bypass.contains(kind)
                         && !(cpu && kind == Kind::AutoTag)
                 })
@@ -375,17 +487,33 @@ fn utilization_rows(
         )
     })
 }
-fn memory_rows(rows: &[(String, Option<u64>)], selected: Luid, total: u64) -> Option<u64> {
+fn memory_rows(
+    rows: &[(String, Option<u64>)],
+    selected: Luid,
+    total: u64,
+    kind: Kind,
+) -> Result<u64, CounterFailure> {
+    let invalid = CounterFailure {
+        site: FailureSite::MemoryValueInvalid(kind),
+        code: 0,
+    };
     let mut used = 0u64;
     let mut found = false;
     for (name, value) in rows {
         let parts: Vec<_> = name.split('_').collect();
-        if adapter(&parts)? == selected {
-            used = used.saturating_add((*value)?);
+        if adapter(&parts).ok_or(invalid)? == selected {
+            used = used.saturating_add(value.ok_or(invalid)?);
             found = true;
         }
     }
-    found.then(|| total.saturating_sub(used))
+    if found {
+        Ok(total.saturating_sub(used))
+    } else {
+        Err(CounterFailure {
+            site: FailureSite::MemoryRowsMissing(kind),
+            code: 0,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -402,19 +530,22 @@ impl Counters for NativeCounters {
             if no_adapter && caption.is_none() {
                 return Sample::NoAdapter;
             }
-            let unavailable = if no_adapter {
-                Sample::UnavailableExceptAutoTag
-            } else {
-                Sample::Unavailable
+            let unavailable = |failure| {
+                if no_adapter {
+                    Sample::UnavailableExceptAutoTag(failure)
+                } else {
+                    Sample::Unavailable(failure)
+                }
             };
             if self.query.is_none() {
-                self.query = native::Query::open();
-                if self.query.is_none() {
-                    return unavailable;
+                match native::Query::open() {
+                    Ok(query) => self.query = Some(query),
+                    Err(failure) => return unavailable(failure),
                 }
             }
-            let Some((util, mem)) = self.query.as_mut().unwrap().collect() else {
-                return unavailable;
+            let (util, mem) = match self.query.as_mut().unwrap().collect() {
+                Ok(sample) => sample,
+                Err(failure) => return unavailable(failure),
             };
             let Some(util) = util else {
                 return if no_adapter {
@@ -423,27 +554,31 @@ impl Counters for NativeCounters {
                     Sample::Warming
                 };
             };
-            let Some(processes) = native::processes() else {
-                return unavailable;
+            let processes = match native::processes() {
+                Ok(processes) => processes,
+                Err(failure) => return unavailable(failure),
             };
             let excluded = descendants(std::process::id(), &processes);
             let Some((utilization, video_decode_busy)) = utilization_rows(&util, &excluded) else {
-                return unavailable;
+                return unavailable(CounterFailure {
+                    site: FailureSite::NoUsableEngineRows,
+                    code: 0,
+                });
             };
             let mut memory = MemoryByKind::new();
-            let mut record = |kind: Kind, value: Option<u64>| {
-                if let Some(value) = value {
-                    memory.free[kind as usize - 1] = Some(value);
-                } else {
-                    memory.unavailable = memory.unavailable.union(KindSet::one(kind));
-                }
-            };
             match tag_adapter {
-                Ok(Some((selected, total))) => {
-                    record(Kind::AutoTag, memory_rows(&mem, selected, total))
-                }
+                Ok(Some((selected, total))) => memory.record(
+                    Kind::AutoTag,
+                    memory_rows(&mem, selected, total, Kind::AutoTag),
+                ),
                 Ok(None) => {}
-                Err(()) => record(Kind::AutoTag, None),
+                Err(()) => memory.record(
+                    Kind::AutoTag,
+                    Err(CounterFailure {
+                        site: FailureSite::AutoTagAdapter,
+                        code: 0,
+                    }),
+                ),
             }
             if let Some(gpu) = caption {
                 let selected = gpu.luid.split_once(':').and_then(|(high, low)| {
@@ -452,9 +587,16 @@ impl Counters for NativeCounters {
                         u32::from_str_radix(high, 16).ok()? as i32,
                     ))
                 });
-                record(
+                memory.record(
                     Kind::Caption,
-                    selected.and_then(|selected| memory_rows(&mem, selected, gpu.dedicated_bytes)),
+                    selected
+                        .ok_or(CounterFailure {
+                            site: FailureSite::MemoryValueInvalid(Kind::Caption),
+                            code: 0,
+                        })
+                        .and_then(|selected| {
+                            memory_rows(&mem, selected, gpu.dedicated_bytes, Kind::Caption)
+                        }),
                 );
             }
             if matches!(tag_adapter, Ok(None)) {
@@ -468,13 +610,17 @@ impl Counters for NativeCounters {
         }
         #[cfg(not(windows))]
         {
-            Sample::Unavailable
+            Sample::Unavailable(CounterFailure {
+                site: FailureSite::OpenQuery,
+                code: 0,
+            })
         }
     }
 }
 
 #[cfg(windows)]
 mod native {
+    use super::{CounterFailure, FailureSite};
     use windows::Win32::System::Performance::*;
     use windows::core::PCWSTR;
 
@@ -495,11 +641,15 @@ mod native {
         }
     }
     impl Query {
-        pub(super) fn open() -> Option<Self> {
+        pub(super) fn open() -> Result<Self, CounterFailure> {
             unsafe {
                 let mut handle = PDH_HQUERY::default();
-                if PdhOpenQueryW(PCWSTR::null(), 0, &mut handle) != 0 {
-                    return None;
+                let status = PdhOpenQueryW(PCWSTR::null(), 0, &mut handle);
+                if status != 0 {
+                    return Err(CounterFailure {
+                        site: FailureSite::OpenQuery,
+                        code: status,
+                    });
                 }
                 let mut query = Self {
                     handle,
@@ -515,53 +665,83 @@ mod native {
                     .encode_utf16()
                     .chain([0])
                     .collect();
-                if PdhAddEnglishCounterW(handle, PCWSTR(engine.as_ptr()), 0, &mut query.engine) != 0
-                    || PdhAddEnglishCounterW(handle, PCWSTR(memory.as_ptr()), 0, &mut query.memory)
-                        != 0
-                {
-                    return None;
+                let status =
+                    PdhAddEnglishCounterW(handle, PCWSTR(engine.as_ptr()), 0, &mut query.engine);
+                if status != 0 {
+                    return Err(CounterFailure {
+                        site: FailureSite::AddEngineCounter,
+                        code: status,
+                    });
                 }
-                Some(query)
+                let status =
+                    PdhAddEnglishCounterW(handle, PCWSTR(memory.as_ptr()), 0, &mut query.memory);
+                if status != 0 {
+                    return Err(CounterFailure {
+                        site: FailureSite::AddMemoryCounter,
+                        code: status,
+                    });
+                }
+                Ok(query)
             }
         }
         pub(super) fn collect(
             &mut self,
-        ) -> Option<(
-            Option<Vec<(String, Option<f64>)>>,
-            Vec<(String, Option<u64>)>,
-        )> {
+        ) -> Result<
+            (
+                Option<Vec<(String, Option<f64>)>>,
+                Vec<(String, Option<u64>)>,
+            ),
+            CounterFailure,
+        > {
             unsafe {
-                if PdhCollectQueryData(self.handle) != 0 {
-                    return None;
+                let status = PdhCollectQueryData(self.handle);
+                if status != 0 {
+                    return Err(CounterFailure {
+                        site: FailureSite::Collect,
+                        code: status,
+                    });
                 }
                 if !std::mem::replace(&mut self.collected, true) {
-                    return Some((None, Vec::new()));
+                    return Ok((None, Vec::new()));
                 }
-                let engine = read(self.engine, PDH_FMT_DOUBLE, |item| {
-                    Some(item.FmtValue.Anonymous.doubleValue)
-                })?;
-                let memory = read(self.memory, PDH_FMT_LARGE, |item| {
-                    u64::try_from(item.FmtValue.Anonymous.largeValue).ok()
-                })?;
-                Some((Some(engine), memory))
+                let engine = read(
+                    self.engine,
+                    PDH_FMT_DOUBLE,
+                    FailureSite::EngineSize,
+                    FailureSite::EngineData,
+                    |item| Some(item.FmtValue.Anonymous.doubleValue),
+                )?;
+                let memory = read(
+                    self.memory,
+                    PDH_FMT_LARGE,
+                    FailureSite::MemorySize,
+                    FailureSite::MemoryData,
+                    |item| u64::try_from(item.FmtValue.Anonymous.largeValue).ok(),
+                )?;
+                Ok((Some(engine), memory))
             }
         }
     }
     unsafe fn read<T>(
         counter: PDH_HCOUNTER,
         format: PDH_FMT,
+        size_site: FailureSite,
+        data_site: FailureSite,
         value: impl Fn(&PDH_FMT_COUNTERVALUE_ITEM_W) -> Option<T>,
-    ) -> Option<Vec<(String, Option<T>)>> {
+    ) -> Result<Vec<(String, Option<T>)>, CounterFailure> {
         unsafe {
             let mut bytes = 0;
             let mut count = 0;
             let status =
                 PdhGetFormattedCounterArrayW(counter, format, &mut bytes, &mut count, None);
             if status == 0 && count == 0 {
-                return Some(Vec::new());
+                return Ok(Vec::new());
             }
             if status != PDH_MORE_DATA || bytes == 0 || count == 0 {
-                return None;
+                return Err(CounterFailure {
+                    site: size_site,
+                    code: status,
+                });
             }
             // Use an aligned allocation for the item array and its inline strings.
             let mut buffer = Vec::<std::mem::MaybeUninit<PDH_FMT_COUNTERVALUE_ITEM_W>>::new();
@@ -570,9 +750,13 @@ mod native {
                 std::mem::MaybeUninit::uninit,
             );
             let ptr = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-            if PdhGetFormattedCounterArrayW(counter, format, &mut bytes, &mut count, Some(ptr)) != 0
-            {
-                return None;
+            let status =
+                PdhGetFormattedCounterArrayW(counter, format, &mut bytes, &mut count, Some(ptr));
+            if status != 0 {
+                return Err(CounterFailure {
+                    site: data_site,
+                    code: status,
+                });
             }
             let items = std::slice::from_raw_parts(ptr, count as usize);
             let mut result = Vec::with_capacity(items.len());
@@ -580,15 +764,18 @@ mod native {
                 let valid = item.FmtValue.CStatus == PDH_CSTATUS_VALID_DATA
                     || item.FmtValue.CStatus == PDH_CSTATUS_NEW_DATA;
                 result.push((
-                    item.szName.to_string().ok()?,
+                    item.szName.to_string().map_err(|_| CounterFailure {
+                        site: data_site,
+                        code: 0,
+                    })?,
                     if valid { value(item) } else { None },
                 ));
             }
-            Some(result)
+            Ok(result)
         }
     }
 
-    pub(super) fn processes() -> Option<Vec<(u32, u32)>> {
+    pub(super) fn processes() -> Result<Vec<(u32, u32)>, CounterFailure> {
         use windows_sys::Win32::Foundation::{
             CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
         };
@@ -607,7 +794,10 @@ mod native {
         unsafe {
             let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if handle == INVALID_HANDLE_VALUE {
-                return None;
+                return Err(CounterFailure {
+                    site: FailureSite::Processes,
+                    code: GetLastError(),
+                });
             }
             let handle = Snapshot(handle);
             let mut row: PROCESSENTRY32W = std::mem::zeroed();
@@ -618,7 +808,15 @@ mod native {
                 rows.push((row.th32ProcessID, row.th32ParentProcessID));
                 next = Process32NextW(handle.0, &mut row);
             }
-            (GetLastError() == ERROR_NO_MORE_FILES && !rows.is_empty()).then_some(rows)
+            let status = GetLastError();
+            if status == ERROR_NO_MORE_FILES && !rows.is_empty() {
+                Ok(rows)
+            } else {
+                Err(CounterFailure {
+                    site: FailureSite::Processes,
+                    code: status,
+                })
+            }
         }
     }
 }

@@ -3678,7 +3678,9 @@ fn idle_prepare_all_kinds_cancel_io_wait_without_consuming_image() {
 #[test]
 fn idle_prepare_caption_counts_finish_during_tag_gpu_wait() {
     use crate::idle_prepare::decision::Remaining;
-    use crate::idle_prepare::gpu::{Counters, GpuGate, MemoryByKind, Sample};
+    use crate::idle_prepare::gpu::{
+        CounterFailure, Counters, FailureSite, GpuGate, MemoryByKind, Sample,
+    };
     use crate::idle_prepare::owner::{IdlePrepareOwner, Status};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Blocked {
@@ -3687,14 +3689,14 @@ fn idle_prepare_caption_counts_finish_during_tag_gpu_wait() {
     }
     impl Counters for Blocked {
         fn sample(&mut self, _: Option<&crate::ai::vlm_worker::Adapter>) -> Sample {
-            assert_eq!(
-                self.reads.fetch_add(1, Ordering::SeqCst),
-                0,
-                "unexpected repeated sample"
-            );
+            let reads = self.reads.fetch_add(1, Ordering::SeqCst);
             if self.unavailable {
-                Sample::Unavailable
+                Sample::Unavailable(CounterFailure {
+                    site: FailureSite::Collect,
+                    code: 1,
+                })
             } else {
+                assert_eq!(reads, 0, "unexpected repeated sample");
                 Sample::Valid {
                     utilization: 99.0,
                     video_decode_busy: false,
@@ -3737,14 +3739,12 @@ fn idle_prepare_caption_counts_finish_during_tag_gpu_wait() {
         );
         drop(f.db);
         owner.start(f.work, f.dir.path().to_path_buf()).unwrap();
-        owner.wait_for_status_for_test(|status| {
-            matches!(
-                status,
-                Status::Waiting {
-                    reason: WaitReason::GpuBusy | WaitReason::GpuUnavailable,
-                    ..
-                }
-            )
+        owner.wait_for_status_for_test(|status| match status {
+            Status::Waiting { reason, .. } if unavailable => *reason == WaitReason::GpuMeasuring,
+            Status::Waiting { reason, .. } => {
+                matches!(reason, WaitReason::GpuBusy | WaitReason::GpuUnavailable)
+            }
+            _ => false,
         });
         let caption = progress.snapshot(Kind::Caption).unwrap();
         assert_eq!(caption.counts[&Uuid::from_u128(1)].target, 1);
@@ -3763,7 +3763,9 @@ fn idle_prepare_caption_counts_finish_during_tag_gpu_wait() {
                 Remaining::Yes
             }
         );
-        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        if !unavailable {
+            assert_eq!(reads.load(Ordering::SeqCst), 1);
+        }
         owner.stop();
         owner.wait_for_status_for_test(|status| *status == Status::Stopped);
     }
