@@ -42,6 +42,7 @@
 //! `active.json` を更新、という順で進む。
 
 use std::path::{Path, PathBuf};
+use std::{fs, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -285,7 +286,14 @@ pub fn read_pack_manifest(version: &str) -> Option<PackManifest> {
 /// 軽量な status チェック (active.json と pack-manifest.json は数 KB、sentinel は stat
 /// のみ) なので UI スレッドから呼んでよい。フォント列挙のような走査は別関数。
 pub fn addon_status() -> AddonStatus {
-    let pointer = match read_active_pointer() {
+    addon_status_at(&addon_root())
+}
+
+pub(crate) fn addon_status_at(root: &Path) -> AddonStatus {
+    let pointer: ActivePointer = match fs::read_to_string(root.join("active.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
         Some(p) => p,
         None => return AddonStatus::Missing,
     };
@@ -302,15 +310,27 @@ pub fn addon_status() -> AddonStatus {
         return AddonStatus::Corrupt(format!("active.json の version が不正です: {version:?}"));
     }
     // sentinel が無ければ未導入扱い (= DL 途中で中断した残骸かもしれない)。
-    if !install_sentinel_path(&version).exists() {
+    if !root
+        .join("packs")
+        .join(&version)
+        .join("INSTALL_OK")
+        .exists()
+    {
         return AddonStatus::Missing;
     }
-    let manifest = match read_pack_manifest(&version) {
-        Some(m) => m,
-        None => {
-            return AddonStatus::Corrupt(format!("pack-manifest.json ({}) を読めません", version));
-        }
-    };
+    let manifest: PackManifest =
+        match fs::read_to_string(root.join("packs").join(&version).join("pack-manifest.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+        {
+            Some(m) => m,
+            None => {
+                return AddonStatus::Corrupt(format!(
+                    "pack-manifest.json ({}) を読めません",
+                    version
+                ));
+            }
+        };
     if manifest.schema > EXPECTED_PACK_SCHEMA {
         return AddonStatus::Corrupt(format!(
             "pack schema {} は本バージョンの mIV では非対応です (対応上限 {})",
@@ -562,6 +582,131 @@ pub fn validate_pack_relpath(rel: &str) -> Result<(), String> {
 pub fn join_pack_relpath(base: &Path, rel: &str) -> Result<PathBuf, String> {
     validate_pack_relpath(rel)?;
     Ok(base.join(rel.replace('\\', "/")))
+}
+
+/// Serialize the entire background installation and removal, including staging cleanup.
+pub(crate) static PACK_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Only the retired or installed pack's own manifest can establish ownership.
+pub(crate) fn remove_pack_files(pack: &Path) -> Result<(), String> {
+    let label = "editing pack";
+    let path = pack.join("pack-manifest.json");
+    crate::addon::reject_pack_links(label, pack, &path)
+        .map_err(crate::addon::PackScanError::message)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Check editing pack manifest: {e}")),
+    }
+    let mut files = vec![PathBuf::from("INSTALL_OK"), PathBuf::from("INSTALL_OK.tmp")];
+    let manifest = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PackManifest>(&bytes).ok());
+    if let Some(manifest) = manifest.filter(|manifest| {
+        manifest
+            .files
+            .iter()
+            .all(|file| validate_pack_relpath(&file.path).is_ok())
+    }) {
+        files.extend(
+            manifest
+                .files
+                .into_iter()
+                .filter(|file| {
+                    !["INSTALL_OK", "INSTALL_OK.tmp", "pack-manifest.json"]
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(&file.path))
+                })
+                .map(|file| PathBuf::from(file.path.replace('\\', "/"))),
+        );
+    } else {
+        crate::logger::log(format!(
+            "[editing pack] Keeping unlisted files in {}",
+            pack.display()
+        ));
+    }
+    files.push(PathBuf::from("pack-manifest.json"));
+    crate::owned_files::remove_listed(label, pack, &files, &[])?;
+    crate::owned_files::remove_empty_root(label, pack);
+    Ok(())
+}
+
+/// Root links are supported for editing packs. Follow only that root, not links below it.
+pub(crate) fn remove_installed_files(root: &Path) -> Result<(), String> {
+    let _guard = PACK_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let label = "editing pack";
+    let resolved = match root.canonicalize() {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Resolve editing pack root: {e}")),
+    };
+    let root_is_link = crate::addon::reject_pack_links(label, root, root).is_err();
+    crate::owned_files::remove_listed(
+        label,
+        &resolved,
+        &["active.json".into(), "active.json.tmp".into()],
+        &[],
+    )?;
+    let packs = resolved.join("packs");
+    crate::addon::reject_pack_links(label, &resolved, &packs)
+        .map_err(crate::addon::PackScanError::message)?;
+    match fs::read_dir(&packs) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let path = entry.path();
+                crate::addon::reject_pack_links(label, &resolved, &path)
+                    .map_err(crate::addon::PackScanError::message)?;
+                if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                    remove_pack_files(&path)?;
+                }
+            }
+            crate::owned_files::remove_empty_root(label, &packs);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let downloads = resolved.join("downloads");
+    crate::addon::reject_pack_links(label, &resolved, &downloads)
+        .map_err(crate::addon::PackScanError::message)?;
+    match fs::read_dir(&downloads) {
+        Ok(entries) => {
+            let mut files = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
+                if name
+                    .to_str()
+                    .and_then(|name| name.strip_suffix(".partial"))
+                    .is_some_and(|name| validate_safe_filename(name).is_ok())
+                {
+                    files.push(PathBuf::from(name));
+                }
+            }
+            crate::owned_files::remove_listed(label, &downloads, &files, &[])?;
+            let staging = downloads.join("staging");
+            crate::addon::reject_pack_links(label, &resolved, &staging)
+                .map_err(crate::addon::PackScanError::message)?;
+            match fs::symlink_metadata(&staging) {
+                Ok(metadata) if metadata.is_dir() => {
+                    fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            crate::owned_files::remove_empty_root(label, &downloads);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    if !root_is_link {
+        crate::owned_files::remove_empty_root(label, &resolved);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

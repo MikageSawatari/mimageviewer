@@ -13,7 +13,8 @@
 //! ディレクトリ構造) はワーカープロセス側と
 //! ランタイム側 (`runtime.rs`) の両方から参照する。
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// 対応 pack バージョン。pack 内 INSTALL_OK の version と一致する必要がある。
 /// CUDA / cuDNN / TensorRT / ort のいずれかが更新されたら bump する。
@@ -39,6 +40,180 @@ pub fn pack_dir() -> PathBuf {
 #[allow(dead_code)]
 pub fn engine_cache_dir() -> PathBuf {
     crate::data_dir::get().join("tensorrt-engines")
+}
+
+// Keep this list in sync with scripts/upload-trt-pack.ps1 (except manifest.json,
+// which the installer reads in memory). Retain obsolete assets in LEGACY_ASSETS.
+const PACK_ASSETS: &[&str] = &[
+    "NOTICE-NVIDIA.txt",
+    "LICENSE-onnxruntime.txt",
+    "NOTICE-models.txt",
+    "LICENSE-models.txt",
+    "cudart64_12.dll",
+    "cublas64_12.dll",
+    "cublasLt64_12.dll",
+    "cufft64_11.dll",
+    "cudnn64_9.dll",
+    "cudnn_graph64_9.dll",
+    "cudnn_ops64_9.dll",
+    "nvJitLink_120_0.dll",
+    "nvrtc64_120_0.dll",
+    "nvrtc-builtins64_129.dll",
+    "nvinfer_10.dll",
+    "nvinfer_plugin_10.dll",
+    "nvonnxparser_10.dll",
+    "onnxruntime.dll",
+    "onnxruntime_providers_shared.dll",
+    "onnxruntime_providers_cuda.dll",
+    "onnxruntime_providers_tensorrt.dll",
+    "engines-ampere_plus.zip",
+];
+const LEGACY_ASSETS: &[&str] = &[
+    "nvinfer_vc_plugin_10.dll",
+    "nvinfer_lean_10.dll",
+    "nvinfer_dispatch_10.dll",
+    "cusparse64_12.dll",
+    "cusolverMg64_11.dll",
+    "cusolver64_11.dll",
+    "curand64_10.dll",
+    "cufftw64_11.dll",
+    "cudnn_heuristic64_9.dll",
+    "cudnn_engines_tensor_ir64_9.dll",
+    "cudnn_engines_runtime_compiled64_9.dll",
+    "cudnn_engines_precompiled64_9.dll",
+    "cudnn_cnn64_9.dll",
+    "cudnn_adv64_9.dll",
+];
+
+fn owned_asset_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    PACK_ASSETS.iter().chain(LEGACY_ASSETS).any(|asset| {
+        let asset = asset.to_ascii_lowercase();
+        if name == asset {
+            return true;
+        }
+        let Some(suffix) = name
+            .strip_prefix(&asset)
+            .and_then(|rest| rest.strip_prefix('.'))
+        else {
+            return false;
+        };
+        suffix == "partial"
+            || suffix.strip_suffix(".partial").is_some_and(|hash| {
+                hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    })
+}
+
+/// Remove distributed components only. The root itself may be a user-managed junction.
+pub(crate) fn remove_pack_files(root: &Path) -> Result<(), String> {
+    let directory = match root.canonicalize() {
+        Ok(directory) => directory,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Resolve TensorRT pack root: {e}")),
+    };
+    let root_is_link = crate::addon::reject_pack_links("TensorRT", root, root).is_err();
+    let mut sentinels = Vec::new();
+    let mut assets = Vec::new();
+    for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if let Some(text) = name.to_str() {
+            if text.eq_ignore_ascii_case("INSTALL_OK")
+                || text.eq_ignore_ascii_case("INSTALL_OK.tmp")
+            {
+                sentinels.push(PathBuf::from(name));
+            } else if owned_asset_name(text) {
+                assets.push(PathBuf::from(name));
+            }
+        }
+    }
+    sentinels.sort_by_key(|name| !name.to_string_lossy().eq_ignore_ascii_case("INSTALL_OK"));
+    sentinels.extend(assets);
+    crate::owned_files::remove_listed("TensorRT", &directory, &sentinels, &[])?;
+    if !root_is_link {
+        crate::owned_files::remove_empty_root("TensorRT", &directory);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+
+    #[test]
+    fn distribution_assets_match_upload_script() {
+        let script = include_str!("../../scripts/upload-trt-pack.ps1");
+        let assets = script
+            .split_once("$Assets = @(")
+            .unwrap()
+            .1
+            .split_once(')')
+            .unwrap()
+            .0;
+        let mut names: Vec<_> = assets
+            .lines()
+            .map(str::trim)
+            .map(|line| line.trim_end_matches(',').trim_matches('\''))
+            .filter(|name| !name.is_empty() && *name != "manifest.json")
+            .collect();
+        names.sort_unstable();
+        let mut listed = PACK_ASSETS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(names, listed);
+    }
+
+    fn check_removal(root: &Path) {
+        for name in [
+            "memo.txt",
+            "my.dll",
+            "photo.partial",
+            "onnxruntime.dll.txt",
+            "onnxruntime.dll.zz.partial",
+            "manifest.json",
+        ] {
+            fs::write(root.join(name), b"user").unwrap();
+        }
+        for name in PACK_ASSETS
+            .iter()
+            .chain(LEGACY_ASSETS)
+            .copied()
+            .chain(["INSTALL_OK", "INSTALL_OK.tmp"])
+        {
+            fs::write(root.join(name), b"owned").unwrap();
+            if !name.starts_with("INSTALL_OK") {
+                fs::write(root.join(format!("{name}.partial")), b"owned").unwrap();
+                fs::write(
+                    root.join(format!("{name}.0123456789abcdef.partial")),
+                    b"owned",
+                )
+                .unwrap();
+            }
+        }
+        remove_pack_files(root).unwrap();
+        assert_eq!(fs::read_dir(root).unwrap().count(), 6);
+        assert_eq!(pack_status_at(root), PackStatus::Missing);
+    }
+
+    #[test]
+    fn deletes_only_distributed_assets() {
+        let temp = tempfile::tempdir().unwrap();
+        check_removal(temp.path());
+        remove_pack_files(&temp.path().join("missing")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removes_assets_through_root_junction() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("link");
+        let target = temp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let _junction = crate::addon::TestJunction::new(&root, &target);
+        check_removal(&root);
+        assert!(root.is_dir());
+        assert!(target.join("memo.txt").is_file());
+    }
 }
 
 /// pack インストール完了 sentinel ファイル。展開完了時に最後に書き込まれる。

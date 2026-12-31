@@ -174,9 +174,10 @@ begin
     if DirExists(AppDataDir) then
     begin
       MsgResult := MsgBox(
-        '設定ファイルとキャッシュを削除しますか？' + #13#10 +
+        'mImageViewer に保存したデータをすべて削除しますか？' + #13#10 +
         '（' + AppDataDir + '）' + #13#10 + #13#10 +
-        '「いいえ」を選ぶと、再インストール時に設定が引き継がれます。',
+        '設定とキャッシュだけでなく、タグ・レーティング・コレクション・しおり・画像の編集内容・自分で入れたフォントなど、このフォルダの中身がすべて消えます。元に戻せません。' + #13#10 + #13#10 +
+        '「いいえ」を選ぶとデータは残り、再インストール時に引き継がれます。',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2);
       if MsgResult = IDYES then
       begin

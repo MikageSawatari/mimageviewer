@@ -187,38 +187,6 @@ fn plain_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-/// A directory junction or symlink reports `is_dir() == false` through
-/// `symlink_metadata`, so the directory attribute decides how to unlink it.
-fn directory_attribute(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x10 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.is_dir()
-    }
-}
-fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if reparse(&metadata) {
-        return if directory_attribute(&metadata) {
-            fs::remove_dir(path)
-        } else {
-            fs::remove_file(path)
-        };
-    }
-    if metadata.is_dir() {
-        for entry in fs::read_dir(path)? {
-            remove_tree_no_follow(&entry?.path())?;
-        }
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
-    }
-}
-
 pub fn validate_output(env: &Environment, output: &Path) -> Result<(), String> {
     if !output.is_absolute() {
         return Err("保存先は絶対パスで指定してください。".into());
@@ -315,7 +283,13 @@ pub fn cleanup(
                 continue;
             }
         }
-        remove_tree_no_follow(&path).map_err(|e| e.to_string())?;
+        crate::owned_files::remove_listed(
+            "browser registration",
+            &path,
+            &["config.json".into()],
+            &[],
+        )?;
+        crate::owned_files::remove_empty_root("browser registration", &path);
     }
     Ok(())
 }

@@ -5062,25 +5062,16 @@ impl App {
             "[editing pack] 削除を開始 (active.json 解除 + フォント/被写体マットキャッシュ無効化)"
                 .to_string(),
         );
-        // 3. pack ディレクトリ / DL 残骸の削除は背景 thread に逃がす
-        //    (BiRefNet ~490MB を含むため remove_dir_all は数秒かかり得る)。
-        let packs = crate::editing_addon::packs_root();
-        let downloads = crate::editing_addon::downloads_dir();
+        // 3. mIV が取得したファイルの削除は背景 thread で行う。
+        let root = crate::editing_addon::addon_root();
         std::thread::Builder::new()
             .name("editing-pack-uninstall".to_string())
             .spawn(move || {
-                for dir in [packs, downloads] {
-                    match std::fs::remove_dir_all(&dir) {
-                        Ok(()) => crate::logger::log(format!(
-                            "[editing pack] 削除しました: {}",
-                            dir.display()
-                        )),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => crate::logger::log(format!(
-                            "[editing pack] 削除に失敗: {} ({e})",
-                            dir.display()
-                        )),
-                    }
+                if let Err(error) = crate::editing_addon::remove_installed_files(&root) {
+                    crate::logger::log(format!(
+                        "[editing pack] 削除に失敗: {} ({error})",
+                        root.display()
+                    ));
                 }
             })
             .ok();
@@ -5225,7 +5216,14 @@ impl App {
                     );
                     return;
                 }
-                for dir in [pack_dir, engine_cache_dir] {
+                if let Err(error) = crate::ai::tensorrt_pack::remove_pack_files(&pack_dir) {
+                    crate::logger::log(format!(
+                        "[AI] TensorRT 削除に失敗: {} ({error})",
+                        pack_dir.display()
+                    ));
+                }
+                {
+                    let dir = engine_cache_dir;
                     match std::fs::remove_dir_all(&dir) {
                         Ok(()) => {
                             crate::logger::log(format!(

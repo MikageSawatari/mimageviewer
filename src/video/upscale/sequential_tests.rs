@@ -1380,6 +1380,9 @@ fn sequential_reset_reprocesses_from_first_frame_and_preserves_source_and_finish
     let cancel = Arc::new(AtomicBool::new(false));
     let notices = RefCell::new(Vec::new());
     run_with(&job, 24, &nearest_upscale, &cancel, &notices).unwrap();
+    let segments = segments_dir_for(&work_dir_for(&job.source_path));
+    fs::write(segments.join("memo.txt"), b"user").unwrap();
+    fs::write(segments.join("000007.mkv.part.12345-2-7"), b"old").unwrap();
     let path = manifest_path_for(&job.source_path);
     let mut manifest = JobManifest::load(&path).unwrap();
     manifest
@@ -1419,6 +1422,8 @@ fn sequential_reset_reprocesses_from_first_frame_and_preserves_source_and_finish
     );
     assert_eq!(fs::read(&job.sidecar_path).unwrap(), b"existing metadata");
     assert_output(&job, 48, None);
+    assert_eq!(fs::read(segments.join("memo.txt")).unwrap(), b"user");
+    assert!(!segments.join("000007.mkv.part.12345-2-7").exists());
 }
 
 #[test]

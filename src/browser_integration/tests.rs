@@ -422,12 +422,18 @@ fn browser818_registration_cleanup_does_not_follow_junctions() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
+    fs::write(old.join("memo.txt"), b"user").unwrap();
+    fs::write(old.join("config.json"), b"owned").unwrap();
     let cleaned = backend::cleanup(&env, None, &mut NativeFiles);
-    if alias.exists() {
+    let retained_alias = alias.exists();
+    if retained_alias {
         fs::remove_dir(&alias).unwrap();
     }
     cleaned.unwrap();
-    assert!(!old.exists());
+    assert!(retained_alias);
+    assert_eq!(fs::read(old.join("memo.txt")).unwrap(), b"user");
+    assert!(!old.join("config.json").exists());
+    assert!(!old.join(HOST_EXE).exists());
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"image");
 }
 

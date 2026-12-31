@@ -216,6 +216,55 @@ impl Fixture {
 }
 
 #[test]
+fn reinstall_after_owned_components_removed_preserves_unknown_files() {
+    let mut f = Fixture::new(true);
+    fs::write(f.paths.pack.join("memo.txt"), b"user").unwrap();
+    tensorrt_pack::remove_pack_files(&f.paths.pack).unwrap();
+    assert_eq!(
+        tensorrt_pack::pack_status_at(&f.paths.pack),
+        tensorrt_pack::PackStatus::Missing
+    );
+    fs::remove_dir_all(&f.paths.engines).unwrap();
+    f.source.expected_sentinel = None;
+    assert_eq!(
+        f.run(InstallOperation::Install),
+        InstallOutcome::Success(InstallSuccess::Installed)
+    );
+    assert_eq!(
+        tensorrt_pack::pack_status_at(&f.paths.pack),
+        tensorrt_pack::PackStatus::Valid
+    );
+    assert_eq!(fs::read(f.paths.pack.join("memo.txt")).unwrap(), b"user");
+}
+
+#[cfg(windows)]
+#[test]
+fn reinstall_after_owned_components_removed_through_root_junction() {
+    let mut f = Fixture::new(true);
+    let target = f._temp.path().join("pack-target");
+    fs::rename(&f.paths.pack, &target).unwrap();
+    let _junction = crate::addon::TestJunction::new(&f.paths.pack, &target);
+    fs::write(f.paths.pack.join("memo.txt"), b"user").unwrap();
+    tensorrt_pack::remove_pack_files(&f.paths.pack).unwrap();
+    assert_eq!(
+        tensorrt_pack::pack_status_at(&f.paths.pack),
+        tensorrt_pack::PackStatus::Missing
+    );
+    assert!(f.paths.pack.is_dir());
+    fs::remove_dir_all(&f.paths.engines).unwrap();
+    f.source.expected_sentinel = None;
+    assert_eq!(
+        f.run(InstallOperation::Install),
+        InstallOutcome::Success(InstallSuccess::Installed)
+    );
+    assert_eq!(
+        tensorrt_pack::pack_status_at(&target),
+        tensorrt_pack::PackStatus::Valid
+    );
+    assert_eq!(fs::read(target.join("memo.txt")).unwrap(), b"user");
+}
+
+#[test]
 fn update_keeps_install_ok_during_preparation_and_promotes_legacy_five_to_seven() {
     let mut f = Fixture::new(true);
     assert_eq!(f.paths.engine_set().usable_kinds.len(), 5);
