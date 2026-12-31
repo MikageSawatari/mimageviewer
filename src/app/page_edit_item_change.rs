@@ -14,6 +14,25 @@ enum PageEditExit {
 }
 
 impl App {
+    /// Commit the foreground drafts before the final sidecar flush.
+    pub(super) fn commit_open_page_edits_for_exit(&mut self) {
+        if !self.page_edit_tools_owned_by_projected_context() {
+            return;
+        }
+        if !self.conceal_mode && !self.text_mode {
+            return;
+        }
+        let started = std::time::Instant::now();
+        if self.conceal_mode {
+            self.finish_conceal_edit_for_current("process_exit");
+        }
+        self.commit_text_page();
+        crate::logger::log(format!(
+            "page_edit: open edit save reason=process_exit ms={}",
+            started.elapsed().as_millis()
+        ));
+    }
+
     pub(crate) fn end_page_edit_tools_for_viewer_item_change(&mut self, reason: &'static str) {
         self.end_page_edit_tools(
             reason,

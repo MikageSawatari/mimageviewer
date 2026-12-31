@@ -272,7 +272,7 @@ impl App {
         true
     }
 
-    fn finish_conceal_edit_for_current(&mut self, reason: &'static str) {
+    pub(crate) fn finish_conceal_edit_for_current(&mut self, reason: &'static str) {
         let Some(idx) = self.fullscreen_idx else {
             return;
         };
