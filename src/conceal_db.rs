@@ -596,23 +596,48 @@ pub(crate) fn transfer_region(
         return Some(bitmap.to_vec());
     }
     let mut result = vec![false; target[0] * target[1]];
+    let columns: Vec<_> = (0..target[0])
+        .map(|x| overlap_range(x, x + 1, source[0], target[0]))
+        .collect();
+    let mut row = vec![false; source[0]];
+    let mut previous_ys = 0..0;
     for y in 0..target[1] {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             return None;
         }
         let ys = overlap_range(y, y + 1, source[1], target[1]);
-        for x in 0..target[0] {
-            let xs = overlap_range(x, x + 1, source[0], target[0]);
-            let mut bits = ys.clone().flat_map(|sy| {
-                bitmap[sy * source[0] + xs.start..sy * source[0] + xs.end]
-                    .iter()
-                    .copied()
-            });
-            result[y * target[0] + x] = if any {
-                bits.any(|b| b)
+        let output_start = y * target[0];
+        // Every output row overlaps at least one input row.
+        if ys == previous_ys {
+            result.copy_within(output_start - target[0]..output_start, output_start);
+            continue;
+        }
+        row.copy_from_slice(&bitmap[ys.start * source[0]..(ys.start + 1) * source[0]]);
+        for sy in ys.start + 1..ys.end {
+            let input = &bitmap[sy * source[0]..(sy + 1) * source[0]];
+            if any {
+                for (value, &bit) in row.iter_mut().zip(input) {
+                    *value |= bit;
+                }
             } else {
-                bits.all(|b| b)
-            };
+                for (value, &bit) in row.iter_mut().zip(input) {
+                    *value &= bit;
+                }
+            }
+        }
+        previous_ys = ys;
+        if !row.iter().any(|&bit| bit) {
+            continue;
+        }
+        let output = &mut result[output_start..output_start + target[0]];
+        if any {
+            for (pixel, xs) in output.iter_mut().zip(&columns) {
+                *pixel = row[xs.clone()].iter().any(|&bit| bit);
+            }
+        } else {
+            for (pixel, xs) in output.iter_mut().zip(&columns) {
+                *pixel = row[xs.clone()].iter().all(|&bit| bit);
+            }
         }
     }
     Some(result)
@@ -704,6 +729,147 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let db = ConcealDb::open_at(&temp.path().join("test.db")).expect("open");
         (temp, db)
+    }
+
+    // Reference implementation for bit-exact comparison with the previous version.
+    fn transfer_region_reference(
+        bitmap: &[bool],
+        source: [usize; 2],
+        target: [usize; 2],
+        any: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<Vec<bool>> {
+        if source.contains(&0)
+            || target.contains(&0)
+            || bitmap.len() != source[0].checked_mul(source[1])?
+        {
+            return None;
+        }
+        if source == target {
+            return Some(bitmap.to_vec());
+        }
+        let mut result = vec![false; target[0] * target[1]];
+        for y in 0..target[1] {
+            if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                return None;
+            }
+            let ys = overlap_range(y, y + 1, source[1], target[1]);
+            for x in 0..target[0] {
+                let xs = overlap_range(x, x + 1, source[0], target[0]);
+                let mut bits = ys.clone().flat_map(|sy| {
+                    bitmap[sy * source[0] + xs.start..sy * source[0] + xs.end]
+                        .iter()
+                        .copied()
+                });
+                result[y * target[0] + x] = if any {
+                    bits.any(|b| b)
+                } else {
+                    bits.all(|b| b)
+                };
+            }
+        }
+        Some(result)
+    }
+
+    fn assert_transfer_matches_reference(bitmap: &[bool], source: [usize; 2], target: [usize; 2]) {
+        for any in [true, false] {
+            assert_eq!(
+                transfer_region(bitmap, source, target, any, None),
+                transfer_region_reference(bitmap, source, target, any, None),
+                "{source:?} -> {target:?}, any={any}"
+            );
+        }
+    }
+
+    #[test]
+    fn section1453_transfer_matches_reference_all_small_bitmaps() {
+        for sw in 1..=3 {
+            for sh in 1..=3 {
+                for bits in 0..(1_usize << (sw * sh)) {
+                    let bitmap: Vec<_> = (0..sw * sh).map(|i| bits & (1 << i) != 0).collect();
+                    for tw in 1..=4 {
+                        for th in 1..=4 {
+                            assert_transfer_matches_reference(&bitmap, [sw, sh], [tw, th]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1453_transfer_matches_reference_wide_and_nonuniform_sizes() {
+        for (source, target) in [
+            ([1638, 3], [4096, 8]),
+            ([4096, 8], [1638, 3]),
+            ([8192, 7], [1188, 3]),
+            ([1188, 3], [8192, 7]),
+            ([19, 5], [7, 13]),
+            ([7, 13], [19, 5]),
+            ([4, 3], [8, 9]),
+            ([8, 9], [4, 3]),
+            ([5, 2], [5, 7]),
+            ([5, 7], [11, 7]),
+        ] {
+            for pattern in 0..7 {
+                let bitmap: Vec<_> = (0..source[0] * source[1])
+                    .map(|i| {
+                        let x = i % source[0];
+                        let y = i / source[0];
+                        match pattern {
+                            0 => false,
+                            1 => true,
+                            2 => (x * 13 + y * 7) % 53 == 0,
+                            3 => y == source[1] / 2,
+                            4 => x == source[0] / 2,
+                            5 => y != source[1] / 2,
+                            _ => x != source[0] / 2,
+                        }
+                    })
+                    .collect();
+                assert_transfer_matches_reference(&bitmap, source, target);
+            }
+        }
+    }
+
+    #[test]
+    fn section1453_transfer_reference_invalid_sizes_and_cancel() {
+        for any in [true, false] {
+            for (bitmap, source, target) in [
+                (&[][..], [0, 2], [2, 2]),
+                (&[][..], [2, 0], [2, 2]),
+                (&[true][..], [1, 1], [0, 1]),
+                (&[true][..], [1, 1], [1, 0]),
+                (&[true][..], [2, 2], [3, 3]),
+                (&[true, false][..], [1, 1], [1, 1]),
+                (&[][..], [usize::MAX, 2], [1, 1]),
+            ] {
+                assert_eq!(transfer_region(bitmap, source, target, any, None), None);
+                assert_eq!(
+                    transfer_region_reference(bitmap, source, target, any, None),
+                    None
+                );
+            }
+            let bitmap = [true, false, false, true];
+            let cancel = AtomicBool::new(true);
+            assert_eq!(
+                transfer_region(&bitmap, [2, 2], [3, 5], any, Some(&cancel)),
+                None
+            );
+            assert_eq!(
+                transfer_region_reference(&bitmap, [2, 2], [3, 5], any, Some(&cancel)),
+                None
+            );
+            // The identical-size shortcut precedes cancellation in both implementations.
+            assert_eq!(
+                transfer_region(&bitmap, [2, 2], [2, 2], any, Some(&cancel)),
+                Some(bitmap.to_vec())
+            );
+            assert_eq!(
+                transfer_region_reference(&bitmap, [2, 2], [2, 2], any, Some(&cancel)),
+                Some(bitmap.to_vec())
+            );
+        }
     }
 
     #[test]
