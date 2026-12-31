@@ -501,16 +501,36 @@ UI 同期なら、worker 化・キャンセル・結果適用時の世代/idx �
 
 ```
 %APPDATA%\mimageviewer\logs\
-  ├ perf_events.jsonl       # 直近の perf-log (--perf-log の既定出力先)
-  ├ perf_*.jsonl            # 任意名で取った過去ログ
-  ├ mimageviewer.log        # 通常の logger 出力
-  ├ panic.log               # Rust panic・UI hang
-  └ native-exception.log    # Windows first-chance 例外 (記録は best-effort)
+  ├ v2\perf_events.jsonl    # 直近の perf-log (--perf-log の既定出力先)
+  ├ v2\mimageviewer.log     # 通常の logger 出力
+  ├ v2\panic.log            # Rust panic・UI hang
+  └ native-exception.log    # Windows first-chance 例外 (記録は best-effort。ここだけ v2 の外)
 ```
 
-(Windows の絶対パス: `C:\Users\<user>\AppData\Roaming\mimageviewer\logs\`)。
-ユーザーが「perf-log 取りました」とだけ伝えてきたらこのディレクトリの最新
+(Windows の絶対パス: `C:\Users\<user>\AppData\Roaming\mimageviewer\logs\v2\`)。
+普段使いの環境のログを読む前には、利用者の了承を取る。
+ユーザーが「perf-log 取りました」とだけ伝えてきたら `v2` の最新
 `perf_*.jsonl` をそのまま `analyze_perf.py` に食わせる。パスを毎回聞かない。
+
+<a id="log-writing"></a>
+
+## ログの書き方 (§1.1372)
+
+ログには、ファイル名・フォルダ名・タグ名・題名・検索の言葉・利用者名を書かない。設計と理由の正本は
+[log-privacy-1372-plan.md](log-privacy-1372-plan.md)。
+
+- **`crate::log!("書式", 引数…)` と `crate::perf_event!(…)` で書く。** 引数は型を見て、数・`true`/`false`・
+  コードに書いた語・登録した型だけがそのまま出る。`Path` と `String` は番号になり、知らない型は丸ごと伏せる。
+- **先に `format!` で文字列にしない。** `{:?}` や `format!` で組み立ててから渡すと、種類や理由の語まで番号になり、
+  調査に使えない。種類・段階・理由は、固定の語を返す関数か、別々の引数で渡す。中継ぎは `crate::safe_format!` で `SafeText` を作る。
+- **数はそのまま出る。** ファイルの大きさは `RoundedBytes`、起動をまたいで同じになる数 (保存した ID、名前や設定から
+  計算したハッシュ) は `StableId` で渡す。
+- **番号でも書かない物**: 検索の言葉・入力した文字・クリップボード・URL・AI の説明文とタグ・文字起こし・
+  画像や動画のメタデータの値と、その有無による分類。書いてよいのは成否・件数・時間。
+- 古い `logger::log(format!(…))` と `perf::event(…)` は、呼び出した場所と長さしか残らない。新しく足すと試験が落ちる。
+  枝を取り込んで残った時は `python scripts/rewrite_log_calls.py` を流す。
+- ログの場所は `data_dir::logs_dir()` を使い、`join("logs")` を自分で書かない。
+- 名前が要る調査は、試験用のデータと `test-script` のビルドの `--log-names` で行う。配布する exe には入っていない。
 
 ## Markdown / テキストファイルのエンコーディング (BOM 必須ケース)
 

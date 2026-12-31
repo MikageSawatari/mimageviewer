@@ -10410,7 +10410,7 @@ pub(super) fn page_developer(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
         ui.add_space(8.0);
         ui.label(
-            egui::RichText::new("※ zip にはファイル名やフォルダのパスが含まれます。")
+            egui::RichText::new("※ ファイルやフォルダの名前は、番号に置き換えて記録しています。")
                 .weak()
                 .size(11.0),
         );

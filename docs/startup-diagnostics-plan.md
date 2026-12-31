@@ -118,13 +118,13 @@ env だけの案は core entry 前の停止に記録が残らないため不採�
   一度限りの通知はoverlay中・トレイ非表示中・OS最小化中には消費せず、通常UIが表示可能になった時点でtoastの期限を開始する。
   自動 retry、別 disk への多段 fallback、設定ファイルの削除は作らない。
 
-通常版の保存先候補は `%LOCALAPPDATA%\mimageviewer\startup-logs\<run>-<role>-<pid>.jsonl`。
+通常版の保存先候補は `%LOCALAPPDATA%\mimageviewer\startup-logs\v2\<run>-<role>-<pid>.jsonl` (§1.1372 で `v2` を足した)。
 network/redirected APPDATA の停止と保存先を分ける。portable / 明示 `--data-dir` / headless test は
-その disposable data 配下 `logs/startup` に保存し、通常 profile へ書かない。
+その disposable data 配下 `logs/startup/v2` に保存し、通常 profile へ書かない。
 launcher も引数に明示 data-dir がある場合は同じ方針を採る。log path 自体も header に記録する。
 LOCALAPPDATA 自体が redirected / 不可の場合の永続記録は保証しない。disk と OS の両方が止まる場合まで
 記録を必ず残す保証には、別 process / 別 sink が必要で、今回は作らない。
-ログはローカルのみ。起動時 target / data path を含むので、共有時には利用者が内容を確認する。
+ログはローカルのみ。起動時 target / data path は番号に置き換えて書く (§1.1372)。
 writer による診断ログだけの容量制限は 1 file 2 MiB / 最近 10 run を提案。
 保持数整理は新ログの記録後に行い、active writer の同stem `.lock` sidecarは即時lease確認で skip（待たない）。
 writerはJSONL本体をbyte-range lockしない。旧v4.4.0 writerとの互換のため、整理側だけ本体lockも
