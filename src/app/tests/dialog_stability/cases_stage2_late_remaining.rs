@@ -206,6 +206,23 @@ pub(super) fn cases() -> Vec<Case> {
     );
     confirm.reason = Some("smart_folder_transition");
     out.push(confirm);
+    let mut measuring = case(
+        "delete_confirm_measuring",
+        "大きさを確認しています…",
+        || egui::Id::unique("delete_confirm_modal"),
+        |app, _| {
+            // No measurement thread, Shell or filesystem query; the result never arrives.
+            let item = GridItem::Image(crate::data_dir::get().join("dialog-delete.png"));
+            app.delete_targets =
+                vec![crate::ui_dialogs::context_menu::DeleteTarget::from_grid_item(&item).unwrap()];
+            app.delete_confirm_stage =
+                Some(crate::ui_dialogs::context_menu::DeleteConfirmStage::measuring_for_test());
+            app.show_delete_confirm = true;
+        },
+        vec![],
+    );
+    measuring.reason = Some("delete_confirm");
+    out.push(measuring);
     let mut many = case(
         "delete_confirm_many",
         "削除の確認",
@@ -249,6 +266,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
         "delete_confirm",
         &[
             "delete_confirm",
+            "delete_confirm_measuring",
             "delete_confirm_many",
             "delete_confirm_many_long",
             "delete_confirm_many_fresh",
@@ -279,7 +297,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
 ];
 pub(super) const UNAVAILABLE: &[(&str, &str)] = &[];
 macro_rules! tests { ($($name:ident),* $(,)?) => { $(#[test] fn $name() { super::run(stringify!($name).strip_prefix("dialog_stability_").unwrap()); })* }; }
-tests! { dialog_stability_epub_convert, dialog_stability_delete_confirm, dialog_stability_delete_confirm_many, dialog_stability_delete_confirm_many_long, dialog_stability_delete_confirm_many_fresh, dialog_stability_edit_bundle_bulk_pending,
+tests! { dialog_stability_epub_convert, dialog_stability_delete_confirm, dialog_stability_delete_confirm_measuring, dialog_stability_delete_confirm_many, dialog_stability_delete_confirm_many_long, dialog_stability_delete_confirm_many_fresh, dialog_stability_edit_bundle_bulk_pending,
 dialog_stability_edit_bundle_bulk_paste_confirm, dialog_stability_edit_bundle_bulk_waiting, dialog_stability_edit_bundle_bulk_running,
 dialog_stability_smart_folder_pending, dialog_stability_smart_folder_prepare_pending,
 dialog_stability_smart_folder_confirm_pending, dialog_stability_smart_folder_transition, dialog_stability_smart_folder_transition_confirm }

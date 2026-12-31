@@ -276,6 +276,16 @@ impl DeleteConfirmStage {
         })
     }
 
+    /// A measurement which never finishes and runs no worker.
+    pub(crate) fn measuring_for_test() -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::mem::forget(tx);
+        Self::Measuring(DeleteMeasurePending {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
     pub(crate) fn label(&self) -> Option<&str> {
         match self {
             Self::Ask(content) => Some(&content.label),
@@ -9812,41 +9822,48 @@ mod delete_confirm_tests {
     #[test]
     fn section1451_dialog_double_click_across_measurement_does_not_approve_warning() {
         use egui_kittest::kittest::Queryable;
-        let f = Section1451DialogFixture::new(
-            DeleteConfirmKind::RecycleBin,
-            section1451_mixed_targets(),
-        );
-        let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(720.0, 480.0))
-            .with_context_setup(crate::ui_fonts::configure_fonts)
-            .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
-        harness.run_steps(4);
-        let delete = harness.get_by_label("削除[Y]").rect().center();
-        harness.event(egui::Event::PointerMoved(delete));
-        harness.event(section1451_pointer_button(delete, true));
-        harness.run_steps(1);
-        harness.event(section1451_pointer_button(delete, false));
-        harness.run_steps(1);
-        harness.state().assert_measuring();
-        harness.state().result(DeleteConfirmKind::OverCapacity);
-        harness.run_steps(1);
-        harness.state().assert_warning();
-        harness.event(section1451_pointer_button(delete, true));
-        harness.event(section1451_pointer_button(delete, false));
-        harness.run_steps(1);
-        assert!(harness.state().multiple_click_seen);
-        harness.state().assert_warning();
-        harness.run_steps(30);
-        let delete = harness.get_by_label("削除[Y]").rect().center();
-        harness.event(egui::Event::PointerMoved(delete));
-        harness.event(section1451_pointer_button(delete, true));
-        harness.run_steps(1);
-        harness.event(section1451_pointer_button(delete, false));
-        harness.run_steps(1);
-        assert_eq!(
-            harness.state().started,
-            vec![harness.state().targets.clone()]
-        );
+        for click_count in [2, 3] {
+            // Enough names to fill the list, so the button does not move with the text.
+            let targets = (0..12)
+                .map(|i| section1451_folder(&format!("C:/album/{i}")))
+                .collect();
+            let f = Section1451DialogFixture::new(DeleteConfirmKind::RecycleBin, targets);
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(720.0, 360.0))
+                // The harness spends one frame per event; stay within a double click.
+                .with_step_dt(0.02)
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
+            harness.run_steps(4);
+            let delete = harness.get_by_label("削除[Y]").rect().center();
+            harness.event(egui::Event::PointerMoved(delete));
+            harness.event(section1451_pointer_button(delete, true));
+            harness.event(section1451_pointer_button(delete, false));
+            harness.run_steps(1);
+            harness.state().assert_measuring();
+            harness.state().result(DeleteConfirmKind::OverCapacity);
+            // The result, then the first warning frame, whose button is disabled.
+            harness.run_steps(3);
+            harness.state().assert_warning();
+            let warning_delete = harness.get_by_label("削除[Y]").rect();
+            assert!(warning_delete.contains(delete));
+            for _ in 1..click_count {
+                harness.event(section1451_pointer_button(delete, true));
+                harness.event(section1451_pointer_button(delete, false));
+                harness.run_steps(1);
+                assert!(harness.state().multiple_click_seen);
+                harness.state().assert_warning();
+            }
+            // A new click after the multiple-click interval remains effective.
+            harness.run_steps(30);
+            harness.event(section1451_pointer_button(delete, true));
+            harness.event(section1451_pointer_button(delete, false));
+            harness.run_steps(1);
+            assert_eq!(
+                harness.state().started,
+                vec![harness.state().targets.clone()]
+            );
+        }
     }
 
     #[test]
@@ -9954,53 +9971,6 @@ mod delete_confirm_tests {
             harness.state().started,
             vec![harness.state().targets.clone()]
         );
-    }
-
-    #[test]
-    fn section1451_dialog_multiple_pointer_clicks_do_not_approve_warning() {
-        use egui_kittest::kittest::Queryable;
-        for click_count in [2, 3] {
-            let f = Section1451DialogFixture::new(
-                DeleteConfirmKind::OverCapacity,
-                section1451_mixed_targets(),
-            );
-            let mut harness = crate::test_ui::builder()
-                .with_size(egui::vec2(720.0, 480.0))
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .build_ui_state(|ui, f: &mut Section1451DialogFixture| f.show(ui.ctx()), f);
-            harness.run_steps(4);
-            let pos = harness.get_by_label("削除[Y]").rect().center();
-            harness.event(egui::Event::PointerMoved(pos));
-            harness.run_steps(1);
-            for _ in 0..click_count {
-                for pressed in [true, false] {
-                    harness.event(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                }
-            }
-            harness.run_steps(1);
-            assert!(harness.state().multiple_click_seen);
-            harness.state().assert_warning();
-            // A new click after the multiple-click interval remains effective.
-            harness.run_steps(30);
-            for pressed in [true, false] {
-                harness.event(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.run_steps(1);
-            }
-            assert_eq!(
-                harness.state().started,
-                vec![harness.state().targets.clone()]
-            );
-        }
     }
 
     #[test]
