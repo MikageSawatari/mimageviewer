@@ -1208,8 +1208,8 @@ impl TrtWorkerLifecycleOwner {
                                 TrtLifecycleFailure::Internal { .. } => "Internal",
                             };
                             crate::safe_format!(
-                                "start failed: kind={kind} detail={}",
-                                failure.detail()
+                                "start failed: kind={kind} detail_chars={}",
+                                failure.detail().chars().count()
                             )
                         },
                     );
@@ -3474,8 +3474,8 @@ mod tests {
             (
                 "direct_ml",
                 crate::safe_format!(
-                    "start failed: kind=RuntimeInit detail={}",
-                    String::from("fake RuntimeInit")
+                    "start failed: kind=RuntimeInit detail_chars={}",
+                    "fake RuntimeInit".chars().count()
                 ),
             ),
             ("cancelled", crate::safe_format!("cancelled")),

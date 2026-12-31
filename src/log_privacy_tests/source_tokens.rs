@@ -165,7 +165,7 @@ fn use_tree<'a>(
     }
 }
 
-pub(super) fn legacy_calls(path: &str, ts: &[&str]) -> Vec<(usize, &'static str)> {
+pub(super) fn logging_calls(path: &str, ts: &[&str]) -> Vec<(usize, &'static str, &'static str)> {
     let module = module_path(path);
     let mut imports = Vec::new();
     for (i, &token) in ts.iter().enumerate() {
@@ -181,19 +181,49 @@ pub(super) fn legacy_calls(path: &str, ts: &[&str]) -> Vec<(usize, &'static str)
             globals.insert(resolved[0]);
         } else if matches!(
             resolved.as_slice(),
-            ["logger" | "perf"] | ["logger", "log"] | ["perf", "event"]
+            ["logger" | "perf"]
+                | ["logger", "log" | "write"]
+                | ["perf", "event" | "emit_ms" | "write" | "safe_key"]
         ) {
             aliases.insert(alias, resolved);
         }
     }
     let mut calls = Vec::new();
     for i in 0..ts.len().saturating_sub(1) {
-        if ts[i + 1] != "(" || i > 0 && matches!(ts[i - 1], "fn" | ".") {
+        if !matches!(ts[i], "log" | "event" | "write" | "emit_ms" | "safe_key")
+            && !aliases.contains_key(ts[i])
+        {
+            continue;
+        }
+        if i > 0 && matches!(ts[i - 1], "fn" | ".") {
             continue;
         }
         let mut start = i;
         while start >= 2 && ts[start - 1] == "::" {
             start -= 2;
+        }
+        let mut opening = i + 1;
+        let mut wrapped_start = start;
+        while ts.get(opening) == Some(&")") && wrapped_start > 0 && ts[wrapped_start - 1] == "(" {
+            wrapped_start -= 1;
+            opening += 1;
+        }
+        if ts.get(opening) != Some(&"(") {
+            continue;
+        }
+        if wrapped_start < start && wrapped_start > 0 {
+            let previous = ts[wrapped_start - 1];
+            if previous
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !matches!(
+                    previous,
+                    "return" | "break" | "if" | "while" | "match" | "yield"
+                )
+            {
+                continue;
+            }
         }
         let parts: Vec<_> = ts[start..=i].iter().step_by(2).copied().collect();
         let mut resolved = resolve(&parts, &module);
@@ -206,7 +236,11 @@ pub(super) fn legacy_calls(path: &str, ts: &[&str]) -> Vec<(usize, &'static str)
         } else if parts.len() == 1 {
             let owner = match parts[0] {
                 "log" => "logger",
-                "event" => "perf",
+                "event" | "emit_ms" | "safe_key" => "perf",
+                "write" if module.as_slice() == ["logger"] || globals.contains("logger") => {
+                    "logger"
+                }
+                "write" => "perf",
                 _ => continue,
             };
             if module.as_slice() == [owner] || globals.contains(owner) {
@@ -214,12 +248,26 @@ pub(super) fn legacy_calls(path: &str, ts: &[&str]) -> Vec<(usize, &'static str)
             }
         }
         match resolved.as_slice() {
-            ["logger", "log"] => calls.push((i, "logger")),
-            ["perf", "event"] => calls.push((i, "perf")),
+            ["logger", "log"] => calls.push((opening, "logger", "log")),
+            ["logger", "write"] => calls.push((opening, "logger", "write")),
+            ["perf", "event"] => calls.push((opening, "perf", "event")),
+            ["perf", "emit_ms"] => calls.push((opening, "perf", "emit_ms")),
+            ["perf", "write"] => calls.push((opening, "perf", "write")),
+            ["perf", "safe_key"] => calls.push((opening, "perf", "safe_key")),
             _ => {}
         }
     }
     calls
+}
+
+pub(super) fn legacy_calls(path: &str, ts: &[&str]) -> Vec<(usize, &'static str)> {
+    logging_calls(path, ts)
+        .into_iter()
+        .filter_map(|(opening, owner, function)| {
+            matches!((owner, function), ("logger", "log") | ("perf", "event"))
+                .then_some((opening, owner))
+        })
+        .collect()
 }
 
 pub(super) fn legacy_counts(path: &str, ts: &[&str]) -> (usize, usize) {
@@ -231,11 +279,17 @@ pub(super) fn legacy_counts(path: &str, ts: &[&str]) -> (usize, usize) {
 }
 
 pub(super) fn arguments<'a>(ts: &'a [&'a str], name: usize) -> Option<&'a [&'a str]> {
-    let opening = *ts.get(name + 2)?;
-    if ts.get(name + 1) != Some(&"!") || !matches!(opening, "(" | "{" | "[") {
+    if ts.get(name + 1) != Some(&"!") {
         return None;
     }
-    let start = name + 3;
+    delimited(ts, name + 2)
+}
+
+pub(super) fn delimited<'a>(ts: &'a [&'a str], opening: usize) -> Option<&'a [&'a str]> {
+    if !matches!(ts.get(opening), Some(&"(" | &"{" | &"[")) {
+        return None;
+    }
+    let start = opening + 1;
     let mut depth = 1;
     for i in start..ts.len() {
         match ts[i] {
@@ -250,6 +304,26 @@ pub(super) fn arguments<'a>(ts: &'a [&'a str], name: usize) -> Option<&'a [&'a s
     None
 }
 
+// Strings are omitted by the tokenizer; their separating commas are retained.
+pub(super) fn first_arguments<'a>(args: &'a [&'a str], count: usize) -> &'a [&'a str] {
+    let mut depth = 0;
+    let mut remaining = count;
+    for (i, &token) in args.iter().enumerate() {
+        match token {
+            "(" | "{" | "[" => depth += 1,
+            ")" | "}" | "]" => depth -= 1,
+            "," if depth == 0 => {
+                remaining -= 1;
+                if remaining == 0 {
+                    return &args[..i];
+                }
+            }
+            _ => {}
+        }
+    }
+    args
+}
+
 #[test]
 fn legacy_aliases_are_counted_in_their_module() {
     let ts = tokens(
@@ -259,5 +333,17 @@ fn legacy_aliases_are_counted_in_their_module() {
     assert_eq!(
         legacy_counts("src/video/audio_device/exclusive/native.rs", &ts),
         (1, 1)
+    );
+}
+
+#[test]
+fn legacy_parenthesized_direct_calls_are_counted() {
+    let ts = tokens(
+        "use crate::perf::event as mark; (crate::perf::event)(1); ((mark))(2); (crate::logger::log)(3); (super::event)(4); let f = crate::perf::event; wrapper(crate::perf::event)(5);",
+    );
+    assert_eq!(legacy_counts("src/perf/stall.rs", &ts), (1, 3));
+    assert_eq!(
+        legacy_counts("src/video/audio_device/exclusive.rs", &ts),
+        (1, 2)
     );
 }

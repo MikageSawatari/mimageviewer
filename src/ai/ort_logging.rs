@@ -28,10 +28,17 @@ fn forward(
     };
     // logger::log only submits to the bounded writer queue. In a TRT worker
     // that queue owns trt-worker.log, with no stderr echo for the parent to relay.
+    let category = match category {
+        "session" => "session",
+        "onnxruntime" => "onnxruntime",
+        "graph" => "graph",
+        "execution" => "execution",
+        "optimizer" => "optimizer",
+        _ => "other",
+    };
     write(crate::safe_format!(
-        "[AI][ORT {severity}] category={} n{}",
-        category,
-        message.len()
+        "[AI][ORT {severity}] category={category} n{}",
+        message.chars().count()
     ));
 }
 
@@ -63,10 +70,22 @@ mod tests {
                 line,
                 Some(crate::safe_format!(
                     "[AI][ORT {expected}] category=session n{}",
-                    "GPU から CPU へ".len()
+                    "GPU から CPU へ".chars().count()
                 ))
             );
         }
+    }
+
+    #[test]
+    fn unknown_category_is_reduced_to_fixed_word() {
+        forward(
+            LogLevel::Warning,
+            "private category",
+            "\u{79d8}\u{5bc6}",
+            |line| {
+                assert_eq!(line.as_str(), "[AI][ORT warning] category=other n2");
+            },
+        );
     }
 
     #[test]

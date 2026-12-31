@@ -928,12 +928,13 @@ fn target_log(target: Target) -> mimageviewer_safe_log::SafeText {
 
 /// Each attempt owns a fresh, identically configured builder. A failed builder
 /// is dropped, never recovered with a previous provider still registered.
-fn create_with_fallback<B, S, E: std::fmt::Display>(
+fn create_with_fallback<B, S, E>(
     use_directml: bool,
     select: impl FnOnce() -> Option<i32>,
     mut new_builder: impl FnMut(SessionSettings) -> Result<B, E>,
     mut register: impl FnMut(B, Target) -> Result<B, E>,
     mut commit: impl FnMut(B) -> Result<S, CommitFailure<E>>,
+    error_log: impl Fn(&E) -> mimageviewer_safe_log::SafeText,
     mut log: impl FnMut(mimageviewer_safe_log::SafeText),
 ) -> Result<S, E> {
     let selected = if use_directml { select() } else { None };
@@ -963,8 +964,9 @@ fn create_with_fallback<B, S, E: std::fmt::Display>(
             Err(CommitFailure::Model(error)) => return Err(error),
             Err(CommitFailure::Provider(error)) if target == Target::Cpu => return Err(error),
             Err(CommitFailure::Provider(error)) => log(crate::safe_format!(
-                "[AI] DirectML {} registration/session initialization failed: {error}; {}",
+                "[AI] DirectML {} registration/session initialization failed: {}; {}",
                 target_log(target),
+                error_log(&error),
                 if matches!(target, Target::Selected(_)) {
                     crate::safe_format!("retrying ORT default once with fresh builder")
                 } else {
@@ -1007,6 +1009,7 @@ pub(super) fn create_session(
                 }
             })
         },
+        AiError::log_detail,
         crate::logger::write,
     );
     record_created_session(&result, use_directml, observed.get(), &LAST_ROUTE);
@@ -1080,6 +1083,39 @@ pub(crate) fn create_session_cpu_only_profiled(
         .map_err(|e| AiError::ort_status(&e, format!("Failed to load {}: {e}", path.display())))
 }
 
+fn sana_placement_log(
+    level: ort::logging::LogLevel,
+    message: &str,
+) -> Option<mimageviewer_safe_log::SafeText> {
+    use ort::logging::LogLevel;
+    let topic = if message.contains("placed on") {
+        "placed_on"
+    } else if message.contains("Number of nodes") {
+        "node_count"
+    } else if message.contains("not assigned") {
+        "not_assigned"
+    } else if message.contains("Number of partitions") {
+        "partition_count"
+    } else if message.contains("Memcpy") || message.contains("memcpy") {
+        "memcpy"
+    } else if level >= LogLevel::Warning {
+        "other"
+    } else {
+        return None;
+    };
+    let level = match level {
+        LogLevel::Verbose => "Verbose",
+        LogLevel::Info => "Info",
+        LogLevel::Warning => "Warning",
+        LogLevel::Error => "Error",
+        LogLevel::Fatal => "Fatal",
+    };
+    Some(crate::safe_format!(
+        "[AI Sana ORT] level={level} topic={topic} message_chars={}",
+        message.chars().count()
+    ))
+}
+
 /// Optional worker-side ORT profiling for the opt-in GPU regression. A prefix
 /// is supplied by the test, never inferred from the read-only model directory.
 /// Never use a CPU-only session. Allow small CPU nodes inside the DirectML EP:
@@ -1110,16 +1146,11 @@ pub(crate) fn create_session_directml_only_profiled(
                     .with_log_id(id)
                     .map_err(|e| AiError::ort_status(&e, format!("Sana log_id: {e}")))?
                     .with_logger(std::sync::Arc::new(
-                        |level, _category, id, _location, message| {
-                            if level >= ort::logging::LogLevel::Warning
-                                || message.contains("placed on")
-                                || message.contains("Number of nodes")
-                                || message.contains("not assigned")
-                                || message.contains("Number of partitions")
-                                || message.contains("Memcpy")
-                                || message.contains("memcpy")
-                            {
-                                crate::log!("[AI Sana ORT] [{id}] {message}");
+                        |level, _category, _id, _location, message| {
+                            if crate::logger::is_enabled() {
+                                if let Some(line) = sana_placement_log(level, message) {
+                                    crate::logger::write(line);
+                                }
                             }
                         },
                     ))
@@ -1149,6 +1180,7 @@ pub(crate) fn create_session_directml_only_profiled(
                 }
             })
         },
+        AiError::log_detail,
         crate::logger::write,
     );
     record_created_session(&result, true, observed.get(), &LAST_ROUTE);
@@ -1158,11 +1190,12 @@ pub(crate) fn create_session_directml_only_profiled(
     })
 }
 
-fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
+fn create_without_cpu_fallback<B, S, E>(
     selected: Option<i32>,
     mut new_builder: impl FnMut(SessionSettings) -> Result<B, E>,
     mut register: impl FnMut(B, Target) -> Result<B, E>,
     mut commit: impl FnMut(B) -> Result<S, CommitFailure<E>>,
+    error_log: impl Fn(&E) -> mimageviewer_safe_log::SafeText,
     mut log: impl FnMut(mimageviewer_safe_log::SafeText),
 ) -> Result<S, CommitFailure<E>> {
     let targets = selected
@@ -1188,8 +1221,9 @@ fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
                 return Err(CommitFailure::Provider(error));
             }
             Err(CommitFailure::Provider(error)) => log(crate::safe_format!(
-                "[AI] DirectML-only {} initialization failed: {error}; retrying ORT default once with fresh builder",
-                target_log(target)
+                "[AI] DirectML-only {} initialization failed: {}; retrying ORT default once with fresh builder",
+                target_log(target),
+                error_log(&error)
             )),
         }
     }
@@ -1200,6 +1234,35 @@ fn create_without_cpu_fallback<B, S, E: std::fmt::Display>(
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn sana_placement_log_keeps_only_level_topic_and_length() {
+        use ort::logging::LogLevel;
+        for (message, topic) in [
+            ("\u{79d8}\u{5bc6} placed on GPU", "placed_on"),
+            ("Number of nodes private", "node_count"),
+            ("private not assigned", "not_assigned"),
+            ("Number of partitions private", "partition_count"),
+            ("Memcpy private", "memcpy"),
+            ("memcpy private", "memcpy"),
+        ] {
+            let line = sana_placement_log(LogLevel::Verbose, message).unwrap();
+            assert_eq!(
+                line.as_str(),
+                format!(
+                    "[AI Sana ORT] level=Verbose topic={topic} message_chars={}",
+                    message.chars().count()
+                )
+            );
+        }
+        assert!(sana_placement_log(LogLevel::Info, "\u{79d8}\u{5bc6}").is_none());
+        assert_eq!(
+            sana_placement_log(LogLevel::Warning, "\u{79d8}\u{5bc6}")
+                .unwrap()
+                .as_str(),
+            "[AI Sana ORT] level=Warning topic=other message_chars=2"
+        );
+    }
 
     #[test]
     fn adapter_display_override_restores_after_nested_scope_and_panic() {
@@ -1236,6 +1299,7 @@ mod tests {
                     Err("provider unavailable")
                 },
                 |()| Ok(()),
+                |error| crate::safe_format!("detail_chars={}", error.chars().count()),
                 |_| {},
             );
             assert_eq!(result, Err(CommitFailure::Provider("provider unavailable")));
@@ -1260,6 +1324,7 @@ mod tests {
                 Ok(())
             },
             |()| Err::<(), _>(CommitFailure::Model("invalid graph")),
+            |error| crate::safe_format!("detail_chars={}", error.chars().count()),
             |_| {},
         );
         assert_eq!(result, Err(CommitFailure::Model("invalid graph")));
@@ -1285,6 +1350,7 @@ mod tests {
                     Ok(target)
                 }
             },
+            |error| crate::safe_format!("detail_chars={}", error.chars().count()),
             |_| {},
         );
         assert_eq!(result, Ok(Target::Default));
@@ -1534,6 +1600,7 @@ mod tests {
                     Ok(target)
                 }
             },
+            |error| crate::safe_format!("detail_chars={}", error.chars().count()),
             |line| logs.borrow_mut().push(line.into_string()),
         );
         assert_eq!(created.get(), attempts.borrow().len());
@@ -1955,6 +2022,7 @@ mod gpu_tests {
                         }
                     })
                 },
+                AiError::log_detail,
                 |line| eprintln!("{line}"),
             )
             .expect("selected/default fallback session");

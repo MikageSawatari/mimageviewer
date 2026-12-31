@@ -55,7 +55,17 @@ impl TileOutputError {
     pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
         let shape = |dimensions: &[i64]| match dimensions {
             [a, b, c, d] => crate::safe_format!("[{a}, {b}, {c}, {d}]"),
-            other => crate::safe_format!("rank={}", other.len()),
+            other => {
+                let mut text = crate::safe_format!("rank={} dims=[", other.len());
+                for (i, dimension) in other.iter().take(8).enumerate() {
+                    if i != 0 {
+                        text.push(&crate::safe_format!(", "));
+                    }
+                    text.push(&crate::safe_format!("{dimension}"));
+                }
+                text.push(&crate::safe_format!("]"));
+                text
+            }
         };
         match self {
             Self::InvalidContract => crate::safe_format!("InvalidContract"),
@@ -258,6 +268,18 @@ mod tests {
         assert_eq!(
             error.log_detail().as_str(),
             "Shape expected=[1, 3, 32, 32] actual=[1, 3, 64, 64]"
+        );
+    }
+
+    #[test]
+    fn tile_output_diagnostic_keeps_rank_and_first_eight_dimensions() {
+        let error = TileOutputError::Shape {
+            expected: [1, 3, 32, 32],
+            actual: vec![1, 2, 3, 4, 5, 6, 7, 8, 999],
+        };
+        assert_eq!(
+            error.log_detail().as_str(),
+            "Shape expected=[1, 3, 32, 32] actual=rank=9 dims=[1, 2, 3, 4, 5, 6, 7, 8]"
         );
     }
 

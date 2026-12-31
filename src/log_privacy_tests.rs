@@ -74,17 +74,71 @@ fn legacy_call_inventory_is_exact() {
     );
 }
 
+fn registered_types(source: &str) -> String {
+    let implementations = regex::Regex::new(
+        r"(?m)^impl[^{};]*?(?:sealed::Sealed\s+for|Known\s+for|RegisteredWord\s+for)[^{};]*\{",
+    )
+    .unwrap();
+    let mut registrations: Vec<_> = implementations
+        .find_iter(source)
+        .map(|m| (m.start(), m.as_str()))
+        .collect();
+    let ts = source_tokens::tokens(source);
+    for (i, &token) in ts.iter().enumerate() {
+        if !matches!(
+            token,
+            "integer"
+                | "float"
+                | "debug_plain"
+                | "display_debug_plain"
+                | "sensitive"
+                | "tuple"
+                | "numeric_array"
+        ) {
+            continue;
+        }
+        let Some(args) = source_tokens::arguments(&ts, i) else {
+            continue;
+        };
+        let closing = i + 3 + args.len();
+        let end = if ts.get(closing + 1) == Some(&";") {
+            closing + 1
+        } else {
+            closing
+        };
+        let start_byte = token.as_ptr() as usize - source.as_ptr() as usize;
+        let end_byte = ts[end].as_ptr() as usize - source.as_ptr() as usize + ts[end].len();
+        registrations.push((start_byte, &source[start_byte..end_byte]));
+    }
+    registrations.sort_by_key(|(start, _)| *start);
+    registrations
+        .into_iter()
+        .map(|(_, text)| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn registration_inventory_detects_indentation_and_all_delimiters() {
+    let source = r#"
+        integer
+            ! (u8);
+        debug_plain!{Duration}
+        sensitive /* comment */ ! [String, s => redact::text(s)];
+        // tuple!(Ignored);
+        let example = "float!(f32)";
+    "#;
+    let actual = registered_types(source);
+    assert_eq!(
+        actual,
+        "integer ! (u8);\ndebug_plain!{Duration}\nsensitive /* comment */ ! [String, s => redact::text(s)];"
+    );
+}
+
 #[test]
 fn registered_types_and_hidden_macro_boundary_are_fixed() {
     let source = include_str!("../crates/safe-log/src/arguments.rs");
-    let registration = regex::Regex::new(
-        r"(?m)^(?:(?:integer|float|debug_plain|display_debug_plain|sensitive|tuple|numeric_array)!\([\s\S]*?\);|impl[^{};]*?(?:sealed::Sealed\s+for|Known\s+for|RegisteredWord\s+for)[^{};]*\{)"
-    ).unwrap();
-    let actual = registration
-        .find_iter(source)
-        .map(|m| m.as_str().split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let actual = registered_types(source);
     assert_eq!(
         actual,
         include_str!("../tests/fixtures/log-privacy-1372-registered.txt")
@@ -112,6 +166,42 @@ fn registered_types_and_hidden_macro_boundary_are_fixed() {
             path.display()
         );
     }
+}
+
+#[test]
+fn gpu_adapter_info_constructors_are_fixed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    for directory in ["src", "vendor", "crates"] {
+        files_under(&root.join(directory), "rs", &mut paths);
+    }
+    let mut counts = BTreeMap::new();
+    for path in paths {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if relative.starts_with("crates/safe-log/tests/") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let count = source_tokens::tokens(&source)
+            .windows(3)
+            .filter(|w| *w == ["GpuAdapterInfo", "::", "new"])
+            .count();
+        if count != 0 {
+            counts.insert(relative, count);
+        }
+    }
+    assert_eq!(
+        counts,
+        BTreeMap::from([
+            ("src/gpu_startup_diagnostics.rs".to_owned(), 3),
+            ("src/run_native_failure.rs".to_owned(), 2),
+        ]),
+        "GpuAdapterInfo::new inventory changed. 実際のアダプターから取った値だけを渡すこと"
+    );
 }
 
 #[test]
@@ -505,7 +595,22 @@ fn distribution_never_enables_script_markers() {
             .filter(|line| !line.trim_start().starts_with('#'))
             .any(|line| line.contains("test-script"))
     );
+    assert!(
+        !dist
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .any(|line| line.to_ascii_lowercase().contains("smoketestscript"))
+    );
     let portable = include_str!("../scripts/build-portable.ps1");
+    let core_assignment = regex::Regex::new(r"(?i)\$coreFeatures\s*\+?=").unwrap();
+    assert_eq!(
+        portable
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter(|line| core_assignment.is_match(line))
+            .count(),
+        1
+    );
     assert!(portable.contains(
         "$coreFeatures = if ($SmokeTestScript) { 'portable,test-script' } else { 'portable' }"
     ));
@@ -601,7 +706,21 @@ fn content_words_are_not_passed_to_safe_logging() {
         "Content word inventory differs from the design companion"
     );
 
-    let rules: Vec<_> = table
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for path in source_files() {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let violations = content_word_uses(&relative, &source);
+        assert!(violations.is_empty(), "{relative}: {violations:?}");
+    }
+}
+
+fn content_word_uses(relative: &str, source: &str) -> Vec<String> {
+    let rules: Vec<_> = include_str!("../tests/fixtures/log-privacy-1372-content-words.tsv")
         .lines()
         .map(|line| {
             let mut fields = line.splitn(3, '\t');
@@ -612,80 +731,145 @@ fn content_words_are_not_passed_to_safe_logging() {
             )
         })
         .collect();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for path in source_files() {
-        let relative = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let source = std::fs::read_to_string(&path).unwrap();
-        let ts = source_tokens::tokens(&source);
-        for (i, token) in ts.iter().enumerate() {
-            if !matches!(
-                *token,
-                "log" | "safe_format" | "perf_event" | "perf_fields" | "perf_value"
-            ) {
-                continue;
+    let ts = source_tokens::tokens(source);
+    let mut checked = Vec::new();
+    for (i, &token) in ts.iter().enumerate() {
+        if matches!(
+            token,
+            "log" | "safe_format" | "perf_event" | "perf_fields" | "perf_value"
+        ) {
+            if let Some(args) = source_tokens::arguments(&ts, i) {
+                checked.push((token, args));
             }
-            let Some(args) = source_tokens::arguments(&ts, i) else {
-                continue;
-            };
-            for &(name, scope, reason) in &rules {
-                // This lexical check cannot infer types of arbitrary local variables,
-                // resolve aliases or trace a value passed through another function.
-                // Common methods require a qualified type or a receiver/context clue.
-                let found = if let Some((ty, method)) = name.split_once("::") {
-                    args.windows(3).any(|w| w == [ty, "::", method])
-                        || (args.contains(&ty) && args.windows(2).any(|w| w == [".", method]))
-                        || (ty == "PanoProjection"
-                            && args.windows(3).any(|w| w == ["projection", ".", method]))
-                        || (ty == "ImageCategory"
-                            && args.windows(3).any(|w| w == ["category", ".", method]))
-                        || ((relative.contains("cover_auto")
-                            || relative.contains("cover_crop")
-                            || relative.ends_with("thumb_loader.rs"))
-                            && args.windows(3).any(|w| {
-                                w[1] == "."
-                                    && w[2] == method
-                                    && match ty {
-                                        "AutoCropDecline" | "TwoPanelDecline"
-                                        | "PageAspectDecline" => {
-                                            matches!(w[0], "decline" | "reason")
-                                        }
-                                        "AutoCropLayout" => w[0] == "layout",
-                                        "AutoCropMethod" => w[0] == "method",
-                                        "AutoCropSuccess" => w[0] == "success",
-                                        "PhotoLikeReason" => w[0] == "reason",
-                                        _ => false,
-                                    }
-                            }))
-                        || ((relative.contains("tagger")
-                            || relative.contains("auto_tag")
-                            || relative.contains("tag_dictionary"))
-                            && matches!(ty, "TaggerCategory" | "AutoTagCategory")
-                            && args.windows(3).any(|w| w == ["category", ".", method]))
-                        || (ty == "VideoSphericalProjection"
-                            && args.windows(3).any(|w| w == ["projection", ".", method]))
-                        || (ty == "UnresolvedInputSafety"
-                            && args.windows(3).any(|w| w == ["safety", ".", method]))
-                } else if matches!(name, "description" | "short_description" | "display_name") {
-                    args.windows(3).any(|w| {
-                        w[1] == "."
-                            && w[2] == name
-                            && matches!(w[0], "projection" | "exif" | "metadata")
-                    }) || (scope.split(',').any(|file| file == relative)
-                        && args.windows(2).any(|w| w == [".", name]))
-                } else {
-                    args.contains(&name)
-                };
-                assert!(
-                    !found,
-                    "{relative}: {token}! argument uses {name}: {reason}"
-                );
+        }
+        if matches!(token, "event_header" | "insert") && ts.get(i + 1) == Some(&"(") {
+            if let Some(args) = source_tokens::delimited(&ts, i + 1) {
+                if token == "event_header" && i > 0 && matches!(ts[i - 1], "." | "::") {
+                    checked.push((token, args));
+                } else if token == "insert" && i > 0 && ts[i - 1] == "." {
+                    checked.push((token, source_tokens::first_arguments(args, 1)));
+                } else if token == "insert" && i >= 2 && ts[i - 2..i] == ["SafeFields", "::"] {
+                    checked.push((token, source_tokens::first_arguments(args, 2)));
+                }
             }
         }
     }
+    for (opening, owner, function) in source_tokens::logging_calls(relative, &ts) {
+        let args = source_tokens::delimited(&ts, opening).unwrap();
+        match (owner, function) {
+            ("perf", "event") => checked.push((function, source_tokens::first_arguments(args, 3))),
+            ("perf", "emit_ms") => {
+                checked.push((function, source_tokens::first_arguments(args, 2)))
+            }
+            ("perf", "write" | "safe_key") | ("logger", "write") => checked.push((function, args)),
+            _ => {}
+        }
+    }
+    let mut violations = Vec::new();
+    for (entry, args) in checked {
+        for &(name, scope, reason) in &rules {
+            // Common methods require receiver/context clues; this lexical check cannot trace arbitrary variable origins.
+            let found = if let Some((ty, method)) = name.split_once("::") {
+                (ty == "TagDictionary"
+                    && method == "category"
+                    && args.windows(3).any(|w| w == [".", method, "("]))
+                    || args.windows(3).any(|w| w == [ty, "::", method])
+                    || (args.contains(&ty) && args.windows(2).any(|w| w == [".", method]))
+                    || (ty == "PanoProjection"
+                        && args.windows(3).any(|w| w == ["projection", ".", method]))
+                    || (ty == "ImageCategory"
+                        && args.windows(3).any(|w| w == ["category", ".", method]))
+                    || ((relative.contains("cover_auto")
+                        || relative.contains("cover_crop")
+                        || relative.ends_with("thumb_loader.rs"))
+                        && args.windows(3).any(|w| {
+                            w[1] == "."
+                                && w[2] == method
+                                && match ty {
+                                    "AutoCropDecline" | "TwoPanelDecline" | "PageAspectDecline" => {
+                                        matches!(w[0], "decline" | "reason")
+                                    }
+                                    "AutoCropLayout" => w[0] == "layout",
+                                    "AutoCropMethod" => w[0] == "method",
+                                    "AutoCropSuccess" => w[0] == "success",
+                                    "PhotoLikeReason" => w[0] == "reason",
+                                    _ => false,
+                                }
+                        }))
+                    || ((relative.contains("tagger")
+                        || relative.contains("auto_tag")
+                        || relative.contains("tag_dictionary"))
+                        && matches!(ty, "TaggerCategory" | "AutoTagCategory")
+                        && args.windows(3).any(|w| w == ["category", ".", method]))
+                    || (ty == "VideoSphericalProjection"
+                        && args.windows(3).any(|w| w == ["projection", ".", method]))
+                    || (ty == "UnresolvedInputSafety"
+                        && args.windows(3).any(|w| w == ["safety", ".", method]))
+            } else if matches!(name, "description" | "short_description" | "display_name") {
+                args.windows(3).any(|w| {
+                    w[1] == "."
+                        && w[2] == name
+                        && matches!(w[0], "projection" | "exif" | "metadata")
+                }) || (scope.split(',').any(|file| file == relative)
+                    && args.windows(2).any(|w| w == [".", name]))
+            } else {
+                args.contains(&name)
+            };
+            if found {
+                violations.push(format!("{entry} argument uses {name}: {reason}"));
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn content_word_check_covers_direct_entries_and_method_calls() {
+    for (source, expected) in [
+        (
+            r#"crate::perf::write("fs", projection.label(), None, 0, crate::perf::empty_fields())"#,
+            "PanoProjection::label",
+        ),
+        (
+            r#"crate::log!("{}", dict.category(tag).as_str())"#,
+            "TagDictionary::category",
+        ),
+        (
+            r#"fields.insert(projection.label(), perf_value!(1))"#,
+            "PanoProjection::label",
+        ),
+        (
+            r#"fields.event_header(0.0, 0, "fs", projection.label(), None, 0)"#,
+            "PanoProjection::label",
+        ),
+        (
+            r#"(crate::perf::event)("fs", projection.label(), None, 0, &[])"#,
+            "PanoProjection::label",
+        ),
+        (
+            r#"crate::perf::event("fs", "ready", Some(projection.label()), 0, &[])"#,
+            "PanoProjection::label",
+        ),
+    ] {
+        let violations = content_word_uses("src/example.rs", source);
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.contains(expected)),
+            "{source}: {violations:?}"
+        );
+    }
+    assert!(content_word_uses("src/example.rs",
+        r#"crate::perf::event("fs", "ready", None, 0, &[("classification", projection.label().into())])"#
+    ).is_empty());
+    assert!(content_word_uses("src/example.rs", r#"crate::log!("{}", button.label())"#).is_empty());
+    assert!(
+        content_word_uses(
+            "src/example.rs",
+            r#"crate::perf::event(self.category, event, None, 0, &[])"#
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -703,17 +887,7 @@ fn legacy_normal_entry_does_not_receive_already_safe_text() {
             if owner != "logger" {
                 continue;
             }
-            let mut end = i + 2;
-            let mut depth = 1;
-            while end < ts.len() && depth > 0 {
-                match ts[end] {
-                    "(" => depth += 1,
-                    ")" => depth -= 1,
-                    _ => {}
-                }
-                end += 1;
-            }
-            let args = &ts[i + 2..end];
+            let args = source_tokens::delimited(&ts, i).unwrap();
             assert!(
                 !args.windows(2).any(|w| w == ["safe_format", "!"])
                     && !args.iter().any(|arg| matches!(
