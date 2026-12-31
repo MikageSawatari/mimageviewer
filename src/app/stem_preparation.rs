@@ -115,6 +115,14 @@ struct PendingLookup {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StemRestartKind {
+    Configuration,
+    Disabled,
+    ModelInstalled,
+}
+
+#[cfg(windows)]
 struct StemRestart {
     idx: usize,
     suspended: bool,
@@ -159,13 +167,18 @@ impl App {
                 }))
     }
 
-    pub(super) fn poll_stem_model_for_lookups(&mut self, ctx: &egui::Context) {
-        if self.stem_control.configuration.enabled
-            && self
-                .stem_control
-                .lookups
-                .iter()
-                .any(|lookup| matches!(lookup.phase, LookupPhase::Model))
+    pub(super) fn poll_stem_model_for_viewer(&mut self, ctx: &egui::Context) {
+        // A detached playback screen may be mounted while the main grid has no
+        // player. Check its model before the first Part press too.
+        if self
+            .fullscreen_idx
+            .is_some_and(|idx| self.fs_video_player(idx).is_some())
+            || (self.stem_control.configuration.enabled
+                && self
+                    .stem_control
+                    .lookups
+                    .iter()
+                    .any(|lookup| matches!(lookup.phase, LookupPhase::Model)))
         {
             self.poll_stem_setup(ctx);
         }
@@ -228,46 +241,58 @@ impl App {
         }
         if restart || disabling {
             self.stem_control.lookups.clear();
-            let current = self.projected_viewer_context_id();
-            let mut restarts = vec![(
-                current,
-                self.arm_stem_restart(restart, disabling, finishing.filter(|_| mode_changed)),
-            )];
-            for owner in self.viewer_context_ids() {
-                if owner != current {
-                    let work = self
-                        .with_viewer_context(owner, |app| {
-                            app.arm_stem_restart(
-                                restart,
-                                disabling,
-                                finishing.filter(|_| mode_changed),
-                            )
-                        })
-                        .expect("live stem viewer must mount");
-                    restarts.push((owner, work));
-                }
-            }
-            // All old preroll is held before the shared enabled/gains word changes.
+            let kind = if disabling {
+                StemRestartKind::Disabled
+            } else {
+                StemRestartKind::Configuration
+            };
+            self.restart_stem_players(kind, finishing.filter(|_| mode_changed));
+        } else {
             self.stem_control.levels.set(enabled, gains);
-            for (owner, work) in restarts {
-                if owner == current {
-                    self.issue_stem_restarts(work);
-                } else {
-                    self.with_viewer_context(owner, |app| app.issue_stem_restarts(work))
-                        .expect("live stem viewer must mount");
-                }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn stem_model_installed(&mut self, mode: StemMode) {
+        let config = &self.stem_control.configuration;
+        if config.enabled && config.mode == mode {
+            self.restart_stem_players(StemRestartKind::ModelInstalled, None);
+        }
+    }
+
+    #[cfg(windows)]
+    fn restart_stem_players(
+        &mut self,
+        kind: StemRestartKind,
+        finished: Option<(super::ViewerContextId, usize)>,
+    ) {
+        let current = self.projected_viewer_context_id();
+        let mut restarts = vec![(current, self.arm_stem_restart(kind, finished))];
+        for owner in self.viewer_context_ids() {
+            if owner != current {
+                let work = self
+                    .with_viewer_context(owner, |app| app.arm_stem_restart(kind, finished))
+                    .expect("live stem viewer must mount");
+                restarts.push((owner, work));
             }
         }
-        if !restart && !disabling {
-            self.stem_control.levels.set(enabled, gains);
+        // All old preroll is held before the shared enabled/gains word changes.
+        let config = &self.stem_control.configuration;
+        self.stem_control.levels.set(config.enabled, config.gains());
+        for (owner, work) in restarts {
+            if owner == current {
+                self.issue_stem_restarts(work);
+            } else {
+                self.with_viewer_context(owner, |app| app.issue_stem_restarts(work))
+                    .expect("live stem viewer must mount");
+            }
         }
     }
 
     #[cfg(windows)]
     fn arm_stem_restart(
         &mut self,
-        restart: bool,
-        disabling: bool,
+        kind: StemRestartKind,
         finished: Option<(super::ViewerContextId, usize)>,
     ) -> Vec<StemRestart> {
         let ids: Vec<_> = self.fs_cache.keys().copied().collect();
@@ -279,15 +304,19 @@ impl App {
             if !player.uses_stem_levels(&self.stem_control.levels) {
                 continue;
             }
-            if disabling {
+            if kind == StemRestartKind::Disabled {
                 player.recheck_stem_playback_readiness();
                 continue;
             }
-            if !restart {
-                continue;
-            }
             if let Some(stream) = player.stem_active_stream()
-                && !matches!(player.stem_table().get(stream), Source::Ready(data) if data.mode == self.stem_control.configuration.mode)
+                && (if kind == StemRestartKind::ModelInstalled {
+                    matches!(
+                        player.stem_table().get(stream),
+                        Source::Original(Reason::Unavailable)
+                    )
+                } else {
+                    !matches!(player.stem_table().get(stream), Source::Ready(data) if data.mode == self.stem_control.configuration.mode)
+                })
                 && finished != Some((self.projected_viewer_context_id(), idx))
                 && !player.is_at_eof()
             {
@@ -295,9 +324,13 @@ impl App {
                 player.set_audio_preroll_suspended(true);
                 work.push(StemRestart { idx, suspended });
             }
-            player
-                .stem_table()
-                .restart_lookup(self.stem_control.configuration.mode);
+            if kind == StemRestartKind::ModelInstalled {
+                player.stem_table().restart_unavailable();
+            } else {
+                player
+                    .stem_table()
+                    .restart_lookup(self.stem_control.configuration.mode);
+            }
         }
         work
     }
@@ -711,6 +744,16 @@ impl App {
         PartPopupState {
             enabled: config.enabled,
             availability,
+            other_availability: offered_stem_modes()
+                .iter()
+                .copied()
+                .find(|mode| *mode != config.mode)
+                .map_or(Default::default(), |mode| {
+                    self.stem_setup.availability(mode)
+                }),
+            mode: config.mode,
+            offered_modes: offered_stem_modes(),
+            states: config.states[index],
             track,
             levels: config.knobs[index].map(|v| (v * 100.0).round() as u32),
             part_count: if index == 0 { 2 } else { 4 },
@@ -730,7 +773,7 @@ impl App {
     ) {
         if self.fullscreen_idx != Some(idx)
             || self.fs_video_player(idx).is_none()
-            || self.preparation_blocks_input(idx)
+            || (enabled && self.preparation_blocks_input(idx))
         {
             return;
         }
@@ -745,7 +788,7 @@ impl App {
         config.enabled = enabled;
         self.change_stem_configuration(config);
         self.settings.save();
-        self.mark_native_video_hud_activity(ctx);
+        ctx.request_repaint();
     }
 
     #[cfg(windows)]
@@ -754,26 +797,75 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
         action: crate::video::normalize_types::PartPopupAction,
-    ) {
+    ) -> bool {
         use crate::video::normalize_types::PartPopupAction as Action;
         if self.fullscreen_idx != Some(idx)
             || self.fs_video_player(idx).is_none()
             || self.preparation_blocks_input(idx)
         {
-            return;
+            return false;
         }
         match action {
             Action::Open => self
                 .stem_setup
                 .request_part_check(self.stem_control.configuration.mode, ctx),
             Action::Enable | Action::Disable => {
-                self.set_part_volume_enabled(ctx, idx, action == Action::Enable)
+                self.set_part_volume_enabled(ctx, idx, action == Action::Enable);
+                self.mark_native_video_hud_activity(ctx);
+            }
+            Action::Download(mode) => {
+                return self
+                    .request_main_window_dialog_from_viewer(
+                        ctx,
+                        super::MainWindowDialogRequest::StemModelDownload(mode),
+                    )
+                    .closes_viewer();
+            }
+            Action::SelectMode(mode) => {
+                if !offered_stem_modes().contains(&mode) {
+                    return false;
+                }
+                match self.stem_setup.availability(mode) {
+                    crate::stem_addon::PartAvailability::Available => {
+                        let mut config = self.stem_control.configuration.clone();
+                        if config.mode != mode {
+                            config.mode = mode;
+                            self.change_stem_configuration(config);
+                            self.settings.save();
+                        }
+                    }
+                    crate::stem_addon::PartAvailability::Missing => {
+                        return self
+                            .request_main_window_dialog_from_viewer(
+                                ctx,
+                                super::MainWindowDialogRequest::StemModelDownload(mode),
+                            )
+                            .closes_viewer();
+                    }
+                    _ => {}
+                }
+            }
+            Action::ToggleMute(part) | Action::ToggleSolo(part) => {
+                let state = self.part_popup_state(idx);
+                if !state.enabled || !state.available() || part >= state.part_count {
+                    return false;
+                }
+                let mut config = self.stem_control.configuration.clone();
+                let requested = if matches!(action, Action::ToggleMute(_)) {
+                    StemPartState::Mute
+                } else {
+                    StemPartState::Solo
+                };
+                let value = &mut config.states[config.mode.index()][part];
+                *value = value.toggle(requested);
+                self.change_stem_configuration(config);
+                self.mark_native_video_hud_activity(ctx);
             }
             Action::SetLevel(part, value) => {
                 let mut config = self.stem_control.configuration.clone();
                 let state = self.part_popup_state(idx);
                 if !state.enabled || !state.available() || part >= state.part_count {
-                    return;
+                    return false;
                 }
                 let index = usize::from(config.mode == StemMode::Four);
                 let value = value.min(100) as f32 / 100.0;
@@ -787,14 +879,17 @@ impl App {
             Action::Reset => {
                 let mut config = self.stem_control.configuration.clone();
                 if !config.enabled || !self.part_popup_state(idx).available() {
-                    return;
+                    return false;
                 }
                 let index = usize::from(config.mode == StemMode::Four);
+                let levels_changed = config.knobs[index] != [1.0; 4];
                 config.knobs[index] = [1.0; 4];
                 config.states[index] = [StemPartState::Normal; 4];
                 if config != self.stem_control.configuration {
                     self.change_stem_configuration(config);
-                    self.schedule_settings_save(ctx, std::time::Instant::now());
+                    if levels_changed {
+                        self.schedule_settings_save(ctx, std::time::Instant::now());
+                    }
                     self.mark_native_video_hud_activity(ctx);
                 }
             }
@@ -803,6 +898,7 @@ impl App {
                 self.mark_native_video_hud_activity(ctx);
             }
         }
+        false
     }
 
     #[cfg(windows)]
@@ -918,6 +1014,376 @@ mod tests {
     }
 
     #[test]
+    fn stem_1406_part_mute_solo_transition_matrix() {
+        use StemPartState::{Mute, Normal, Solo};
+        for (initial, mute, solo) in [
+            (Normal, Mute, Solo),
+            (Mute, Normal, Solo),
+            (Solo, Mute, Normal),
+        ] {
+            assert_eq!(initial.toggle(Mute), mute);
+            assert_eq!(initial.toggle(Solo), solo);
+        }
+        let knobs = [0.5, 0.25, 0.75, 1.0];
+        for (states, expected) in [
+            ([Normal, Mute, Normal, Normal], [0.5, 0.0, 0.75, 1.0]),
+            ([Normal, Solo, Mute, Normal], [0.0, 0.25, 0.0, 0.0]),
+            ([Solo, Solo, Mute, Normal], [0.5, 0.25, 0.0, 0.0]),
+        ] {
+            assert_eq!(effective_levels(knobs, states), expected);
+        }
+        let mut config = StemConfiguration::default();
+        config.states[0][0] = Mute;
+        config.states[1][0] = Solo;
+        assert_eq!(config.gains()[0], 0.0);
+        config.mode = StemMode::Four;
+        assert_eq!(config.gains(), [1.0, 0.0, 0.0, 0.0]);
+        let mut settings = crate::settings::Settings::default();
+        config.write_settings(&mut settings);
+        assert_eq!(
+            StemConfiguration::from_settings(&settings).states,
+            [[Normal; 4]; 2]
+        );
+    }
+
+    #[test]
+    fn stem_1406_part_mute_solo_live_across_windows_and_reload() {
+        use crate::video::normalize_types::PartPopupAction as Action;
+        use StemPartState::{Mute, Normal, Solo};
+        let (mut app, first) = fixture();
+        app.stem_setup.part_model_for_test(true);
+        let owner = app.stash_mounted_and_start_fresh("stem-part-ms");
+        let second = install_shared_player(&mut app, PathBuf::from("stem-part-ms.flac"));
+        let ctx = egui::Context::default();
+        app.handle_part_popup_action(&ctx, second, Action::Enable);
+        let data = crate::stem::test_support::data(StemMode::Vocals, 1001, 0.0);
+        let ready = |app: &mut App, idx| {
+            let player = app.fs_video_player(idx).unwrap();
+            player.stem_table().set(1, Source::Ready(data.clone()));
+            player.complete_seek_for_test(0.0);
+            player.consume_post_seek_output_for_test();
+            player.current_seek_serial()
+        };
+        let first_serial = app
+            .with_viewer_context(owner, |app| ready(app, first))
+            .unwrap();
+        let second_serial = ready(&mut app, second);
+        let saves = crate::settings::save_attempts_for_test();
+        app.handle_part_popup_action(&ctx, second, Action::ToggleMute(0));
+        assert_eq!(app.part_popup_state(second).states[0], Mute);
+        assert!(app.part_popup_state(second).muted(0));
+        assert_eq!(app.stem_control.levels.snapshot().gains[0], 0.0);
+        app.with_viewer_context(owner, |app| {
+            assert_eq!(app.part_popup_state(first).states[0], Mute);
+            app.handle_part_popup_action(&ctx, first, Action::ToggleSolo(0));
+            assert_eq!(
+                app.fs_video_player(first).unwrap().current_seek_serial(),
+                first_serial
+            );
+        })
+        .unwrap();
+        assert_eq!(app.part_popup_state(second).states[0], Solo);
+        assert!(app.part_popup_state(second).muted(1));
+        app.sync_part_configuration();
+        assert_eq!(app.part_popup_state(second).states[0], Solo);
+        assert_eq!(
+            app.fs_video_player(second).unwrap().current_seek_serial(),
+            second_serial
+        );
+        assert!(app.stem_control.lookups.is_empty());
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.handle_part_popup_action(&ctx, second, Action::Disable);
+        app.handle_part_popup_action(&ctx, second, Action::ToggleMute(0));
+        assert_eq!(app.part_popup_state(second).states[0], Solo);
+        assert!(!app.part_popup_state(second).muted(1));
+        app.handle_part_popup_action(&ctx, second, Action::Enable);
+        app.handle_part_popup_action(&ctx, second, Action::Reset);
+        assert_eq!(app.part_popup_state(second).states, [Normal; 4]);
+    }
+
+    #[test]
+    fn stem_1406_part_model_installed_restarts_only_unavailable() {
+        let (mut app, first) = fixture();
+        app.stem_setup.part_model_for_test(false);
+        let owner = app.stash_mounted_and_start_fresh("stem-install");
+        let second = install_shared_player(&mut app, PathBuf::from("stem-install.flac"));
+        enable(&mut app);
+        let data = crate::stem::test_support::data(StemMode::Vocals, 1001, 0.0);
+        let first_serial = app
+            .with_viewer_context(owner, |app| {
+                let player = app.fs_video_player(first).unwrap();
+                player.stem_table().set(1, Source::Ready(data.clone()));
+                player.complete_seek_for_test(0.0);
+                player.consume_post_seek_output_for_test();
+                player.current_seek_serial()
+            })
+            .unwrap();
+        let player = app.fs_video_player(second).unwrap();
+        player
+            .stem_table()
+            .set(1, Source::Original(Reason::Unavailable));
+        player
+            .stem_table()
+            .set(2, Source::Original(Reason::Cancelled));
+        player.complete_seek_for_test(0.0);
+        player.consume_post_seek_output_for_test();
+        let serial = player.current_seek_serial();
+        app.stem_model_installed(StemMode::Four);
+        assert_eq!(
+            app.fs_video_player(second).unwrap().current_seek_serial(),
+            serial
+        );
+        let finish = app.stem_setup.pending_part_install_for_test();
+        finish();
+        app.poll_stem_setup(&egui::Context::default());
+        let player = app.fs_video_player(second).unwrap();
+        assert!(matches!(player.stem_table().get(1), Source::Lookup(_)));
+        assert!(matches!(
+            player.stem_table().get(2),
+            Source::Original(Reason::Cancelled)
+        ));
+        assert_eq!(player.current_seek_serial(), serial + 1);
+        app.stem_model_installed(StemMode::Vocals);
+        assert_eq!(
+            app.fs_video_player(second).unwrap().current_seek_serial(),
+            serial + 1
+        );
+        app.with_viewer_context(owner, |app| {
+            let player = app.fs_video_player(first).unwrap();
+            assert!(matches!(player.stem_table().get(1), Source::Ready(actual) if Arc::ptr_eq(&actual, &data)));
+            assert_eq!(player.current_seek_serial(), first_serial);
+        }).unwrap();
+    }
+
+    #[test]
+    fn stem_1406_part_install_while_off_updates_availability_only() {
+        let (mut app, idx) = fixture();
+        app.stem_setup.part_model_for_test(false);
+        let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+        let finish = app.stem_setup.pending_part_install_for_test();
+        finish();
+        app.poll_stem_setup(&egui::Context::default());
+        assert!(app.part_popup_state(idx).available());
+        assert!(!app.settings.audio_stem_enabled);
+        assert_eq!(app.settings.audio_stem_mode, 0);
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial
+        );
+        assert!(app.stem_control.lookups.is_empty());
+    }
+
+    #[test]
+    fn stem_1406_part_removed_model_keeps_ready_and_enabled() {
+        let (mut app, idx) = fixture();
+        app.stem_setup.part_model_for_test(true);
+        enable(&mut app);
+        let player = app.fs_video_player(idx).unwrap();
+        let data = crate::stem::test_support::data(StemMode::Vocals, 1001, 0.0);
+        player.stem_table().set(1, Source::Ready(data.clone()));
+        player.complete_seek_for_test(0.0);
+        player.consume_post_seek_output_for_test();
+        let serial = player.current_seek_serial();
+        app.stem_setup.part_model_for_test(false);
+        app.poll_stem_setup(&egui::Context::default());
+        let player = app.fs_video_player(idx).unwrap();
+        assert!(
+            matches!(player.stem_table().get(1), Source::Ready(actual) if Arc::ptr_eq(&actual, &data))
+        );
+        assert_eq!(player.current_seek_serial(), serial);
+        assert!(app.settings.audio_stem_enabled);
+        assert!(app.stem_control.levels.snapshot().enabled);
+        assert!(!app.part_popup_state(idx).available());
+    }
+
+    #[test]
+    fn stem_1406_part_assigned_enable_refused_leaves_playback() {
+        use crate::app::VideoKeyActionSurface;
+        use crate::keymap::KeyAction;
+        for surface in [
+            VideoKeyActionSurface::Native,
+            VideoKeyActionSurface::EguiVideo,
+            VideoKeyActionSurface::EguiMusic,
+        ] {
+            let (mut app, idx) = fixture();
+            app.stem_setup.part_model_for_test(false);
+            let player = app.fs_video_player(idx).unwrap();
+            player.set_playing(true);
+            let serial = player.current_seek_serial();
+            app.execute_video_key_action(
+                &egui::Context::default(),
+                idx,
+                KeyAction::VideoPartVolumeToggle,
+                surface,
+            );
+            assert!(!app.settings.audio_stem_enabled);
+            assert!(!app.stem_setup.modal_open());
+            assert!(app.stem_control.lookups.is_empty());
+            let player = app.fs_video_player(idx).unwrap();
+            assert!(player.intent_playing());
+            assert_eq!(player.current_seek_serial(), serial);
+        }
+    }
+
+    #[test]
+    fn stem_1406_part_download_confirmation_main_window_route() {
+        use crate::app::{
+            MainWindowDialogOpen as Open, MainWindowDialogRequest as Request, ViewerPresentation,
+        };
+        use crate::video::normalize_types::PartPopupAction as Action;
+        for detached in [false, true] {
+            let (mut app, idx) = fixture();
+            let ctx = egui::Context::default();
+            app.stem_setup.part_model_for_test(false);
+            app.viewer_presentation = if detached {
+                ViewerPresentation::DetachedWindow
+            } else {
+                ViewerPresentation::Fullscreen
+            };
+            let player = app.fs_video_player(idx).unwrap();
+            player.set_playing(true);
+            let serial = player.current_seek_serial();
+            assert_eq!(
+                app.request_main_window_dialog_from_viewer(
+                    &ctx,
+                    Request::StemModelDownload(StemMode::Four)
+                ),
+                Open::Refused
+            );
+            assert!(!app.stem_setup.modal_open());
+            app.show_favorites_editor = true;
+            assert!(!app.handle_part_popup_action(&ctx, idx, Action::Download(StemMode::Vocals)));
+            assert!(!app.stem_setup.modal_open());
+            assert_eq!(app.fullscreen_idx, Some(idx));
+            assert!(!app.settings.audio_stem_enabled);
+            assert_eq!(
+                app.fs_video_player(idx).unwrap().current_seek_serial(),
+                serial
+            );
+            app.show_favorites_editor = false;
+            assert_eq!(
+                app.handle_part_popup_action(&ctx, idx, Action::Download(StemMode::Vocals)),
+                !detached
+            );
+            assert!(app.stem_setup.modal_open());
+            assert!(!app.show_preferences);
+            assert!(!app.settings.audio_stem_enabled);
+            assert_eq!(app.settings.audio_stem_mode, 0);
+            assert_eq!(
+                app.part_popup_state(idx).availability,
+                crate::stem_addon::PartAvailability::Missing
+            );
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.current_seek_serial(), serial);
+            assert!(player.intent_playing());
+            let before = app.stem_control.configuration.clone();
+            assert_eq!(
+                app.request_main_window_dialog_from_viewer(
+                    &ctx,
+                    Request::StemModelDownload(StemMode::Vocals)
+                ),
+                Open::Refused
+            );
+            assert!(before == app.stem_control.configuration);
+            assert!(app.stem_control.lookups.is_empty());
+        }
+    }
+
+    #[test]
+    fn stem_1406_part_native_download_uses_viewer_close_route() {
+        use crate::app::ViewerPresentation;
+        use crate::video::NativeVideoOutputEvent;
+        use crate::video::normalize_types::PartPopupAction;
+        for detached in [false, true] {
+            let (mut app, idx) = fixture();
+            let ctx = egui::Context::default();
+            app.stem_setup.part_model_for_test(false);
+            app.viewer_presentation = if detached {
+                ViewerPresentation::DetachedWindow
+            } else {
+                ViewerPresentation::Fullscreen
+            };
+            let player = app.fs_video_player(idx).unwrap();
+            player.set_playing(true);
+            let epoch = player.native_source_epoch().unwrap();
+            let _ = app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                epoch,
+                NativeVideoOutputEvent::PartPopup(PartPopupAction::Download(StemMode::Vocals)),
+            );
+            assert!(app.stem_setup.modal_open());
+            assert!(!app.settings.audio_stem_enabled);
+            assert_eq!(app.settings.audio_stem_mode, 0);
+            assert_eq!(app.fullscreen_idx, detached.then_some(idx));
+            if detached {
+                assert!(app.fs_video_player(idx).unwrap().intent_playing());
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_part_assigned_toggle_off_during_both_stages() {
+        use crate::app::VideoKeyActionSurface;
+        use crate::keymap::KeyAction;
+        for surface in [
+            VideoKeyActionSurface::Native,
+            VideoKeyActionSurface::EguiVideo,
+            VideoKeyActionSurface::EguiMusic,
+        ] {
+            for stem in [false, true] {
+                let (mut app, idx) = fixture();
+                app.stem_setup.part_model_for_test(true);
+                enable(&mut app);
+                let ctx = egui::Context::default();
+                if stem {
+                    install_job(&mut app, idx, false);
+                } else {
+                    install_norm_job(&mut app, idx, false);
+                }
+                app.execute_video_key_action(&ctx, idx, KeyAction::VideoPartVolumeToggle, surface);
+                assert!(!app.settings.audio_stem_enabled);
+                assert_eq!(app.playback_preparation.is_some(), !stem);
+                if !stem {
+                    app.execute_video_key_action(
+                        &ctx,
+                        idx,
+                        KeyAction::VideoPartVolumeToggle,
+                        surface,
+                    );
+                    assert!(!app.settings.audio_stem_enabled);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_part_preparation_volume_off_admission() {
+        use crate::keymap::KeyAction;
+        for stem in [false, true] {
+            let (mut app, idx) = fixture();
+            if stem {
+                install_job(&mut app, idx, false);
+            } else {
+                install_norm_job(&mut app, idx, false);
+            }
+            for enabled in [false, true] {
+                app.settings.audio_normalize_enabled = enabled;
+                app.stem_control.configuration.enabled = enabled;
+                assert_eq!(
+                    app.preparation_allows_volume_off(KeyAction::VideoNormalizeToggle),
+                    enabled
+                );
+                assert_eq!(
+                    app.preparation_allows_volume_off(KeyAction::VideoPartVolumeToggle),
+                    enabled
+                );
+                assert!(!app.preparation_allows_volume_off(KeyAction::VideoAudioEffectsToggle));
+            }
+        }
+    }
+
+    #[test]
     fn stem_1406_part_settings_roundtrip_startup_and_reload() {
         let mut settings = crate::settings::Settings {
             audio_stem_enabled: true,
@@ -984,6 +1450,22 @@ mod tests {
         assert!(!app.settings.audio_stem_enabled);
         assert!(app.stem_control.lookups.is_empty());
         assert!(app.playback_preparation.is_none());
+    }
+
+    #[test]
+    fn stem_1406_part_detached_screen_checks_model_while_off() {
+        let (mut app, _) = fixture();
+        let owner = app.stash_mounted_and_start_fresh("stem-part-detached-scan");
+        let ctx = egui::Context::default();
+        app.poll_stem_setup(&ctx);
+        assert!(!app.stem_setup.part_scan_started_for_test());
+        app.with_viewer_context(owner, |app| {
+            app.poll_stem_model_for_viewer(&ctx);
+        })
+        .unwrap();
+        assert!(app.stem_setup.part_scan_started_for_test());
+        assert!(!app.settings.audio_stem_enabled);
+        assert!(app.stem_control.lookups.is_empty());
     }
 
     #[test]
@@ -1755,6 +2237,7 @@ mod tests {
             SeekOrigin::Internal(InternalContinuation::Normalize),
         );
         player.complete_seek_for_test(8.0);
+        player.consume_post_seek_output_for_test();
         player.set_audio_preroll_suspended(true);
         player
             .stem_table()

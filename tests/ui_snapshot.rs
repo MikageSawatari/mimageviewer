@@ -7728,9 +7728,101 @@ fn stem_1406_part_popup_states_dark() {
     snapshot_with_theme_at_size(
         "stem_1406_part_popup_states_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
-        egui::vec2(720.0, 764.0),
+        egui::vec2(720.0, 1660.0),
         None,
         mimageviewer::video::native_presenter::draw_part_popup_states_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_states_light() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_states_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(720.0, 1660.0),
+        None,
+        mimageviewer::video::native_presenter::draw_part_popup_states_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_four_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_four_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(352.0, 270.0),
+        None,
+        mimageviewer::video::native_presenter::draw_part_popup_four_snapshot_fixture,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_native_bar_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_native_bar_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1400.0, 460.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_part_popup_snapshot_fixture(ui, false, false);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_native_bright() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_native_bright",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(1400.0, 460.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_part_popup_snapshot_fixture(ui, false, true);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_native_overflow_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_native_overflow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(543.0, 460.0),
+        None,
+        |ui| {
+            mimageviewer::video::native_presenter::draw_native_part_popup_snapshot_fixture(ui, true, false);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_music_bar_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_music_bar_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1200.0, 460.0),
+        None,
+        |ui| {
+            mimageviewer::ui_music_panels::draw_music_part_popup_snapshot_fixture(ui, false);
+        },
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn stem_1406_part_progress_dark() {
+    snapshot_with_theme_at_size(
+        "stem_1406_part_progress_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1000.0, 360.0),
+        None,
+        mimageviewer::video::native_presenter::draw_native_part_progress_snapshot_fixture,
     );
 }
 

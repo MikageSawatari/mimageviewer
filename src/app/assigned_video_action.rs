@@ -303,7 +303,9 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoVolumeDown)
             }
-            KeyAction::VideoAudioEffectsToggle | KeyAction::VideoNormalizeToggle => {
+            KeyAction::VideoAudioEffectsToggle
+            | KeyAction::VideoNormalizeToggle
+            | KeyAction::VideoPartVolumeToggle => {
                 let result = self.execute_video_key_action(
                     ctx,
                     fs_idx,
@@ -765,12 +767,13 @@ impl App {
                     action,
                     KeyAction::VideoAudioEffectsToggle
                         | KeyAction::VideoNormalizeToggle
+                        | KeyAction::VideoPartVolumeToggle
                         | KeyAction::HelpShowContextShortcuts
                 )
                 || (action != KeyAction::HelpShowContextShortcuts
                     && self.fs_context_menu_idx.is_some())
                 || (self.preparation_blocks_input(idx)
-                    && !self.preparation_allows_norm_off(action)))
+                    && !self.preparation_allows_volume_off(action)))
         {
             return AssignedOutcome::Rejected("music VST shell");
         }
@@ -779,7 +782,7 @@ impl App {
         if self.preparation_blocks_input(idx)
             && !vst_exit
             && !Self::native_video_normalize_allows_action(action)
-            && !self.preparation_allows_norm_off(action)
+            && !self.preparation_allows_volume_off(action)
         {
             return AssignedOutcome::Rejected("normalize modal");
         }

@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 97 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 98 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -82,6 +82,7 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 | `VideoPrevFile` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; !front menu, !music editor; shared music normalize-navigation exception |
 | `VideoAudioEffectsToggle` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoNormalizeToggle` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Same owner as FX; !normalize modal; no-repeat |
+| `VideoPartVolumeToggle` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Same owner as Norm; preparation off only; no-repeat |
 | `VideoAbRepeat` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoAbRepeatSetStart` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |
 | `VideoAbRepeatSetEnd` | execute_native_video_resolved_action | execute_video_key_action (EguiVideo) | execute_video_key_action (EguiMusic) | Common owner; video: !context menu; music: !wants, !bookmark modal, !normalize, !editor; no-repeat |

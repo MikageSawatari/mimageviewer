@@ -157,6 +157,10 @@ pub(crate) enum PartTrackState {
 pub(crate) struct PartPopupState {
     pub enabled: bool,
     pub availability: crate::stem_addon::PartAvailability,
+    pub other_availability: crate::stem_addon::PartAvailability,
+    pub mode: crate::stem::StemMode,
+    pub offered_modes: &'static [crate::stem::StemMode],
+    pub states: [crate::video::stem_source::StemPartState; 4],
     pub track: PartTrackState,
     pub levels: [u32; 4],
     pub part_count: usize,
@@ -168,6 +172,10 @@ impl Default for PartPopupState {
         Self {
             enabled: false,
             availability: Default::default(),
+            other_availability: Default::default(),
+            mode: crate::stem::StemMode::Vocals,
+            offered_modes: &[crate::stem::StemMode::Vocals],
+            states: [crate::video::stem_source::StemPartState::Normal; 4],
             track: Default::default(),
             levels: [100; 4],
             part_count: 2,
@@ -182,13 +190,31 @@ pub enum PartPopupAction {
     Enable,
     Disable,
     SetLevel(usize, u32),
+    ToggleMute(usize),
+    ToggleSolo(usize),
+    SelectMode(crate::stem::StemMode),
+    Download(crate::stem::StemMode),
     Reset,
     Prepare,
 }
 
-pub(crate) const VOCAL_PART_NAMES: &[&str] = &["歌", "歌以外"];
-
 impl PartPopupState {
+    pub(crate) fn availability_for(
+        self,
+        mode: crate::stem::StemMode,
+    ) -> crate::stem_addon::PartAvailability {
+        if mode == self.mode {
+            self.availability
+        } else {
+            self.other_availability
+        }
+    }
+
+    pub(crate) fn muted(self, part: usize) -> bool {
+        self.levels_effective()
+            && crate::video::stem_source::part_suppressed(&self.states[..self.part_count], part)
+    }
+
     pub(crate) fn levels_effective(self) -> bool {
         self.enabled && self.track == PartTrackState::Ready
     }
@@ -207,7 +233,7 @@ impl PartPopupState {
         }
     }
 
-    pub(crate) fn button_tooltip(self, video: bool) -> String {
+    pub(crate) fn button_tooltip(self, video: bool, shortcut: Option<&str>) -> String {
         let mut text = if !self.available() {
             "パート別の音量。クリックで設定".to_owned()
         } else if !self.enabled {
@@ -228,7 +254,7 @@ impl PartPopupState {
         if video && self.enabled {
             text.push_str("。右クリックでオフ");
         }
-        crate::keymap::format_shortcut_label(&text, None)
+        crate::keymap::format_shortcut_label(&text, shortcut)
     }
 }
 
@@ -283,8 +309,12 @@ mod tests {
         assert_eq!(state.open_action(), Some(PartPopupAction::Enable));
         state.enabled = true;
         assert_eq!(state.open_action(), None);
-        assert!(state.button_tooltip(true).contains("右クリックでオフ"));
-        assert!(!state.button_tooltip(false).contains("右クリック"));
+        assert!(
+            state
+                .button_tooltip(true, None)
+                .contains("右クリックでオフ")
+        );
+        assert!(!state.button_tooltip(false, None).contains("右クリック"));
         let mut progress = NormalizeProgressSnapshot {
             pts_processed_ms: 380,
             duration_ms: 1000,

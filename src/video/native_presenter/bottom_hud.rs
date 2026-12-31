@@ -373,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn stem_1406_part_native_width_matches_norm_and_falls_after_it() {
+    fn stem_1406_part_native_width_matches_norm_and_falls_before_it() {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
@@ -387,7 +387,7 @@ mod tests {
                 Some(1),
                 true,
             );
-            let mut part_falls_after_norm = false;
+            let mut part_falls_before_norm = false;
             for width in 1..=2000 {
                 let layout = Layout::resolve(
                     Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0)),
@@ -399,12 +399,12 @@ mod tests {
                         assert!((norm.width() - part.width()).abs() < 0.001);
                         assert!(norm.right() <= part.left());
                     }
-                    (None, Some(_)) => part_falls_after_norm = true,
-                    (Some(_), None) => panic!("Part fell before Norm"),
+                    (Some(_), None) => part_falls_before_norm = true,
+                    (None, Some(_)) => panic!("Norm fell before Part"),
                     (None, None) => {}
                 }
             }
-            assert!(part_falls_after_norm);
+            assert!(part_falls_before_norm);
         });
         crate::egui_output::discard_headless_output(output);
     }
@@ -452,7 +452,7 @@ mod tests {
                         < 0.001
                 );
                 let order = [
-                    Fx, Limiter, Db, Speed, Norm, Part, Continuous, AbRepeat, Loop, Volume,
+                    Part, Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume,
                     PrevFrame, CopyFrame, SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
                 ];
                 let mut previous = [true; 26];
@@ -730,12 +730,12 @@ impl Layout {
                 + gap * widths.iter().flatten().count().saturating_sub(1) as f32
         };
         let drop_order: &[&[Item]] = &[
+            &[Part],
             &[Fx],
             &[Limiter],
             &[Db],
             &[Speed],
             &[Norm],
-            &[Part],
             &[Continuous],
             &[AbRepeat],
             &[Loop],
@@ -756,7 +756,11 @@ impl Layout {
             .iter()
             .flat_map(|group| group.iter())
             .copied()
-            .any(|item| !matches!(item, Limiter | Db) && widths[item as usize].is_none());
+            .any(|item| {
+                !matches!(item, Limiter | Db)
+                    && metrics.widths[item as usize].is_some()
+                    && widths[item as usize].is_none()
+            });
         if !reserve_more && hidden_controls {
             return Self::resolve_reserved(row, button, metrics, true);
         }
@@ -814,15 +818,75 @@ mod overflow_tests {
     use super::*;
 
     #[test]
+    fn stem_1406_part_native_preserves_previous_drop_boundaries() {
+        use Item::*;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        ctx.run_ui(Default::default(), |root| {
+            for (track, strip) in [
+                (None, false),
+                (None, true),
+                (Some(1), false),
+                (Some(1), true),
+            ] {
+                let metrics = Metrics::measure(
+                    root.painter(),
+                    28.0,
+                    "0:05 / 0:30".into(),
+                    "0:05".into(),
+                    "x1",
+                    "0.0dB",
+                    track,
+                    strip,
+                );
+                let mut previous = metrics.clone();
+                previous.widths[Part as usize] = None;
+                previous.widths[Norm as usize] = Some(previous.labels.norm.size().x.max(28.0));
+                let layout = |width: i32, metrics: Metrics| {
+                    Layout::resolve(
+                        Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width.max(1) as f32, 40.0),
+                        ),
+                        28.0,
+                        metrics,
+                    )
+                };
+                let mut exceptions = Vec::new();
+                for width in 1..=2000 {
+                    let old = layout(width, previous.clone());
+                    let new = layout(width, metrics.clone());
+                    let narrower = layout(width - 36, previous.clone());
+                    for item in ITEMS {
+                        if !matches!(item, Part | More)
+                            && !old.hidden.contains(&item)
+                            && new.hidden.contains(&item)
+                        {
+                            assert!(old.get(More).is_none() && new.get(More).is_some());
+                            assert_eq!(item, Fx);
+                            assert!(narrower.hidden.contains(&item), "{item:?} at {width}");
+                            exceptions.push((width, item));
+                        }
+                    }
+                }
+                eprintln!(
+                    "Part reservation exceptions (track {track:?}, strip {strip}): {exceptions:?}"
+                );
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
     fn playback_overflow_more_and_reserved_width_sweep() {
         use Item::*;
         let groups: &[&[Item]] = &[
+            &[Part],
             &[Fx],
             &[Limiter],
             &[Db],
             &[Speed],
             &[Norm],
-            &[Part],
             &[Continuous],
             &[AbRepeat],
             &[Loop],

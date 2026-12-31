@@ -9,6 +9,10 @@ fn ready(action: KeyAction) -> crate::app::AppTestEnvForTest {
         // A toggle-off fixture exercises routing without starting a scan worker.
         app.settings.audio_normalize_enabled = true;
     }
+    if action == KeyAction::VideoPartVolumeToggle {
+        app.settings.audio_stem_enabled = true;
+        app.sync_part_configuration();
+    }
     let path = app.tmp.path().join("native-assigned.mp4");
     app.items = vec![GridItem::Video(path.clone())];
     app.rebuild_page_identities_for_test();
@@ -1251,6 +1255,34 @@ fn install_prep_1406_public_scan(app: &mut App) {
 }
 
 #[test]
+fn stem_1406_part_native_assigned_all_public_routes() {
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let action = KeyAction::VideoPartVolumeToggle;
+    for entry in 0..PUBLIC_ENTRIES.len() {
+        let ctx = egui::Context::default();
+        for modal in [false, true] {
+            let mut app = public_ready(action, false);
+            if modal {
+                app.settings.audio_normalize_enabled = true;
+                install_prep_1406_public_scan(&mut app);
+            }
+            public_pass(&mut app, &ctx, entry, false);
+            assert!(
+                !app.settings.audio_stem_enabled,
+                "{}",
+                PUBLIC_ENTRIES[entry]
+            );
+            if modal {
+                assert!(app.playback_preparation.is_some());
+                public_pass(&mut app, &ctx, entry, false);
+                assert!(!app.settings.audio_stem_enabled);
+            }
+        }
+    }
+}
+
+#[test]
 fn prep_1406_public_delivery_modal_off_only_and_existing_navigation() {
     let _serial = crate::key_input::lock_test_input();
     let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
@@ -1623,7 +1655,7 @@ fn assigned_native_rejected_body_preserves_hud_activity_request() {
 crate::test_parts::in_parts!(assigned_native_canonical_table_never_returns_detached_close_owner => canonical_close_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29]);
 fn canonical_close_part(part: usize, parts: usize) {
     let keys = public_keys();
-    assert_eq!(keys.len(), 97);
+    assert_eq!(keys.len(), 98);
     let mut failures = Vec::new();
     for action in crate::test_parts::rows_of(keys, part, parts) {
         let mut app = super::super::section1463_close_route_tests::fixture_for(

@@ -9667,14 +9667,14 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn mouse_button_allows_norm_off(&self, slot: MouseButtonSlot) -> bool {
+    pub(crate) fn mouse_button_allows_volume_off(&self, slot: MouseButtonSlot) -> bool {
         let context = self.ring_shortcut_context_for_surface(crate::app::ActionSurface::Viewer);
         let (_, action) = self.resolve_mouse_button_action(
             context,
             slot,
             crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
         );
-        matches!(action, RingActionId::Key(key) if self.preparation_allows_norm_off(key))
+        matches!(action, RingActionId::Key(key) if self.preparation_allows_volume_off(key))
     }
 
     pub(crate) fn dispatch_mouse_button_with_repeat_and_screens(

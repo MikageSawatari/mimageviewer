@@ -2193,6 +2193,7 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | <kbd>M</kbd> | ミュート トグル | |
 | <kbd>Shift</kbd>+<kbd>M</kbd> | 音響調整の効果を一時的にオン・オフ | `VideoAudioEffectsToggle`、repeat は無視 |
 | 既定キーなし | 音量ノーマライズをオン・オフする | `VideoNormalizeToggle`、repeat は無視 |
+| 既定キーなし | パート別の音量をオン・オフする | `VideoPartVolumeToggle`、repeat は無視 |
 | 既定キーなし | 次の再生可能な音声トラックへ循環 | Action: `VideoNextAudioTrack`。`[FsVideo]` で割り当て可能。動画 HUD と動画→音声モード HUD の「音声 N」からも直接選べる。1 本以下では何もしない |
 | <kbd>L</kbd> | ループ再生 トグル | 連続再生 ON 中は無効化し、「連続再生中はループ無効」を表示。A-B リピート中も無効（A だけの状態を含む） |
 | <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | 右 / 左に90度回転 | Action: `VideoRotateCw` / `VideoRotateCcw`。向きをファイルごとに保存。通常動画の拡大表示はリセットする。シークプレビュー・タイルには反映しない |
@@ -2364,12 +2365,15 @@ viewport に未終了の IME 変換がある間は内側の × を無効にす�
 | --- | --- | --- |
 | 動画 フルスクリーン (`FsVideo`) | `VideoAudioEffectsToggle` | Shift+M |
 | 動画 フルスクリーン (`FsVideo`) | `VideoNormalizeToggle` | なし |
+| 動画 フルスクリーン (`FsVideo`) | `VideoPartVolumeToggle` | なし |
 
 動画→音声モード / 音楽ビューでも同じ操作。native は repeat を除外し、egui は `consume_action_no_repeat` を使う。通常の操作スクリプトでは利用可、同期イベントには追加しない。音楽ではゲームパッドのリングにも割り当てられる。保存しない App 共通値でローカルの両効果段を通すかを切り替える。詳細は [設計](audio-effects-bypass-1142-plan.md)。
 
-音楽の VST 表示中は Escape に加え `VideoAudioEffectsToggle` と `VideoNormalizeToggle` をキーから許可し、repeat は無視する。マウス・リング等の入力受付範囲は音響調整と共通とする。
+音楽の VST 表示中は Escape に加え `VideoAudioEffectsToggle`・`VideoNormalizeToggle`・`VideoPartVolumeToggle` をキーから許可し、repeat は無視する。マウス・リング等の入力受付範囲は音響調整と共通とする。
 
 `VideoNormalizeToggle` は動画・音楽共通の FsVideo / Press 操作で、設定の現在値を反転する (K1)。操作カスタマイズでキー・マウス・ジェスチャ・リング（ゲームパッド X+方向と共用）に割り当てられる。Norm の小窓は開閉せず、測定済み・裏の測定中・未測定のいずれでもオンからオフにできる。測定の画面が表示されている間は、小窓からの切り替えは受け付けない。割り当てた操作では、オフへの切り替えだけを受け付ける。同じキーをほかの操作にも割り当てている時、動画の画面では通常の優先順位に従い、音楽の表示では受け付けない。切り替え時は「ノーマライズ: オン」「ノーマライズ: オフ」と通知する。操作スクリプトでは、オンで測定の画面が出て実行が止まることがあるため利用できない。
+
+`VideoPartVolumeToggle` も FsVideo / Press、既定なしで、Norm と同じ入力経路・repeat・準備中のオフのみの受付に従う (K1)。Part の小窓は開閉しない。オンにできる条件は Part ボタンと共通で、取得確認は開かない。操作スクリプトには割り当てられない。
 
 ## 操作ヒントのキー表示 (§1.1145)
 

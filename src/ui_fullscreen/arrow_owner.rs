@@ -150,6 +150,7 @@ impl App {
                     | VideoVolumeDown
                     | VideoAudioEffectsToggle
                     | VideoNormalizeToggle
+                    | VideoPartVolumeToggle
                     | VideoMute
                     | VideoSeekBackSmall
                     | VideoSeekForwardSmall

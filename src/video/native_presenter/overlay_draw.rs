@@ -8892,17 +8892,23 @@ pub(crate) fn draw_part_popup(
     state: crate::video::normalize_types::PartPopupState,
     parts: &[&str],
     video: bool,
+    music_visuals: bool,
     rect_out: &mut Option<egui::Rect>,
 ) -> Option<crate::video::normalize_types::PartPopupAction> {
     use crate::stem_addon::PartAvailability as Availability;
     use crate::video::normalize_types::PartPopupAction as Action;
     let mut action = None;
     let available = state.available();
-    let height = if available {
+    use crate::stem_addon::StemModelKind;
+    use crate::video::stem_source::StemPartState;
+    let music_hint = music_visuals && state.enabled;
+    let hint_height = if music_hint { 18.0 } else { 0.0 };
+    let content_height = if available {
         58.0 + 27.0 * parts.len() as f32
     } else {
-        58.0
+        58.0 + 42.0 * state.offered_modes.len() as f32
     };
+    let height = content_height + hint_height;
     if !available || !state.enabled {
         finish_part_popup_controls(ctx, id);
     }
@@ -8954,6 +8960,12 @@ pub(crate) fn draw_part_popup(
                     );
                 }
             };
+            let mode_width = if state.offered_modes.len() > 1 {
+                52.0_f32.min(w * 0.22)
+            } else {
+                0.0
+            };
+            let mode_left = right - mode_width * state.offered_modes.len() as f32;
             let check_size = 14.0_f32.min(w * 0.2);
             let check_rect = egui::Rect::from_min_size(
                 egui::pos2(left, y + 11.0 - check_size / 2.0),
@@ -8961,7 +8973,7 @@ pub(crate) fn draw_part_popup(
             );
             let check_enabled = state.enabled || available;
             let check = ui.interact(
-                egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + 22.0)),
+                egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(mode_left, y + 22.0)),
                 id.with("enable"),
                 if check_enabled {
                     egui::Sense::click()
@@ -9002,7 +9014,7 @@ pub(crate) fn draw_part_popup(
                 "パート別の音量",
                 12.5,
                 if check_enabled { ink } else { gray },
-                right - label_x,
+                mode_left - label_x,
             );
             if check.clicked() {
                 action = Some(if state.enabled {
@@ -9010,6 +9022,53 @@ pub(crate) fn draw_part_popup(
                 } else {
                     Action::Enable
                 });
+            }
+            if mode_width > 0.0 {
+                for (i, &mode) in state.offered_modes.iter().enumerate() {
+                    let r = egui::Rect::from_min_size(
+                        egui::pos2(mode_left + i as f32 * mode_width, y + 1.0),
+                        egui::vec2(mode_width, 20.0),
+                    );
+                    let enabled = matches!(
+                        state.availability_for(mode),
+                        Availability::Available | Availability::Missing
+                    );
+                    let response = ui.interact(
+                        r,
+                        id.with(("mode", mode.index())),
+                        if enabled {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    painter.rect_filled(
+                        r,
+                        3.0,
+                        if state.mode == mode {
+                            egui::Color32::from_rgb(59, 99, 157)
+                        } else {
+                            egui::Color32::from_gray(55)
+                        },
+                    );
+                    painter.rect_stroke(
+                        r,
+                        3.0,
+                        egui::Stroke::new(1.0, gray),
+                        egui::StrokeKind::Inside,
+                    );
+                    text(
+                        r.center(),
+                        egui::Align::Center,
+                        mode.label(),
+                        11.0,
+                        if enabled { ink } else { gray },
+                        mode_width,
+                    );
+                    if response.clicked() && state.mode != mode {
+                        action = Some(Action::SelectMode(mode));
+                    }
+                }
             }
             painter.hline(
                 left..=right,
@@ -9025,7 +9084,11 @@ pub(crate) fn draw_part_popup(
                     Availability::Checking => ("追加モデル・GPU を確認中です".into(), gray),
                     Availability::Busy => ("追加モデルを取得・削除中です".into(), gray),
                     Availability::Missing => (
-                        "使うには、追加モデルが必要です".into(),
+                        if state.offered_modes.len() > 1 {
+                            "使うには、どちらかの追加モデルが必要です".into()
+                        } else {
+                            "使うには、追加モデルが必要です".into()
+                        },
                         egui::Color32::from_gray(205),
                     ),
                     Availability::Gpu(gpu) => (gpu.reason().unwrap_or_default(), NORM_POPUP_ACCENT),
@@ -9039,17 +9102,116 @@ pub(crate) fn draw_part_popup(
                     color,
                     w,
                 );
+                for (i, &mode) in state.offered_modes.iter().enumerate() {
+                    let kind = StemModelKind::from_mode(mode);
+                    let availability = state.availability_for(mode);
+                    let top = y + 56.0 + i as f32 * 42.0;
+                    let button_w = 52.0_f32.min(w * 0.3);
+                    let label_w = (w - button_w - 4.0).max(0.0);
+                    let label = format!("{}   {}", mode.label(), mode.part_names().join(" / "));
+                    text(
+                        egui::pos2(left, top + 9.0),
+                        egui::Align::Min,
+                        &label,
+                        11.5,
+                        if matches!(availability, Availability::Gpu(_)) {
+                            gray
+                        } else {
+                            ink
+                        },
+                        label_w,
+                    );
+                    // The heading already tells the state of the selected mode.
+                    let other_mode = mode != state.mode;
+                    let detail = match availability {
+                        Availability::Gpu(gpu) if other_mode => gpu.reason().unwrap_or_default(),
+                        Availability::Checking if other_mode => "確認中です".into(),
+                        Availability::Busy if other_mode => "取得・削除中です".into(),
+                        Availability::Available => "導入済みです".into(),
+                        _ => format!(
+                            "約 {} MB・GPU メモリ {} GB 以上の製品",
+                            kind.model_bytes().div_ceil(1_000_000),
+                            kind.product_gb()
+                        ),
+                    };
+                    text(
+                        egui::pos2(left, top + 28.0),
+                        egui::Align::Min,
+                        &detail,
+                        11.0,
+                        if other_mode && matches!(availability, Availability::Gpu(_)) {
+                            NORM_POPUP_ACCENT
+                        } else {
+                            gray
+                        },
+                        label_w,
+                    );
+                    let r = egui::Rect::from_min_size(
+                        egui::pos2(right - button_w, top + 5.0),
+                        egui::vec2(button_w, 21.0),
+                    );
+                    let enabled = availability == Availability::Missing;
+                    let response = ui.interact(
+                        r,
+                        id.with(("download", mode.index())),
+                        if enabled {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    painter.rect_filled(
+                        r,
+                        3.0,
+                        egui::Color32::from_gray(if enabled && response.hovered() {
+                            80
+                        } else {
+                            50
+                        }),
+                    );
+                    painter.rect_stroke(
+                        r,
+                        3.0,
+                        egui::Stroke::new(1.0, gray),
+                        egui::StrokeKind::Inside,
+                    );
+                    text(
+                        r.center(),
+                        egui::Align::Center,
+                        "取得…",
+                        11.5,
+                        if enabled { ink } else { gray },
+                        button_w,
+                    );
+                    if response.clicked() {
+                        action = Some(Action::Download(mode));
+                    }
+                }
+                if music_hint {
+                    text(
+                        egui::pos2(left, y + height - 9.0),
+                        egui::Align::Min,
+                        "鍵盤と波形の表示は、もとの曲のままです",
+                        10.5,
+                        gray,
+                        w,
+                    );
+                }
                 return;
             }
             for (part, name) in parts.iter().enumerate() {
                 let center = y + 42.0 + part as f32 * 27.0;
                 let name_w = 52.0_f32.min(w * 0.24);
                 let percent_w = 46.0_f32.min(w * 0.24);
+                let ms_w = 25.0_f32.min(w * 0.14);
+                let ms_gap = 4.0_f32.min(w * 0.02);
+                let amount_right = right - 2.0 * (ms_w + ms_gap);
                 let slider = egui::Rect::from_min_max(
                     egui::pos2(left + name_w, center - 12.0),
-                    egui::pos2(right - percent_w, center + 12.0),
+                    egui::pos2(amount_right - percent_w, center + 12.0),
                 );
-                let effective = state.levels_effective();
+                let muted = state.muted(part);
+                let effective = state.levels_effective() && !muted;
                 let (input, shown) = draw_quantized_slider(
                     ui,
                     slider,
@@ -9065,7 +9227,7 @@ pub(crate) fn draw_part_popup(
                         } else {
                             egui::Color32::from_gray(74)
                         },
-                        knob_color: if state.enabled { ink } else { gray },
+                        knob_color: if state.enabled && !muted { ink } else { gray },
                         enabled: state.enabled,
                         reset_on_secondary_click: true,
                         knob_radius: NORM_POPUP_KNOB_RADIUS,
@@ -9084,7 +9246,7 @@ pub(crate) fn draw_part_popup(
                     }
                     None => shown.map_or(state.levels[part], |step| step as u32 * 5),
                 };
-                let color = if state.enabled { ink } else { gray };
+                let color = if state.enabled && !muted { ink } else { gray };
                 text(
                     egui::pos2(left, center),
                     egui::Align::Min,
@@ -9094,16 +9256,107 @@ pub(crate) fn draw_part_popup(
                     name_w,
                 );
                 text(
-                    egui::pos2(right, center),
+                    egui::pos2(amount_right, center),
                     egui::Align::Max,
-                    &format!("{value}%"),
+                    &if muted {
+                        "消音中".to_owned()
+                    } else {
+                        format!("{value}%")
+                    },
                     12.5,
                     color,
                     percent_w,
                 );
+                for (i, (label, selected, intent, tip)) in [
+                    (
+                        "M",
+                        state.states[part] == StemPartState::Mute,
+                        Action::ToggleMute(part),
+                        "ミュート: このパートの音を消します。もう一度押すと戻ります",
+                    ),
+                    (
+                        "S",
+                        state.states[part] == StemPartState::Solo,
+                        Action::ToggleSolo(part),
+                        "ソロ: このパートだけを鳴らします。もう一度押すと戻ります",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = egui::Rect::from_center_size(
+                        egui::pos2(
+                            amount_right + ms_gap + ms_w / 2.0 + i as f32 * (ms_w + ms_gap),
+                            center,
+                        ),
+                        egui::vec2(ms_w, 20.0),
+                    );
+                    let response = ui.interact(
+                        r,
+                        id.with(("ms", part, i)),
+                        if state.enabled {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    let highlight = if !state.enabled {
+                        gray
+                    } else if i == 0 {
+                        egui::Color32::from_rgb(255, 113, 84)
+                    } else {
+                        egui::Color32::from_rgb(170, 204, 245)
+                    };
+                    if !(i == 0 && selected) {
+                        painter.rect_filled(
+                            r,
+                            3.0,
+                            if selected && state.enabled {
+                                egui::Color32::from_rgb(59, 99, 157)
+                            } else {
+                                egui::Color32::from_gray(
+                                    if selected || state.enabled && response.hovered() {
+                                        80
+                                    } else {
+                                        50
+                                    },
+                                )
+                            },
+                        );
+                    }
+                    painter.rect_stroke(
+                        r,
+                        3.0,
+                        egui::Stroke::new(
+                            if selected && i == 0 { 2.0 } else { 1.0 },
+                            if selected { highlight } else { gray },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    text(
+                        r.center(),
+                        egui::Align::Center,
+                        label,
+                        12.0,
+                        if selected && (i == 0 || !state.enabled) {
+                            highlight
+                        } else if state.enabled {
+                            ink
+                        } else {
+                            gray
+                        },
+                        ms_w,
+                    );
+                    if response.hovered() {
+                        response.clone().hover_tip_dark(tip);
+                    }
+                    if response.clicked() && state.enabled {
+                        action = Some(intent);
+                    }
+                }
             }
             let (message, button) = part_popup_line(state, video);
-            let bottom = y + height - 11.0;
+            let bottom = y + content_height - 11.0;
             let button_w = 82.0_f32.min(w * 0.42);
             let text_w = if button.is_some() {
                 w - button_w - 4.0_f32.min(w * 0.05)
@@ -9159,6 +9412,16 @@ pub(crate) fn draw_part_popup(
                     action = Some(intent);
                 }
             }
+            if music_hint {
+                text(
+                    egui::pos2(left, y + height - 9.0),
+                    egui::Align::Min,
+                    "鍵盤と波形の表示は、もとの曲のままです",
+                    10.5,
+                    gray,
+                    w,
+                );
+            }
         },
     );
     *rect_out = Some(rect);
@@ -9206,8 +9469,9 @@ pub fn draw_norm_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
 #[doc(hidden)]
 pub fn draw_part_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
     use crate::stem_addon::{PartAvailability as Availability, StemGpuAvailability};
-    use crate::video::normalize_types::{PartPopupState, PartTrackState::*, VOCAL_PART_NAMES};
-    let states = [
+    use crate::video::normalize_types::{PartPopupState, PartTrackState::*};
+    use crate::video::stem_source::StemPartState::{Mute, Normal, Solo};
+    let mut states: Vec<_> = [
         (Ready, 0, Availability::Available),
         (Ready, 60, Availability::Available),
         (Checking, 0, Availability::Available),
@@ -9219,14 +9483,44 @@ pub fn draw_part_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
         (
             Off,
             100,
-            Availability::Gpu(StemGpuAvailability::Unavailable),
+            Availability::Gpu(StemGpuAvailability::Insufficient(2 << 30)),
         ),
         (LongerThanTwoHours, 0, Availability::Available),
-    ];
+        (Failed, 100, Availability::Available),
+        (Yielded, 100, Availability::Available),
+        (MissingAudio, 100, Availability::Available),
+        (Off, 100, Availability::Checking),
+        (Off, 100, Availability::Busy),
+    ]
+    .into_iter()
+    .map(|(track, level, availability)| PartPopupState {
+        enabled: track != Off,
+        availability,
+        track,
+        levels: [level, 100, 100, 100],
+        can_prepare: true,
+        ..Default::default()
+    })
+    .collect();
+    for (track, enabled, parts) in [
+        (Ready, true, [Mute, Normal, Normal, Normal]),
+        (Ready, true, [Solo, Normal, Normal, Normal]),
+        (Ready, true, [Solo, Solo, Normal, Normal]),
+        (Checking, true, [Mute, Solo, Normal, Normal]),
+        (Off, false, [Mute, Solo, Normal, Normal]),
+    ] {
+        states.push(PartPopupState {
+            enabled,
+            track,
+            availability: Availability::Available,
+            states: parts,
+            ..Default::default()
+        });
+    }
     let ctx = ui.ctx().clone();
-    for (i, (track, level, availability)) in states.into_iter().enumerate() {
+    for (i, state) in states.into_iter().enumerate() {
         let x = ui.max_rect().left() + (i % 2) as f32 * 352.0;
-        let bottom = ui.max_rect().top() + 150.0 + (i / 2) as f32 * 148.0;
+        let bottom = ui.max_rect().top() + 166.0 + (i / 2) as f32 * 164.0;
         draw_part_popup(
             &ctx,
             egui::Id::unique(("part_popup_state", i)),
@@ -9235,19 +9529,48 @@ pub fn draw_part_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
             352.0,
             bottom,
             bottom,
-            PartPopupState {
-                enabled: track != Off,
-                availability,
-                track,
-                levels: [level, 100, 100, 100],
-                can_prepare: true,
-                ..Default::default()
-            },
-            VOCAL_PART_NAMES,
+            state,
+            state.mode.part_names(),
             false,
+            true,
             &mut None,
         );
     }
+}
+
+#[doc(hidden)]
+pub fn draw_part_popup_four_snapshot_fixture(ui: &mut egui::Ui) {
+    use crate::stem::StemMode;
+    use crate::stem_addon::PartAvailability::Available;
+    use crate::video::normalize_types::{PartPopupState, PartTrackState};
+    use crate::video::stem_source::StemPartState::{Mute, Normal, Solo};
+    let rect = ui.max_rect();
+    let state = PartPopupState {
+        enabled: true,
+        availability: Available,
+        other_availability: Available,
+        mode: StemMode::Four,
+        offered_modes: &[StemMode::Vocals, StemMode::Four],
+        track: PartTrackState::Ready,
+        part_count: 4,
+        levels: [100, 60, 100, 35],
+        states: [Mute, Solo, Solo, Normal],
+        can_prepare: true,
+    };
+    draw_part_popup(
+        ui.ctx(),
+        egui::Id::unique("part_popup_four"),
+        rect.center().x,
+        rect.left(),
+        rect.width(),
+        rect.bottom(),
+        rect.bottom(),
+        state,
+        state.mode.part_names(),
+        false,
+        true,
+        &mut None,
+    );
 }
 
 #[cfg(test)]
@@ -9465,10 +9788,110 @@ mod norm_popup_1377_tests {
     }
 
     #[test]
-    fn stem_1406_part_slider_steps_reset_and_drag_finish() {
+    fn stem_1406_part_buttons_and_four_mode_fixture_actions() {
+        use crate::stem::StemMode;
+        use crate::stem_addon::{PartAvailability as Availability, StemGpuAvailability};
         use crate::video::normalize_types::{
-            PartPopupAction as A, PartPopupState, PartTrackState, VOCAL_PART_NAMES,
+            PartPopupAction as A, PartPopupState, PartTrackState as T,
         };
+        use crate::video::stem_source::StemPartState::{Mute, Normal, Solo};
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let id = egui::Id::unique("stem_part_buttons");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(550.0, 340.0));
+        let mut state = PartPopupState {
+            enabled: true,
+            availability: Availability::Available,
+            other_availability: Availability::Available,
+            offered_modes: &[StemMode::Vocals, StemMode::Four],
+            track: T::Ready,
+            states: [Mute, Solo, Normal, Normal],
+            ..Default::default()
+        };
+        let run = |state: PartPopupState, events| {
+            let mut action = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    action = draw_part_popup(
+                        &ctx,
+                        id,
+                        285.0,
+                        0.0,
+                        screen.width(),
+                        300.0,
+                        300.0,
+                        state,
+                        state.mode.part_names(),
+                        false,
+                        true,
+                        &mut None,
+                    );
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+            action
+        };
+        let click = |state, widget| {
+            for _ in 0..3 {
+                run(state, vec![]);
+            }
+            let pos = ctx.read_response(widget).unwrap().rect.center();
+            let event = |pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            run(state, event(true));
+            run(state, event(false))
+        };
+        assert!(state.muted(0) && !state.muted(1));
+        assert_eq!(
+            click(state, id.with(("ms", 0usize, 0usize))),
+            Some(A::ToggleMute(0))
+        );
+        assert_eq!(
+            click(state, id.with(("ms", 1usize, 1usize))),
+            Some(A::ToggleSolo(1))
+        );
+        assert_eq!(
+            click(state, id.with(("mode", 1usize))),
+            Some(A::SelectMode(StemMode::Four))
+        );
+        state.track = T::Checking;
+        assert!(!state.muted(0));
+        state.enabled = false;
+        assert_eq!(click(state, id.with(("ms", 0usize, 0usize))), None);
+        state.mode = StemMode::Four;
+        state.part_count = 4;
+        state.enabled = true;
+        assert_eq!(
+            click(state, id.with(("ms", 3usize, 0usize))),
+            Some(A::ToggleMute(3))
+        );
+        state.enabled = false;
+        state.availability = Availability::Missing;
+        assert_eq!(
+            click(state, id.with(("download", 1usize))),
+            Some(A::Download(StemMode::Four))
+        );
+        state.availability = Availability::Gpu(StemGpuAvailability::Insufficient(2 << 30));
+        assert_eq!(click(state, id.with(("download", 1usize))), None);
+    }
+
+    #[test]
+    fn stem_1406_part_slider_steps_reset_and_drag_finish() {
+        use crate::video::normalize_types::{PartPopupAction as A, PartPopupState, PartTrackState};
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let id = egui::Id::unique("part-slider-test");
@@ -9499,8 +9922,9 @@ mod norm_popup_1377_tests {
                             245.0,
                             245.0,
                             state,
-                            VOCAL_PART_NAMES,
+                            crate::stem::StemMode::Vocals.part_names(),
                             true,
+                            false,
                             &mut None,
                         );
                     } else {

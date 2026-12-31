@@ -5968,6 +5968,7 @@ pub struct NativeOverlayShortcutLabels {
     pub mute: Option<String>,
     pub audio_effects: Option<String>,
     pub normalize: Option<String>,
+    pub part: Option<String>,
     pub loop_mode: Option<String>,
     pub ab_repeat: Option<String>,
     pub speed_up: Option<String>,
@@ -21147,14 +21148,18 @@ fn draw_native_falling_control(
                     view.hud_rect.top(),
                     popup_top,
                     state,
-                    crate::video::normalize_types::VOCAL_PART_NAMES,
+                    state.mode.part_names(),
                     !view.audio_only,
+                    false,
                     last_drawn_child_popup_rect,
                 ) {
                     commands.push(NativeOverlayCommand::PartPopup(action));
                 }
             } else {
-                let _ = response.hover_tip_dark(state.button_tooltip(true));
+                let _ = response.hover_tip_dark(state.button_tooltip(
+                    true,
+                    shortcut_labels.and_then(|labels| labels.part.as_deref()),
+                ));
                 if before {
                     finish_part_popup_controls(&ctx, native_part_popup_id(place));
                 }
@@ -21543,6 +21548,39 @@ pub fn draw_native_norm_popup_snapshot_fixture(ui: &mut egui::Ui, overflow: bool
     );
 }
 
+#[doc(hidden)]
+pub fn draw_native_part_popup_snapshot_fixture(ui: &mut egui::Ui, overflow: bool, bright: bool) {
+    draw_native_bottom_snapshot_with_popup_background(
+        ui,
+        false,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::child(
+            PlaybackChildKind::Part,
+            if overflow {
+                NativeControlPlace::Panel
+            } else {
+                NativeControlPlace::Bar
+            },
+        ),
+        1.0,
+        bright,
+    );
+}
+
+#[doc(hidden)]
+pub fn draw_native_part_progress_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_native_bottom_snapshot_with_popup_background(
+        ui,
+        true,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::child(PlaybackChildKind::Part, NativeControlPlace::Bar),
+        1.0,
+        false,
+    );
+}
+
 fn draw_native_bottom_snapshot_with_popup(
     ui: &mut egui::Ui,
     scan: bool,
@@ -21573,6 +21611,7 @@ fn draw_native_bottom_snapshot_with_popup_background(
 ) {
     use crate::video::normalize_types::{NormPopupState, NormTrackState, NormalizeUiState};
     let norm = initial_popup.child_open(PlaybackChildKind::Norm);
+    let part = initial_popup.child_open(PlaybackChildKind::Part);
     let norm_state = if norm {
         NormPopupState {
             enabled: true,
@@ -21582,7 +21621,7 @@ fn draw_native_bottom_snapshot_with_popup_background(
     } else {
         Default::default()
     };
-    let duration = if norm { 228.0 } else { 30.0 };
+    let duration = if norm || part { 228.0 } else { 30.0 };
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -21685,7 +21724,17 @@ fn draw_native_bottom_snapshot_with_popup_background(
             muted: false,
             limiter_ceiling_hit: false,
             norm_popup: norm_state,
-            part_popup: Default::default(),
+            part_popup: if part {
+                crate::video::normalize_types::PartPopupState {
+                    enabled: true,
+                    availability: crate::stem_addon::PartAvailability::Available,
+                    track: crate::video::normalize_types::PartTrackState::Ready,
+                    levels: [0, 100, 100, 100],
+                    ..Default::default()
+                }
+            } else {
+                Default::default()
+            },
             audio_only: false,
             normalize_ui_state: if scan {
                 NormalizeUiState::Scanning
@@ -21727,11 +21776,11 @@ fn draw_native_bottom_snapshot_with_popup_background(
             // The presenter surface starts at zero; `rect` keeps the fixture margin.
             egui::Rect::from_min_max(egui::Pos2::ZERO, rect.max),
             &crate::video::normalize_types::NormalizeProgressSnapshot {
-                pts_processed_ms: 5_000,
-                duration_ms: 30_000,
+                pts_processed_ms: if part { 38_000 } else { 5_000 },
+                duration_ms: if part { 100_000 } else { 30_000 },
                 indeterminate: false,
-                stem: false,
-                elapsed_secs: 0,
+                stem: part,
+                elapsed_secs: if part { 12 } else { 0 },
             },
             Some(layout.navigation()),
             &mut commands,
@@ -21747,7 +21796,7 @@ mod chrome_suppression_interaction_tests {
         use super::*;
 
         #[test]
-        fn playback_overflow_native_fx_first_drop_and_panel_click() {
+        fn stem_1406_part_native_first_drop_and_fx_panel_click() {
             let mut state = narrow();
             // Real panel placement and the same command producer as the bar.
             open_panel(&mut state);
@@ -21787,19 +21836,23 @@ mod chrome_suppression_interaction_tests {
                 let width = (total + 20.0).ceil() - 1.0;
                 assert!(
                     total > width - 20.0 && total - 36.0 <= width - 20.0,
-                    "only FX needs dropping before reserving More"
+                    "only Part needs dropping before reserving More"
                 );
                 let layout = crate::video::native_presenter::bottom_hud::Layout::resolve(
                     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 40.0)),
                     28.0,
                     metrics,
                 );
-                assert!(layout.get(Item::More).is_some() && layout.get(Item::Fx).is_none());
+                assert!(
+                    layout.get(Item::More).is_some()
+                        && layout.get(Item::Part).is_none()
+                        && layout.get(Item::Fx).is_none()
+                );
                 assert!(
                     layout
                         .hidden
                         .iter()
-                        .all(|i| matches!(i, Item::Fx | Item::Limiter | Item::Db))
+                        .all(|i| matches!(i, Item::Part | Item::Fx | Item::Limiter | Item::Db))
                 );
             });
             crate::egui_output::discard_headless_output(output);

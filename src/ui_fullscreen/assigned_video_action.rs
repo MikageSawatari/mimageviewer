@@ -85,6 +85,7 @@ impl App {
                 | FsDisplayMirrorToggle
                 | VideoAudioEffectsToggle
                 | VideoNormalizeToggle
+                | VideoPartVolumeToggle
                 | VideoAbRepeat
                 | VideoAbRepeatSetStart
                 | VideoAbRepeatSetEnd
@@ -119,7 +120,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn music_normalize_off_allowed(
+    pub(super) fn music_preparation_volume_off_allowed(
         &self,
         ctx: &egui::Context,
         idx: usize,
@@ -131,7 +132,7 @@ impl App {
             && !self.ime_input_active(ctx)
             && !self.music_bookmark_modal_open()
             && self.fs_context_menu_idx.is_none()
-            && self.preparation_allows_norm_off(key)
+            && self.preparation_allows_volume_off(key)
     }
 
     pub(super) fn egui_video_only_key(key: KeyAction) -> bool {
@@ -223,10 +224,10 @@ impl App {
                     && !self.music_bookmark_modal_open()
                     && (matches!(key, VideoPrevFile | VideoNextFile)
                         || (self.fs_context_menu_idx.is_none()
-                            && self.preparation_allows_norm_off(key)))
+                            && self.preparation_allows_volume_off(key)))
             } else {
                 self.music_normalize_file_nav_allowed(ctx, idx, key)
-                    || self.music_normalize_off_allowed(ctx, idx, key)
+                    || self.music_preparation_volume_off_allowed(ctx, idx, key)
             };
         }
         if music && Self::egui_video_only_key(key) {
@@ -471,6 +472,7 @@ impl App {
                     | VideoVolumeDown
                     | VideoAudioEffectsToggle
                     | VideoNormalizeToggle
+                    | VideoPartVolumeToggle
                     | VideoMute
                     | VideoLoop
                     | VideoAbRepeat

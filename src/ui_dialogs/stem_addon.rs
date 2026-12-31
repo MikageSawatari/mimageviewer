@@ -1,4 +1,4 @@
-//! Preference-only model management. Completion is independent of playback.
+//! Shared model acquisition and preference management.
 use crate::addon::{AddonEvent, AddonOperation, AddonStatus, InstallProgress};
 use crate::ai::runtime::directml::AdapterDisplayState;
 use crate::ai::runtime::directml::{directml_adapter_display, request_adapter_display};
@@ -179,6 +179,19 @@ impl StemSetup {
     }
 
     #[cfg(test)]
+    pub(crate) fn pending_part_install_for_test(&mut self) -> Box<dyn FnOnce()> {
+        let kind = StemModelKind::Vocal;
+        self.model_mut(kind)
+            .owner
+            .pending_install_for_test(AddonStatus::Valid {
+                model_id: kind.model_id().into(),
+                bytes: kind.model_bytes(),
+                model_path: PathBuf::from("fixture.onnx"),
+                mmproj_path: None,
+            })
+    }
+
+    #[cfg(test)]
     pub(crate) fn part_scan_started_for_test(&self) -> bool {
         self.models
             .iter()
@@ -322,13 +335,17 @@ impl StemSetup {
         self.dialog = Some((kind, phase));
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll(&mut self, ctx: &egui::Context) -> Vec<StemModelKind> {
+        let mut installed = Vec::new();
         for kind in StemModelKind::ALL {
             let event = self.model_mut(kind).owner.poll();
             let running = matches!(self.dialog, Some((active, Phase::Running)) if active == kind);
             match event {
-                Some(AddonEvent::Installed { .. }) if running => {
-                    self.dialog = Some((kind, Phase::Done))
+                Some(AddonEvent::Installed { .. }) => {
+                    installed.push(kind);
+                    if running {
+                        self.dialog = Some((kind, Phase::Done));
+                    }
                 }
                 Some(AddonEvent::Cancelled) if running => {
                     self.dialog = Some((kind, Phase::Cancelled))
@@ -368,10 +385,29 @@ impl StemSetup {
                 }
             }
         }
+        installed
     }
 }
 
 impl App {
+    pub(crate) fn request_stem_download_confirmation(
+        &mut self,
+        ctx: &egui::Context,
+        mode: StemMode,
+    ) -> bool {
+        if !crate::app::stem_preparation::offered_stem_modes().contains(&mode)
+            || self.stem_setup.dialog.is_some()
+            || self.stem_setup.availability(mode) != PartAvailability::Missing
+        {
+            return false;
+        }
+        let kind = StemModelKind::from_mode(mode);
+        let gpu = gpu_availability(kind, &self.stem_setup.adapter());
+        self.stem_setup
+            .request(kind, PreferenceAction::Download, gpu, ctx);
+        matches!(self.stem_setup.dialog, Some((active, Phase::Confirm)) if active == kind)
+    }
+
     pub(crate) fn refresh_stem_preferences(&mut self, ctx: &egui::Context) {
         let adapter = self.stem_setup.adapter();
         if self
@@ -410,10 +446,20 @@ impl App {
             .fullscreen_idx
             .is_some_and(|idx| self.fs_video_player(idx).is_some());
         if self.stem_control.configuration.enabled || playing_screen {
-            self.stem_setup
-                .request_part_check(self.stem_control.configuration.mode, ctx);
+            for &mode in crate::app::stem_preparation::offered_stem_modes() {
+                self.stem_setup.request_part_check(mode, ctx);
+            }
         }
-        self.stem_setup.poll(ctx);
+        let installed = self.stem_setup.poll(ctx);
+        #[cfg(windows)]
+        {
+            let mode = self.stem_control.configuration.mode;
+            if installed.contains(&StemModelKind::from_mode(mode)) {
+                self.stem_model_installed(mode);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = installed;
     }
 
     pub(crate) fn show_stem_addon_dialog(&mut self, ctx: &egui::Context) {

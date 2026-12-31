@@ -68,6 +68,26 @@ impl StemSourceTable {
         drop(inner);
         drop((old_default, old));
     }
+    /// Model installation reopens only sources that were unavailable. Existing
+    /// requests retain their epoch and sequence, as do Ready and other reasons.
+    pub(crate) fn restart_unavailable(&self) {
+        let mut inner = self.0.lock().unwrap();
+        for value in inner.explicit.values_mut() {
+            if matches!(
+                value,
+                StemTrackSource::Original(StemOriginalReason::Unavailable)
+            ) {
+                *value = StemTrackSource::Lookup(None);
+            }
+        }
+        if matches!(
+            inner.default,
+            StemTrackSource::Original(StemOriginalReason::Unavailable)
+        ) {
+            inner.default = StemTrackSource::Lookup(None);
+        }
+    }
+
     #[cfg(test)]
     pub fn reset(&self, enabled: bool) {
         let mut inner = self.0.lock().unwrap();
@@ -181,11 +201,29 @@ pub(crate) enum StemPartState {
     Solo,
 }
 
+impl StemPartState {
+    pub(crate) fn toggle(self, requested: Self) -> Self {
+        if self == requested {
+            Self::Normal
+        } else {
+            requested
+        }
+    }
+}
+
+pub(crate) fn part_suppressed(states: &[StemPartState], part: usize) -> bool {
+    let state = states[part];
+    if states.contains(&StemPartState::Solo) {
+        state != StemPartState::Solo
+    } else {
+        state == StemPartState::Mute
+    }
+}
+
 /// Solo keeps the selected parts' knob values; otherwise mute suppresses its part.
 pub(crate) fn effective_levels(knobs: [f32; 4], states: [StemPartState; 4]) -> [f32; 4] {
-    let any = states.contains(&StemPartState::Solo);
     std::array::from_fn(|i| {
-        if (any && states[i] != StemPartState::Solo) || (!any && states[i] == StemPartState::Mute) {
+        if part_suppressed(&states, i) {
             0.0
         } else {
             clamp_gain(knobs[i])

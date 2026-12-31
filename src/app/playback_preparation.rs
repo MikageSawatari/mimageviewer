@@ -196,9 +196,14 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn preparation_allows_norm_off(&self, action: crate::keymap::KeyAction) -> bool {
-        action == crate::keymap::KeyAction::VideoNormalizeToggle
-            && self.settings.audio_normalize_enabled
+    pub(crate) fn preparation_allows_volume_off(&self, action: crate::keymap::KeyAction) -> bool {
+        match action {
+            crate::keymap::KeyAction::VideoNormalizeToggle => self.settings.audio_normalize_enabled,
+            crate::keymap::KeyAction::VideoPartVolumeToggle => {
+                self.stem_control.configuration.enabled
+            }
+            _ => false,
+        }
     }
 
     #[cfg(windows)]

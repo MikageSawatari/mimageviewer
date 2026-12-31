@@ -5413,7 +5413,7 @@ HEAD修正前の同じ入口は`:13062` / `:13139` / `:13171` / `:13597`。
 
 `native_presenter/bottom_hud.rs`のフレーム内`Metrics` / `Layout`を唯一の下段配置ownerとする。
 HUDの実フォントで時間・速度・Norm・dB・「音声 N」を測定し、全項目が収まる場合だけ
-従来座標を使う。それ以外は固定順で FX → リミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
+従来座標を使う。それ以外は固定順で Part → FX → リミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
 音量スライダー → フレーム送り / capture一組 → マーカー一組 → 頭出しを省略する。
 まだ足りなければ時間を現在位置に短縮、次に時間を省略、最後に基本操作の幅・隙間を縮める。
 残るボタンのアイコン・ラベルは割当矩形にclipする。幅の拡大では同じ計算により復帰する。
@@ -5450,12 +5450,12 @@ FX の追加後は、狭い Limiter と続く dB の2組が同時に早く板へ
 配置結果が隠れた項目、元の幅、時間の完全版と短縮版を持つ。時間が短縮された場合も板には完全版を出す。
 
 動画の落ちる部品は Replay、Loop、A-B、Continuous、前後マーカー、フレーム送り / capture 4個、
-Time、Speed、Norm、FX、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
-Time、Speed、Norm、FX、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
-FX は最初に省略する操作部品なので、FX だけが省略対象になっても More を予約する。板でも Norm と音量の間の順を保ち、
+Time、Speed、Norm、Part、FX、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
+Time、Speed、Norm、Part、FX、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
+Part は最初に省略する操作部品なので、Part だけが省略対象になっても More を予約する。板でも Norm と音量の間の順を保ち、
 同じ切り替え入口を呼ぶ。FX の機能・状態は[音響調整の設計 §2.4](audio-effects-bypass-1142-plan.md#24-操作と表示)に従う。
-音楽の既定測定値では885ptは圧縮配置、886ptは従来座標。885ptではまだ全操作が収まり More は不要で、
-さらに狭めて FX が落ちると More を予約する（予約によりリミッター表示も先に板へ移る場合がある）。
+Part 追加後の音楽の既定測定値では921ptは圧縮配置、922ptは従来座標。921ptではまだ全操作が収まり More は不要で、
+さらに狭めて Part が落ちると More を予約する（More の予約幅が Part と同じ場合、FX も同時に板へ移る）。
 板の順はバーの順なので A-B はループの右隣に置く。A-B の省略順も連続再生の次、ループの前を保つ。
 動画の Play、前後ファイル、Track、Mute、Strip、Lock、More（音楽は対応するバー専用部品）は板に移さない。
 `overflow_panel_layout` が折り返し・組の保持・狭幅での分割と縮小・高さ上限を求め、Foreground の Area 内を
@@ -5468,12 +5468,12 @@ FX は最初に省略する操作部品なので、FX だけが省略対象に�
 バーと板の双方を描いた外側で、どちらにも無い部品の後始末を一度だけ行う。
 
 速度選択と板は共通の `PlaybackPopup { Closed, Overflow, Child { kind, place } }` で管理する (§1.1438 A)。
-`kind` は `PlaybackChildKind::Speed` / `Norm` (§1.1377)、`place` はバー (`Bar`) または板 (`Panel`)。
+`kind` は `PlaybackChildKind::Speed` / `Norm` (§1.1377) / `Part` (§1.1406)、`place` はバー (`Bar`) または板 (`Panel`)。
 バーの速度ボタンはバーの子をトグルし、「…」は Closed / バーの子から Overflow、
 Overflow / 板の子から Closed へ移る。板の速度ボタンは Overflow と板の子をトグルする。
 速度を選ぶとバーの子は Closed、板の子は Overflow に戻る。開いている種類の置き場所が変わると選択を閉じ、
 板がまだあれば板だけ残す。More 消失、外側 press、source 切替、音声モード離脱、タイル入場、移動プレビュー、
-測定開始、HUD 非表示で閉じる。Norm の子だけは測定画面の間も値を残し (`survives_modal`)、描画・入力・矩形には
+測定開始、HUD 非表示で閉じる。Norm と Part の子は準備の画面の間も値を残し (`survives_modal`)、描画・入力・矩形には
 `visible(modal)` の `Closed` を渡す。測定が終わるか取り消されると同じ曲なら再び見える。
 測定中に幅が変わると、残した子の `place` を `reconcile_child_place` で実際のボタンの場所へ合わせる。音楽では music view の離脱でも閉じる。
 外側 press は `any_button_press_origin` で判定し、More と開いている種類のバー / 板のボタン自身、
@@ -5543,6 +5543,9 @@ App が持つ共通の `settings_save_due_at` を最後の変更から1秒後へ
 `NormPopupState` だけで、オン・オフは設定の値、曲の状態は `norm_track_state` から決める。大きさと部品の位置は状態で変えない。
 操作は `NormPopupAction` で `handle_norm_popup_action` に集まり、オン・オフは `set_normalize_enabled(ctx, fs_idx, enabled)` を呼ぶ。
 割り当ての `VideoNormalizeToggle` (既定なし、FsVideo / Press) も同じ関数に設定の今の値の逆を渡し、変わった時だけ通知する。
+割り当ての `VideoPartVolumeToggle` も同じ受付判定を通り、準備中はオフだけを受け付ける。
+
+Part の小窓は `PartPopupState` と `PartPopupAction` を使い、動画の共用 HUD と音楽 HUD で同じ描画関数を呼ぶ。M・S とつまみは共有の StemConfiguration を変更し、ミキサーの実効音量を更新する。準備中の小窓は Norm と同様に隠して終了時に復帰させる。モデル取得確認は §1.1129 のメイン窓ダイアログ要求を使い、塞ぐ閲覧だけを既存 close 経路に渡す。
 この関数は隠れたカーソルを出さず、ポインターで操作する側が `mark_native_video_hud_activity` を呼ぶ。
 測定画面の間は小窓からの切り替えを受け付けない。割り当てた操作では、オフへの切り替えだけを受け付けて通知する (K1)。同じキーをほかの操作にも割り当てている時、native は通常の優先順位に従い、音楽の表示は受け付けない。つまみは設定と共有値をその場で変え、保存は `schedule_settings_save` に任せる。
 §1.1438 C の `VideoSpeedFineUp` / `VideoSpeedFineDown` は既定なしの FsVideo / Press 操作で、

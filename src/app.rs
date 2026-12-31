@@ -114598,7 +114598,7 @@ impl App {
             self.start_stem_lookup(*idx);
         }
         self.poll_normalize_lookups();
-        self.poll_stem_model_for_lookups(ctx);
+        self.poll_stem_model_for_viewer(ctx);
         self.poll_stem_lookups();
         #[cfg(windows)]
         for idx in &active_video_indices {

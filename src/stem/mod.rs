@@ -13,12 +13,28 @@ use model::StemModel;
 use opus::OpusPart;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StemMode {
+pub enum StemMode {
     Vocals,
     Four,
 }
 
 impl StemMode {
+    pub(crate) fn index(self) -> usize {
+        usize::from(self == Self::Four)
+    }
+    pub(crate) fn part_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Vocals => &["歌", "歌以外"],
+            Self::Four => &["歌", "ドラム", "ベース", "その他"],
+        }
+    }
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Vocals => "歌だけ",
+            Self::Four => "4 パート",
+        }
+    }
+
     fn predicted_parts(self) -> usize {
         match self {
             Self::Vocals => 1,

@@ -40994,25 +40994,35 @@ impl App {
             return action;
         }
         #[cfg(windows)]
-        if self.music_normalize_off_allowed(ctx, fs_idx, KeyAction::VideoNormalizeToggle)
-            && self.keymap.consume_action_no_repeat_filtered(
-                ctx,
-                KeyAction::VideoNormalizeToggle,
-                |chord| self.music_preparation_norm_key_admitted(chord),
-            )
-        {
-            return self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
-                KeyAction::VideoNormalizeToggle,
-                VideoKeyActionSurface::EguiMusic,
-            );
+        for key in [
+            KeyAction::VideoNormalizeToggle,
+            KeyAction::VideoPartVolumeToggle,
+        ] {
+            if self.music_preparation_volume_off_allowed(ctx, fs_idx, key)
+                && self
+                    .keymap
+                    .consume_action_no_repeat_filtered(ctx, key, |chord| {
+                        self.music_preparation_volume_key_admitted(key, chord)
+                    })
+            {
+                return self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    key,
+                    VideoKeyActionSurface::EguiMusic,
+                );
+            }
         }
         // Back/forward buttons and their browser keys reach their usual dispatch only below the
         // modal return, so the one assignment allowed on the board is dispatched here.
         #[cfg(windows)]
         if has_focus
-            && self.music_normalize_off_allowed(ctx, fs_idx, KeyAction::VideoNormalizeToggle)
+            && [
+                KeyAction::VideoNormalizeToggle,
+                KeyAction::VideoPartVolumeToggle,
+            ]
+            .into_iter()
+            .any(|key| self.music_preparation_volume_off_allowed(ctx, fs_idx, key))
         {
             use crate::ring_shortcut::MouseButtonSlot;
             for (slot, button, browser_pressed) in [
@@ -41028,7 +41038,7 @@ impl App {
                 ),
             ] {
                 if (browser_pressed || ctx.input(|i| i.pointer.button_pressed(button)))
-                    && self.mouse_button_allows_norm_off(slot)
+                    && self.mouse_button_allows_volume_off(slot)
                 {
                     let result = self.dispatch_mouse_button(
                         ctx,
@@ -41514,17 +41524,21 @@ impl App {
             && !self.ime_input_active(ctx)
             && !ctx.egui_wants_keyboard_input()
             && !self.music_bookmark_modal_open()
-            && self
-                .keymap
-                .consume_action_no_repeat(ctx, KeyAction::VideoNormalizeToggle)
         {
-            #[cfg(windows)]
-            self.execute_egui_media_key_action(
-                ctx,
-                fs_idx,
+            for key in [
                 KeyAction::VideoNormalizeToggle,
-                VideoKeyActionSurface::EguiMusic,
-            );
+                KeyAction::VideoPartVolumeToggle,
+            ] {
+                if self.keymap.consume_action_no_repeat(ctx, key) {
+                    #[cfg(windows)]
+                    self.execute_egui_media_key_action(
+                        ctx,
+                        fs_idx,
+                        key,
+                        VideoKeyActionSurface::EguiMusic,
+                    );
+                }
+            }
         }
 
         if fs_music_view_active
@@ -69401,6 +69415,9 @@ impl App {
         let normalize_key = self
             .keymap
             .consume_action_no_repeat(ctx, KeyAction::VideoNormalizeToggle);
+        let part_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoPartVolumeToggle);
         let mute_key = self.keymap.consume_action(ctx, KeyAction::VideoMute);
         let loop_key = self.keymap.consume_action(ctx, KeyAction::VideoLoop);
         let ab_repeat_key = self
@@ -69748,6 +69765,15 @@ impl App {
                 VideoKeyActionSurface::EguiVideo,
             );
         }
+        #[cfg(windows)]
+        if part_key {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoPartVolumeToggle,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
         if mute_key {
             #[cfg(windows)]
             {
@@ -70069,15 +70095,17 @@ impl App {
     /// A key shared with another operation stays refused during the measurement, so the
     /// board never decides which of the two runs.
     #[cfg(windows)]
-    fn music_preparation_norm_key_admitted(&self, chord: crate::keymap::Chord) -> bool {
+    fn music_preparation_volume_key_admitted(
+        &self,
+        key: KeyAction,
+        chord: crate::keymap::Chord,
+    ) -> bool {
         let fixed_close = self.viewer_session_is_detached()
             && chord == crate::keymap::Chord::key(crate::keymap::KeyName::Enter);
         !fixed_close
-            && !self.keymap.chord_is_shared_in_scopes(
-                KeyAction::VideoNormalizeToggle,
-                chord,
-                FS_VIDEO_ACTIVE_SCOPES,
-            )
+            && !self
+                .keymap
+                .chord_is_shared_in_scopes(key, chord, FS_VIDEO_ACTIVE_SCOPES)
     }
 
     fn music_fullscreen_editor_or_modal_blocks_input(
@@ -71398,6 +71426,78 @@ mod music_full_width_hud_tests {
                 crate::video::stem_source::StemOriginalReason::Cancelled
             )
         ));
+    }
+
+    #[test]
+    fn stem_1406_part_music_download_confirmation_and_detached_playback() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        for detached in [false, true] {
+            let (mut app, ctx) = fixture();
+            app.viewer_presentation = if detached {
+                ViewerPresentation::DetachedWindow
+            } else {
+                ViewerPresentation::Fullscreen
+            };
+            app.stem_setup.part_model_for_test(false);
+            let size = egui::vec2(1200.0, 614.0);
+            let mut probe = frame(&mut app, &ctx, size, vec![]);
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            let id = probe.scope.with(("music_hud_part", 0usize));
+            let pos = ctx.read_response(id).unwrap().rect.center();
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(pos, pressed, false));
+            }
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            let download = ctx
+                .read_response(id.with("popup").with(("download", 0usize)))
+                .unwrap()
+                .rect
+                .center();
+            app.fs_video_player(0).unwrap().set_playing(true);
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(download, pressed, false));
+            }
+            assert!(app.stem_setup.modal_open());
+            assert!(!app.settings.audio_stem_enabled);
+            assert_eq!(app.settings.audio_stem_mode, 0);
+            assert_eq!(app.music_view_close_requested, !detached);
+            if detached {
+                assert!(app.fs_video_player(0).unwrap().intent_playing());
+                assert_eq!(
+                    app.music_playback_popup,
+                    PlaybackPopup::child(PlaybackChildKind::Part, PlaybackControlPlace::Bar)
+                );
+                // Simulate the install receipt without starting the downloader.
+                let complete = app.stem_setup.pending_part_install_for_test();
+                complete();
+                app.poll_stem_setup(&ctx);
+                for _ in 0..3 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert!(app.part_popup_state(0).available());
+                assert!(
+                    ctx.read_response(id.with("popup").with(("level", 0usize)))
+                        .is_some()
+                );
+                assert!(!app.settings.audio_stem_enabled);
+                // The independently owned main dialog does not disable the detached playback bar.
+                for pressed in [true, false] {
+                    frame(
+                        &mut app,
+                        &ctx,
+                        size,
+                        button(probe.play.center(), pressed, false),
+                    );
+                }
+                assert!(!app.fs_video_player(0).unwrap().intent_playing());
+            }
+        }
     }
 
     #[test]

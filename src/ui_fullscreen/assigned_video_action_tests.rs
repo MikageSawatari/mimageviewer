@@ -42,6 +42,10 @@ fn fixture(ctx: &egui::Context, action: KeyAction, music: bool) -> crate::app::A
         // A toggle-off fixture exercises routing without starting a scan worker.
         app.settings.audio_normalize_enabled = true;
     }
+    if action == KeyAction::VideoPartVolumeToggle {
+        app.settings.audio_stem_enabled = true;
+        app.sync_part_configuration();
+    }
     let path = app
         .tmp
         .path()
@@ -1342,7 +1346,7 @@ fn prep_1406_music_modal_norm_does_not_steal_overlapping_keys() {
         };
         app.keymap
             .set_override_for_test(KeyAction::VideoNormalizeToggle, vec![chord]);
-        assert!(!app.music_preparation_norm_key_admitted(chord));
+        assert!(!app.music_preparation_volume_key_admitted(KeyAction::VideoNormalizeToggle, chord));
         public_frame(
             &mut app,
             &ctx,
@@ -1356,6 +1360,36 @@ fn prep_1406_music_modal_norm_does_not_steal_overlapping_keys() {
         );
         assert!(app.settings.audio_normalize_enabled);
         assert!(app.playback_preparation.is_some());
+    }
+}
+
+#[test]
+fn stem_1406_part_egui_assigned_routes_and_preparation_off_only() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for surface in 0..=2 {
+        for route in 0..=8 {
+            let ctx = egui::Context::default();
+            let mut app = public_fixture(&ctx, KeyAction::VideoPartVolumeToggle, surface);
+            public_entry(&mut app, &ctx, route);
+            assert!(
+                !app.settings.audio_stem_enabled,
+                "surface {surface}, route {route}"
+            );
+            crate::take_pending_mouse_nav();
+            if surface == 0 || route > 5 {
+                continue;
+            }
+            let mut app = public_fixture(&ctx, KeyAction::VideoPartVolumeToggle, surface);
+            prep_1406_install_egui_scan(&mut app, false);
+            public_entry(&mut app, &ctx, route);
+            assert!(
+                !app.settings.audio_stem_enabled,
+                "modal surface {surface}, route {route}"
+            );
+            assert!(app.playback_preparation.is_some());
+            crate::take_pending_mouse_nav();
+        }
     }
 }
 
@@ -1548,7 +1582,7 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         .map(|key| key.ini_name())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 97);
+    assert_eq!(actual.len(), 98);
 }
 
 crate::test_parts::in_parts!(frame_jump_1354_egui_all_inputs_and_music_rejection => frame_jump_egui_part [p0 p1 p2 p3 p4 p5]);

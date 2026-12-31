@@ -7849,7 +7849,11 @@ impl App {
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::PartPopup(action) => {
-                self.handle_part_popup_action(ctx, fs_idx, action);
+                if self.handle_part_popup_action(ctx, fs_idx, action) {
+                    return self
+                        .handle_fullscreen_close_request_immediate()
+                        .detached_close_owner;
+                }
             }
             crate::video::NativeVideoOutputEvent::NormPopup(action) => {
                 self.handle_norm_popup_action(ctx, fs_idx, action);
@@ -8695,6 +8699,68 @@ impl App {
             self.show_music_feedback(Some(fs_idx), text, crate::feedback::FeedbackKind::Info);
         }
         true
+    }
+
+    #[cfg(windows)]
+    fn toggle_part_volume_enabled(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        surface: VideoKeyActionSurface,
+    ) -> bool {
+        use crate::stem_addon::PartAvailability;
+        let enabled = !self.stem_control.configuration.enabled;
+        if self.fullscreen_idx != Some(fs_idx) || (enabled && self.preparation_blocks_input(fs_idx))
+        {
+            return false;
+        }
+        let reason = if enabled {
+            match self
+                .stem_setup
+                .availability(self.stem_control.configuration.mode)
+            {
+                PartAvailability::Available => None,
+                PartAvailability::Missing => {
+                    Some("パート別の音量: 追加モデルがありません".to_owned())
+                }
+                PartAvailability::Checking => {
+                    Some("パート別の音量: 追加モデルを確認中です".to_owned())
+                }
+                PartAvailability::Busy => {
+                    Some("パート別の音量: 追加モデルを取得・削除中です".to_owned())
+                }
+                PartAvailability::Gpu(gpu) => gpu.reason(),
+            }
+        } else {
+            None
+        };
+        self.set_part_volume_enabled(ctx, fs_idx, enabled);
+        let changed = self.stem_control.configuration.enabled == enabled;
+        let text = if changed {
+            Some(
+                if enabled {
+                    "パート別の音量: オン"
+                } else {
+                    "パート別の音量: オフ"
+                }
+                .to_owned(),
+            )
+        } else {
+            reason
+        };
+        if let Some(text) = text {
+            if surface == VideoKeyActionSurface::Native {
+                self.show_native_video_feedback(
+                    text,
+                    false,
+                    crate::feedback::FeedbackKind::Info,
+                    crate::feedback::FeedbackTiming::Text,
+                );
+            } else {
+                self.show_music_feedback(Some(fs_idx), text, crate::feedback::FeedbackKind::Info);
+            }
+        }
+        changed
     }
 
     /// Apply an explicit global normalization setting to the current playback.
@@ -9874,6 +9940,7 @@ impl App {
                 .keymap
                 .ui_chord_label(KeyAction::VideoAudioEffectsToggle),
             normalize: self.keymap.ui_chord_label(KeyAction::VideoNormalizeToggle),
+            part: self.keymap.ui_chord_label(KeyAction::VideoPartVolumeToggle),
             loop_mode: self.keymap.first_chord_label(KeyAction::VideoLoop),
             ab_repeat: self.keymap.ui_chord_label(KeyAction::VideoAbRepeat),
             speed_up: self.keymap.ui_chord_label(KeyAction::VideoSpeedUp),
@@ -13846,6 +13913,7 @@ impl App {
                     | KeyAction::VideoMute
                     | KeyAction::VideoAudioEffectsToggle
                     | KeyAction::VideoNormalizeToggle
+                    | KeyAction::VideoPartVolumeToggle
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoLoop
@@ -14182,6 +14250,11 @@ impl App {
                     return rejected();
                 }
             }
+            KeyAction::VideoPartVolumeToggle => {
+                if !self.toggle_part_volume_enabled(ctx, fs_idx, surface) {
+                    return rejected();
+                }
+            }
             KeyAction::VideoMute => {
                 if self.toggle_video_session_mute_for_fs_idx(fs_idx) && surface == Native {
                     self.request_native_video_hud_repaint(ctx);
@@ -14402,6 +14475,7 @@ impl App {
             KeyAction::VideoVolumeDown,
             KeyAction::VideoAudioEffectsToggle,
             KeyAction::VideoNormalizeToggle,
+            KeyAction::VideoPartVolumeToggle,
         ] {
             if (!key.repeat
                 || matches!(
@@ -14534,10 +14608,11 @@ impl App {
                 for action in [
                     KeyAction::VideoAudioEffectsToggle,
                     KeyAction::VideoNormalizeToggle,
+                    KeyAction::VideoPartVolumeToggle,
                 ] {
                     if self.keymap.matches_vk_action(action, &key) {
                         if self.preparation_blocks_input(fs_idx)
-                            && !self.preparation_allows_norm_off(action)
+                            && !self.preparation_allows_volume_off(action)
                         {
                             return NativeVideoKeyOutcome::Blocked(
                                 NativeVideoKeyBlockReason::MusicVstShell,
@@ -14583,10 +14658,10 @@ impl App {
             && rating_key.is_none()
             && match key.virtual_key {
                 0xA6 => {
-                    self.mouse_button_allows_norm_off(crate::ring_shortcut::MouseButtonSlot::Back)
+                    self.mouse_button_allows_volume_off(crate::ring_shortcut::MouseButtonSlot::Back)
                 }
                 0xA7 => self
-                    .mouse_button_allows_norm_off(crate::ring_shortcut::MouseButtonSlot::Forward),
+                    .mouse_button_allows_volume_off(crate::ring_shortcut::MouseButtonSlot::Forward),
                 _ => false,
             };
         if self.preparation_blocks_input(fs_idx)
@@ -14595,7 +14670,7 @@ impl App {
             && !modal_browser_norm_off
             && !resolved_action.is_some_and(|action| {
                 Self::native_video_normalize_allows_action(action)
-                    || self.preparation_allows_norm_off(action)
+                    || self.preparation_allows_volume_off(action)
             })
         {
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal);
@@ -15223,6 +15298,20 @@ impl App {
                     ctx,
                     fs_idx,
                     KeyAction::VideoNormalizeToggle,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat
+                && self
+                    .keymap
+                    .matches_vk_action(KeyAction::VideoPartVolumeToggle, &key) =>
+            {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoPartVolumeToggle,
                     close_owner,
                     &mut hud_activity,
                 )
@@ -18518,7 +18607,7 @@ impl App {
                 _ => None,
             };
             if let Some(slot) = slot {
-                if !self.mouse_button_allows_norm_off(slot)
+                if !self.mouse_button_allows_volume_off(slot)
                     || (!event.down && slot != MouseButtonSlot::Middle)
                 {
                     if slot == MouseButtonSlot::Middle {
@@ -24330,7 +24419,7 @@ mod configurable_video_seek_dispatch_tests {
         let _tx = normalize_1229_scan(&mut app, idx);
         app.settings.audio_normalize_enabled = false;
         let ctx = egui::Context::default();
-        assert!(!app.preparation_allows_norm_off(KeyAction::VideoNormalizeToggle));
+        assert!(!app.preparation_allows_volume_off(KeyAction::VideoNormalizeToggle));
         app.set_normalize_enabled(&ctx, idx, true);
         assert!(!app.settings.audio_normalize_enabled);
         assert!(app.preparation_blocks_input(idx));
