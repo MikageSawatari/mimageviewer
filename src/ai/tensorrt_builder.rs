@@ -260,7 +260,7 @@ mod exit_tests {
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(code), "{:?}", output);
-            let log = std::fs::read_dir(directory.path().join("mimageviewer/startup-logs"))
+            let log = std::fs::read_dir(directory.path().join("mimageviewer/startup-logs/v2"))
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
                 .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))

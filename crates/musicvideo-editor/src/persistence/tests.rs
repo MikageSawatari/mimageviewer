@@ -259,8 +259,18 @@ fn p4c_panic_hook_outputs_only_editor_panic_log() {
     assert!(panic.contains("PANIC at tests.rs:"));
     assert!(panic.contains("rust-panic"));
     assert!(panic.contains("panic-any"));
+    // Rust symbols can contain a 16-digit compiler hash.
+    let mut stripped = String::new();
+    for line in panic.lines() {
+        let line = line
+            .rsplit_once("::h")
+            .filter(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map_or(line, |(prefix, _)| prefix);
+        stripped.push_str(line);
+        stripped.push('\n');
+    }
     for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
-        assert!(!panic.contains(marker));
+        assert!(!stripped.contains(marker));
     }
     assert!(!temp.path().join("logs/v2/panic.log").exists());
     assert!(!temp.path().join("logs/v2/mimageviewer.log").exists());
@@ -280,6 +290,29 @@ fn p4c_log_failure_notifies_without_recovery() {
     assert_eq!(fs::read(temp.path().join("logs/v2")).unwrap(), b"blocked");
 }
 
+fn without_text_numbers(text: &str) -> String {
+    let mut parts = text.split("<s ");
+    let mut stripped = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        stripped.push_str("<s ");
+        if let Some((number, rest)) = part.split_once(' ')
+            && number.len() == 16
+            && number.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && rest
+                .strip_prefix('n')
+                .and_then(|rest| rest.split([' ', '>']).next())
+                .is_some_and(|length| {
+                    !length.is_empty() && length.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        {
+            stripped.push_str(rest);
+        } else {
+            stripped.push_str(part);
+        }
+    }
+    stripped
+}
+
 #[test]
 fn editor_diagnostics_hide_marker_names_in_written_file() {
     let temp = tempfile::tempdir().unwrap();
@@ -290,6 +323,7 @@ fn editor_diagnostics_hide_marker_names_in_written_file() {
     drop(guard);
     let text = fs::read_to_string(temp.path().join("logs/v2/musicvideo.log")).unwrap();
     assert!(text.starts_with("project read: <s "));
+    let text = without_text_numbers(&text);
     for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
         assert!(!text.contains(marker));
     }
@@ -307,6 +341,7 @@ fn editor_recent_read_error_is_redacted_in_written_file() {
     drop(guard);
     let text = fs::read_to_string(temp.path().join("logs/v2/musicvideo.log")).unwrap();
     assert!(text.starts_with("最近使ったプロジェクト read failed: <s "));
+    let text = without_text_numbers(&text);
     for value in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
         assert!(!text.contains(value));
     }

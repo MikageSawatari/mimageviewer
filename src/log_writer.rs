@@ -1234,32 +1234,8 @@ fn snapshot(path: &Path) -> Result<SnapshotFile, String> {
     let mut options = OpenOptions::new();
     options.read(true);
     crate::logger::allow_live_log_reading(&mut options);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x00200000);
-    }
     let file = options.open(path).map_err(|e| e.to_string())?;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-        };
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
-            .map_err(|error| error.to_string())?;
-        if metadata.file_attributes() & 0x400 != 0 || info.nNumberOfLinks != 1 {
-            return Err("linked snapshot file".into());
-        }
-    }
-    if !metadata.is_file() {
-        return Err("invalid snapshot file".into());
-    }
-    let len = metadata.len();
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
     Ok(SnapshotFile {
         file,
         len,

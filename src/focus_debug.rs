@@ -176,7 +176,7 @@ fn address_id() -> Id {
 }
 
 fn format_id(id: Option<Id>) -> Option<SafeText> {
-    id.map(|id| safe_format!("{}", format!("0x{:016x}", id.value())))
+    id.map(|id| safe_format!("0x{:016x}", id.value()))
 }
 
 fn format_rect(rect: egui::Rect) -> [f32; 4] {
@@ -310,15 +310,15 @@ fn owner_label(owner: &KeyboardOwner) -> SafeValue {
     let label = match owner {
         KeyboardOwner::Modal => safe_format!("Modal"),
         KeyboardOwner::MainPopup { viewport } => {
-            safe_format!("MainPopup viewport={}", format!("{viewport:?}"))
+            safe_format!("MainPopup viewport=0x{:016x}", viewport.0.value())
         }
         KeyboardOwner::TextInput {
             viewport,
             widget_id,
             phase,
         } => safe_format!(
-            "TextInput viewport={} widget_id={} phase={}",
-            format!("{viewport:?}"),
+            "TextInput viewport=0x{:016x} widget_id={} phase={}",
+            viewport.0.value(),
             format_id(Some(*widget_id)).unwrap_or_else(|| safe_format!("none")),
             match phase {
                 crate::keyboard_input::TextInputPhase::Focused => "Focused",
@@ -331,14 +331,14 @@ fn owner_label(owner: &KeyboardOwner) -> SafeValue {
             viewport,
             widget_id,
         } => safe_format!(
-            "FocusedUi viewport={} widget_id={}",
-            format!("{viewport:?}"),
+            "FocusedUi viewport=0x{:016x} widget_id={}",
+            viewport.0.value(),
             format_id(Some(*widget_id)).unwrap_or_else(|| safe_format!("none"))
         ),
         KeyboardOwner::ApplicationShortcut { scope } => {
             safe_format!(
-                "ApplicationShortcut viewport={} surface={}",
-                format!("{:?}", scope.viewport),
+                "ApplicationShortcut viewport=0x{:016x} surface={}",
+                scope.viewport.0.value(),
                 match scope.surface {
                     crate::keyboard_input::ShortcutSurface::Main => "Main",
                     crate::keyboard_input::ShortcutSurface::Fullscreen => "Fullscreen",
@@ -731,7 +731,12 @@ mod tests {
             .map(format_event)
             .collect(),
             focus_start: None,
-            owners: vec![KeyboardOwner::Unclaimed],
+            owners: vec![
+                KeyboardOwner::Unclaimed,
+                KeyboardOwner::MainPopup {
+                    viewport: egui::ViewportId(address_id()),
+                },
+            ],
             primary_hits: vec![
                 perf_fields!("id": format_id(Some(address_id())),
                 "enabled": false, "sense_click": true, "allowed": false, "pos": [500.0f32, 110.0])
@@ -751,9 +756,23 @@ mod tests {
         assert_eq!(fields["focus_start"], Value::Null);
         assert_eq!(
             fields["focus_end"],
-            json!(format_id(Some(address_id())).unwrap().as_str())
+            json!(format!("0x{:016x}", address_id().value()))
         );
-        assert_eq!(fields["keyboard_owners"], json!(["Unclaimed"]));
+        assert_eq!(
+            fields["keyboard_owners"],
+            json!([
+                "Unclaimed",
+                format!("MainPopup viewport=0x{:016x}", address_id().value())
+            ])
+        );
+        assert_eq!(
+            format_id(Some(address_id())).unwrap().as_str(),
+            format!("0x{:016x}", address_id().value())
+        );
+        assert_eq!(
+            fields["primary_hits"][0]["id"],
+            json!(format!("0x{:016x}", address_id().value()))
+        );
         assert_eq!(fields["events"][0]["kind"], "WindowFocused");
         assert_eq!(fields["events"][1]["kind"], "PointerButton");
         assert_eq!(fields["events"][1]["button"], "Primary");

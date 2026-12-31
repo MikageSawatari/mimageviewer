@@ -5346,21 +5346,28 @@ mod tests {
 
     #[test]
     fn video_error_finalization_preserves_the_body_error_code_for_request_logging() {
-        let response = finalize_response(
-            HttpResponse::bytes(
-                503,
-                "application/json; charset=utf-8",
-                br#"{"error":"stream_not_ready"}"#.to_vec(),
-            ),
-            "/api/video/example",
-            false,
-            77,
-        );
-        assert_eq!(
-            response.log_details.as_ref().unwrap()["video_stream"]["error_code"],
-            "stream_not_ready"
-        );
-        assert_common_response_headers(&response, 77);
+        for code in [
+            "stream_not_ready",
+            "ipc_response_type_mismatch",
+            "jump_thumbnail_not_found",
+        ] {
+            let response = finalize_response(
+                HttpResponse::bytes(
+                    503,
+                    "application/json; charset=utf-8",
+                    serde_json::to_vec(&json!({"error": code})).unwrap(),
+                ),
+                "/api/video/example",
+                false,
+                77,
+            );
+            let details = response.log_details.as_ref().unwrap();
+            assert_eq!(details["video_stream"]["error_code"], code);
+            let (projected, dropped) = crate::log_schema::sanitize_details(details);
+            assert_eq!(dropped, 0);
+            assert_eq!(projected["video_stream"]["error_code"], code);
+            assert_common_response_headers(&response, 77);
+        }
     }
 
     #[test]

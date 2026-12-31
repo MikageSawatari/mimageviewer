@@ -67,14 +67,14 @@ fn name_kind(location: Location, name: &str) -> Option<EntryKind> {
             .any(|base| {
                 name.strip_prefix(*base)
                     .and_then(|rest| rest.strip_prefix(".bak"))
-                    .is_some_and(|suffix| suffix.is_empty() || positive_digits(suffix, 4))
+                    .is_some_and(|suffix| matches!(suffix, "" | "1" | "2" | "3" | "4"))
             }) {
                 return Some(EntryKind::Log);
             }
             if name
                 .strip_prefix("perf_events.")
                 .and_then(|part| part.strip_suffix(".jsonl"))
-                .is_some_and(|number| positive_digits(number, 4))
+                .is_some_and(|number| matches!(number, "1" | "2" | "3" | "4"))
             {
                 return Some(EntryKind::Log);
             }
@@ -95,6 +95,7 @@ fn name_kind(location: Location, name: &str) -> Option<EntryKind> {
                 && run.bytes().all(|b| b.is_ascii_hexdigit())
                 && matches!(role, "launcher" | "core")
                 && positive_digits(pid, 10)
+                && pid.parse::<u32>().is_ok()
                 && parts.next().is_none()
             {
                 return Some(kind);
@@ -105,7 +106,7 @@ fn name_kind(location: Location, name: &str) -> Option<EntryKind> {
                 || name
                     .strip_prefix("remote-web-log.")
                     .and_then(|part| part.strip_suffix(".jsonl"))
-                    .is_some_and(|number| positive_digits(number, 4))
+                    .is_some_and(|number| matches!(number, "1" | "2" | "3" | "4"))
             {
                 return Some(EntryKind::Log);
             }
@@ -114,14 +115,35 @@ fn name_kind(location: Location, name: &str) -> Option<EntryKind> {
     None
 }
 
-pub(crate) fn should_start(
-    core: bool,
+pub(crate) struct CleanupPaths {
+    core: PathBuf,
+    startup: Option<PathBuf>,
+    remote: Option<PathBuf>,
+}
+
+pub(crate) fn plan(
     primary_mutex_valid: bool,
     bypass: bool,
     explicit_data_dir: bool,
     explicit_perf_path: bool,
-) -> bool {
-    core && primary_mutex_valid && !bypass && !explicit_data_dir && !explicit_perf_path
+    data: &Path,
+    startup: Option<PathBuf>,
+) -> Option<CleanupPaths> {
+    if !primary_mutex_valid
+        || bypass
+        || explicit_data_dir
+        || explicit_perf_path
+        || !data.is_absolute()
+    {
+        return None;
+    }
+    Some(CleanupPaths {
+        core: data.join("logs"),
+        startup: startup.filter(|path| path.is_absolute()),
+        remote: crate::data_dir::remote_service_log_dir(data)
+            .ok()
+            .filter(|path| path.is_absolute()),
+    })
 }
 
 #[derive(Default, Debug)]
@@ -255,11 +277,9 @@ fn clean_directory(path: &Path, location: Location, counts: &mut Counts) {
         };
         let name = entry.file_name();
         let Some(text) = name.to_str() else {
-            counts.remaining += 1;
             continue;
         };
         let Some(kind) = name_kind(location, text) else {
-            counts.remaining += 1;
             continue;
         };
         if location == Location::Startup {
@@ -286,8 +306,11 @@ fn clean_directory(path: &Path, location: Location, counts: &mut Counts) {
             continue;
         }
         let lock = match locks.first() {
-            Some(name) => match open_candidate(&parent, name, true) {
-                Ok(file) => Some(file),
+            Some(name) => match open_candidate(&parent, name, true).and_then(|file| {
+                let empty = file.metadata()?.len() == 0;
+                Ok((file, empty))
+            }) {
+                Ok(lock) => Some(lock),
                 Err(error) => {
                     record(Err(error), counts);
                     counts.remaining += logs.len() as u64;
@@ -305,7 +328,11 @@ fn clean_directory(path: &Path, location: Location, counts: &mut Counts) {
                 continue;
             }
         }
-        if let Some(lock) = lock {
+        if let Some((lock, empty)) = lock {
+            if !empty {
+                counts.remaining += 1;
+                continue;
+            }
             if logs.is_empty() {
                 // A failed directory enumeration or a newly published log must
                 // not turn its lease into an orphan.
@@ -326,7 +353,18 @@ fn clean(core: &Path, startup: Option<&Path>, remote: Option<&Path>) -> Counts {
     let mut counts = Counts::default();
     clean_directory(core, Location::Core, &mut counts);
     if let Some(path) = startup {
-        clean_directory(path, Location::Startup, &mut counts);
+        let under_core = path
+            .components()
+            .zip(core.components())
+            .all(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
+            && path.components().count() >= core.components().count();
+        if under_core {
+            if let Ok((_directory, _)) = open_directory(core) {
+                clean_directory(path, Location::Startup, &mut counts);
+            }
+        } else {
+            clean_directory(path, Location::Startup, &mut counts);
+        }
     }
     if let Some(path) = remote {
         clean_directory(path, Location::Remote, &mut counts);
@@ -334,11 +372,15 @@ fn clean(core: &Path, startup: Option<&Path>, remote: Option<&Path>) -> Counts {
     counts
 }
 
-pub(crate) fn spawn(core: PathBuf, startup: Option<PathBuf>, remote: Option<PathBuf>) {
+pub(crate) fn spawn(paths: CleanupPaths) {
     let _ = std::thread::Builder::new()
         .name("legacy-log-cleanup".into())
         .spawn(move || {
-            let counts = clean(&core, startup.as_deref(), remote.as_deref());
+            let counts = clean(
+                &paths.core,
+                paths.startup.as_deref(),
+                paths.remote.as_deref(),
+            );
             crate::log!(
                 "legacy log cleanup deleted={} remaining={} failed={}",
                 counts.deleted,
@@ -366,7 +408,7 @@ mod tests {
         "miv-sound-migration-probe.log",
         "perf_events.jsonl",
         "perf_events.1.jsonl",
-        "perf_events.9999.jsonl",
+        "perf_events.4.jsonl",
         "mimageviewer.log.prev",
         "panic.log.bak",
         "mimageviewer.log.bak",
@@ -374,12 +416,18 @@ mod tests {
         "trt-worker.log.bak",
         "trt-worker.log.bak2",
         "browser-view.log.bak",
-        "browser-view.log.bak9999",
+        "browser-view.log.bak4",
         "miv-sound-migration-probe.log.bak",
         "miv-sound-migration-probe.log.bak1",
         "MIMAGEVIEWER.LOG.BAK3",
     ];
     const KEEP: &[&str] = &[
+        "perf_events.9999.jsonl",
+        "perf_events.5.jsonl",
+        "perf_events.2024.jsonl",
+        "browser-view.log.bak9999",
+        "mimageviewer.log.bak5",
+        "mimageviewer.log.bak2025",
         "native-exception.log",
         "native-exception.log.bak",
         "old.zip",
@@ -423,6 +471,7 @@ mod tests {
         for name in [
             "0000000000000001-core-1.jsonl",
             "ABCDEF0123456789-LAUNCHER-1234567890.JSONL",
+            "0000000000000001-core-4294967295.jsonl",
         ] {
             assert_eq!(name_kind(Location::Startup, name), Some(EntryKind::Log));
         }
@@ -436,14 +485,22 @@ mod tests {
             "000000000000001-core-1.lock",
             "0000000000000001-core-01.lock",
             "0000000000000001-core-12345678901.jsonl",
+            "0000000000000001-core-4294967296.jsonl",
+            "0000000000000001-core-0.lock",
             "0000000000000001-other-1.jsonl",
         ] {
             assert_eq!(name_kind(Location::Startup, name), None, "{name}");
         }
-        for name in ["remote-web-log.jsonl", "remote-web-log.9999.jsonl"] {
+        for name in ["remote-web-log.jsonl", "remote-web-log.4.jsonl"] {
             assert_eq!(name_kind(Location::Remote, name), Some(EntryKind::Log));
         }
-        assert_eq!(name_kind(Location::Remote, "remote-web-log-v2.jsonl"), None);
+        for name in [
+            "remote-web-log-v2.jsonl",
+            "remote-web-log.5.jsonl",
+            "remote-web-log.9999.jsonl",
+        ] {
+            assert_eq!(name_kind(Location::Remote, name), None);
+        }
     }
 
     #[test]
@@ -503,11 +560,14 @@ mod tests {
             "remote-web-log-v2.jsonl",
             "remote-web-log-v2.1.jsonl",
             "remote-web-log.01.jsonl",
+            "remote-web-log.5.jsonl",
+            "remote-web-log.9999.jsonl",
         ] {
             fs::write(remote.join(name), b"fixture").unwrap();
         }
         let counts = clean(&core, Some(&startup), Some(&remote));
         assert!(counts.failed >= 2);
+        assert_eq!(counts.remaining, 4);
         drop(locked);
         drop(busy_lock);
         for name in CORE_NAMES {
@@ -554,6 +614,8 @@ mod tests {
         assert!(remote.join("remote-web-log-v2.jsonl").exists());
         assert!(remote.join("remote-web-log-v2.1.jsonl").exists());
         assert!(remote.join("remote-web-log.01.jsonl").exists());
+        assert!(remote.join("remote-web-log.5.jsonl").exists());
+        assert!(remote.join("remote-web-log.9999.jsonl").exists());
     }
 
     #[test]
@@ -577,7 +639,6 @@ mod tests {
 
     #[test]
     fn file_symlink_and_directory_junction_are_not_followed() {
-        use std::os::windows::ffi::OsStrExt;
         use std::os::windows::fs::symlink_file;
         let temp = tempfile::tempdir().unwrap();
         let outside = temp.path().join("outside");
@@ -598,9 +659,25 @@ mod tests {
                     || error.raw_os_error() == Some(1314) => {}
             Err(error) => panic!("symlink fixture: {error}"),
         }
-        // Build a mount-point reparse buffer directly, without launching a shell.
         let junction = temp.path().join("junction");
-        fs::create_dir(&junction).unwrap();
+        create_junction(&junction, &outside);
+        let rejected = open_directory(&junction).is_err();
+        clean(&junction, None, None);
+        let remains = fs::symlink_metadata(&junction).is_ok();
+        // Remove the junction itself before the temporary directory is dropped.
+        fs::remove_dir(&junction).unwrap();
+        assert!(
+            rejected,
+            "a junction must fail the directory admission itself"
+        );
+        assert!(remains);
+        assert_eq!(fs::read(&target).unwrap(), b"preserve");
+    }
+
+    fn create_junction(junction: &Path, outside: &Path) {
+        use std::os::windows::ffi::OsStrExt;
+        // Build a mount-point reparse buffer directly, without launching a shell.
+        fs::create_dir(junction).unwrap();
         let mut substitute: Vec<u16> = r"\??\".encode_utf16().collect();
         substitute.extend(outside.as_os_str().encode_wide());
         let print: Vec<u16> = outside.as_os_str().encode_wide().collect();
@@ -620,7 +697,7 @@ mod tests {
             .write(true)
             .share_mode(0)
             .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
-            .open(&junction)
+            .open(junction)
             .unwrap();
         #[link(name = "kernel32")]
         unsafe extern "system" {
@@ -650,17 +727,49 @@ mod tests {
         };
         assert_ne!(ok, 0, "{}", io::Error::last_os_error());
         drop(file);
-        let rejected = open_directory(&junction).is_err();
-        clean(&junction, None, None);
-        let remains = fs::symlink_metadata(&junction).is_ok();
-        // Remove the junction itself before the temporary directory is dropped.
-        fs::remove_dir(&junction).unwrap();
-        assert!(
-            rejected,
-            "a junction must fail the directory admission itself"
+    }
+
+    #[test]
+    fn portable_startup_under_logs_junction_is_not_cleaned() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&data).unwrap();
+        fs::create_dir_all(outside.join("startup")).unwrap();
+        let log = outside.join("startup/0000000000000001-core-1.jsonl");
+        let lease = log.with_extension("lock");
+        fs::write(&log, b"preserve").unwrap();
+        fs::write(&lease, b"").unwrap();
+        let core = data.join("logs");
+        create_junction(&core, &outside);
+        let paths = plan(true, false, false, false, &data, Some(core.join("startup"))).unwrap();
+        clean(
+            &paths.core,
+            paths.startup.as_deref(),
+            paths.remote.as_deref(),
         );
-        assert!(remains);
-        assert_eq!(fs::read(&target).unwrap(), b"preserve");
+        fs::remove_dir(&core).unwrap();
+        assert_eq!(fs::read(&log).unwrap(), b"preserve");
+        assert!(lease.exists());
+    }
+
+    #[test]
+    fn nonempty_startup_locks_are_retained() {
+        let root = tempfile::tempdir().unwrap();
+        let paired = root.path().join("0000000000000001-core-1.lock");
+        let lone = root.path().join("0000000000000002-core-2.lock");
+        let jsonl = paired.with_extension("jsonl");
+        for lock in [&paired, &lone] {
+            fs::write(lock, b"preserve").unwrap();
+        }
+        fs::write(&jsonl, b"fixture").unwrap();
+        let mut counts = Counts::default();
+        clean_directory(root.path(), Location::Startup, &mut counts);
+        assert!(!jsonl.exists());
+        for lock in [&paired, &lone] {
+            assert_eq!(fs::read(lock).unwrap(), b"preserve");
+        }
+        assert_eq!((counts.deleted, counts.remaining, counts.failed), (1, 2, 0));
     }
 
     #[test]
@@ -682,18 +791,44 @@ mod tests {
     }
 
     #[test]
-    fn starts_only_for_default_primary_core() {
-        assert!(should_start(true, true, false, false, false));
-        for values in [
-            (false, true, false, false, false),
-            (true, false, false, false, false),
-            (true, true, true, false, false),
-            (true, true, false, true, false),
-            (true, true, false, false, true),
+    fn plans_only_default_primary_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let normal = temp.path().join("mimageviewer");
+        let local = temp.path().join("local/mimageviewer/startup-logs");
+        let portable = temp.path().join("data");
+        for (data, startup, remote) in [
+            (&normal, local, temp.path().join("mimageviewer-remote")),
+            (
+                &portable,
+                portable.join("logs/startup"),
+                temp.path().join("data-remote"),
+            ),
         ] {
-            assert!(!should_start(
-                values.0, values.1, values.2, values.3, values.4
-            ));
+            let paths = plan(true, false, false, false, data, Some(startup.clone())).unwrap();
+            assert_eq!(paths.core, data.join("logs"));
+            assert_eq!(paths.startup, Some(startup));
+            assert_eq!(paths.remote, Some(remote));
         }
+        for (primary, bypass, explicit_data, explicit_perf) in [
+            (false, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (true, false, false, true),
+        ] {
+            assert!(plan(primary, bypass, explicit_data, explicit_perf, &normal, None).is_none());
+        }
+        assert!(plan(true, false, false, false, Path::new("relative"), None).is_none());
+        let paths = plan(
+            true,
+            false,
+            false,
+            false,
+            &normal,
+            Some(PathBuf::from("relative/startup")),
+        )
+        .unwrap();
+        assert_eq!(paths.core, normal.join("logs"));
+        assert_eq!(paths.startup, None);
+        assert_eq!(paths.remote, Some(temp.path().join("mimageviewer-remote")));
     }
 }

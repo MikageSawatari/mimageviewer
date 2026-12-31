@@ -939,13 +939,26 @@ mod tests {
         for marker in ["日本語", "空白", "🙂", "2024.jpg"] {
             assert!(!output.contains(marker));
         }
-        let mut segments = output.split('<');
-        assert!(!segments.next().unwrap_or("").contains("cafe"));
-        assert!(
-            !segments
-                .filter_map(|part| part.split_once('>').map(|(_, suffix)| suffix))
-                .any(|part| part.contains("cafe"))
-        );
+        let mut segments = output.split("<s ");
+        assert!(!segments.next().unwrap_or_default().contains("cafe"));
+        for part in segments {
+            let part = part
+                .split_once(' ')
+                .and_then(|(number, rest)| {
+                    (number.len() == 16
+                        && number.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && rest
+                            .strip_prefix('n')
+                            .and_then(|rest| rest.split([' ', '>']).next())
+                            .is_some_and(|length| {
+                                !length.is_empty()
+                                    && length.bytes().all(|byte| byte.is_ascii_digit())
+                            }))
+                    .then_some(rest)
+                })
+                .unwrap_or(part);
+            assert!(!part.contains("cafe"));
+        }
     }
 
     #[test]

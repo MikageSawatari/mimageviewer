@@ -142,7 +142,9 @@ fn actual_gui_early_exit_child() {
     let _lock = crate::data_dir::test_override_lock();
     crate::data_dir::set_test_override(Some(directory.clone().into()));
     let mut session = crate::GuiRunSession::default();
-    test_support::admit(&mut session.diagnostics, Path::new(&directory));
+    if std::env::var_os("MIV_DIAGNOSTIC_ENTRY_CHILD_UNADMITTED").is_none() {
+        test_support::admit(&mut session.diagnostics, Path::new(&directory));
+    }
     crate::exit_gui_startup(code, &mut session);
 }
 
@@ -161,6 +163,7 @@ fn real_gui_early_exit_entry_saves_success_and_error_before_process_exit() {
             ])
             .env("MIV_DIAGNOSTIC_ENTRY_CHILD_DIR", directory.path())
             .env("MIV_DIAGNOSTIC_ENTRY_CHILD_CODE", code.to_string())
+            .env_remove("MIV_DIAGNOSTIC_ENTRY_CHILD_UNADMITTED")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -181,4 +184,25 @@ fn real_gui_early_exit_entry_saves_success_and_error_before_process_exit() {
         assert_eq!(status.code(), Some(code));
         assert_eq!(test_support::terminal(directory.path()), Some(expected));
     }
+}
+
+#[test]
+fn unadmitted_gui_early_exit_writes_no_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "diagnostic_entry_tests::actual_gui_early_exit_child",
+            "--nocapture",
+        ])
+        .env("MIV_DIAGNOSTIC_ENTRY_CHILD_DIR", directory.path())
+        .env("MIV_DIAGNOSTIC_ENTRY_CHILD_CODE", "2")
+        .env("MIV_DIAGNOSTIC_ENTRY_CHILD_UNADMITTED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
+    assert!(directory.path().read_dir().unwrap().next().is_none());
 }

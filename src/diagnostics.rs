@@ -298,12 +298,7 @@ fn supplemental_log(name: &str) -> bool {
         }
         name.strip_prefix(*base)
             .and_then(|suffix| suffix.strip_prefix(".bak"))
-            .is_some_and(|number| {
-                number.is_empty()
-                    || (number.len() <= 4
-                        && !number.starts_with('0')
-                        && number.bytes().all(|b| b.is_ascii_digit()))
-            })
+            .is_some_and(|number| matches!(number, "" | "1" | "2" | "3" | "4"))
     })
 }
 
@@ -522,6 +517,13 @@ mod tests {
         std::fs::write(tmp.path().join("logs/panic.log"), "private cafe 2024.jpg").unwrap();
         std::fs::write(logs.join("arbitrary.txt"), "private cafe 2024.jpg").unwrap();
         std::fs::write(logs.join("previous.zip"), "private cafe 2024.jpg").unwrap();
+        for name in [
+            "mimageviewer.log.bak4",
+            "mimageviewer.log.bak5",
+            "trt-worker.log.bak2025",
+        ] {
+            std::fs::write(logs.join(name), "rotation fixture").unwrap();
+        }
         std::fs::hard_link(logs.join("arbitrary.txt"), logs.join("settings.log")).unwrap();
         std::fs::create_dir(logs.join("trt-worker.log")).unwrap();
         std::fs::write(
@@ -581,6 +583,9 @@ mod tests {
         );
         assert!(zip.by_name("logs/arbitrary.txt").is_err());
         assert!(zip.by_name("logs/previous.zip").is_err());
+        assert!(zip.by_name("logs/mimageviewer.log.bak4").is_ok());
+        assert!(zip.by_name("logs/mimageviewer.log.bak5").is_err());
+        assert!(zip.by_name("logs/trt-worker.log.bak2025").is_err());
         assert!(zip.by_name("logs/settings.log").is_err());
         assert!(zip.by_name("logs/startup-windows.log").is_err());
         assert_eq!(
@@ -665,6 +670,8 @@ mod tests {
             "settings.log.bak",
             "foo.zip",
             "trt-worker.log.bak01",
+            "trt-worker.log.bak5",
+            "mimageviewer.log.bak2025",
             "private.txt",
         ] {
             assert!(!supplemental_log(name), "{name}");

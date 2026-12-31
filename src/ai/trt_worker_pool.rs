@@ -142,6 +142,8 @@ fn read_worker_stdout(
     tx: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
 ) {
     let mut line = Vec::new();
+    let mut noise_lines = 0u64;
+    let mut noise_bytes = 0u64;
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
@@ -160,12 +162,18 @@ fn read_worker_stdout(
                         break;
                     }
                 } else {
-                    let noise: String = String::from_utf8_lossy(&line)
-                        .trim_end()
-                        .chars()
-                        .take(200)
-                        .collect();
-                    crate::log!("[TRT-worker stdout] {noise}");
+                    let body = line.strip_suffix(b"\n").unwrap_or(&line);
+                    let body = if line.ends_with(b"\n") {
+                        body.strip_suffix(b"\r").unwrap_or(body)
+                    } else {
+                        body
+                    };
+                    let length = body.len();
+                    noise_lines = noise_lines.saturating_add(1);
+                    noise_bytes = noise_bytes.saturating_add(length as u64);
+                    if noise_lines <= 64 {
+                        crate::log!("[TRT-worker stdout] bytes={length}");
+                    }
                 }
             }
             Err(e) => {
@@ -173,6 +181,9 @@ fn read_worker_stdout(
                 break;
             }
         }
+    }
+    if noise_lines != 0 {
+        crate::log!("[TRT-worker stdout] lines={noise_lines} bytes={noise_bytes}");
     }
 }
 
@@ -1635,22 +1646,34 @@ mod ai_1125_reader_tests {
     }
     #[cfg(windows)]
     #[test]
-    fn ai_1125_noise_logging_is_lossy_and_limited_to_200_characters() {
+    fn ai_1125_stdout_noise_has_bounded_length_only_logs() {
         let mut bytes = vec![b'x'; 250];
-        bytes.extend_from_slice(b"\n\n\xff\n");
-        let (_, lines) = crate::logger::capture_for_test(|| handle(&bytes));
+        bytes.extend_from_slice(b"\r\n\n\xff\n");
+        for _ in 0..62 {
+            bytes.extend_from_slice(b"private stdout marker\n");
+        }
+        bytes.extend_from_slice(format!("{RESPONSE_PREFIX}{{\"seq\":0,\"ok\":true}}\n").as_bytes());
+        bytes.extend_from_slice(b"tail");
+        let (mut worker, lines) = crate::logger::capture_for_test(|| handle(&bytes));
         let lines: Vec<_> = lines
             .iter()
             .filter_map(|line| line.strip_prefix("[TRT-worker stdout] "))
             .collect();
-        assert_eq!(lines.len(), 3);
-        for (line, expected) in
-            lines
-                .iter()
-                .zip(["x".repeat(200), String::new(), "\u{fffd}".to_owned()])
-        {
-            assert_eq!(*line, crate::safe_format!("{expected}").as_str());
-        }
+        assert_eq!(lines.len(), 65);
+        assert_eq!(&lines[..3], &["bytes=250", "bytes=0", "bytes=1"]);
+        assert!(lines[3..64].iter().all(|line| *line == "bytes=21"));
+        assert_eq!(lines[64], "lines=66 bytes=1557");
+        assert!(
+            !lines.iter().any(|line| line.contains("private")
+                || line.contains("tail")
+                || line.contains("xxx"))
+        );
+        assert!(
+            worker
+                .recv_resp_with_timeout(Duration::from_secs(1), 0)
+                .unwrap()
+                .ok
+        );
     }
     #[test]
     fn ai_1125_handshake_requires_zero_sequence_and_consistent_failure_kind() {

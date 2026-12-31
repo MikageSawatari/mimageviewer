@@ -169,6 +169,10 @@ const WORDS: &str = "
     2g 3g 4g slow-2g http https direct_tls x_forwarded_proto plain_http
     home folder container media image audio video zip pdf epub file favorite saved_collection
     saved_collection_catalog missing foreground prefetch miv_ipc raw_prefetch_skipped admission_busy
+    ipc_response_type_mismatch ipc_error miv_collection_error miv_media_error miv_thumbnail_error miv_write_error
+    jump_thumbnail_not_found network_path_not_supported no_thumbnail thumbnail_not_ready raw_busy
+    bad_request forbidden internal invalid_state job_gone not_ready page_not_applicable page_out_of_range session_closing start_expired
+    badrequest conflict incompatible notfound preparefailed starting
     session_nonce_generation_failed protocol_version_mismatch
     version_check session_acquire suppression_decision refit pinch_end dropped gesture_none
     scale_changed offset_recovered dom_committed pending_superseded queue_cleared load_sequence_mismatch

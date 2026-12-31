@@ -1592,7 +1592,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         Ok(directory) => directory,
         Err(error) => {
             write_to_parent_console(&format!("--log-names: {error}\n"));
-            std::process::exit(2);
+            exit_gui_startup(2, session);
         }
     };
     #[cfg(windows)]
@@ -1961,8 +1961,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     // `--log` 引数は後方互換のため受け付けるが現在は no-op。
     startup_operation(miv_startup::Stage::Logger, "Logger", || logger::init());
     #[cfg(windows)]
-    if legacy_log_cleanup::should_start(
-        true,
+    if let Some(paths) = legacy_log_cleanup::plan(
         session
             .instance
             .as_ref()
@@ -1970,15 +1969,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         skip_single_instance || scripted_run || play_test_config.is_some(),
         data_dir::explicit_override().is_some() || gpu_args.iter().any(|arg| arg == "--data-dir"),
         perf_log_path.is_some() || gpu_args.iter().any(|arg| arg == "--perf-log-path"),
+        &data_dir::get(),
+        miv_startup::legacy_log_directory(),
     ) {
-        let data = data_dir::get();
-        if data.is_absolute() {
-            legacy_log_cleanup::spawn(
-                data.join("logs"),
-                miv_startup::legacy_log_directory(),
-                data_dir::remote_service_log_dir(&data).ok(),
-            );
-        }
+        legacy_log_cleanup::spawn(paths);
     }
 
     #[cfg(all(windows, not(feature = "portable")))]

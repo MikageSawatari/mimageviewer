@@ -932,10 +932,114 @@ fn script_markers_are_redacted_without_feature() {
 }
 
 #[test]
+fn remote_http_error_words_are_registered() {
+    let http = include_str!("../crates/remote-web/src/http.rs");
+    let production = http
+        .split_once("mod tests {")
+        .map_or(http, |(body, _)| body);
+    let schema = include_str!("../crates/remote-web/src/log_schema.rs");
+    let words: BTreeSet<_> = schema
+        .split_once("const WORDS: &str = \"")
+        .unwrap()
+        .1
+        .split_once("\";")
+        .unwrap()
+        .0
+        .split_ascii_whitespace()
+        .collect();
+    let mut codes = BTreeSet::new();
+    // JSON literals, response tuples (including non-literal statuses), error
+    // enum mappings and conditional code branches all occur in http.rs.
+    let literals = regex::Regex::new(
+        r#"(?:\(\s*(?:[45][0-9]{2}|status|session_http_status\([^)]*\))\s*,\s*|"(?:error|error_code)"\s*:\s*|ErrorCode::\w+\s*=>\s*)"([a-z][a-z0-9_]*)""#,
+    ).unwrap();
+    codes.extend(
+        literals
+            .captures_iter(production)
+            .map(|capture| capture.get(1).unwrap().as_str().to_owned()),
+    );
+    let conditional = regex::Regex::new(r#"\{\s*"([a-z][a-z0-9_]*)"\s*\}"#).unwrap();
+    for function in production.split("\nfn ") {
+        let name = function.split('(').next().unwrap_or("");
+        if name.ends_with("error_response") {
+            codes.extend(
+                conditional
+                    .captures_iter(function)
+                    .map(|capture| capture.get(1).unwrap().as_str().to_owned()),
+            );
+        }
+    }
+    // Persistent collection responses lower-case the Debug name of this enum.
+    let ipc = include_str!("../crates/remote-ipc/src/lib.rs");
+    let variants = ipc
+        .split_once("pub enum PersistentCollectionErrorCode {")
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0;
+    codes.extend(
+        variants
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_ascii_lowercase),
+    );
+    assert!(codes.contains("ipc_response_type_mismatch"));
+    for code in codes {
+        assert!(
+            words.contains(code.as_str()),
+            "HTTP error word missing: {code}"
+        );
+    }
+}
+
+fn test_module_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
+    let tokens = source_tokens::tokens(source);
+    let base = source.as_ptr() as usize;
+    tokens
+        .windows(10)
+        .enumerate()
+        .filter_map(|(i, window)| {
+            if window[..8] != ["#", "[", "cfg", "(", "test", ")", "]", "mod"] || window[9] != "{" {
+                return None;
+            }
+            let opening = i + 9;
+            let body = source_tokens::delimited(&tokens, opening)?;
+            let closing = tokens[opening + body.len() + 1];
+            Some(
+                (tokens[opening].as_ptr() as usize - base)
+                    ..(closing.as_ptr() as usize - base + closing.len()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn direct_log_file_inventory_excludes_test_module_fixtures() {
+    let source = r#"
+        #[cfg(test)]
+        mod fixture_tests { fn write() { logs.join("fixture.log"); } }
+        fn production() { logs.join("production.log"); }
+    "#;
+    let ranges = test_module_ranges(source);
+    assert!(
+        ranges
+            .iter()
+            .any(|range| range.contains(&source.find("fixture.log").unwrap()))
+    );
+    assert!(
+        !ranges
+            .iter()
+            .any(|range| range.contains(&source.find("production.log").unwrap()))
+    );
+}
+
+#[test]
 fn direct_log_file_names_are_fixed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let join = regex::Regex::new(
-        r#"(?:logs_dir\(\)|log_dir|logs)\s*\.join\(\s*"([^"]+\.(?:log(?:\.\d+|\.bak)?|jsonl))""#,
+        r#"(?:logs_dir\(\)|log_dir|logs)\s*\.join\(\s*"([^"]+\.(?:log(?:\.\d+|\.bak\d*)?|jsonl))""#,
     )
     .unwrap();
     let workers = regex::Regex::new(r#"init_for_worker\(\s*"([^"]+)""#).unwrap();
@@ -954,24 +1058,35 @@ fn direct_log_file_names_are_fixed() {
         {
             continue;
         }
-        if relative == "src/log_privacy_tests.rs" {
+        if relative.ends_with("/tests.rs")
+            || relative.ends_with("_tests.rs")
+            || relative.contains("/tests/")
+        {
             continue;
         }
         let source = std::fs::read_to_string(path).unwrap();
-        paths.extend(join.captures_iter(&source).map(|m| m[1].to_owned()));
-        kinds.extend(workers.captures_iter(&source).map(|m| m[1].to_owned()));
+        if !join.is_match(&source) && !workers.is_match(&source) {
+            continue;
+        }
+        let tests = test_module_ranges(&source);
+        for (pattern, names) in [(&join, &mut paths), (&workers, &mut kinds)] {
+            for capture in pattern.captures_iter(&source) {
+                let name = capture.get(1).unwrap();
+                if !tests.iter().any(|range| range.contains(&name.start())) {
+                    names.insert(name.as_str().to_owned());
+                }
+            }
+        }
     }
     assert_eq!(
         paths,
         [
-            "mimageviewer.log",
             "musicvideo-panic.log",
             "musicvideo.log",
             "musicvideo.log.1",
             "native-exception.log",
             "native-exception.log.bak",
             "panic.log",
-            "perf_events.1.jsonl",
             "perf_events.jsonl",
             "settings.log"
         ]
@@ -986,6 +1101,8 @@ fn direct_log_file_names_are_fixed() {
             .into_iter()
             .collect::<BTreeSet<_>>()
     );
+    assert!(include_str!("logger.rs").contains(r#"init_inner("mimageviewer.log","#));
+    assert!(include_str!("perf.rs").contains(r#"format!("perf_events.{generation}.jsonl")"#));
     assert!(
         include_str!("startup_windows_diag.rs").contains(r#"path.join("startup-windows.log")"#)
     );
@@ -1169,9 +1286,13 @@ fn versioned_log_routes_child() {
     let tokens = regex::Regex::new(r"<(?:s [0-9a-f]{16} n[0-9]+|p [0-9a-f]{16}/[0-9a-f]{16}\.[a-z0-9]+ d[0-9]+ n[0-9]+ f[0-9]+)(?: [a-z0-9]+)*>").unwrap();
     assert!(tokens.is_match(&normal) && tokens.is_match(&settings));
     let symbol_hashes = regex::Regex::new(r"\bh[0-9a-f]{16}\b").unwrap();
+    let guids =
+        regex::Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+            .unwrap();
     for content in [&normal, &perf, &settings, &panic] {
         let without_numbers = tokens.replace_all(content, "");
         let without_numbers = symbol_hashes.replace_all(&without_numbers, "");
+        let without_numbers = guids.replace_all(&without_numbers, "");
         for fragment in [
             "日本語",
             "空白",

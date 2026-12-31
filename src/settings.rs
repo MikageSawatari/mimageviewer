@@ -23567,7 +23567,7 @@ mod tests {
         for name in ["日本語", "空白", "🙂", "2024.jpg"] {
             assert!(!text.contains(name));
         }
-        let stripped = regex::Regex::new(r"<s [^>]+>")
+        let stripped = regex::Regex::new(r"<s [0-9a-f]{16} n[0-9]+(?: (?:rtl|ctrl|invis|comb|pair|broken|cp932|tail|reserved|long))*>")
             .unwrap()
             .replace_all(&text, "");
         assert!(!stripped.contains("cafe"));

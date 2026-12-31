@@ -1441,7 +1441,7 @@ fn request_id_privacy_is_applied_to_the_written_checkpoint() {
     let directory = tempfile::tempdir().unwrap();
     let service = configured(directory.path(), 64, 65536);
     service.start();
-    let valid = "01234567-89ab-4def-8123-456789abcdef";
+    let valid = "01234567-cafe-4def-8123-456789abcdef";
     let good = service.barrier(valid.into(), "measurement").unwrap();
     assert_eq!(good.checkpoint.request_id, valid);
     let bad = service
@@ -1452,6 +1452,10 @@ fn request_id_privacy_is_applied_to_the_written_checkpoint() {
     let text = std::fs::read_to_string(directory.path().join("perf_events.jsonl")).unwrap();
     assert!(text.contains(valid));
     assert!(text.contains("invalid-guid"));
+    let guids =
+        regex::Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+            .unwrap();
+    let text = guids.replace_all(&text, "");
     for marker in ["日本語", "空白", "🙂", "2024.jpg", "cafe"] {
         assert!(!text.contains(marker));
     }
