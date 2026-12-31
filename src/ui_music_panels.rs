@@ -4458,7 +4458,6 @@ fn draw_music_falling_control(
                     hud_rect.top(),
                     popup_top,
                     state,
-                    state.mode.part_names(),
                     false,
                     true,
                     &mut runtime.last_drawn_child_popup_rect,
@@ -5011,6 +5010,10 @@ fn draw_music_playback_snapshot_with_popup(
         chrome.part_popup = crate::video::normalize_types::PartPopupState {
             enabled: true,
             availability: crate::stem_addon::PartAvailability::Available,
+            mode: crate::stem::StemMode::Four,
+            offered_modes: crate::app::stem_preparation::offered_stem_modes(),
+            other_availability: crate::stem_addon::PartAvailability::Available,
+            levels: [100, 60, 100, 35],
             track: crate::video::normalize_types::PartTrackState::Ready,
             states: [
                 crate::video::stem_source::StemPartState::Mute,

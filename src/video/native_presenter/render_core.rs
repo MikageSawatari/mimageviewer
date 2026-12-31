@@ -21142,7 +21142,6 @@ fn draw_native_falling_control(
                     view.hud_rect.top(),
                     popup_top,
                     state,
-                    state.mode.part_names(),
                     !view.audio_only,
                     false,
                     last_drawn_child_popup_rect,
@@ -21728,8 +21727,11 @@ fn draw_native_bottom_snapshot_with_popup_background(
                 crate::video::normalize_types::PartPopupState {
                     enabled: true,
                     availability: crate::stem_addon::PartAvailability::Available,
+                    mode: crate::stem::StemMode::Four,
+                    offered_modes: crate::app::stem_preparation::offered_stem_modes(),
+                    other_availability: crate::stem_addon::PartAvailability::Available,
                     track: crate::video::normalize_types::PartTrackState::Ready,
-                    levels: [0, 100, 100, 100],
+                    levels: [0, 60, 100, 35],
                     ..Default::default()
                 }
             } else {

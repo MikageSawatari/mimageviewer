@@ -173,7 +173,7 @@ impl Default for PartPopupState {
             availability: Default::default(),
             other_availability: Default::default(),
             mode: crate::stem::StemMode::Vocals,
-            offered_modes: &[crate::stem::StemMode::Vocals],
+            offered_modes: crate::app::stem_preparation::offered_stem_modes(),
             states: [crate::video::stem_source::StemPartState::Normal; 4],
             track: Default::default(),
             levels: [100; 4],

@@ -21,6 +21,13 @@ impl StemModelKind {
         }
     }
 
+    pub(crate) fn mode(self) -> StemMode {
+        match self {
+            Self::Vocal => StemMode::Vocals,
+            Self::Four => StemMode::Four,
+        }
+    }
+
     pub fn addon(self) -> AddonKind {
         match self {
             Self::Vocal => AddonKind::StemVocal,
@@ -100,14 +107,14 @@ impl StemModelKind {
     pub fn required_bytes(self) -> u64 {
         match self {
             Self::Vocal => 7 * (1 << 29),
-            Self::Four => 11 * (1 << 30),
+            Self::Four => 15 * (1 << 30),
         }
     }
 
     pub fn product_gb(self) -> u64 {
         match self {
             Self::Vocal => 4,
-            Self::Four => 12,
+            Self::Four => 16,
         }
     }
 }
@@ -375,6 +382,36 @@ mod tests {
             shared_bytes: 0,
             kind: AdapterKind::Discrete,
         })
+    }
+
+    #[test]
+    fn stem_1406_four_gpu_boundary() {
+        use StemGpuAvailability::{Available, Insufficient};
+        let mut failures = Vec::new();
+        for (bytes, vocal, four) in [
+            (15u64 << 30, Available, Available),
+            (
+                (15u64 << 30) - 1,
+                Available,
+                Insufficient((15u64 << 30) - 1),
+            ),
+            (8u64 << 30, Available, Insufficient(8u64 << 30)),
+            (12u64 << 30, Available, Insufficient(12u64 << 30)),
+        ] {
+            let actual = (
+                gpu_availability(StemModelKind::Vocal, &adapter(bytes)),
+                gpu_availability(StemModelKind::Four, &adapter(bytes)),
+            );
+            if actual != (vocal, four) {
+                failures.push(format!("{bytes}: {actual:?} != {:?}", (vocal, four)));
+            }
+        }
+        if StemModelKind::Four.required_bytes() != 15u64 << 30
+            || StemModelKind::Four.product_gb() != 16
+        {
+            failures.push("4-part product threshold mismatch".into());
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

@@ -35,7 +35,7 @@ impl Default for StemConfiguration {
 }
 
 pub(crate) fn offered_stem_modes() -> &'static [StemMode] {
-    &[StemMode::Vocals]
+    &[StemMode::Vocals, StemMode::Four]
 }
 
 impl StemConfiguration {
@@ -254,6 +254,18 @@ impl App {
         } else {
             self.stem_control.levels.set(enabled, gains);
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn select_stem_mode(&mut self, mode: StemMode) -> bool {
+        if !offered_stem_modes().contains(&mode) || self.stem_control.configuration.mode == mode {
+            return false;
+        }
+        let mut config = self.stem_control.configuration.clone();
+        config.mode = mode;
+        self.change_stem_configuration(config);
+        self.settings.save();
+        true
     }
 
     #[cfg(windows)]
@@ -596,6 +608,19 @@ impl App {
     }
 
     #[cfg(windows)]
+    fn stem_worker_activity(&self) -> Box<dyn FnOnce() -> super::LocalAiActivityLease + Send> {
+        let active = self.local_ai_activity.clone();
+        let idle = self.idle_prepare.owner.activity_source();
+        let diagnostic = self.diagnostic_checkpoint.clone();
+        Box::new(move || {
+            let mut lease = super::LocalAiActivityLease::new(active);
+            lease.attach_idle_activity(&idle);
+            lease.diagnostic = diagnostic.as_ref().map(|publisher| publisher.activity());
+            lease
+        })
+    }
+
+    #[cfg(windows)]
     pub(super) fn start_stem_preparation(
         &mut self,
         idx: usize,
@@ -661,8 +686,6 @@ impl App {
             .ai_use_tracker()
             .request_early_release();
         self.request_ai_colorize_early_release_for_tray();
-        let active = self.local_ai_activity.clone();
-        let diagnostic = self.diagnostic_checkpoint.clone();
         let request = StemWorkRequest {
             source: path.clone(),
             stream,
@@ -670,11 +693,7 @@ impl App {
             model_path,
             version,
             wake,
-            activity: Box::new(move || {
-                let mut lease = super::LocalAiActivityLease::new(active);
-                lease.diagnostic = diagnostic.as_ref().map(|publisher| publisher.activity());
-                lease
-            }),
+            activity: self.stem_worker_activity(),
         };
         let (work, failed_to_start) = match self.stem_control.worker.start(request) {
             Ok(work) => (work, false),
@@ -835,12 +854,7 @@ impl App {
                 }
                 match self.stem_setup.availability(mode) {
                     crate::stem_addon::PartAvailability::Available => {
-                        let mut config = self.stem_control.configuration.clone();
-                        if config.mode != mode {
-                            config.mode = mode;
-                            self.change_stem_configuration(config);
-                            self.settings.save();
-                        }
+                        self.select_stem_mode(mode);
                     }
                     crate::stem_addon::PartAvailability::Missing => {
                         return self
@@ -1110,6 +1124,504 @@ mod tests {
     }
 
     #[test]
+    fn stem_1406_four_worker_activity_releases_idle_preparation() {
+        use crate::idle_prepare::decision::AppReason;
+        use std::sync::atomic::Ordering;
+        let (app, _) = fixture();
+        let counts = || {
+            (
+                app.local_ai_activity.load(Ordering::Acquire),
+                app.idle_prepare
+                    .owner
+                    .activity_count_for_test(AppReason::LocalAi),
+            )
+        };
+        let before = counts();
+        let start = app.stem_worker_activity();
+        let queued = counts();
+        let lease = start();
+        let running = counts();
+        drop(lease);
+        let after = counts();
+        assert_eq!(
+            (queued, running, after),
+            (before, (before.0 + 1, before.1 + 1), before)
+        );
+    }
+
+    #[test]
+    fn stem_1406_four_install_selection_matrix() {
+        use crate::addon::AddonEvent;
+        let mut failures = Vec::new();
+        for popup in [false, true] {
+            for missing in [false, true] {
+                for enabled in [false, true] {
+                    for outcome in [
+                        "installed",
+                        "cancelled",
+                        "failed",
+                        "closed",
+                        "cancel-race",
+                        "other-running",
+                    ] {
+                        // A second download of the previous mode is possible only if it is missing.
+                        if outcome == "other-running" && !missing {
+                            continue;
+                        }
+                        let (mut app, first) = fixture();
+                        let ctx = egui::Context::default();
+                        app.stem_setup
+                            .part_model_kind_for_test(StemMode::Vocals, !missing);
+                        app.stem_setup
+                            .part_model_kind_for_test(StemMode::Four, false);
+                        let owner = app.stash_mounted_and_start_fresh("stem-four-install");
+                        let second = install_shared_player(
+                            &mut app,
+                            PathBuf::from("stem-four-install.flac"),
+                        );
+                        if enabled {
+                            enable(&mut app);
+                        }
+                        app.settings.save();
+                        let prepare = |app: &mut App, idx| {
+                            let player = app.fs_video_player(idx).unwrap();
+                            player.set_playing(true);
+                            player.complete_seek_for_test(8.0);
+                            player.consume_post_seek_output_for_test();
+                            player
+                                .stem_table()
+                                .set(1, Source::Original(Reason::Unavailable));
+                            player.current_seek_serial()
+                        };
+                        let first_serial = app
+                            .with_viewer_context(owner, |app| prepare(app, first))
+                            .unwrap();
+                        let second_serial = prepare(&mut app, second);
+                        let event = match outcome {
+                            "cancelled" => AddonEvent::Cancelled,
+                            "failed" => AddonEvent::Error {
+                                message: "fixture".into(),
+                            },
+                            _ => AddonEvent::Installed {
+                                model_id: "fixture".into(),
+                            },
+                        };
+                        let finish = app.stem_setup.start_part_install_for_test(
+                            StemMode::Four,
+                            popup,
+                            event,
+                            &ctx,
+                        );
+                        if matches!(
+                            outcome,
+                            "closed" | "other-running" | "cancel-race" | "cancelled"
+                        ) {
+                            app.stem_setup.close_part_install_for_test(
+                                StemMode::Four,
+                                matches!(outcome, "closed" | "other-running"),
+                            );
+                        }
+                        let _other = (outcome == "other-running").then(|| {
+                            app.stem_setup.start_part_install_for_test(
+                                StemMode::Vocals,
+                                true,
+                                AddonEvent::Installed {
+                                    model_id: "fixture".into(),
+                                },
+                                &ctx,
+                            )
+                        });
+                        finish();
+                        app.poll_stem_setup(&ctx);
+                        let select = outcome == "installed" && (popup || missing);
+                        let expected = if select {
+                            StemMode::Four
+                        } else {
+                            StemMode::Vocals
+                        };
+                        let expected_seek = u64::from(select && enabled);
+                        let persisted = crate::settings::Settings::load();
+                        let observe = |app: &mut App, idx, serial| {
+                            let player = app.fs_video_player(idx).unwrap();
+                            player.current_seek_serial() == serial + expected_seek
+                                && player.intent_playing()
+                                && (!select
+                                    || !enabled
+                                    || matches!(player.stem_table().get(1), Source::Lookup(_)))
+                        };
+                        let first_ok = app
+                            .with_viewer_context(owner, |app| observe(app, first, first_serial))
+                            .unwrap();
+                        let second_ok = observe(&mut app, second, second_serial);
+                        if app.stem_control.configuration.mode != expected
+                            || app.settings.audio_stem_mode != expected.index() as u32
+                            || app.stem_control.configuration.enabled != enabled
+                            || persisted.audio_stem_mode != expected.index() as u32
+                            || persisted.audio_stem_enabled != enabled
+                            || (outcome == "other-running"
+                                && !app
+                                    .stem_setup
+                                    .running_part_install_for_test(StemMode::Vocals))
+                            || app.stem_setup.installed_model(StemMode::Four).is_some()
+                                != matches!(
+                                    outcome,
+                                    "installed" | "closed" | "cancel-race" | "other-running"
+                                )
+                            || !first_ok
+                            || !second_ok
+                        {
+                            failures.push(format!("popup={popup} missing={missing} enabled={enabled} outcome={outcome}: mode={:?} expected={expected:?} first={first_ok} second={second_ok}", app.stem_control.configuration.mode));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn stem_1406_four_install_uses_completion_time_selection_and_requeries_once() {
+        use crate::addon::AddonEvent;
+        let mut failures = Vec::new();
+        for (popup, mode, missing_at_start, missing_at_end, enabled) in [
+            (false, StemMode::Four, false, true, true),
+            (false, StemMode::Four, true, false, true),
+            (true, StemMode::Vocals, true, true, true),
+            (false, StemMode::Vocals, true, true, true),
+            (true, StemMode::Vocals, true, true, false),
+            (false, StemMode::Vocals, true, true, false),
+        ] {
+            let (mut app, idx) = fixture();
+            let ctx = egui::Context::default();
+            app.stem_setup
+                .part_model_kind_for_test(StemMode::Vocals, !missing_at_start);
+            app.stem_setup
+                .part_model_kind_for_test(StemMode::Four, false);
+            if enabled {
+                enable(&mut app);
+            }
+            let player = app.fs_video_player(idx).unwrap();
+            player
+                .stem_table()
+                .set(1, Source::Original(Reason::Unavailable));
+            player.complete_seek_for_test(0.0);
+            player.consume_post_seek_output_for_test();
+            let serial = player.current_seek_serial();
+            let finish = app.stem_setup.start_part_install_for_test(
+                mode,
+                popup,
+                AddonEvent::Installed {
+                    model_id: "fixture".into(),
+                },
+                &ctx,
+            );
+            if mode != StemMode::Vocals {
+                app.stem_setup
+                    .part_model_kind_for_test(StemMode::Vocals, !missing_at_end);
+            }
+            finish();
+            app.poll_stem_setup(&ctx);
+            let select = mode == StemMode::Four && (popup || missing_at_end);
+            let expected = if select {
+                StemMode::Four
+            } else {
+                StemMode::Vocals
+            };
+            let restart = enabled && (select || mode == StemMode::Vocals);
+            let actual = app.fs_video_player(idx).unwrap().current_seek_serial();
+            if app.stem_control.configuration.mode != expected
+                || actual != serial + u64::from(restart)
+            {
+                failures.push(format!("{popup:?} {mode:?} {missing_at_start} -> {missing_at_end} enabled={enabled}: mode={:?}, seeks={}", app.stem_control.configuration.mode, actual - serial));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn stem_1406_four_switch_rejects_old_lookup_and_keeps_knobs() {
+        use crate::video::normalize_types::PartPopupAction as A;
+        let mut failures = Vec::new();
+        for play in [false, true] {
+            let (mut app, idx) = fixture();
+            let ctx = egui::Context::default();
+            for mode in offered_stem_modes() {
+                app.stem_setup.part_model_kind_for_test(*mode, true);
+            }
+            app.fs_video_player(idx).unwrap().set_playing(play);
+            enable(&mut app);
+            app.start_stem_lookup(idx);
+            let (tx, rx) = mpsc::channel();
+            app.stem_control.lookups[0].phase = LookupPhase::Data(rx);
+            let old_request = app.stem_control.lookups[0].request;
+            let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
+            app.handle_part_popup_action(&ctx, idx, A::SetLevel(0, 35));
+            app.handle_part_popup_action(&ctx, idx, A::ToggleMute(1));
+            app.handle_part_popup_action(&ctx, idx, A::SelectMode(StemMode::Four));
+            let player = app.fs_video_player(idx).unwrap();
+            let old_result =
+                Source::Ready(crate::stem::test_support::data(StemMode::Vocals, 1001, 0.0));
+            let stale = player.stem_table().resolve(old_request, old_result);
+            let sent = tx
+                .send(Some(crate::stem::test_support::data(
+                    StemMode::Vocals,
+                    1001,
+                    0.0,
+                )))
+                .is_ok();
+            app.start_stem_lookup(idx);
+            if stale
+                || sent
+                || app.stem_control.lookups.len() != 1
+                || app.fs_video_player(idx).unwrap().current_seek_serial() != serial + 1
+            {
+                failures.push(format!(
+                    "play={play}: stale={stale} sent={sent}, lookup count={}",
+                    app.stem_control.lookups.len()
+                ));
+            }
+            for part in 0..4 {
+                app.handle_part_popup_action(&ctx, idx, A::SetLevel(part, 20 + part as u32 * 15));
+                app.handle_part_popup_action(
+                    &ctx,
+                    idx,
+                    if part % 2 == 0 {
+                        A::ToggleMute(part)
+                    } else {
+                        A::ToggleSolo(part)
+                    },
+                );
+            }
+            app.handle_part_popup_action(&ctx, idx, A::SelectMode(StemMode::Vocals));
+            let vocals = app.part_popup_state(idx);
+            app.handle_part_popup_action(&ctx, idx, A::SelectMode(StemMode::Four));
+            let four = app.part_popup_state(idx);
+            if vocals.levels[..2] != [35, 100]
+                || vocals.states[1] != StemPartState::Mute
+                || four.levels != [20, 35, 50, 65]
+                || four.states
+                    != [
+                        StemPartState::Mute,
+                        StemPartState::Solo,
+                        StemPartState::Mute,
+                        StemPartState::Solo,
+                    ]
+            {
+                failures.push(format!("play={play}: round trip values differ"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn stem_1406_four_popup_real_input_and_layout() {
+        use crate::video::native_presenter::overlay_draw::draw_part_popup;
+        use crate::video::normalize_types::PartPopupAction as A;
+        let mut failures = Vec::new();
+        for video in [true, false] {
+            for size in [egui::vec2(543.0, 307.0), egui::vec2(1093.0, 614.0)] {
+                let (mut app, idx) = fixture();
+                if !video {
+                    let path = app.fs_video_player(idx).unwrap().path().clone();
+                    app.items[idx] = GridItem::Audio(path);
+                }
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                for &mode in offered_stem_modes() {
+                    app.stem_setup.part_model_kind_for_test(mode, true);
+                }
+                enable(&mut app);
+                let id = egui::Id::unique("four-real-input");
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let hud_top = size.y
+                    - if video {
+                        crate::video::native_presenter::HUD_BOTTOM_HEIGHT
+                    } else {
+                        crate::ui_music_panels::MUSIC_HUD_HEIGHT
+                    };
+                let run = |app: &mut App, events| {
+                    let state = app.part_popup_state(idx);
+                    let mut action = None;
+                    let mut rect = None;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events,
+                            ..Default::default()
+                        },
+                        |_| {
+                            action = draw_part_popup(
+                                &ctx,
+                                id,
+                                size.x / 2.0,
+                                0.0,
+                                size.x,
+                                hud_top,
+                                hud_top,
+                                state,
+                                video,
+                                !video,
+                                &mut rect,
+                            );
+                        },
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                    if let Some(action) = action {
+                        app.handle_part_popup_action(&ctx, idx, action);
+                    }
+                    (action, rect)
+                };
+                let click = |app: &mut App, widget: egui::Id, fraction: Option<f32>| {
+                    for _ in 0..3 {
+                        run(app, vec![]);
+                    }
+                    let Some(response) = ctx.read_response(widget) else {
+                        return (None, None);
+                    };
+                    let rect = response.rect;
+                    let pos = if let Some(fraction) = fraction {
+                        egui::pos2(
+                            rect.left() + 6.5 + (rect.width() - 13.0) * fraction,
+                            rect.center().y,
+                        )
+                    } else {
+                        rect.center()
+                    };
+                    let edge = |pressed| {
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]
+                    };
+                    let down = run(app, edge(true)).0;
+                    let up = run(app, edge(false)).0;
+                    (down.or(up), Some(rect))
+                };
+                let check = |failures: &mut Vec<String>, actual, expected, label| {
+                    if actual != expected {
+                        failures.push(format!(
+                            "video={video} size={size:?} {label}: {actual:?} != {expected:?}"
+                        ));
+                    }
+                };
+                check(
+                    &mut failures,
+                    click(&mut app, id.with(("mode", 1usize)), None).0,
+                    Some(A::SelectMode(StemMode::Four)),
+                    "select four",
+                );
+                // The real lower status row uses the ready source and Reset.
+                app.fs_video_player(idx).unwrap().stem_table().set(
+                    1,
+                    Source::Ready(crate::stem::test_support::data(StemMode::Four, 1001, 0.0)),
+                );
+                for _ in 0..3 {
+                    run(&mut app, vec![]);
+                }
+                let (_, popup) = run(&mut app, vec![]);
+                let popup = popup.unwrap();
+                for part in 0..4usize {
+                    let fraction = (part + 1) as f32 / 5.0;
+                    let value = (part + 1) as u32 * 20;
+                    let (actual, rect) = click(&mut app, id.with(("level", part)), Some(fraction));
+                    check(
+                        &mut failures,
+                        actual,
+                        Some(A::SetLevel(part, value)),
+                        "level",
+                    );
+                    if !rect
+                        .is_some_and(|rect| popup.contains_rect(rect) && screen.contains_rect(rect))
+                    {
+                        failures.push(format!("video={video} size={size:?} slider {part} clipped"));
+                    }
+                    let (action, _) = click(&mut app, id.with(("ms", part, 0usize)), None);
+                    check(&mut failures, action, Some(A::ToggleMute(part)), "mute");
+                    let (action, _) = click(&mut app, id.with(("ms", part, 1usize)), None);
+                    check(&mut failures, action, Some(A::ToggleSolo(part)), "solo");
+                }
+                let four = app.part_popup_state(idx);
+                let (action, _) = click(&mut app, id.with(("mode", 0usize)), None);
+                check(
+                    &mut failures,
+                    action,
+                    Some(A::SelectMode(StemMode::Vocals)),
+                    "select vocals",
+                );
+                check(
+                    &mut failures,
+                    click(&mut app, id.with(("ms", 0usize, 0usize)), None).0,
+                    Some(A::ToggleMute(0)),
+                    "vocal mute",
+                );
+                check(
+                    &mut failures,
+                    click(&mut app, id.with(("mode", 1usize)), None).0,
+                    Some(A::SelectMode(StemMode::Four)),
+                    "return four",
+                );
+                let restored = app.part_popup_state(idx);
+                if four.levels != [20, 40, 60, 80]
+                    || four.states != [StemPartState::Solo; 4]
+                    || restored.levels != four.levels
+                    || restored.states != four.states
+                {
+                    failures.push(format!(
+                        "video={video} size={size:?} incorrect part settings after round trip"
+                    ));
+                }
+                app.fs_video_player(idx).unwrap().stem_table().set(
+                    1,
+                    Source::Ready(crate::stem::test_support::data(StemMode::Four, 1001, 0.0)),
+                );
+                for _ in 0..3 {
+                    run(&mut app, vec![]);
+                }
+                for widget in [
+                    id.with("reset_levels"),
+                    id.with(("mode", 0usize)),
+                    id.with(("mode", 1usize)),
+                ] {
+                    if !ctx.read_response(widget).is_some_and(|response| {
+                        popup.contains_rect(response.rect) && screen.contains_rect(response.rect)
+                    }) {
+                        failures.push(format!("video={video} size={size:?} clipped {widget:?}"));
+                    }
+                }
+                if popup.height() < if video { 166.0 } else { 184.0 }
+                    || popup.top() < screen.top()
+                    || popup.bottom() > hud_top
+                {
+                    failures.push(format!(
+                        "video={video} size={size:?} popup clipped {popup:?}"
+                    ));
+                }
+                app.stem_setup
+                    .part_model_kind_for_test(StemMode::Four, false);
+                check(
+                    &mut failures,
+                    click(&mut app, id.with(("mode", 0usize)), None).0,
+                    Some(A::SelectMode(StemMode::Vocals)),
+                    "leave missing four",
+                );
+                if app.stem_control.configuration.mode != StemMode::Vocals
+                    || !app.stem_control.configuration.enabled
+                {
+                    failures.push(format!(
+                        "video={video} size={size:?} cannot switch away from missing four"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn stem_1406_part_model_installed_restarts_only_unavailable() {
         let (mut app, first) = fixture();
         app.stem_setup.part_model_for_test(false);
@@ -1330,14 +1842,6 @@ mod tests {
             let player = app.fs_video_player(idx).unwrap();
             player.set_playing(true);
             let serial = player.current_seek_serial();
-            assert_eq!(
-                app.request_main_window_dialog_from_viewer(
-                    &ctx,
-                    Request::StemModelDownload(StemMode::Four)
-                ),
-                Open::Refused
-            );
-            assert!(!app.stem_setup.modal_open());
             app.show_favorites_editor = true;
             assert!(!app.handle_part_popup_action(&ctx, idx, Action::Download(StemMode::Vocals)));
             assert!(!app.stem_setup.modal_open());
@@ -1349,7 +1853,7 @@ mod tests {
             );
             app.show_favorites_editor = false;
             assert_eq!(
-                app.handle_part_popup_action(&ctx, idx, Action::Download(StemMode::Vocals)),
+                app.handle_part_popup_action(&ctx, idx, Action::SelectMode(StemMode::Four)),
                 !detached
             );
             assert!(app.stem_setup.modal_open());
@@ -1480,13 +1984,13 @@ mod tests {
             ..Default::default()
         };
         let control = StemControl::from_settings(&mut settings);
-        assert_eq!(offered_stem_modes(), &[StemMode::Vocals]);
-        assert_eq!(control.configuration.mode, StemMode::Vocals);
-        assert_eq!(settings.audio_stem_mode, 0);
+        assert_eq!(offered_stem_modes(), &[StemMode::Vocals, StemMode::Four]);
+        assert_eq!(control.configuration.mode, StemMode::Four);
+        assert_eq!(settings.audio_stem_mode, 1);
         assert_eq!(settings.audio_stem_vocal_levels, [35, 100]);
         assert_eq!(settings.audio_stem_four_levels, [0, 20, 100, 60]);
         assert!(control.levels.snapshot().enabled);
-        assert!((control.levels.snapshot().gains[0] - 0.35).abs() < 0.0001);
+        assert_eq!(control.levels.snapshot().gains[0], 0.0);
         let value = serde_json::to_value(&settings).unwrap();
         let restored = serde_json::from_value::<crate::settings::Settings>(value).unwrap();
         assert!(StemConfiguration::from_settings(&restored) == control.configuration);

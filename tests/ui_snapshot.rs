@@ -7752,7 +7752,7 @@ fn stem_1406_part_four_dark() {
     snapshot_with_theme_at_size(
         "stem_1406_part_four_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
-        egui::vec2(352.0, 270.0),
+        egui::vec2(1056.0, 270.0),
         None,
         mimageviewer::video::native_presenter::draw_part_popup_four_snapshot_fixture,
     );
@@ -7792,7 +7792,7 @@ fn stem_1406_part_native_overflow_dark() {
     snapshot_with_theme_at_size(
         "stem_1406_part_native_overflow_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
-        egui::vec2(543.0, 460.0),
+        egui::vec2(543.0, 307.0),
         None,
         |ui| {
             mimageviewer::video::native_presenter::draw_native_part_popup_snapshot_fixture(ui, true, false);

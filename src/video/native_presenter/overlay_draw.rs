@@ -8910,6 +8910,52 @@ fn part_popup_line(
     }
 }
 
+fn part_mode_tooltip(
+    state: crate::video::normalize_types::PartPopupState,
+    mode: crate::stem::StemMode,
+) -> String {
+    use crate::stem_addon::PartAvailability as A;
+    match state.availability_for(mode) {
+        A::Checking => "追加モデル・GPU を確認中です".into(),
+        A::Busy => "追加モデルを取得・削除中です".into(),
+        A::Gpu(gpu) => gpu.reason().unwrap_or_default(),
+        A::Missing => "クリックすると追加モデルの取得を確認します".into(),
+        A::Available if state.mode == mode => format!("{}を選択中", mode.label()),
+        A::Available => format!("{}に切り替えます", mode.label()),
+    }
+}
+
+fn part_unavailable_heading(
+    state: crate::video::normalize_types::PartPopupState,
+    video: bool,
+) -> String {
+    use crate::stem_addon::PartAvailability as A;
+    let both_missing = state.offered_modes.len() > 1
+        && state
+            .offered_modes
+            .iter()
+            .all(|&mode| state.availability_for(mode) == A::Missing);
+    if both_missing {
+        return "使うには、どちらかの追加モデルが必要です".into();
+    }
+    let message = match state.availability {
+        A::Checking if state.enabled => {
+            format!("この{}: 確認中", if video { "動画" } else { "曲" })
+        }
+        A::Checking => "追加モデル・GPU を確認中です".into(),
+        A::Busy => "追加モデルを取得・削除中です".into(),
+        A::Missing if state.offered_modes.len() == 1 => "使うには、追加モデルが必要です".into(),
+        A::Missing => "追加モデルが必要です".into(),
+        A::Gpu(gpu) => gpu.reason().unwrap_or_default(),
+        A::Available => unreachable!(),
+    };
+    if state.offered_modes.len() > 1 {
+        format!("{}: {message}", state.mode.label())
+    } else {
+        message
+    }
+}
+
 pub(crate) fn draw_part_popup(
     ctx: &egui::Context,
     id: egui::Id,
@@ -8919,7 +8965,6 @@ pub(crate) fn draw_part_popup(
     hud_top: f32,
     popup_top: f32,
     state: crate::video::normalize_types::PartPopupState,
-    parts: &[&str],
     video: bool,
     music_visuals: bool,
     rect_out: &mut Option<egui::Rect>,
@@ -8928,6 +8973,7 @@ pub(crate) fn draw_part_popup(
     use crate::video::normalize_types::PartPopupAction as Action;
     let mut action = None;
     let available = state.available();
+    let parts = state.mode.part_names();
     use crate::stem_addon::StemModelKind;
     use crate::video::stem_source::StemPartState;
     let music_hint = music_visuals && state.enabled;
@@ -9094,7 +9140,15 @@ pub(crate) fn draw_part_popup(
                         if enabled { ink } else { gray },
                         mode_width,
                     );
-                    if response.clicked() && state.mode != mode {
+                    if response.hovered() {
+                        response
+                            .clone()
+                            .hover_tip_dark(part_mode_tooltip(state, mode));
+                    }
+                    if response.clicked()
+                        && (state.mode != mode
+                            || state.availability_for(mode) == Availability::Missing)
+                    {
                         action = Some(Action::SelectMode(mode));
                     }
                 }
@@ -9105,23 +9159,11 @@ pub(crate) fn draw_part_popup(
                 egui::Stroke::new(1.0, egui::Color32::from_gray(62)),
             );
             if !available {
-                let (message, color) = match state.availability {
-                    Availability::Checking if state.enabled => (
-                        format!("この{}: 確認中", if video { "動画" } else { "曲" }),
-                        gray,
-                    ),
-                    Availability::Checking => ("追加モデル・GPU を確認中です".into(), gray),
-                    Availability::Busy => ("追加モデルを取得・削除中です".into(), gray),
-                    Availability::Missing => (
-                        if state.offered_modes.len() > 1 {
-                            "使うには、どちらかの追加モデルが必要です".into()
-                        } else {
-                            "使うには、追加モデルが必要です".into()
-                        },
-                        egui::Color32::from_gray(205),
-                    ),
-                    Availability::Gpu(gpu) => (gpu.reason().unwrap_or_default(), NORM_POPUP_ACCENT),
-                    Availability::Available => unreachable!(),
+                let message = part_unavailable_heading(state, video);
+                let color = match state.availability {
+                    Availability::Gpu(_) => NORM_POPUP_ACCENT,
+                    Availability::Missing => egui::Color32::from_gray(205),
+                    _ => gray,
                 };
                 text(
                     egui::pos2(left, y + 43.0),
@@ -9565,7 +9607,6 @@ pub fn draw_part_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
             bottom,
             bottom,
             state,
-            state.mode.part_names(),
             false,
             true,
             &mut None,
@@ -9591,20 +9632,42 @@ pub fn draw_part_popup_four_snapshot_fixture(ui: &mut egui::Ui) {
         states: [Mute, Solo, Solo, Normal],
         can_prepare: true,
     };
-    draw_part_popup(
-        ui.ctx(),
-        egui::Id::unique("part_popup_four"),
-        rect.center().x,
-        rect.left(),
-        rect.width(),
-        rect.bottom(),
-        rect.bottom(),
+    use crate::stem_addon::{PartAvailability, StemGpuAvailability};
+    for (index, state) in [
         state,
-        state.mode.part_names(),
-        false,
-        true,
-        &mut None,
-    );
+        PartPopupState {
+            mode: StemMode::Vocals,
+            other_availability: PartAvailability::Gpu(StemGpuAvailability::Insufficient(8 << 30)),
+            ..state
+        },
+        PartPopupState {
+            enabled: false,
+            mode: StemMode::Vocals,
+            availability: PartAvailability::Missing,
+            other_availability: PartAvailability::Missing,
+            track: PartTrackState::Off,
+            ..state
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let width = rect.width() / 3.0;
+        let left = rect.left() + index as f32 * width;
+        draw_part_popup(
+            ui.ctx(),
+            egui::Id::unique(("part_popup_four", index)),
+            left + width / 2.0,
+            left,
+            width,
+            rect.bottom(),
+            rect.bottom(),
+            state,
+            false,
+            true,
+            &mut None,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -9814,6 +9877,85 @@ mod norm_popup_1377_tests {
     }
 
     #[test]
+    fn stem_1406_four_mode_tooltip_and_heading_table() {
+        use crate::stem::StemMode;
+        use crate::stem_addon::{PartAvailability as A, StemGpuAvailability as G};
+        use crate::video::normalize_types::PartPopupState;
+        let mut failures = Vec::new();
+        for mode in [StemMode::Vocals, StemMode::Four] {
+            let other = if mode == StemMode::Vocals {
+                StemMode::Four
+            } else {
+                StemMode::Vocals
+            };
+            let base = PartPopupState {
+                mode,
+                offered_modes: &[StemMode::Vocals, StemMode::Four],
+                availability: A::Available,
+                ..Default::default()
+            };
+            for (availability, tip) in [
+                (A::Available, format!("{}に切り替えます", other.label())),
+                (
+                    A::Missing,
+                    "クリックすると追加モデルの取得を確認します".into(),
+                ),
+                (A::Checking, "追加モデル・GPU を確認中です".into()),
+                (A::Busy, "追加モデルを取得・削除中です".into()),
+                (
+                    A::Gpu(G::Insufficient(8 << 30)),
+                    "この PC の GPU メモリ (8.0 GB) では使えません".into(),
+                ),
+                (A::Gpu(G::Unavailable), "使える GPU がありません".into()),
+                (
+                    A::Gpu(G::NoDedicatedMemory),
+                    "専用 GPU メモリがありません".into(),
+                ),
+            ] {
+                let state = PartPopupState {
+                    other_availability: availability,
+                    ..base
+                };
+                let actual = part_mode_tooltip(state, other);
+                if actual != tip {
+                    failures.push(format!("{mode:?} {availability:?}: {actual} != {tip}"));
+                }
+                if availability != A::Available {
+                    for other_availability in [
+                        A::Available,
+                        A::Missing,
+                        A::Checking,
+                        A::Busy,
+                        A::Gpu(G::Unavailable),
+                    ] {
+                        let state = PartPopupState {
+                            availability,
+                            other_availability,
+                            ..base
+                        };
+                        let expected =
+                            if availability == A::Missing && other_availability == A::Missing {
+                                "使うには、どちらかの追加モデルが必要です".into()
+                            } else {
+                                let detail = match availability {
+                                    A::Missing => "追加モデルが必要です".into(),
+                                    A::Checking | A::Busy | A::Gpu(_) => tip.clone(),
+                                    A::Available => unreachable!(),
+                                };
+                                format!("{}: {detail}", mode.label())
+                            };
+                        let actual = part_unavailable_heading(state, false);
+                        if actual != expected {
+                            failures.push(format!("{mode:?} {availability:?} {other_availability:?}: {actual} != {expected}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn stem_1406_part_buttons_and_four_mode_fixture_actions() {
         use crate::stem::StemMode;
         use crate::stem_addon::{PartAvailability as Availability, StemGpuAvailability};
@@ -9852,7 +9994,6 @@ mod norm_popup_1377_tests {
                         300.0,
                         300.0,
                         state,
-                        state.mode.part_names(),
                         false,
                         true,
                         &mut None,
@@ -9946,17 +10087,7 @@ mod norm_popup_1377_tests {
                         },
                         |_| {
                             action = draw_part_popup(
-                                &ctx,
-                                id,
-                                400.0,
-                                0.0,
-                                543.0,
-                                245.0,
-                                245.0,
-                                state,
-                                state.mode.part_names(),
-                                true,
-                                false,
+                                &ctx, id, 400.0, 0.0, 543.0, 245.0, 245.0, state, true, false,
                                 &mut None,
                             );
                         },
@@ -10005,6 +10136,100 @@ mod norm_popup_1377_tests {
     }
 
     #[test]
+    fn stem_1406_four_same_prepare_press_invalidated_when_disabled() {
+        use crate::video::normalize_types::{PartPopupState, PartTrackState as Track};
+        let mut failures = Vec::new();
+        for initial in [Track::Cancelled, Track::Failed] {
+            for restore in [false, true] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let id = egui::Id::unique("stem-bottom-action-switch");
+                let mut state = PartPopupState {
+                    enabled: true,
+                    availability: crate::stem_addon::PartAvailability::Available,
+                    track: initial,
+                    can_prepare: true,
+                    ..Default::default()
+                };
+                let run = |state: PartPopupState, events| {
+                    let mut action = None;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(543.0, 307.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |_| {
+                            action = draw_part_popup(
+                                &ctx, id, 400.0, 0.0, 543.0, 245.0, 245.0, state, true, false,
+                                &mut None,
+                            );
+                        },
+                    );
+                    crate::egui_output::discard_headless_output(output);
+                    action
+                };
+                for _ in 0..3 {
+                    run(state, vec![]);
+                }
+                let pos = ctx
+                    .read_response(part_bottom_action_id(id, false))
+                    .unwrap()
+                    .rect
+                    .center();
+                let edge = |pressed| {
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                };
+                run(state, edge(true));
+                if !ctx
+                    .read_response(part_bottom_action_id(id, false))
+                    .is_some_and(|response| response.is_pointer_button_down_on())
+                {
+                    failures.push(format!(
+                        "{initial:?} restore={restore}: prepare press was not captured"
+                    ));
+                }
+                state.can_prepare = false;
+                for _ in 0..3 {
+                    run(state, vec![]);
+                }
+                if restore {
+                    state.can_prepare = true;
+                    for _ in 0..3 {
+                        run(state, vec![]);
+                    }
+                }
+                if let Some(action) = run(state, edge(false)) {
+                    failures.push(format!("{initial:?} restore={restore}: {action:?}"));
+                }
+                if restore {
+                    for _ in 0..3 {
+                        run(state, vec![]);
+                    }
+                    run(state, edge(true));
+                    if run(state, edge(false))
+                        != Some(crate::video::normalize_types::PartPopupAction::Prepare)
+                    {
+                        failures.push(format!("{initial:?}: fresh prepare press did not work"));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn stem_1406_part_slider_steps_reset_and_disabled_input() {
         use crate::video::normalize_types::{PartPopupAction as A, PartPopupState, PartTrackState};
         let ctx = egui::Context::default();
@@ -10028,18 +10253,7 @@ mod norm_popup_1377_tests {
                 },
                 |_| {
                     action = draw_part_popup(
-                        &ctx,
-                        id,
-                        400.0,
-                        0.0,
-                        543.0,
-                        245.0,
-                        245.0,
-                        state,
-                        crate::stem::StemMode::Vocals.part_names(),
-                        true,
-                        false,
-                        &mut None,
+                        &ctx, id, 400.0, 0.0, 543.0, 245.0, 245.0, state, true, false, &mut None,
                     );
                 },
             );

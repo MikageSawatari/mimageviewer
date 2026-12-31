@@ -43,9 +43,15 @@ fn release(kind: StemModelKind) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DownloadOrigin {
+    PartPopup,
+    Preferences,
+}
+
 enum Phase {
-    Confirm,
-    Running,
+    Confirm(DownloadOrigin),
+    Running(Option<DownloadOrigin>),
     RemoveConfirm,
     OpeningFolder(mpsc::Receiver<Result<(), String>>),
     Done,
@@ -136,7 +142,10 @@ impl StemSetup {
                 kind: crate::ai::runtime::directml::AdapterKind::Discrete,
             },
         ));
-        self.dialog = Some((StemModelKind::Vocal, Phase::Confirm));
+        self.dialog = Some((
+            StemModelKind::Vocal,
+            Phase::Confirm(DownloadOrigin::Preferences),
+        ));
     }
 
     fn model(&self, kind: StemModelKind) -> &StemAddon {
@@ -155,7 +164,13 @@ impl StemSetup {
 
     #[cfg(test)]
     pub(crate) fn part_model_for_test(&mut self, installed: bool) {
-        let kind = StemModelKind::Vocal;
+        self.part_model_kind_for_test(StemMode::Vocals, installed);
+        self.part_model_kind_for_test(StemMode::Four, false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn part_model_kind_for_test(&mut self, mode: StemMode, installed: bool) {
+        let kind = StemModelKind::from_mode(mode);
         let owner = &mut self.model_mut(kind).owner;
         owner.set_status_for_test(if installed {
             AddonStatus::Valid {
@@ -176,6 +191,61 @@ impl StemSetup {
                 kind: crate::ai::runtime::directml::AdapterKind::Discrete,
             },
         ));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_part_install_for_test(
+        &mut self,
+        mode: StemMode,
+        popup: bool,
+        event: AddonEvent,
+        ctx: &egui::Context,
+    ) -> Box<dyn FnOnce()> {
+        let kind = StemModelKind::from_mode(mode);
+        let origin = if popup {
+            DownloadOrigin::PartPopup
+        } else {
+            DownloadOrigin::Preferences
+        };
+        self.request(
+            kind,
+            PreferenceAction::Download,
+            origin,
+            StemGpuAvailability::Available,
+            ctx,
+        );
+        assert!(
+            matches!(self.dialog, Some((active, Phase::Confirm(actual))) if active == kind && actual == origin)
+        );
+        let status = if matches!(event, AddonEvent::Installed { .. }) {
+            AddonStatus::Valid {
+                model_id: kind.model_id().into(),
+                bytes: kind.model_bytes(),
+                model_path: PathBuf::from("fixture.onnx"),
+                mmproj_path: None,
+            }
+        } else {
+            AddonStatus::Missing
+        };
+        self.dialog = Some((kind, Phase::Running(Some(origin))));
+        self.model_mut(kind)
+            .owner
+            .pending_install_event_for_test(status, event)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_part_install_for_test(&mut self, mode: StemMode, close: bool) {
+        self.model_mut(StemModelKind::from_mode(mode))
+            .owner
+            .cancel();
+        if close {
+            self.dialog = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running_part_install_for_test(&self, mode: StemMode) -> bool {
+        matches!(self.dialog, Some((kind, Phase::Running(Some(_)))) if kind == StemModelKind::from_mode(mode))
     }
 
     #[cfg(test)]
@@ -247,7 +317,7 @@ impl StemSetup {
     pub(crate) fn modal_open(&self) -> bool {
         matches!(
             self.dialog,
-            Some((_, Phase::Confirm | Phase::RemoveConfirm))
+            Some((_, Phase::Confirm(_) | Phase::RemoveConfirm))
         )
     }
 
@@ -297,15 +367,20 @@ impl StemSetup {
         &mut self,
         kind: StemModelKind,
         action: PreferenceAction,
+        origin: DownloadOrigin,
         gpu: StemGpuAvailability,
         ctx: &egui::Context,
     ) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some()
+            || !crate::app::stem_preparation::offered_stem_modes()
+                .iter()
+                .any(|&mode| StemModelKind::from_mode(mode) == kind)
+        {
             return;
         }
         let view = self.view(kind, gpu);
         let phase = match action {
-            PreferenceAction::Download if view.can_download => Phase::Confirm,
+            PreferenceAction::Download if view.can_download => Phase::Confirm(origin),
             PreferenceAction::Remove if view.can_remove => Phase::RemoveConfirm,
             PreferenceAction::Folder => {
                 let path = view.path;
@@ -335,40 +410,55 @@ impl StemSetup {
         self.dialog = Some((kind, phase));
     }
 
-    fn poll(&mut self, ctx: &egui::Context) -> Vec<StemModelKind> {
-        let mut installed = Vec::new();
-        for kind in StemModelKind::ALL {
-            let event = self.model_mut(kind).owner.poll();
-            let running = matches!(self.dialog, Some((active, Phase::Running)) if active == kind);
-            match event {
-                Some(AddonEvent::Installed { .. }) => {
-                    installed.push(kind);
-                    if running {
-                        self.dialog = Some((kind, Phase::Done));
+    // Outer Some reports any installation; its optional origin belongs only
+    // to the matching, still-open download that has not been cancelled.
+    fn poll_model(
+        &mut self,
+        kind: StemModelKind,
+        ctx: &egui::Context,
+    ) -> Option<Option<DownloadOrigin>> {
+        let mut installed = None;
+        let operation = self.model(kind).owner.operation();
+        let event = self.model_mut(kind).owner.poll();
+        let running = matches!(self.dialog, Some((active, Phase::Running(_))) if active == kind);
+        match event {
+            Some(AddonEvent::Installed { .. }) => {
+                let origin = match self.dialog {
+                    Some((active, Phase::Running(origin)))
+                        if active == kind && operation == AddonOperation::Installing =>
+                    {
+                        origin
                     }
+                    _ => None,
+                };
+                installed = Some(origin);
+                if running {
+                    self.dialog = Some((kind, Phase::Done));
                 }
-                Some(AddonEvent::Cancelled) if running => {
-                    self.dialog = Some((kind, Phase::Cancelled))
+            }
+            Some(AddonEvent::Cancelled) if running => self.dialog = Some((kind, Phase::Cancelled)),
+            Some(AddonEvent::Removed) if running => self.dialog = None,
+            Some(AddonEvent::Error { message }) => {
+                crate::logger::log(format!("[Stem addon] {message}"));
+                if running || self.dialog.is_none() {
+                    self.dialog = Some((kind, Phase::Error(message)));
                 }
-                Some(AddonEvent::Removed) if running => self.dialog = None,
-                Some(AddonEvent::Error { message }) => {
+            }
+            Some(AddonEvent::StatusChanged) => {
+                if let AddonStatus::Corrupt(message) = self.model(kind).owner.status() {
                     crate::logger::log(format!("[Stem addon] {message}"));
-                    if running || self.dialog.is_none() {
-                        self.dialog = Some((kind, Phase::Error(message)));
-                    }
                 }
-                Some(AddonEvent::StatusChanged) => {
-                    if let AddonStatus::Corrupt(message) = self.model(kind).owner.status() {
-                        crate::logger::log(format!("[Stem addon] {message}"));
-                    }
-                }
-                _ => {}
             }
-            let owner = &self.model(kind).owner;
-            if owner.is_scanning() || owner.operation() != AddonOperation::None {
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
+            _ => {}
         }
+        let owner = &self.model(kind).owner;
+        if owner.is_scanning() || owner.operation() != AddonOperation::None {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        installed
+    }
+
+    fn poll_folder(&mut self, ctx: &egui::Context) {
         if let Some((kind, Phase::OpeningFolder(rx))) = &self.dialog {
             match rx.try_recv() {
                 Ok(Ok(())) => self.dialog = None,
@@ -385,7 +475,6 @@ impl StemSetup {
                 }
             }
         }
-        installed
     }
 }
 
@@ -403,9 +492,14 @@ impl App {
         }
         let kind = StemModelKind::from_mode(mode);
         let gpu = gpu_availability(kind, &self.stem_setup.adapter());
-        self.stem_setup
-            .request(kind, PreferenceAction::Download, gpu, ctx);
-        matches!(self.stem_setup.dialog, Some((active, Phase::Confirm)) if active == kind)
+        self.stem_setup.request(
+            kind,
+            PreferenceAction::Download,
+            DownloadOrigin::PartPopup,
+            gpu,
+            ctx,
+        );
+        matches!(self.stem_setup.dialog, Some((active, Phase::Confirm(_))) if active == kind)
     }
 
     pub(crate) fn refresh_stem_preferences(&mut self, ctx: &egui::Context) {
@@ -418,8 +512,11 @@ impl App {
             if matches!(adapter, AdapterDisplayState::Checking) {
                 request_adapter_display(ctx);
             }
-            for addon in &mut self.stem_setup.models {
-                addon.owner.request_scan();
+            for &mode in crate::app::stem_preparation::offered_stem_modes() {
+                self.stem_setup
+                    .model_mut(StemModelKind::from_mode(mode))
+                    .owner
+                    .request_scan();
             }
         }
         if let Some(state) = self.pref_state.as_mut() {
@@ -435,7 +532,8 @@ impl App {
             .and_then(|state| state.stem_addon_requested.take())
         {
             let gpu = gpu_availability(kind, &self.stem_setup.adapter());
-            self.stem_setup.request(kind, action, gpu, ctx);
+            self.stem_setup
+                .request(kind, action, DownloadOrigin::Preferences, gpu, ctx);
         }
     }
 
@@ -450,16 +548,27 @@ impl App {
                 self.stem_setup.request_part_check(mode, ctx);
             }
         }
-        let installed = self.stem_setup.poll(ctx);
-        #[cfg(windows)]
-        {
-            let mode = self.stem_control.configuration.mode;
-            if installed.contains(&StemModelKind::from_mode(mode)) {
-                self.stem_model_installed(mode);
+        for kind in StemModelKind::ALL {
+            let installed = self.stem_setup.poll_model(kind, ctx);
+            #[cfg(windows)]
+            if let Some(origin) = installed {
+                let mode = kind.mode();
+                let selected = self.stem_control.configuration.mode;
+                let select = match origin {
+                    Some(DownloadOrigin::PartPopup) => true,
+                    Some(DownloadOrigin::Preferences) => {
+                        self.stem_setup.availability(selected) == PartAvailability::Missing
+                    }
+                    None => false,
+                };
+                if !select || !self.select_stem_mode(mode) {
+                    self.stem_model_installed(mode);
+                }
             }
+            #[cfg(not(windows))]
+            let _ = installed;
         }
-        #[cfg(not(windows))]
-        let _ = installed;
+        self.stem_setup.poll_folder(ctx);
     }
 
     pub(crate) fn show_stem_addon_dialog(&mut self, ctx: &egui::Context) {
@@ -467,7 +576,8 @@ impl App {
             return;
         };
         let escape = !self.stem_cache_ui.is_open()
-            && (matches!(phase, Phase::Confirm | Phase::RemoveConfirm) || !self.show_preferences)
+            && (matches!(phase, Phase::Confirm(_) | Phase::RemoveConfirm)
+                || !self.show_preferences)
             && self.dialog_escape_pressed(ctx);
         if escape {
             App::consume_dialog_key(ctx, egui::Key::Escape);
@@ -485,8 +595,11 @@ impl App {
         );
         match if escape { Action::Close } else { action } {
             Action::Download => {
+                let Phase::Confirm(origin) = phase else {
+                    return;
+                };
                 phase = match addon.start_install(gpu) {
-                    Ok(()) => Phase::Running,
+                    Ok(()) => Phase::Running(Some(origin)),
                     Err(error) => {
                         crate::logger::log(format!("[Stem addon] {error}"));
                         Phase::Error(error)
@@ -495,7 +608,7 @@ impl App {
             }
             Action::Remove => {
                 phase = match addon.owner.start_remove() {
-                    Ok(()) => Phase::Running,
+                    Ok(()) => Phase::Running(None),
                     Err(error) => {
                         crate::logger::log(format!("[Stem addon] {error}"));
                         Phase::Error(error)
@@ -504,7 +617,7 @@ impl App {
             }
             Action::Cancel => addon.owner.cancel(),
             Action::Close => {
-                if matches!(phase, Phase::Running) {
+                if matches!(phase, Phase::Running(_)) {
                     addon.owner.cancel();
                 }
                 return;
@@ -520,8 +633,13 @@ pub(super) fn draw_preferences(
     views: &[StemPreferencesView; 2],
 ) -> Option<(StemModelKind, PreferenceAction)> {
     let mut intent = None;
-    for (kind, view) in StemModelKind::ALL.into_iter().zip(views) {
-        if kind == StemModelKind::Four {
+    for (i, &mode) in crate::app::stem_preparation::offered_stem_modes()
+        .iter()
+        .enumerate()
+    {
+        let kind = StemModelKind::from_mode(mode);
+        let view = &views[mode.index()];
+        if i != 0 {
             ui.separator();
         }
         ui.strong(title(kind));
@@ -594,14 +712,14 @@ fn draw_dialog(
                 let mut result = Action::None;
                 ui.separator();
                 ui.horizontal_wrapped(|ui| match phase {
-                    Phase::Confirm | Phase::RemoveConfirm => {
+                    Phase::Confirm(_) | Phase::RemoveConfirm => {
                         let remove = matches!(phase, Phase::RemoveConfirm);
                         if ui.add_enabled(remove || gpu.can_download(), egui::Button::new(if remove { "削除する" } else { "ダウンロード" })).clicked() {
                             result = if remove { Action::Remove } else { Action::Download };
                         }
                         if ui.button("今はしない").clicked() { result = Action::Close; }
                     }
-                    Phase::Running => {
+                    Phase::Running(_) => {
                         if super::model_addon::draw_download_cancel(ui, operation) { result = Action::Cancel; }
                     }
                     _ => {
@@ -616,7 +734,7 @@ fn draw_dialog(
             super::measured_footer::MeasuredFooter::observe(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
                     match phase {
-                        Phase::Confirm => {
+                        Phase::Confirm(_) => {
                             ui.label(description(kind));
                             ui.label(format!("取得するもの: {} (約 {:.2} GB)", model_name(kind), kind.model_bytes() as f64 / 1e9));
                             crate::ai::model_footprint::draw_stem_addon(ui, kind);
@@ -628,7 +746,7 @@ fn draw_dialog(
                             ui.label("曲や分けた音は PC の外へ出ません。");
                             if let Some(reason) = gpu.reason() { ui.label(reason); }
                         }
-                        Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
+                        Phase::Running(_) => super::model_addon::draw_download_status(ui, progress, operation),
                         Phase::RemoveConfirm => { ui.label("追加モデルを削除しますか？"); ui.label("必要になったら再ダウンロードできます。"); }
                         Phase::OpeningFolder(_) => { ui.label("フォルダを開いています..."); }
                         Phase::Done => { ui.label("モデルを導入しました。"); }
@@ -732,6 +850,7 @@ mod tests {
             setup.request(
                 kind,
                 PreferenceAction::Download,
+                DownloadOrigin::Preferences,
                 gpu,
                 &egui::Context::default(),
             );
@@ -739,6 +858,7 @@ mod tests {
             setup.request(
                 kind,
                 PreferenceAction::Remove,
+                DownloadOrigin::Preferences,
                 gpu,
                 &egui::Context::default(),
             );
@@ -764,10 +884,11 @@ mod tests {
             setup.request(
                 kind,
                 PreferenceAction::Download,
+                DownloadOrigin::Preferences,
                 gpu,
                 &egui::Context::default(),
             );
-            assert!(matches!(setup.dialog, Some((active, Phase::Confirm)) if active == kind));
+            assert!(matches!(setup.dialog, Some((active, Phase::Confirm(_))) if active == kind));
             assert!(setup.modal_open());
             assert_eq!(setup.model(kind).owner.operation(), AddonOperation::None);
             setup.dialog = None;
@@ -779,7 +900,7 @@ mod tests {
         for dirty in [false, true] {
             let mut app = crate::app::setup_app_for_test();
             app.stem_setup = fixture(false, StemGpuAvailability::Available);
-            app.stem_setup.dialog = Some((StemModelKind::Vocal, Phase::Running));
+            app.stem_setup.dialog = Some((StemModelKind::Vocal, Phase::Running(None)));
             app.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::Startup);
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -802,7 +923,7 @@ mod tests {
             assert_eq!(harness.state().show_preferences_discard_confirm, dirty);
             assert!(matches!(
                 harness.state().stem_setup.dialog,
-                Some((StemModelKind::Vocal, Phase::Running))
+                Some((StemModelKind::Vocal, Phase::Running(None)))
             ));
             if !dirty {
                 // On its own the window still cancels with Escape.
@@ -855,6 +976,7 @@ mod tests {
                 setup.request(
                     kind,
                     PreferenceAction::Download,
+                    DownloadOrigin::Preferences,
                     gpu,
                     &egui::Context::default(),
                 );
@@ -866,7 +988,7 @@ mod tests {
                         draw_dialog(
                             ui.ctx(),
                             kind,
-                            &Phase::Confirm,
+                            &Phase::Confirm(DownloadOrigin::Preferences),
                             &InstallProgress::default(),
                             AddonOperation::None,
                             Path::new("C:/disposable/addons"),
@@ -901,7 +1023,7 @@ mod tests {
                         draw_dialog(
                             ui.ctx(),
                             kind,
-                            &Phase::Confirm,
+                            &Phase::Confirm(DownloadOrigin::Preferences),
                             &InstallProgress::Idle,
                             AddonOperation::None,
                             &root,

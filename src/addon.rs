@@ -1071,19 +1071,27 @@ impl ModelAddon {
 
     #[cfg(test)]
     pub(crate) fn pending_install_for_test(&mut self, status: AddonStatus) -> Box<dyn FnOnce()> {
+        self.pending_install_event_for_test(
+            status,
+            AddonEvent::Installed {
+                model_id: "fake".into(),
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_install_event_for_test(
+        &mut self,
+        status: AddonStatus,
+        event: AddonEvent,
+    ) -> Box<dyn FnOnce()> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.state = WorkerState::Installing(Running {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
         });
         Box::new(move || {
-            tx.send(WorkerMessage::Complete {
-                status,
-                event: AddonEvent::Installed {
-                    model_id: "fake".into(),
-                },
-            })
-            .unwrap();
+            tx.send(WorkerMessage::Complete { status, event }).unwrap();
         })
     }
 
