@@ -7873,12 +7873,14 @@ fn stem_1406_norm_progress_bright() {
 #[test]
 #[cfg(windows)]
 fn stem_1406_part_progress_music_dark() {
-    snapshot_with_theme_at_size(
+    snapshot_with_theme_options(
         "stem_1406_part_progress_music_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
+        mimageviewer::settings::TextContrast::default(),
         egui::vec2(1000.0, 360.0),
-        None,
+        Some(4),
         mimageviewer::ui_music_panels::draw_music_part_progress_snapshot_fixture,
+        |_| {},
     );
 }
 
