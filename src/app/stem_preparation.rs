@@ -456,26 +456,23 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn stem_preparation_needed(&self, idx: usize, resume_owed: bool) -> bool {
-        self.stem_preparation_ready_for_resume(idx)
-            && (resume_owed
+    pub(super) fn stem_preparation_needed(&self, idx: usize, resume_owed: bool) -> Option<usize> {
+        self.stem_preparation_ready_for_resume(idx).filter(|_| {
+            resume_owed
                 || self
                     .fs_video_player(idx)
-                    .is_some_and(|player| player.stem_requested_playback()))
+                    .is_some_and(|player| player.stem_requested_playback())
+        })
     }
 
     #[cfg(windows)]
-    fn stem_preparation_ready_for_resume(&self, idx: usize) -> bool {
+    fn stem_preparation_ready_for_resume(&self, idx: usize) -> Option<usize> {
         if !self.stem_control.configuration.enabled || self.fullscreen_idx != Some(idx) {
-            return false;
+            return None;
         }
-        let Some(player) = self.fs_video_player(idx) else {
-            return false;
-        };
-        let Some(stream) = player.stem_applied_stream() else {
-            return false;
-        };
-        !player.is_at_eof()
+        let player = self.fs_video_player(idx)?;
+        let stream = player.stem_applied_stream()?;
+        (!player.is_at_eof()
             && matches!(
                 player.stem_table().get(stream),
                 Source::Original(Reason::Unprepared)
@@ -484,7 +481,8 @@ impl App {
                 || matches!(
                     player.normalize_track_gain(stream),
                     crate::video::normalize_gain::NormalizeTrackGain::Gain(_)
-                ))
+                )))
+        .then_some(stream)
     }
 
     #[cfg(windows)]
@@ -495,7 +493,12 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn start_stem_preparation(&mut self, idx: usize, resume: Option<bool>) -> bool {
+    pub(super) fn start_stem_preparation(
+        &mut self,
+        idx: usize,
+        stream: usize,
+        resume: Option<bool>,
+    ) -> bool {
         use super::playback_preparation::{
             PlaybackPreparation, PreparationFinishReason, PreparationStep, StemJob,
         };
@@ -503,13 +506,12 @@ impl App {
         let Some(player) = self.fs_video_player(idx) else {
             return false;
         };
-        let Some(stream) = player.stem_applied_stream() else {
-            return false;
-        };
-        if !matches!(
-            player.stem_table().get(stream),
-            Source::Original(Reason::Unprepared)
-        ) {
+        if player.stem_applied_stream() != Some(stream)
+            || !matches!(
+                player.stem_table().get(stream),
+                Source::Original(Reason::Unprepared)
+            )
+        {
             return false;
         }
         let Some(model) = self.stem_preparation_model(mode) else {
@@ -639,7 +641,7 @@ impl App {
             .stem_table()
             .set(stream, Source::Original(Reason::Unprepared));
         self.resume_after_stem_preparation(idx, play);
-        if self.start_stem_preparation(idx, Some(play)) {
+        if self.start_stem_preparation(idx, stream, Some(play)) {
             true
         } else {
             self.fs_video_player(idx)
@@ -763,7 +765,7 @@ mod tests {
         enable(&mut app);
         fake_model(&mut app);
         app.settings.audio_normalize_enabled = true;
-        let cancel = install_norm_job(&mut app, idx, true);
+        let cancel = install_norm_job(&mut app, idx, false);
         app.start_stem_lookup(idx);
         let player = app.fs_video_player(idx).unwrap();
         player.stage_stem_pending_seek_for_test(10.0, true);
@@ -773,7 +775,7 @@ mod tests {
         tx.send(None).unwrap();
         app.stem_control.lookups[0].phase = LookupPhase::Data(rx);
         app.poll_stem_lookups();
-        assert!(app.stem_preparation_needed(idx, false));
+        assert_eq!(app.stem_preparation_needed(idx, false), Some(1));
         assert!(!app.maybe_start_normalize_scan_for_play_intent(idx));
         assert!(
             app.playback_preparation
@@ -784,6 +786,114 @@ mod tests {
         );
         assert!(!cancel.load(std::sync::atomic::Ordering::Acquire));
         assert!(app.preparation_blocks_input(idx));
+        assert!(!app.stem_control.worker.is_started_for_test());
+    }
+
+    #[test]
+    fn stem_1406_prep_norm_terminal_transfers_live_dsp_request_without_prior_debt() {
+        use crate::app::playback_preparation::{
+            take_preparation_resume_calls, test_provisional_result,
+        };
+        use crate::video::normalize_types::NormalizeMeasurement;
+        let data = crate::stem::test_support::data(StemMode::Vocals, 1001, 0.0);
+        for (dsp, pause) in [(true, false), (false, false), (true, true)] {
+            for reason in [
+                Finish::Done(NormalizeMeasurement::without_range(
+                    test_provisional_result(),
+                )),
+                Finish::Failed("fixture"),
+                Finish::NormalizeDisabled,
+            ] {
+                let (mut app, idx) = fixture();
+                app.audio_normalize_db = None;
+                enable(&mut app);
+                fake_model(&mut app);
+                app.settings.audio_normalize_enabled = true;
+                let cancel = install_norm_job(&mut app, idx, false);
+                app.start_stem_lookup(idx);
+                let player = app.fs_video_player(idx).unwrap();
+                if dsp {
+                    player.stage_stem_pending_seek_for_test(10.0, true);
+                }
+                assert!(!player.intent_playing());
+                assert_eq!(player.stem_requested_playback(), dsp);
+                let (tx, rx) = mpsc::channel();
+                tx.send(None).unwrap();
+                app.stem_control.lookups[0].phase = LookupPhase::Data(rx);
+                app.poll_stem_lookups();
+                if pause {
+                    app.relinquish_preparation_resume(idx);
+                    app.fs_video_player(idx).unwrap().set_playing(false);
+                }
+                let expected_resume = dsp && !pause;
+                let player = app.fs_video_player(idx).unwrap();
+                let serial = player.current_seek_serial();
+                assert_eq!(player.stem_requested_playback(), expected_resume);
+                assert!(!app.playback_preparation.as_ref().unwrap().resume_owed);
+                if matches!(reason, Finish::NormalizeDisabled) {
+                    app.settings.audio_normalize_enabled = false;
+                }
+                take_preparation_resume_calls();
+                app.finish_preparation(reason);
+                assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+                assert_eq!(take_preparation_resume_calls(), 0);
+                assert_eq!(
+                    app.stem_control.worker.is_started_for_test(),
+                    expected_resume
+                );
+                if expected_resume {
+                    let preparation = app.playback_preparation.as_ref().unwrap();
+                    let PreparationStep::Stem(job) = &preparation.step else {
+                        unreachable!()
+                    };
+                    assert!(preparation.resume_owed);
+                    assert_eq!(job.work.id, 1);
+                    assert_eq!(job.position, (10.0, serial + 1));
+                    app.finish_preparation(successful_result(data.clone()));
+                    assert_eq!(take_preparation_resume_calls(), 1);
+                    let player = app.fs_video_player(idx).unwrap();
+                    assert!(player.intent_playing());
+                    assert_eq!(player.position_secs(), 10.0);
+                    assert_eq!(player.current_seek_serial(), serial + 2);
+                    assert!(!player.audio_preroll_suspended());
+                } else {
+                    let player = app.fs_video_player(idx).unwrap();
+                    assert!(!player.intent_playing());
+                    assert_eq!(player.current_seek_serial(), serial);
+                    assert!(!player.audio_preroll_suspended());
+                }
+                assert!(app.playback_preparation.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_prep_start_rejects_mismatched_unprepared_stream() {
+        let (mut app, idx) = fixture();
+        enable(&mut app);
+        fake_model(&mut app);
+        let player = app.fs_video_player(idx).unwrap();
+        for stream in [1, 2] {
+            player
+                .stem_table()
+                .set(stream, Source::Original(Reason::Unprepared));
+        }
+        assert_eq!(app.stem_preparation_needed(idx, true), Some(1));
+        let serial = player.current_seek_serial();
+        let playing = player.intent_playing();
+        let suspended = player.audio_preroll_suspended();
+        assert!(!app.start_stem_preparation(idx, 2, Some(true)));
+        let player = app.fs_video_player(idx).unwrap();
+        assert_eq!(player.current_seek_serial(), serial);
+        assert_eq!(player.intent_playing(), playing);
+        assert_eq!(player.audio_preroll_suspended(), suspended);
+        for stream in [1, 2] {
+            assert!(matches!(
+                player.stem_table().get(stream),
+                Source::Original(Reason::Unprepared)
+            ));
+        }
+        assert!(app.playback_preparation.is_none());
         assert!(!app.stem_control.worker.is_started_for_test());
     }
 
@@ -808,7 +918,7 @@ mod tests {
             let serial = player.current_seek_serial();
             let playing = player.intent_playing();
             let suspended = player.audio_preroll_suspended();
-            assert!(!app.start_stem_preparation(idx, Some(true)));
+            assert!(!app.start_stem_preparation(idx, 1, Some(true)));
             let player = app.fs_video_player(idx).unwrap();
             assert_eq!(player.current_seek_serial(), serial);
             assert_eq!(player.intent_playing(), playing);
@@ -982,7 +1092,7 @@ mod tests {
         player
             .stem_table()
             .set(1, Source::Original(Reason::Unprepared));
-        assert!(!app.stem_preparation_needed(idx, false));
+        assert_eq!(app.stem_preparation_needed(idx, false), None);
         fake_model(&mut app);
         let player = app.fs_video_player(idx).unwrap();
         player.set_playing(true);
@@ -1137,7 +1247,7 @@ mod tests {
             app.fs_video_player(idx).unwrap().stem_table().get(1),
             Source::Original(Reason::LongerThanTenMinutes)
         ));
-        assert!(!app.stem_preparation_needed(idx, false));
+        assert_eq!(app.stem_preparation_needed(idx, false), None);
     }
 
     #[test]
@@ -1472,7 +1582,7 @@ mod tests {
                         .stem_table()
                         .set(1, Source::Original(Reason::Unprepared));
                     player.stage_stem_pending_seek_for_test(10.0, dsp);
-                    assert!(app.start_stem_preparation(idx, None));
+                    assert!(app.start_stem_preparation(idx, 1, None));
                     let preparation = app.playback_preparation.as_ref().unwrap();
                     let PreparationStep::Stem(job) = &preparation.step else {
                         unreachable!()

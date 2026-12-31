@@ -8950,9 +8950,9 @@ impl App {
             if self.stem_control.configuration.enabled
                 && !self.preparation_blocks_input(fs_idx)
                 && !self.normalize_auto_scan_target_ready(fs_idx)
-                && self.stem_preparation_needed(fs_idx, false)
+                && let Some(stream) = self.stem_preparation_needed(fs_idx, false)
             {
-                return self.start_stem_preparation(fs_idx, None);
+                return self.start_stem_preparation(fs_idx, stream, None);
             }
             return false;
         }
@@ -8972,7 +8972,9 @@ impl App {
                 self.start_normalize_scan_inner(fs_idx, Some(true));
                 true
             }
-            Some(PreparationStepKind::Stem) => self.start_stem_preparation(fs_idx, Some(true)),
+            Some(PreparationStepKind::Stem(stream)) => {
+                self.start_stem_preparation(fs_idx, stream, Some(true))
+            }
             None => false,
         }
     }

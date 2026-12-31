@@ -167,6 +167,7 @@ impl StemWorker {
                             path == &model_path && ver == &version && *kind == mode
                         }) {
                             model = None;
+                            super::check_cancel(&cancel)?;
                             model = Some((
                                 model_path.clone(),
                                 version.clone(),

@@ -25,7 +25,7 @@ pub(crate) enum PreparationStep {
 
 pub(super) enum PreparationStepKind {
     Normalize,
-    Stem,
+    Stem(usize),
 }
 
 pub(crate) struct StemJob {
@@ -204,8 +204,8 @@ impl App {
     ) -> Option<PreparationStepKind> {
         if self.normalize_auto_scan_target_ready(fs_idx) {
             Some(PreparationStepKind::Normalize)
-        } else if self.stem_preparation_needed(fs_idx, resume_owed) {
-            Some(PreparationStepKind::Stem)
+        } else if let Some(stream) = self.stem_preparation_needed(fs_idx, resume_owed) {
+            Some(PreparationStepKind::Stem(stream))
         } else {
             None
         }
@@ -534,8 +534,12 @@ impl App {
                         self.start_normalize_scan_inner(fs_idx, Some(preparation.resume_owed));
                         return;
                     }
-                    Some(PreparationStepKind::Stem) if provisional.is_none() => {
-                        if self.start_stem_preparation(fs_idx, Some(preparation.resume_owed)) {
+                    Some(PreparationStepKind::Stem(stream)) if provisional.is_none() => {
+                        if self.start_stem_preparation(
+                            fs_idx,
+                            stream,
+                            preparation.resume_owed.then_some(true),
+                        ) {
                             return;
                         }
                     }
