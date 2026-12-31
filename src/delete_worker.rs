@@ -802,6 +802,11 @@ pub(crate) fn recycle_tree_for_test(_hwnd: isize, paths: &[PathBuf]) -> DeleteCh
     assert_eq!(paths.len(), 1);
     let temp = std::env::temp_dir();
     assert!(paths[0].starts_with(&temp) && paths[0] != temp);
+    assert!(
+        !paths[0]
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    );
     std::fs::remove_dir_all(&paths[0]).unwrap();
     DeleteChunkOutcome {
         succeeded: paths.to_vec(),

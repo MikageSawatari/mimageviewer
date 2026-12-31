@@ -7812,7 +7812,7 @@ mod delete_confirm_tests {
         #[test]
         #[ignore = "review image generation"]
         fn section1446_book_delete_confirmation_review_images() {
-            use egui_kittest::kittest::{NodeT, Queryable};
+            use egui_kittest::kittest::Queryable;
 
             let target =
                 DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();

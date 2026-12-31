@@ -616,6 +616,19 @@ fn book_shelf_root_epoch_rejects_old_completed_list_even_after_return() {
 }
 
 #[test]
+fn section1446_book_shelf_root_change_discards_the_delete_confirmation() {
+    let mut app = shelf(&["A"]);
+    let root = app.book_root_path();
+    app.book_manager_delete_confirm = Some(crate::ui_main::BookManagerDeleteConfirm::new(
+        &root,
+        "A".into(),
+    ));
+    app.settings.book_root = Some(app.tmp.path().join("other-shelf"));
+    app.book_shelf_root_changed();
+    assert!(app.book_manager_delete_confirm.is_none());
+}
+
+#[test]
 fn book_shelf_root_change_keeps_captured_mutation_receiver() {
     for append in [false, true] {
         let mut app = shelf(&["A"]);
