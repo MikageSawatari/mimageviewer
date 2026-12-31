@@ -1521,7 +1521,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `auto_aspect_cache.db` | Auto サムネイル比率のフォルダ別前回確定値と、UUID table に置く Collection root 別前回確定値。後続の実統計は既存ゲート (streak/cooldown 等) に従って補正する。Collection の DB I/O は単一 actor に限定し、prepare worker が最大 100 ms 待つ optional Get、UI はメモリ値だけを扱う。サムネイルキャッシュ管理の全件・期限整理は両 table を対象にする | `auto_aspect_cache.rs` + `app.rs` |
 | `rotation.db` | 非破壊回転角 (0/90/180/270) | `rotation_db.rs` |
 | `audio_normalize.db` | 動画ファイル単位のノーマライズ測定値 (integrated LUFS / true peak / 算出ゲイン)。主キー `(path_lower, file_size, mtime_ms, target_lufs_milli)`。環境設定 → 動画・音声 → 動画から全件クリア可能 | `audio_normalize_db.rs` |
-| `stem_cache.db` / `stem_cache/` | §1.1406 の再生成可能な圧縮音声キャッシュ (段階 1b-1、再生未接続)。台帳は WAL / synchronous=NORMAL。7 要素の鍵の SHA-256 名で元ファイル・トラック・分け方ごとに 1 ファイル、形式版付き header・パート別 u16 パケット長表・Opus パケットを little-endian で保存。最後に使った時が古い順に容量整理し、削除は台帳の行とそのファイルだけ | `stem/store.rs` |
+| `stem_cache.db` / `stem_cache/` | §1.1406 の再生成可能な圧縮音声キャッシュ。台帳は WAL / synchronous=NORMAL。7 要素の鍵の SHA-256 名で元ファイル・トラック・分け方ごとに 1 ファイル、形式版付き header・パート別 u16 パケット長表・Opus パケットを little-endian で保存。最後に使った時が古い順に容量整理し、削除は台帳の行とそのファイルだけ | `stem/store.rs` |
 | `rating.db` | レーティング (★1〜5、0 は未登録)。ページ単位 (画像/ZIP 内画像/PDF ページ) とコンテナ (フォルダ/ZIP/PDF 本体) を同一テーブルに格納。キー形式の違い (`::` の有無) で区別 | `rating_db.rs` |
 | `ai_caption.db`（未リリース） | schema 1。物理項目キーごとの説明文・画像内の文字・検索語・入力署名を保存。rollback journal、trigger による全体 revision と削除記録。STORES は Follow／ページコピーなし、ページ追加先は作成前に初期化。説明文だけでは内容同一性の台帳を作らず、既存台帳のある項目だけ復元に便乗する | `ai_caption_db.rs` |
 | `addons/vlm/` | 利用者の明示操作で取得するモデル。固定 GitHub Releases の一覧と分割・全体hashを検証し、`packs/<model_id>/`、`INSTALL_OK`、`active.json` で導入を管理する。モデル削除では `ai_caption.db` を消さない | `vlm_addon.rs` / `vlm_addon_download.rs` |

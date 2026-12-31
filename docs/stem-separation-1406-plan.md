@@ -629,6 +629,11 @@ struct PlaybackPreparation {
 - §1.1438 と練習の手順の両方から同じページへ案内する。ページを書くのはこちら。§1.1438 が先に入っていれば、その画面に合わせる
 - 書く時に [public-wording-policies.md](public-wording-policies.md) を読む
 
+**入れた物 (2027-01-01、枝の中だけ)。** 上の表の全部を、4 パートを含む形で書いた。案内の入口は `tut-practice.html` (新しいページ)、使い方と注意の正本は `music.html#part-volume`、
+モデルは `settings.html#part-volume-addon`、残した音は `settings.html#part-volume-cache`。ほかに `faq.html`・`remote.html`・`privacy.html` (日英)・製品ページのカードとモデルの帰属。
+残り: 練習の手順の写真 (サブ PC、合成の曲)、使い方を探す索引の別名 (`crates/help-index/data/aliases-ja.json`、リリース作業でまとめて作り直す)、更新履歴。
+「歌だけ」を先に出す版になった時は、`offered_stem_modes()` を戻すのと一緒に 4 パートの文を外す。
+
 ### 10.2 先に作った分 (2026-12-31、再生に触らない所)
 
 段階 1d の操作と表示 (2026-12-31)。

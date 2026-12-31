@@ -1167,6 +1167,11 @@
         <p>MP3・FLAC・WAV・M4A・AAC・OGG・Opus・WMA を一覧からそのまま再生。波形タイムラインと 88 鍵ピアノ付きスペクトラムで、曲を見ながら聴けます。動画の音声だけを聴くモード、ブックマーク、連続再生にも対応。動画も音楽も、出力機器を選んで WASAPI 排他で鳴らせます。<a href="manual/settings.html#audio-output">出力の設定</a></p>
       </div>
       <div class="feature-card">
+        <div class="icon">🎤</div>
+        <h3>歌や楽器を消して練習</h3>
+        <p>手持ちの曲や動画の音を歌・ドラム・ベース・その他に分け、自分のパートだけを消したり、1 つだけを聴いたり。A-B リピートと、音の高さを変えない速度調整を合わせて、練習や耳コピに使えます。音を分ける処理は PC の中で行います。<a href="manual/tut-practice.html">使い方と使える PC</a></p>
+      </div>
+      <div class="feature-card">
         <div class="icon">♪</div>
         <h3>音響調整（mIV Sound）</h3>
         <p>イコライザーやエフェクトで動画・音楽の音を整え、Visualizer に音に反応する3D表示や曲情報・代表画像・歌詞を表示。設定やプリセットは mImageViewer のデータフォルダへ保存します。<a href="manual/effetune.html">使い方</a></p>
@@ -1639,6 +1644,15 @@
       3D 写真には Depth Anything 3（DA3 Mono-Large、Apache-2.0）の派生モデルを使用します。
       重みと内部計算を fp16 化し、入力を 1 枚・504 × 504 px に固定しています。再学習は行っていません。
       モデルと一緒に取得する LICENSE と NOTICE は、環境設定の<a href="manual/settings.html#depth-addon">「3D 写真の追加モデル」</a>から保存先フォルダを開いて確認できます。
+    </p>
+
+    <h3 style="margin-top:1.6rem;">追加モデル（パート別の音量）</h3>
+    <p style="font-size:0.9rem;">
+      「歌だけ」には、KimberleyJSN が <a href="https://huggingface.co/KimberleyJSN/melbandroformer">Hugging Face</a> で公開した Mel-Band RoFormer のモデル（MIT License）を変換して使用します。
+      「4 パート」には、<a href="https://huggingface.co/facebook/stem-fission">Stem Fission v1-Small</a>（MIT License、Copyright (c) Meta Platforms, Inc. and affiliates.）を変換して使用します。
+      音の特徴を読む部分の重みは PupuM2D（MIT License、Copyright (c) 2026 PupuM2D contributors）に由来します。
+      どちらも重みを fp16 化し、計算の一部を分割しています。再学習は行っていません。配布元が mImageViewer を推奨しているわけではありません。
+      モデルと一緒に取得する LICENSE と NOTICE は、環境設定の<a href="manual/settings.html#part-volume-addon">「パート別の音量の追加モデル」</a>から保存先フォルダを開いて確認できます。
     </p>
 
     <h3 style="margin-top:1.6rem;">追加モデル（AI タグ付け）</h3>
