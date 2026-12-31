@@ -4154,12 +4154,12 @@ mod tests {
             let mut patched = before.clone();
             for y in 0..rh {
                 let offset = (rect.y0 + y) * 64 + rect.x0;
-                patched.pixels[offset..offset + rw]
-                    .copy_from_slice(&partial.pixels[y * rw..(y + 1) * rw]);
+                patched.pixels_mut()[offset..offset + rw]
+                    .copy_from_slice(&partial.pixels()[y * rw..(y + 1) * rw]);
             }
             let full = app.conceal_mask_region_image(full_rect).unwrap();
-            assert_ne!(before.pixels, full.pixels);
-            assert_eq!(patched.pixels, full.pixels);
+            assert_ne!(before.pixels(), full.pixels());
+            assert_eq!(patched.pixels(), full.pixels());
             app.ensure_conceal_mask_texture(&ctx);
             assert!(app.conceal_mask_texture_dirty_rect.is_none());
         }
@@ -4182,12 +4182,12 @@ mod tests {
         assert!(rect.x0 > 0 && rect.y0 > 0 && rw < 64 && rh < 48);
         for y in 0..rh {
             let offset = (rect.y0 + y) * 64 + rect.x0;
-            patched.pixels[offset..offset + rw]
-                .copy_from_slice(&partial.pixels[y * rw..(y + 1) * rw]);
+            patched.pixels_mut()[offset..offset + rw]
+                .copy_from_slice(&partial.pixels()[y * rw..(y + 1) * rw]);
         }
         assert_eq!(
-            patched.pixels,
-            app.conceal_mask_region_image(full_rect).unwrap().pixels
+            patched.pixels(),
+            app.conceal_mask_region_image(full_rect).unwrap().pixels()
         );
     }
 

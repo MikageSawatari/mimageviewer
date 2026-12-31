@@ -7439,9 +7439,9 @@ mod tests {
             },
         });
         let rendered = compose_book_page(base, &edits).unwrap().image;
-        assert_eq!(rendered.pixels[5], egui::Color32::BLACK);
+        assert_eq!(rendered.pixels()[5], egui::Color32::BLACK);
         assert!(
-            rendered.pixels[..5]
+            rendered.pixels()[..5]
                 .iter()
                 .all(|p| *p == egui::Color32::WHITE)
         );

@@ -577,9 +577,9 @@ mod tests {
             &Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
-        assert_eq!(actual.pixels[5], egui::Color32::BLACK);
+        assert_eq!(actual.pixels()[5], egui::Color32::BLACK);
         assert!(
-            actual.pixels[..5]
+            actual.pixels()[..5]
                 .iter()
                 .all(|p| *p == egui::Color32::WHITE)
         );

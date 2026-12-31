@@ -949,7 +949,7 @@ fn section1453_prepared_worker_matches_display_db_and_memory_with_odd_pixel() {
         };
         assert_eq!(&image, prepared.as_ref());
     }
-    assert_eq!(prepared.pixels.last(), Some(&egui::Color32::BLACK));
+    assert_eq!(prepared.pixels().last(), Some(&egui::Color32::BLACK));
 }
 
 #[test]

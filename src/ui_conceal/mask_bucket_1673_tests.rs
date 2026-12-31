@@ -108,8 +108,8 @@ fn section1453_color_bucket_fills_from_painted_seed_and_erases_only_full_overlap
     app.conceal_paint_mode = true;
     let ctx = egui::Context::default();
     let mut pixels = egui::ColorImage::filled([3, 2], egui::Color32::WHITE);
-    pixels.pixels[2] = egui::Color32::BLACK;
-    pixels.pixels[5] = egui::Color32::BLACK;
+    pixels.pixels_mut()[2] = egui::Color32::BLACK;
+    pixels.pixels_mut()[5] = egui::Color32::BLACK;
     app.fs_cache.insert(
         0,
         crate::fs_animation::FsCacheEntry::Static {
