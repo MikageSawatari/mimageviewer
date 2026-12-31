@@ -22062,7 +22062,8 @@ mod chrome_suppression_interaction_tests {
                                 ..Default::default()
                             }),
                             "move" => {
-                                state.resize_dimensions(if width == 1400 { 543 } else { 1400 }, 720)
+                                state
+                                    .resize_dimensions(if width == 1400 { 543 } else { 1400 }, 720);
                             }
                             _ => unreachable!(),
                         }
