@@ -5638,6 +5638,8 @@ mod audio_output_settings_tests {
 #[serde(remote = "Settings")]
 pub struct Settings {
     #[serde(default)]
+    pub ui_language: crate::i18n::UiLanguage,
+    #[serde(default)]
     pub audio_output_mode: AudioOutputMode,
     #[serde(default)]
     pub audio_output_device_id: Option<String>,
@@ -9311,6 +9313,7 @@ fn sanitize_optional_details_column_width(width: &mut Option<f32>) {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ui_language: crate::i18n::UiLanguage::default(),
             audio_output_mode: AudioOutputMode::Shared,
             audio_output_device_id: None,
             audio_output_device_label: String::new(),
@@ -11528,7 +11531,9 @@ impl Settings {
     /// 通常は `load()` を使う。main thread の起動処理だけが、リリース済み入力挙動の
     /// 変更確認など「clean install と upgrade を区別したい」用途でこのメタ情報を使う。
     pub fn load_with_meta() -> SettingsLoadResult {
-        Self::load_with_meta_for_version(env!("CARGO_PKG_VERSION"))
+        let result = Self::load_with_meta_for_version(env!("CARGO_PKG_VERSION"));
+        crate::i18n::set_language(result.settings.ui_language);
+        result
     }
 
     /// 実行中の package version を明示してロードする内部実装。
@@ -12977,11 +12982,12 @@ impl Settings {
     /// Phase 0 の実測結果から hot-path upsert API (e.g. `upsert_video_resume_position`) が
     /// 必要かどうかは future Phase 7 で検討する。
     pub fn save(&self) {
-        self.save_internal(/* allow_rotation = */ true);
+        self.save_checked();
     }
 
     /// 永続化成否を呼び出し元へ返す必要がある typed write 境界向け。
     pub(crate) fn save_checked(&self) -> bool {
+        crate::i18n::set_language(self.ui_language);
         self.save_internal(/* allow_rotation = */ true)
     }
 

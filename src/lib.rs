@@ -347,6 +347,7 @@ pub mod filename_stack_script;
 mod final_composite;
 pub(crate) mod flipbook;
 pub mod folder_cell_background;
+pub mod i18n;
 pub mod image_combine;
 pub(crate) mod loop_anim;
 mod ui_flipbook;

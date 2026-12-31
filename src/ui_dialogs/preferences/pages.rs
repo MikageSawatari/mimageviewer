@@ -38,31 +38,31 @@ pub(super) fn draw_preferences_restore_position_setting(
 ) {
     ui.checkbox(
         &mut settings.preferences_restore_position,
-        "環境設定を開き直したときに前回の位置を復元する",
+        crate::i18n::tr("環境設定を開き直したときに前回の位置を復元する"),
     )
-    .on_hover_text(
+    .on_hover_text(crate::i18n::tr(
         "アプリを終了するまで、ページ、スクロール位置、選択項目や折りたたみ状態を覚えます。",
-    );
+    ));
 }
 pub(super) fn draw_notification_duration_setting(
     ui: &mut egui::Ui,
     value: &mut crate::settings::NotificationDuration,
 ) {
     use crate::settings::NotificationDuration;
-    ui.label(egui::RichText::new("通知の表示時間").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("通知の表示時間")).strong());
     ui.horizontal_wrapped(|ui| {
         for choice in [
             NotificationDuration::Short,
             NotificationDuration::Standard,
             NotificationDuration::Long,
         ] {
-            ui.radio_value(value, choice, choice.label());
+            ui.radio_value(value, choice, crate::i18n::tr(choice.label()));
         }
     });
     ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::i18n::tr(
             "警告・エラーは「短い」でも標準の時間を確保します。進捗表示には適用しません。",
-        )
+        ))
         .weak(),
     );
 }
@@ -76,7 +76,11 @@ fn draw_ai_feature_modes(
         let response = ui.radio_value(
             selected,
             mode,
-            crate::hq_model_addon::mode_choice_label(mode, hq_admission),
+            crate::hq_model_addon::mode_choice_label_for_language(
+                mode,
+                hq_admission,
+                crate::i18n::current_language(),
+            ),
         );
         crate::ai::model_footprint::tooltip(
             response,
@@ -123,7 +127,7 @@ pub(super) fn draw_app_icon_color_setting(
     selected: &mut AppIconColor,
     running: AppIconColor,
 ) {
-    ui.label(egui::RichText::new("アプリのアイコンの色").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("アプリのアイコンの色")).strong());
     let texture = app_icon_sample_texture(ui.ctx());
     ui.horizontal_wrapped(|ui| {
         for (index, color) in AppIconColor::ALL.into_iter().enumerate() {
@@ -135,7 +139,7 @@ pub(super) fn draw_app_icon_color_setting(
             let sample = egui::Image::new((texture.id(), egui::vec2(32.0, 32.0))).uv(uv);
             if ui
                 .add(
-                    egui::Button::image_and_text(sample, color.display_name())
+                    egui::Button::image_and_text(sample, crate::i18n::tr(color.display_name()))
                         .selected(*selected == color),
                 )
                 .clicked()
@@ -145,29 +149,29 @@ pub(super) fn draw_app_icon_color_setting(
         }
     });
     ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::i18n::tr(
             "mIV の窓・タスクバー・通知領域のアイコンの色を選びます。次回の起動から変わります。",
-        )
+        ))
         .weak(),
     );
     ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::i18n::tr(
             "色を変えて mIV を再起動すると、タスクバーでは前の色のピン留めとは別のボタンになります。前の色のピン留めを外し、起動中のボタンを右クリックしてピン留めし直してください。",
-        )
+        ))
         .weak(),
     );
     ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::i18n::tr(
             "スタートメニュー・デスクトップのショートカットと、エクスプローラーで見える mimageviewer.exe のアイコンは変わりません。",
-        )
+        ))
         .weak(),
     );
     if *selected != running {
         ui.label(
-            egui::RichText::new(format!(
-                "今の窓は起動したときの色 ({}) です",
-                running.display_name()
-            ))
+            egui::RichText::new(
+                crate::i18n::tr("今の窓は起動したときの色 ({}) です")
+                    .replace("{}", crate::i18n::tr(running.display_name())),
+            )
             .weak(),
         );
     }
@@ -243,7 +247,7 @@ fn draw_image_folder_book_setting(
         ui.add_enabled_ui(enabled, |ui| {
             ui.checkbox(
                 &mut state.settings.auto_fullscreen_image_folders,
-                "画像のみのフォルダは、PDF/ZIP のように本として扱う",
+                crate::i18n::tr("画像のみのフォルダは、PDF/ZIP のように本として扱う"),
             );
         });
     };
@@ -263,7 +267,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.separator();
     }
     anchored(ui, state, "general/theme", |ui, state| {
-        ui.label(egui::RichText::new("テーマ").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("テーマ")).strong());
         ui.add_space(4.0);
         // Standard は旧設定互換のため enum に残っているが、UI では表示しない (System = 追従 or Light)。
         // 保存値が Standard になっていたら Light に寄せる (System に勝手に戻すのは避ける)。
@@ -273,41 +277,60 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.radio_value(
             &mut state.settings.ui_theme,
             UiTheme::System,
-            "システムに合わせる (Windows のアプリ用色に追従)",
+            crate::i18n::tr("システムに合わせる (Windows のアプリ用色に追従)"),
         );
         ui.radio_value(
             &mut state.settings.ui_theme,
             UiTheme::Light,
-            "ライト (サムネイル白基調)",
+            crate::i18n::tr("ライト (サムネイル白基調)"),
         );
         ui.radio_value(
             &mut state.settings.ui_theme,
             UiTheme::Dark,
-            "ダーク (全体暗色)",
+            crate::i18n::tr("ダーク (全体暗色)"),
         );
     });
     ui.add_space(10.0);
     anchored(ui, state, "general/text-contrast", |ui, state| {
-        ui.label(egui::RichText::new("文字のコントラスト").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("文字のコントラスト")).strong());
         ui.horizontal(|ui| {
             ui.radio_value(
                 &mut state.settings.text_contrast,
                 TextContrast::Standard,
-                TextContrast::Standard.label(),
+                crate::i18n::tr(TextContrast::Standard.label()),
             );
             ui.radio_value(
                 &mut state.settings.text_contrast,
                 TextContrast::Strong,
-                TextContrast::Strong.label(),
+                crate::i18n::tr(TextContrast::Strong.label()),
             );
         });
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(crate::i18n::tr(
                 "メイン画面、メニュー、ダイアログ、フルスクリーンの文字をまとめて切り替えます。",
-            )
+            ))
             .weak(),
         );
     });
+    ui.add_space(12.0);
+    let mut selected = state.settings.ui_language;
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(crate::i18n::tr("UI 言語"));
+        egui::ComboBox::from_id_salt("ui_language")
+            .selected_text(selected.label())
+            .show_ui(ui, |ui| {
+                for lang in crate::i18n::UiLanguage::ALL {
+                    ui.selectable_value(&mut selected, lang, lang.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+    if selected != state.settings.ui_language {
+        state.settings.ui_language = selected;
+        crate::i18n::set_language(state.settings.ui_language);
+        ui.ctx().request_repaint();
+    }
     ui.add_space(12.0);
     anchored(ui, state, "general/app-icon-color", |ui, state| {
         draw_app_icon_color_setting(
@@ -326,15 +349,21 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     ui.add_space(12.0);
     ui.label(
-        egui::RichText::new(format!(
-            "画像の余白色と動画の余白色は「表示 › 閲覧表示」で変更できます。{}",
-            shortcut_keymap
-                .ui_chord_label(crate::keymap::KeyAction::FsBgCycle)
-                .map(|key| format!(
-                    "\n{key} キーは透過画像内の背景だけを循環します (黒 → 白 → 市松)。"
-                ))
-                .unwrap_or_default()
-        ))
+        egui::RichText::new(
+            crate::i18n::tr("画像の余白色と動画の余白色は「表示 › 閲覧表示」で変更できます。{}")
+                .replace(
+                    "{}",
+                    &shortcut_keymap
+                        .ui_chord_label(crate::keymap::KeyAction::FsBgCycle)
+                        .map(|key| {
+                            crate::i18n::tr(
+                                "\n{key} キーは透過画像内の背景だけを循環します (黒 → 白 → 市松)。",
+                            )
+                            .replace("{key}", &key)
+                        })
+                        .unwrap_or_default(),
+                ),
+        )
         .weak(),
     );
 
@@ -342,11 +371,16 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.separator();
     ui.add_space(8.0);
     anchored(ui, state, "general/ai-processing", |ui, state| {
-        ui.label(egui::RichText::new("表示時の AI 処理 (アップスケール / ノイズ除去)").strong());
+        ui.label(
+            egui::RichText::new(crate::i18n::tr(
+                "表示時の AI 処理 (アップスケール / ノイズ除去)",
+            ))
+            .strong(),
+        );
         ui.add_space(4.0);
         draw_ai_feature_modes(ui, &mut state.settings.ai_feature_mode, state.hq_admission);
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(crate::i18n::tr(
                 "画像を見るときの自動アップスケール・ノイズ除去と、白黒漫画モデル・AI 着色に効きます。\n\
              表示が重い、オンボード GPU、低スペック環境では「なし」を推奨します。\n\
              軽量では高速汎用・漫画トーン保持モデルと AI 着色 (V6) を使えます。ノイズ除去は実行しません。\n\
@@ -356,12 +390,14 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
              AI 着色のモデルは補正パネルか、拡張と診断の「AI 着色モデル」から別に追加します。\n\
              消しゴムや補正の被写体マスクなど編集ツールの AI、動画アップスケールは\n\
              この設定の影響を受けません。",
-            )
+            ))
             .weak(),
         );
         if ui
-            .link("処理時間の目安を開く")
-            .on_hover_text("ブラウザでマニュアルの AI 処理時間表を開きます。")
+            .link(crate::i18n::tr("処理時間の目安を開く"))
+            .on_hover_text(crate::i18n::tr(
+                "ブラウザでマニュアルの AI 処理時間表を開きます。",
+            ))
             .clicked()
         {
             let url = crate::ui_helpers::manual_url("settings.html", Some("ai-processing-time"));
@@ -373,35 +409,37 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.separator();
     ui.add_space(8.0);
     anchored(ui, state, "general/viewer-mode", |ui, state| {
-        ui.label(egui::RichText::new("ビューワモード").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("ビューワモード")).strong());
         ui.add_space(4.0);
 
         ui.radio_value(
             &mut state.settings.detached_viewer_open_images_in_window,
             false,
-            "フル機能ウィンドウ（編集機能あり）",
+            crate::i18n::tr("フル機能ウィンドウ（編集機能あり）"),
         );
         ui.indent("viewer_mode_full_feature", |ui| {
         ui.label(
             egui::RichText::new(
-                format!("フル機能を使えますが、画像/動画はメインウィンドウまたは 1 つの別ウィンドウ表示{window_key}します。フルスクリーンへの切り替え{fullscreen_key}も可能です。", window_key = shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "（", " で切り替え）"), fullscreen_key = shortcut_keymap.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）")),
+                crate::i18n::tr("フル機能を使えますが、画像/動画はメインウィンドウまたは 1 つの別ウィンドウ表示{window_key}します。フルスクリーンへの切り替え{fullscreen_key}も可能です。")
+                    .replace("{window_key}", &shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "（", crate::i18n::tr(" で切り替え）")))
+                    .replace("{fullscreen_key}", &shortcut_keymap.ui_hint_prefix(KeyAction::FsToggleWindowMode, "（", "）")),
             )
             .weak(),
         );
         ui.add_space(4.0);
         let full_mode = !state.settings.detached_viewer_open_images_in_window;
         anchored(ui, state, "general/book-display", |ui, state| {
-        ui.label(egui::RichText::new("本の表示モード").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("本の表示モード")).strong());
         ui.add_enabled_ui(full_mode, |ui| {
             ui.radio_value(
                 &mut state.settings.auto_fullscreen_zip_pdf,
                 false,
-                "開いたとき、ページ一覧を表示",
+                crate::i18n::tr("開いたとき、ページ一覧を表示"),
             );
             ui.radio_value(
                 &mut state.settings.auto_fullscreen_zip_pdf,
                 true,
-                "開いたとき、ページを表示（1 ページ目・続きはライブラリ・履歴と復元から設定可能）",
+                crate::i18n::tr("開いたとき、ページを表示（1 ページ目・続きはライブラリ・履歴と復元から設定可能）"),
             );
         });
         });
@@ -411,11 +449,12 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_enabled_ui(full_mode, |ui| {
             ui.checkbox(
                 &mut state.settings.fullfeature_media_window,
-                "動画・音声は別ウィンドウで再生",
+                crate::i18n::tr("動画・音声は別ウィンドウで再生"),
             );
             ui.label(
                 egui::RichText::new(
-                    format!("動画/音声を独立したメディアウィンドウで再生し、再生を続けたままメインウィンドウで画像を閲覧できます。{window_hint}", window_hint = shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "", " でメインウィンドウ表示との切り替えができます。")),
+                    crate::i18n::tr("動画/音声を独立したメディアウィンドウで再生し、再生を続けたままメインウィンドウで画像を閲覧できます。{window_hint}")
+                        .replace("{window_hint}", &shortcut_keymap.ui_hint_prefix(KeyAction::ToggleDetachedViewerMode, "", crate::i18n::tr(" でメインウィンドウ表示との切り替えができます。"))),
                 )
                 .weak(),
             );
@@ -427,7 +466,7 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.radio_value(
             &mut state.settings.detached_viewer_open_images_in_window,
             true,
-            "複数ウィンドウ（編集機能なし）",
+            crate::i18n::tr("複数ウィンドウ（編集機能なし）"),
         );
         ui.indent("viewer_mode_multi_window", |ui| {
             ui.label(egui::RichText::new(shortcut_keymap.multi_window_viewer_description()).weak());
@@ -436,21 +475,21 @@ pub(super) fn page_general(ui: &mut egui::Ui, state: &mut PreferencesState) {
         });
 
         ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::i18n::tr(
             "ページを表示する場合、開く位置は「履歴と復元」設定に従います。複数ウィンドウでは、ZIP/PDF/対応アーカイブは常にページを直接表示します。",
-        )
+        ))
         .weak(),
     );
         ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::i18n::tr(
             "この設定を切り替えると、混在状態を避けるため開いている別ウィンドウは自動で閉じます。",
-        )
+        ))
         .weak(),
     );
         ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::i18n::tr(
             "※ 複数ウィンドウで開いた別ウィンドウでは、消しゴム・補正レイヤーなどの画像編集機能は利用できません。全体の色調補正やポストフィルタなどの表示調整は利用できます。",
-        )
+        ))
         .weak(),
     );
     });

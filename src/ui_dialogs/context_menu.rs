@@ -697,9 +697,10 @@ fn render_egui_menu_nodes(ui: &mut egui::Ui, nodes: &[MenuNode]) -> Option<MenuC
                 enabled,
                 disabled_reason,
             } => {
-                let response = ui.add_enabled(*enabled, egui::Button::new(label));
+                let response =
+                    ui.add_enabled(*enabled, egui::Button::new(crate::i18n::tr_owned(label)));
                 let response = if let Some(reason) = disabled_reason {
-                    response.on_disabled_hover_text(reason)
+                    response.on_disabled_hover_text(crate::i18n::tr(reason))
                 } else {
                     response
                 };
@@ -711,11 +712,13 @@ fn render_egui_menu_nodes(ui: &mut egui::Ui, nodes: &[MenuNode]) -> Option<MenuC
             MenuNode::Submenu {
                 label, children, ..
             } => {
-                egui::CollapsingHeader::new(label).show(ui, |ui| {
-                    if selected.is_none() {
-                        selected = render_egui_menu_nodes(ui, children);
-                    }
-                });
+                egui::CollapsingHeader::new(crate::i18n::tr_owned(label))
+                    .id_salt(label)
+                    .show(ui, |ui| {
+                        if selected.is_none() {
+                            selected = render_egui_menu_nodes(ui, children);
+                        }
+                    });
                 if selected.is_some() {
                     break;
                 }

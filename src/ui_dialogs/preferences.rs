@@ -3087,11 +3087,11 @@ fn draw_preference_search_results(
     let mut selected = None;
     for entry in results {
         let category = preference_category(entry.page).0;
-        let mut category_path = category.to_owned();
+        let mut category_path = crate::i18n::tr(category).to_owned();
         category_path.push(' ');
         category_path.push('\u{203a}');
         category_path.push(' ');
-        category_path.push_str(entry.page.label());
+        category_path.push_str(crate::i18n::tr(entry.page.label()));
         let row_height = ui.spacing().interact_size.y + 8.0;
         let size = egui::vec2(ui.available_width(), row_height);
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -3502,6 +3502,13 @@ impl App {
     fn discard_preferences_dialog(&mut self) {
         if self.agent_registration_dialog_open() {
             return;
+        }
+        if self
+            .pref_state
+            .as_ref()
+            .is_some_and(|state| state.settings.ui_language != self.settings.ui_language)
+        {
+            crate::i18n::set_language(self.settings.ui_language);
         }
         self.pref_state = None;
         self.show_preferences = false;
@@ -5256,11 +5263,12 @@ impl App {
 
 fn draw_tree(ui: &mut egui::Ui, state: &mut PreferencesState) {
     for cat in TREE {
+        let label = crate::i18n::tr(cat.label);
         if cat.children.is_empty() {
             // リーフカテゴリ（直接ページを持つ）
             if let Some(page) = cat.page {
                 let selected = state.selected == page;
-                if ui.selectable_label(selected, cat.label).clicked() {
+                if ui.selectable_label(selected, label).clicked() {
                     state.selected = page;
                     state.showing_results = false;
                 }
@@ -5269,7 +5277,7 @@ fn draw_tree(ui: &mut egui::Ui, state: &mut PreferencesState) {
             // 子を持つカテゴリ
             let is_expanded = state.expanded.contains(cat.label);
             let icon = if is_expanded { "▼ " } else { "▶ " };
-            let header_text = format!("{}{}", icon, cat.label);
+            let header_text = format!("{icon}{label}");
 
             // カテゴリヘッダ: クリックで展開/折り畳み
             // カテゴリ自体がページを持つ場合は選択もする
@@ -5298,7 +5306,7 @@ fn draw_tree(ui: &mut egui::Ui, state: &mut PreferencesState) {
             if is_expanded {
                 for &child in cat.children {
                     let selected = state.selected == child;
-                    let text = format!("    {}", child.label());
+                    let text = format!("    {}", crate::i18n::tr(child.label()));
                     if ui.selectable_label(selected, text).clicked() {
                         state.selected = child;
                         state.showing_results = false;
@@ -5312,7 +5320,7 @@ fn draw_tree(ui: &mut egui::Ui, state: &mut PreferencesState) {
 // ── 右パネル ページ描画 ─────────────────────────────────────────
 
 fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: bool) {
-    ui.heading(state.selected.label());
+    ui.heading(crate::i18n::tr(state.selected.label()));
     ui.add_space(8.0);
 
     match state.selected {

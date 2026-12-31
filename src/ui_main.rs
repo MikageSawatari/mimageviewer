@@ -11685,22 +11685,29 @@ impl App {
                 .count()
         };
         let resolved_menu_layout = resolve_menu_layout(&self.settings.menu_layout);
-        let open_folder_menu_label = self
-            .keymap
-            .menu_command_label(MenuCommandId::FileOpenFolder);
-        let reading_history_menu_label = self
-            .keymap
-            .menu_command_label(MenuCommandId::FileReadingHistory);
-        let local_search_menu_label = self
-            .keymap
-            .menu_command_label(MenuCommandId::FileLocalSearch);
-        let reload_menu_label = self.keymap.menu_command_label(MenuCommandId::FileReload);
-        let metadata_export_menu_label = self
-            .keymap
-            .menu_command_label(MenuCommandId::FileMetadataExport);
-        let metadata_import_menu_label = self
-            .keymap
-            .menu_command_label(MenuCommandId::FileMetadataImport);
+        let translated_command_label = |keymap: &Keymap, id| {
+            let label = keymap.menu_command_label(id);
+            let Some(spec) = crate::keymap::menu_command_spec(id) else {
+                return label;
+            };
+            let translated = crate::i18n::tr(spec.label);
+            if translated == spec.label {
+                label
+            } else {
+                label.replacen(spec.label, translated, 1)
+            }
+        };
+        let open_folder_menu_label =
+            translated_command_label(&self.keymap, MenuCommandId::FileOpenFolder);
+        let reading_history_menu_label =
+            translated_command_label(&self.keymap, MenuCommandId::FileReadingHistory);
+        let local_search_menu_label =
+            translated_command_label(&self.keymap, MenuCommandId::FileLocalSearch);
+        let reload_menu_label = translated_command_label(&self.keymap, MenuCommandId::FileReload);
+        let metadata_export_menu_label =
+            translated_command_label(&self.keymap, MenuCommandId::FileMetadataExport);
+        let metadata_import_menu_label =
+            translated_command_label(&self.keymap, MenuCommandId::FileMetadataImport);
         let open_capture_folder_menu_label = self
             .keymap
             .menu_command_label(MenuCommandId::FileOpenCaptureFolder);
@@ -11801,7 +11808,7 @@ impl App {
             .menu_command_label(MenuCommandId::SettingsOperationCustomize);
         let settings_preferences_menu_label = self
             .keymap
-            .menu_command_label(MenuCommandId::SettingsPreferences);
+            .first_chord_action_label(tr("環境設定…"), KeyAction::GridOpenPreferences);
         let help_open_manual_menu_label = self
             .keymap
             .menu_command_label(MenuCommandId::HelpOpenManual);
@@ -11820,13 +11827,15 @@ impl App {
         egui::Panel::top("menubar").show(root_ui, |ui| {
             self.gate_main_chrome(ui);
             egui::MenuBar::new().ui(ui, |ui| {
+                use crate::i18n::{tr, tr_owned};
+
                 let mut top_menu_responses = Vec::with_capacity(9);
 
                 for resolved_top_menu in &resolved_menu_layout.menus {
                     match resolved_top_menu.id {
                         TopMenuId::File => {
                             let file_menu_commands = &resolved_top_menu.commands;
-                            let response = ui.menu_button(TopMenuId::File.label(), |ui| {
+                            let response = ui.menu_button(tr(TopMenuId::File.label()), |ui| {
                                 let mut rating_menu_drawn = false;
                                 for &command in file_menu_commands {
                                     match command {
@@ -11847,7 +11856,7 @@ impl App {
                                                 self.enter_reading_history_from_menu();
                                                 ui.close();
                                             }
-                                            ui.menu_button("レーティング一覧", |ui| {
+                                            ui.menu_button(tr("レーティング一覧"), |ui| {
                                                 for stars in 1..=5 {
                                                     if ui
                                                         .button(rating_view_menu_label(
@@ -11866,7 +11875,7 @@ impl App {
                                         MenuCommandId::FileLocalSearch => {
                                             let availability = self.pinned_search_availability(crate::ui_pinned_search::PinnedSearchKind::Local);
                                             let response = ui.add_enabled(availability.is_ok(), egui::Button::new(&local_search_menu_label));
-                                            let response = if let Err(reason) = availability { response.on_disabled_hover_text(reason) } else { response };
+                                            let response = if let Err(reason) = availability { response.on_disabled_hover_text(tr(reason)) } else { response };
                                             if response.clicked() {
                                                 self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Local);
                                                 ui.close();
@@ -11888,7 +11897,7 @@ impl App {
                                                 ui.close();
                                             }
                                             response.on_disabled_hover_text(
-                                                "実フォルダを表示しているときに使用できます",
+                                                tr("実フォルダを表示しているときに使用できます"),
                                             );
                                         }
                                         MenuCommandId::FileMetadataImport => {
@@ -11901,30 +11910,30 @@ impl App {
                                                 ui.close();
                                             }
                                             response.on_disabled_hover_text(
-                                                "実フォルダを表示しているときに使用できます",
+                                                tr("実フォルダを表示しているときに使用できます"),
                                             );
                                         }
                                         MenuCommandId::FileOpenCaptureFolder => {
-                                            if ui.button(&open_capture_folder_menu_label).clicked()
+                                            if ui.button(tr_owned(&open_capture_folder_menu_label)).clicked()
                                             {
                                                 self.open_capture_output_dir();
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::FileOpenRecycleBin => {
-                                            if ui.button(&open_recycle_bin_menu_label).clicked() {
+                                            if ui.button(tr_owned(&open_recycle_bin_menu_label)).clicked() {
                                                 crate::ui_helpers::open_recycle_bin_async();
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::FileQuit => {
                                             ui.separator();
-                                            if ui.button(&quit_menu_label).clicked() {
+                                            if ui.button(tr_owned(&quit_menu_label)).clicked() {
                                                 self.request_application_quit(ctx);
                                             }
                                         }
                                         MenuCommandId::GlobalEverythingSearch => {
-                                            let label = self.keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch);
+                                            let label = translated_command_label(&self.keymap, MenuCommandId::GlobalEverythingSearch);
                                             if crate::global_search_ui::everything_search_menu_button(ui, &label, self.everything_search_entry_availability()).clicked() {
                                                 self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Everything);
                                                 ui.close();
@@ -11934,7 +11943,7 @@ impl App {
                                     }
                                 }
                                 if !rating_menu_drawn {
-                                    ui.menu_button("レーティング一覧", |ui| {
+                                    ui.menu_button(tr("レーティング一覧"), |ui| {
                                         for stars in 1..=5 {
                                             if ui
                                                 .button(rating_view_menu_label(stars, rating_counts))
@@ -11951,7 +11960,7 @@ impl App {
                         }
                         TopMenuId::Favorites => {
                             let favorites_menu_commands = &resolved_top_menu.commands;
-                            let response = ui.menu_button(TopMenuId::Favorites.label(), |ui| {
+                            let response = ui.menu_button(tr(TopMenuId::Favorites.label()), |ui| {
                                 // このフォルダを追加 (クリック時は名称入力ダイアログを開く)。
                                 // お気に入りは索引ルートになるため、ZIP/PDF/変換キャッシュではなく
                                 // 実ディレクトリだけを対象にする。
@@ -11963,10 +11972,10 @@ impl App {
                                             if ui
                                                 .add_enabled(
                                                     can_add,
-                                                    egui::Button::new(&favorite_add_menu_label),
+                                                    egui::Button::new(tr_owned(&favorite_add_menu_label)),
                                                 )
                                                 .hover_tip_disabled(
-                                                    "お気に入りに追加できるのは実フォルダのみです",
+                                                    tr("お気に入りに追加できるのは実フォルダのみです"),
                                                 )
                                                 .clicked()
                                             {
@@ -11986,25 +11995,25 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::FavoritesEdit => {
-                                            if ui.button(&favorite_edit_menu_label).clicked() {
+                                            if ui.button(tr_owned(&favorite_edit_menu_label)).clicked() {
                                                 self.show_favorites_editor = true;
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::FavoritesFavSearch => {
-                                            if ui.button(&fav_search_menu_label).clicked() {
+                                            if ui.button(tr_owned(&fav_search_menu_label)).clicked() {
                                                 self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Container);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::FavoritesMetadataSearch => {
-                                            if ui.button(&metadata_search_menu_label).clicked() {
+                                            if ui.button(tr_owned(&metadata_search_menu_label)).clicked() {
                                                 self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Metadata);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::GlobalEverythingSearch => {
-                                            let label = self.keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch);
+                                            let label = translated_command_label(&self.keymap, MenuCommandId::GlobalEverythingSearch);
                                             if crate::global_search_ui::everything_search_menu_button(ui, &label, self.everything_search_entry_availability()).clicked() {
                                                 self.open_search_shortcut(ui.ctx(), crate::ui_pinned_search::PinnedSearchKind::Everything);
                                                 ui.close();
@@ -12019,7 +12028,7 @@ impl App {
 
                                 // 登録済みお気に入り一覧
                                 if self.settings.favorites.is_empty() {
-                                    ui.label(egui::RichText::new("（未登録）").weak());
+                                    ui.label(egui::RichText::new(tr("（未登録）")).weak());
                                 } else {
                                     let favorites = self.settings.favorites.clone();
                                     for fav in &favorites {
@@ -12034,11 +12043,11 @@ impl App {
                         }
                         TopMenuId::SmartFolders => {
                             let smart_folder_commands = &resolved_top_menu.commands;
-                            let response = ui.menu_button(TopMenuId::SmartFolders.label(), |ui| {
+                            let response = ui.menu_button(tr(TopMenuId::SmartFolders.label()), |ui| {
                                 for &command in smart_folder_commands {
                                     match command {
                                         MenuCommandId::SmartFoldersNew => {
-                                            if ui.button(&smart_folder_new_menu_label).clicked() {
+                                            if ui.button(tr_owned(&smart_folder_new_menu_label)).clicked() {
                                                 self.begin_new_smart_folder();
                                                 ui.close();
                                             }
@@ -12063,7 +12072,7 @@ impl App {
                                             };
                                             let submenu = ui.add_enabled_ui(can_add, |ui| {
                                                 ui.menu_button(
-                                                    &smart_folder_add_current_menu_label,
+                                                    tr_owned(&smart_folder_add_current_menu_label),
                                                     |ui| {
                                                         for (id, name) in &targets {
                                                             if ui.button(name).clicked() {
@@ -12077,13 +12086,13 @@ impl App {
                                             submenu
                                                 .inner
                                                 .response
-                                                .hover_tip_disabled(disabled_reason);
+                                                .hover_tip_disabled(tr(disabled_reason));
                                         }
                                         MenuCommandId::SmartFoldersManage => {
                                             if ui
                                                 .add_enabled(
                                                     !self.settings.smart_folders.is_empty(),
-                                                    egui::Button::new(&smart_folder_manage_menu_label),
+                                                    egui::Button::new(tr_owned(&smart_folder_manage_menu_label)),
                                                 )
                                                 .clicked()
                                             {
@@ -12097,7 +12106,7 @@ impl App {
 
                                 ui.separator();
                                 if self.settings.smart_folders.is_empty() {
-                                    ui.label(egui::RichText::new("（未登録）").weak());
+                                    ui.label(egui::RichText::new(tr("（未登録）")).weak());
                                 } else {
                                     for definition in &self.settings.smart_folders {
                                         let selected = self.items_are_smart_folder_view
@@ -12117,14 +12126,14 @@ impl App {
                         }
                         TopMenuId::Books => {
                             let books_menu_commands = &resolved_top_menu.commands;
-                            let response = ui.menu_button(TopMenuId::Books.label(), |ui| {
+                            let response = ui.menu_button(tr(TopMenuId::Books.label()), |ui| {
                                 let active_name = self.active_book_name();
-                                ui.label(format!("追加先の本: {active_name}"));
+                                ui.label(tr("追加先の本: {active_name}").replace("{active_name}", &active_name));
                                 // Current reader scope, independent of selection and page
                                 // count: an empty/all-hidden book still has this entrance.
                                 let can_edit_composition = self.composition_editor_available();
-                                if ui.add_enabled(can_edit_composition, egui::Button::new("本の構成を編集"))
-                                    .on_disabled_hover_text("現在開いている書庫・PDF・EPUB の本で使えます")
+                                if ui.add_enabled(can_edit_composition, egui::Button::new(tr("本の構成を編集")))
+                                    .on_disabled_hover_text(tr("現在開いている書庫・PDF・EPUB の本で使えます"))
                                     .clicked()
                                 {
                                     self.start_local_composition_editor(ctx);
@@ -12139,26 +12148,26 @@ impl App {
                                             let add_resp = ui
                                                 .add_enabled(
                                                     has_selection,
-                                                    egui::Button::new(&book_add_selection_menu_label),
+                                                    egui::Button::new(tr_owned(&book_add_selection_menu_label)),
                                                 )
-                                                .hover_tip(if has_selection {
+                                                .hover_tip(tr(if has_selection {
                                                     "選択中またはチェック済みの画像・動画・ページを追加先の本へ追加"
                                                 } else {
                                                     "追加する画像・動画・ページを選択してください"
-                                                });
+                                                }));
                                             if add_resp.clicked() && self.grid_item_input_allowed() {
                                                 self.add_grid_selection_to_active_book(ctx);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::BooksAddClipboardImage => {
-                                            if ui.button(&book_add_clipboard_menu_label).clicked() {
+                                            if ui.button(tr_owned(&book_add_clipboard_menu_label)).clicked() {
                                                 self.add_clipboard_image_to_active_book(ctx);
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::BooksOpenRoot => {
-                                            if ui.button(&book_open_root_menu_label).clicked() {
+                                            if ui.button(tr_owned(&book_open_root_menu_label)).clicked() {
                                                 if self.global_search.active || self.favsearch.active || self.tag_view.active {
                                                     fav_nav = Some(LocationJumpTarget::BooksRoot);
                                                 } else {
@@ -12169,7 +12178,7 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::BooksOpenActiveBook => {
-                                            if ui.button(&book_open_active_menu_label).clicked() {
+                                            if ui.button(tr_owned(&book_open_active_menu_label)).clicked() {
                                                 self.open_active_book_from_action(ctx);
                                                 ui.close();
                                             }
@@ -12179,13 +12188,13 @@ impl App {
                                             let reorder_resp = ui
                                                 .add_enabled(
                                                     can_reorder_book,
-                                                    egui::Button::new(&book_reorder_menu_label),
+                                                    egui::Button::new(tr_owned(&book_reorder_menu_label)),
                                                 )
-                                                .hover_tip(if can_reorder_book {
+                                                .hover_tip(tr(if can_reorder_book {
                                                     "現在開いている本のページ順を変更"
                                                 } else {
                                                     "本を開くと使用できます"
-                                                });
+                                                }));
                                             if reorder_resp.clicked() {
                                                 self.open_book_reorder_from_current();
                                                 ui.close();
@@ -12193,7 +12202,7 @@ impl App {
                                         }
                                         MenuCommandId::BooksManage => {
                                             ui.separator();
-                                            if ui.button(&book_manage_menu_label).clicked() {
+                                            if ui.button(tr_owned(&book_manage_menu_label)).clicked() {
                                                 self.open_book_manager_from_action();
                                                 ui.close();
                                             }
@@ -12208,10 +12217,10 @@ impl App {
                                 let rows = self.book_shelf.snapshot.as_ref().map(|snapshot| snapshot.rows.clone());
                                 match rows {
                                     Some(rows) if rows.is_empty() => {
-                                        ui.label(egui::RichText::new("（本はまだありません）").weak());
+                                        ui.label(egui::RichText::new(tr("（本はまだありません）")).weak());
                                     }
                                     Some(rows) => {
-                                        ui.menu_button("追加先の本を選ぶ", |ui| {
+                                        ui.menu_button(tr("追加先の本を選ぶ"), |ui| {
                                             for row in rows.iter() {
                                                 let selected = row.name == active_name;
                                                 let label = if selected {
@@ -12232,7 +12241,7 @@ impl App {
                                         } else {
                                             "本棚を読み込み中…"
                                         };
-                                        ui.label(egui::RichText::new(message).weak());
+                                        ui.label(egui::RichText::new(tr(message)).weak());
                                     }
                                 }
                             });
@@ -12251,10 +12260,10 @@ impl App {
                                     .find(|(id, _)| *id == target)
                                     .map(|(_, name)| name.clone())
                             });
-                            let response = ui.menu_button(TopMenuId::Collections.label(), |ui| {
-                                ui.label(format!(
-                                    "追加先: {}",
-                                    add_target_name.as_deref().unwrap_or("（なし）")
+                            let response = ui.menu_button(tr(TopMenuId::Collections.label()), |ui| {
+                                ui.label(tr("追加先: {}").replace(
+                                    "{}",
+                                    add_target_name.as_deref().unwrap_or_else(|| tr("（なし）")),
                                 ));
                                 for &command in commands {
                                     match command {
@@ -12262,8 +12271,8 @@ impl App {
                                             let enabled = self.grid_item_input_allowed() && add_target.is_some()
                                                 && (self.selected.is_some() || !self.checked.is_empty());
                                             if ui
-                                                .add_enabled(enabled, egui::Button::new(&collection_add_menu_label))
-                                                .on_disabled_hover_text("追加先と項目を選択してください")
+                                                .add_enabled(enabled, egui::Button::new(tr_owned(&collection_add_menu_label)))
+                                                .on_disabled_hover_text(tr("追加先と項目を選択してください"))
                                                 .clicked()
                                             {
                                                 self.add_grid_selection_to_collection(add_target.unwrap());
@@ -12272,7 +12281,7 @@ impl App {
                                         }
                                         MenuCommandId::CollectionsOpenTarget => {
                                             if ui
-                                                .add_enabled(add_target.is_some(), egui::Button::new(&collection_open_menu_label))
+                                                .add_enabled(add_target.is_some(), egui::Button::new(tr_owned(&collection_open_menu_label)))
                                                 .clicked()
                                             {
                                                 self.open_collection_grid_from_navigation(add_target.unwrap());
@@ -12281,8 +12290,8 @@ impl App {
                                         }
                                         MenuCommandId::CollectionsImportCurrent => {
                                             if ui
-                                                .add_enabled(current_target.is_some(), egui::Button::new(&collection_import_menu_label))
-                                                .on_disabled_hover_text("コレクション直下を開くと使用できます")
+                                                .add_enabled(current_target.is_some(), egui::Button::new(tr_owned(&collection_import_menu_label)))
+                                                .on_disabled_hover_text(tr("コレクション直下を開くと使用できます"))
                                                 .clicked()
                                             {
                                                 if let Some(path) = rfd::FileDialog::new()
@@ -12299,8 +12308,8 @@ impl App {
                                         }
                                         MenuCommandId::CollectionsExportCurrent => {
                                             if ui
-                                                .add_enabled(current_target.is_some(), egui::Button::new(&collection_export_menu_label))
-                                                .on_disabled_hover_text("コレクション直下を開くと使用できます")
+                                                .add_enabled(current_target.is_some(), egui::Button::new(tr_owned(&collection_export_menu_label)))
+                                                .on_disabled_hover_text(tr("コレクション直下を開くと使用できます"))
                                                 .clicked()
                                             {
                                                 if let Some(path) = rfd::FileDialog::new()
@@ -12317,9 +12326,9 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::CollectionsExportAll => {
-                                            if ui.add_enabled(self.collection_export_all_available(), egui::Button::new(&collection_export_all_menu_label))
-                                                .on_hover_text("選択した場所に新しい書き出しフォルダを作成します。既存ファイルは上書きしません。")
-                                                .on_disabled_hover_text("コレクションの準備完了後、ほかの処理がないときに使用できます")
+                                            if ui.add_enabled(self.collection_export_all_available(), egui::Button::new(tr_owned(&collection_export_all_menu_label)))
+                                                .on_hover_text(tr("選択した場所に新しい書き出しフォルダを作成します。既存ファイルは上書きしません。"))
+                                                .on_disabled_hover_text(tr("コレクションの準備完了後、ほかの処理がないときに使用できます"))
                                                 .clicked()
                                             {
                                                 if let Some(parent) = rfd::FileDialog::new().pick_folder() {
@@ -12330,11 +12339,11 @@ impl App {
                                         }
                                         MenuCommandId::CollectionsSetOrderCurrent => {
                                             let order_menu = ui.add_enabled_ui(current_order.is_some(), |ui| {
-                                                ui.menu_button(&collection_order_menu_label, |ui| {
+                                                ui.menu_button(tr_owned(&collection_order_menu_label), |ui| {
                                                     let current = current_order;
                                                     if ui
-                                                        .button(if current.is_some_and(|d| d.mode == crate::collection_store::CollectionOrderMode::Manual) { "✓ 手動順" } else { "  手動順" })
-                                                        .on_hover_text("並べ替え画面で決めた順で表示します")
+                                                        .button(tr_owned(if current.is_some_and(|d| d.mode == crate::collection_store::CollectionOrderMode::Manual) { "✓ 手動順" } else { "  手動順" }))
+                                                        .on_hover_text(tr("並べ替え画面で決めた順で表示します"))
                                                         .clicked()
                                                     {
                                                         let current = current.unwrap();
@@ -12347,7 +12356,7 @@ impl App {
                                                         ui.close();
                                                     }
                                                     if ui
-                                                        .button(if current.is_some_and(|d| d.mode == crate::collection_store::CollectionOrderMode::Shuffle) { "✓ シャッフル（再選択で並べ直す）" } else { "  シャッフル（再選択で並べ直す）" })
+                                                        .button(tr_owned(if current.is_some_and(|d| d.mode == crate::collection_store::CollectionOrderMode::Shuffle) { "✓ シャッフル（再選択で並べ直す）" } else { "  シャッフル（再選択で並べ直す）" }))
                                                         .clicked()
                                                     {
                                                         let current = current.unwrap();
@@ -12359,18 +12368,18 @@ impl App {
                                                         );
                                                         ui.close();
                                                     }
-                                                    ui.menu_button("通常ソート", |ui| {
+                                                    ui.menu_button(tr("通常ソート"), |ui| {
                                                         for &sort in crate::settings::SortOrder::all().iter().filter(|&&sort| sort != crate::settings::SortOrder::Shuffle) {
                                                             let checked = current.is_some_and(|d| d.mode == crate::collection_store::CollectionOrderMode::Standard && d.standard_sort == sort);
                                                             let disabled_reason = self.collection_sort_capabilities().disabled_reason(sort);
                                                             let resp = ui.add_enabled(
                                                                 disabled_reason.is_none(),
-                                                                egui::Button::new(format!("{}{}", if checked { "✓ " } else { "  " }, sort.label())),
+                                                                egui::Button::new(format!("{}{}", if checked { "✓ " } else { "  " }, tr(sort.label()))),
                                                             );
                                                             let resp = if let Some(reason) = disabled_reason {
-                                                                resp.hover_tip_disabled(reason)
+                                                                resp.hover_tip_disabled(tr(reason))
                                                             } else {
-                                                                resp.on_hover_text(sort.description())
+                                                                resp.on_hover_text(tr(sort.description()))
                                                             };
                                                             if resp.clicked()
                                                             {
@@ -12388,10 +12397,10 @@ impl App {
                                             });
                                             if current_order.is_none() {
                                                 order_menu.response.on_disabled_hover_text(
-                                                    current_order_state
+                                                    tr(current_order_state
                                                         .and_then(Result::err)
                                                         .map(crate::app::GridSortLockReason::tooltip)
-                                                        .unwrap_or("コレクション直下を開くと使用できます"),
+                                                        .unwrap_or("コレクション直下を開くと使用できます")),
                                                 );
                                             }
                                         }
@@ -12407,10 +12416,10 @@ impl App {
                                             let response = ui
                                                 .add_enabled(
                                                     manual,
-                                                    egui::Button::new(&collection_reorder_menu_label),
+                                                    egui::Button::new(tr_owned(&collection_reorder_menu_label)),
                                                 )
                                                 .on_disabled_hover_text(
-                                                    disabled_message.unwrap_or_default(),
+                                                    tr(disabled_message.unwrap_or_default()),
                                                 );
                                             if response.clicked() {
                                                 self.start_collection_grid_content_action(
@@ -12422,14 +12431,15 @@ impl App {
                                         }
                                         MenuCommandId::CollectionsRemoveMissingCurrent => {
                                             let availability = self.collection_grid_missing_removal();
+                                            let command_label = tr_owned(&collection_remove_missing_menu_label);
                                             let label = match availability.count() {
-                                                Some(count) => format!("{collection_remove_missing_menu_label} ({count}件)"),
-                                                None => collection_remove_missing_menu_label.clone(),
+                                                Some(count) => format!("{command_label} ({count}{})", tr("件")),
+                                                None => command_label,
                                             };
                                             let response = ui.add_enabled(
                                                 availability.disabled_reason().is_none(),
                                                 egui::Button::new(label),
-                                            ).on_disabled_hover_text(availability.disabled_reason().unwrap_or_default());
+                                            ).on_disabled_hover_text(tr(availability.disabled_reason().unwrap_or_default()));
                                             if response.clicked() {
                                                 if let crate::app::collection_grid::CollectionMissingRemovalAvailability::Ready { target, entries } = availability {
                                                     self.request_collection_grid_missing_remove(target, entries);
@@ -12439,7 +12449,7 @@ impl App {
                                         }
                                         MenuCommandId::CollectionsManage => {
                                             ui.separator();
-                                            if ui.button(&collection_manage_menu_label).clicked() {
+                                            if ui.button(tr_owned(&collection_manage_menu_label)).clicked() {
                                                 self.open_collection_manager(None);
                                                 ui.close();
                                             }
@@ -12448,11 +12458,11 @@ impl App {
                                     }
                                 }
                                 ui.separator();
-                                ui.menu_button("追加先のコレクションを選ぶ", |ui| {
+                                ui.menu_button(tr("追加先のコレクションを選ぶ"), |ui| {
                                     if collection_status != crate::ui_dialogs::collections::CollectionToolbarStatus::Ready {
-                                        ui.weak(collection_status.label());
+                                        ui.weak(tr(collection_status.label()));
                                     } else if collection_rows.is_empty() {
-                                        ui.weak("（コレクションはまだありません）");
+                                        ui.weak(tr("（コレクションはまだありません）"));
                                     } else {
                                         for (id, name) in &collection_rows {
                                             if ui.selectable_label(Some(*id) == add_target, name).clicked() {
@@ -12466,7 +12476,7 @@ impl App {
                             top_menu_responses.push(response.response);
                         }
                         TopMenuId::Tools => {
-                            let response = ui.menu_button(TopMenuId::Tools.label(), |ui| {
+                            let response = ui.menu_button(tr(TopMenuId::Tools.label()), |ui| {
                                 let combine_reason = self.combine_tools_menu_disabled_reason();
                                 let flipbook_reason = self.flipbook_tools_menu_disabled_reason();
                                 let combine_reopen_reason = self.image_combine_reopen_disabled_reason(self.selected, false);
@@ -12530,18 +12540,18 @@ impl App {
                         TopMenuId::Tags => {
                             let tags_menu_commands = &resolved_top_menu.commands;
                             let response =
-                                ui.menu_button(TopMenuId::Tags.label(), |ui| {
+                                ui.menu_button(tr(TopMenuId::Tags.label()), |ui| {
                                     for &command in tags_menu_commands {
                                         match command {
                                             MenuCommandId::TagsManagePinned => {
-                                                if ui.button(&tag_manage_pinned_menu_label).clicked()
+                                                if ui.button(tr_owned(&tag_manage_pinned_menu_label)).clicked()
                                                 {
                                                     self.open_tag_editor();
                                                     ui.close();
                                                 }
                                             }
                                             MenuCommandId::TagsTagView => {
-                                                if ui.button(&tag_view_menu_label).clicked() {
+                                                if ui.button(tr_owned(&tag_view_menu_label)).clicked() {
                                                     self.open_tag_search_shortcut(ui.ctx());
                                                     ui.close();
                                                 }
@@ -12556,9 +12566,8 @@ impl App {
                                     if ui
                                         .add_enabled(
                                             has_target,
-                                            egui::Button::new(format!(
-                                                "タグを付ける/外す… ({selection_count})"
-                                            )),
+                                            egui::Button::new(tr("タグを付ける/外す… ({selection_count})")
+                                                .replace("{selection_count}", &selection_count.to_string())),
                                         )
                                         .clicked()
                                     {
@@ -12568,11 +12577,10 @@ impl App {
                                     if ui
                                         .add_enabled(
                                             has_target,
-                                            egui::Button::new(format!(
-                                                "選択中の項目からタグをクリア ({selection_count})"
-                                            )),
+                                            egui::Button::new(tr("選択中の項目からタグをクリア ({selection_count})")
+                                                .replace("{selection_count}", &selection_count.to_string())),
                                         )
-                                        .hover_tip("mIV 内のタグだけを削除します。")
+                                        .hover_tip(tr("mIV 内のタグだけを削除します。"))
                                         .clicked()
                                     {
                                         self.request_tag_clear_for_selection(crate::app::ActionSurface::MainWindow);
@@ -12587,9 +12595,9 @@ impl App {
                                         .cloned()
                                         .collect();
                                     if tags_snapshot.is_empty() {
-                                        ui.label(egui::RichText::new("（ピン留めタグなし）").weak());
+                                        ui.label(egui::RichText::new(tr("（ピン留めタグなし）")).weak());
                                     } else {
-                                        ui.menu_button("タグビューで探す", |ui| {
+                                        ui.menu_button(tr("タグビューで探す"), |ui| {
                                             for tag in &tags_snapshot {
                                                 if ui.button(format!("#{}", tag.name)).clicked() {
                                                     self.open_tag_view_for_tag(&tag.name);
@@ -12604,7 +12612,7 @@ impl App {
                                             let resp = ui.add_enabled(has_target, btn);
                                             let clicked = resp.clicked();
                                             resp.context_menu(|ui| {
-                                                if ui.button("このタグで探す").clicked() {
+                                                if ui.button(tr("このタグで探す")).clicked() {
                                                     self.open_tag_view_for_tag(&tag.name);
                                                     ui.close();
                                                 }
@@ -12620,13 +12628,13 @@ impl App {
                         }
                         TopMenuId::Settings => {
                             let settings_menu_commands = &resolved_top_menu.commands;
-                            let response = ui.menu_button(TopMenuId::Settings.label(), |ui| {
+                            let response = ui.menu_button(tr(TopMenuId::Settings.label()), |ui| {
                                 if settings_menu_commands
                                     .contains(&MenuCommandId::SettingsAlwaysOnTop)
                                 {
                                     let mut checked = self.settings.always_on_top;
                                     if ui
-                                        .checkbox(&mut checked, &settings_always_on_top_menu_label)
+                                        .checkbox(&mut checked, tr_owned(&settings_always_on_top_menu_label))
                                         .changed()
                                     {
                                         self.set_always_on_top(ctx, checked, crate::app::ActionSurface::MainWindow);
@@ -12634,26 +12642,26 @@ impl App {
                                     }
                                     ui.separator();
                                 }
-                                ui.menu_button("サムネイル列数", |ui| {
+                                ui.menu_button(tr("サムネイル列数"), |ui| {
                                     for cols in
                                         crate::settings::MIN_GRID_COLS..=crate::settings::MAX_GRID_COLS
                                     {
                                         let checked = self.settings.grid_cols == cols;
                                         let prefix = if checked { "✓ " } else { "  " };
-                                        if ui.button(format!("{prefix}{cols} 列")).clicked() {
+                                        if ui.button(format!("{prefix}{cols} {}", tr("列"))).clicked() {
                                             self.settings.grid_cols = cols;
                                             settings_changed = true;
                                             ui.close();
                                         }
                                     }
                                 });
-                                ui.menu_button("サムネイル比率", |ui| {
+                                ui.menu_button(tr("サムネイル比率"), |ui| {
                                     // 「自動」項目を先頭に表示。auto 中はチェック、再選択で再評価。
                                     let auto_checked = self.settings.thumb_aspect_auto;
                                     let auto_label = if let Some(current) = self.auto_aspect.current {
-                                        format!("自動 ({})", current.label())
+                                        format!("{} ({})", tr("自動"), tr(current.label()))
                                     } else {
-                                        "自動".to_string()
+                                        tr("自動").to_string()
                                     };
                                     let auto_prefix = if auto_checked { "✓ " } else { "  " };
                                     if ui.button(format!("{auto_prefix}{auto_label}")).clicked() {
@@ -12684,7 +12692,7 @@ impl App {
                                         let checked = !self.settings.thumb_aspect_auto
                                             && self.settings.thumb_aspect == aspect;
                                         let prefix = if checked { "✓ " } else { "  " };
-                                        if ui.button(format!("{prefix}{}", aspect.label())).clicked() {
+                                        if ui.button(format!("{prefix}{}", tr(aspect.label()))).clicked() {
                                             // 個別比率クリック → Manual に切替。scroll 補正も適用。
                                             if self.settings.thumb_aspect_auto
                                                 || self.settings.thumb_aspect != aspect
@@ -12703,16 +12711,16 @@ impl App {
                                     // disabled 専用ツールチップで理由を出す。
                                     let _response = ui.add_enabled(
                                         false,
-                                        egui::Button::new(format!(
-                                            "ソート順: {}",
-                                            reason.short_label()
+                                        egui::Button::new(tr("ソート順: {}").replace(
+                                            "{}",
+                                            tr(reason.short_label()),
                                         )),
                                     )
-                                    .on_disabled_hover_text(reason.tooltip());
+                                    .on_disabled_hover_text(tr(reason.tooltip()));
                                     #[cfg(test)]
                                     SORT_CONTROL_TEST_RESPONSES.with(|responses| responses.borrow_mut().push(("menu", _response.enabled())));
                                 } else {
-                                    ui.menu_button("ソート順", |ui| {
+                                    ui.menu_button(tr("ソート順"), |ui| {
                                         // Keep scan controls reachable while a details header
                                         // owns sorting, just as in the toolbar/facet popup.
                                         ui.add_enabled_ui(sort_lock.is_none(), |ui| {
@@ -12752,12 +12760,12 @@ impl App {
                                             let disabled_reason = self.listing_sort_capabilities().disabled_reason(order);
                                             let resp = ui.add_enabled(
                                                 disabled_reason.is_none(),
-                                                egui::Button::new(format!("{prefix}{}", order.label())),
+                                                egui::Button::new(format!("{prefix}{}", tr(order.label()))),
                                             );
                                             let resp = if let Some(reason) = disabled_reason {
-                                                resp.hover_tip_disabled(reason)
+                                                resp.hover_tip_disabled(tr(reason))
                                             } else {
-                                                resp.on_hover_text(self.sort_order_tooltip(order, checked))
+                                                resp.on_hover_text(tr(&self.sort_order_tooltip(order, checked)))
                                             };
                                             match sort_control_decision(resp.clicked(), checked, order, self.folder_order.manual_active()) {
                                                 SortControlDecision::Reload => {
@@ -12795,7 +12803,7 @@ impl App {
                                             ] {
                                                 let checked = self.rating_view_sort == sort;
                                                 let prefix = if checked { "✓ " } else { "  " };
-                                                if ui.button(format!("{prefix}{}", sort.label())).clicked()
+                                                if ui.button(format!("{prefix}{}", tr(sort.label()))).clicked()
                                                 {
                                                     self.set_rating_view_sort(sort);
                                                     ui.close();
@@ -12804,14 +12812,14 @@ impl App {
                                         }
                                         if self.items_are_subfolder_expansion_view {
                                             ui.separator();
-                                            ui.label("サブ展開の並び単位");
+                                            ui.label(tr("サブ展開の並び単位"));
                                             for &mode in crate::settings::SubfolderExpansionOrder::all() {
                                                 let checked =
                                                     self.settings.subfolder_expansion_order == mode;
                                                 let prefix = if checked { "✓ " } else { "  " };
                                                 let resp = ui
-                                                    .button(format!("{prefix}{}", mode.label()))
-                                                    .on_hover_text(mode.description());
+                                                    .button(format!("{prefix}{}", tr(mode.label())))
+                                                    .on_hover_text(tr(mode.description()));
                                                 if resp.clicked() && !checked {
                                                     self.settings.subfolder_expansion_order = mode;
                                                     sort_changed = true;
@@ -12827,7 +12835,7 @@ impl App {
                                         }
                                     });
                                 }
-                                ui.menu_button("スケーリング", |ui| {
+                                ui.menu_button(tr("スケーリング"), |ui| {
                                     for scale in crate::settings::ui_scale_factor_steps() {
                                         let checked = (self.settings.ui_scale_factor - scale).abs()
                                             < f32::EPSILON;
@@ -12847,7 +12855,7 @@ impl App {
                                     match command {
                                         MenuCommandId::SettingsThumbnailCache => {
                                             if ui
-                                                .button(&settings_thumbnail_cache_menu_label)
+                                                .button(tr_owned(&settings_thumbnail_cache_menu_label))
                                                 .clicked()
                                             {
                                                 let cache_dir = crate::catalog::default_cache_dir();
@@ -12870,14 +12878,14 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::SettingsArchiveCache => {
-                                            if ui.button(&settings_archive_cache_menu_label).clicked()
+                                            if ui.button(tr_owned(&settings_archive_cache_menu_label)).clicked()
                                             {
                                                 self.open_archive_cache_manager();
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::SettingsEpubCache => {
-                                            if ui.button(&settings_epub_cache_menu_label).clicked()
+                                            if ui.button(tr_owned(&settings_epub_cache_menu_label)).clicked()
                                             {
                                                 self.open_epub_cache_manager();
                                                 ui.close();
@@ -12885,7 +12893,7 @@ impl App {
                                         }
                                         MenuCommandId::SettingsThumbnailQuality => {
                                             if ui
-                                                .button(&settings_thumbnail_quality_menu_label)
+                                                .button(tr_owned(&settings_thumbnail_quality_menu_label))
                                                 .clicked()
                                             {
                                                 self.open_thumb_quality_dialog(ctx);
@@ -12893,14 +12901,14 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::SettingsStats => {
-                                            if ui.button(&settings_stats_menu_label).clicked() {
+                                            if ui.button(tr_owned(&settings_stats_menu_label)).clicked() {
                                                 self.show_stats_dialog = true;
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::SettingsResetRotation => {
                                             ui.separator();
-                                            if ui.button(&settings_reset_rotation_menu_label).clicked()
+                                            if ui.button(tr_owned(&settings_reset_rotation_menu_label)).clicked()
                                             {
                                                 self.show_rotation_reset_confirm = true;
                                                 ui.close();
@@ -12908,7 +12916,7 @@ impl App {
                                         }
                                         MenuCommandId::SettingsRestoreSettings => {
                                             ui.separator();
-                                            if ui.button(&settings_restore_menu_label).clicked() {
+                                            if ui.button(tr_owned(&settings_restore_menu_label)).clicked() {
                                                 // 2026-05-17: settings.db のバックアップから復元する UI。
                                                 // 起動時の自動 boot recovery で救えなかった場合、ユーザーが
                                                 // 過去 10 世代を選んで巻き戻せるようにする (= 完全リセットも可)。
@@ -12919,7 +12927,7 @@ impl App {
                                         MenuCommandId::SettingsOperationCustomize => {
                                             ui.separator();
                                             if ui
-                                                .button(&settings_operation_customize_menu_label)
+                                                .button(tr_owned(&settings_operation_customize_menu_label))
                                                 .clicked()
                                             {
                                                 self.show_operation_customize = true;
@@ -12927,14 +12935,13 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::SettingsRefBoard => {
-                                            if ui.button(self.keymap.menu_command_label(MenuCommandId::SettingsRefBoard)).clicked() {
+                                            if ui.button(tr_owned(&self.keymap.menu_command_label(MenuCommandId::SettingsRefBoard))).clicked() {
                                                 self.open_ref_board_settings();
                                                 ui.close();
                                             }
                                         }
                                         MenuCommandId::SettingsPreferences => {
-                                            if ui.button(&settings_preferences_menu_label).clicked()
-                                            {
+                                            if ui.button(settings_preferences_menu_label.as_str()).clicked() {
                                                 self.show_preferences = true;
                                                 ui.close();
                                             }
@@ -12942,7 +12949,7 @@ impl App {
                                         MenuCommandId::SettingsRemoteConnection => {
                                             ui.separator();
                                             if ui
-                                                .button(&help_remote_connection_menu_label)
+                                                .button(tr_owned(&help_remote_connection_menu_label))
                                                 .clicked()
                                             {
                                                 self.open_remote_connection_dialog();
@@ -12950,7 +12957,7 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::SettingsAgentIntegration => {
-                                            if ui.button(&settings_agent_integration_menu_label).clicked() {
+                                            if ui.button(tr_owned(&settings_agent_integration_menu_label)).clicked() {
                                                 self.open_agent_integration_dialog();
                                                 ui.close();
                                             }
@@ -12965,7 +12972,7 @@ impl App {
                                 // 隠すとツールバー自体が消えて右クリックの入口が無くなる (Codex P2)。
                                 // この常設メニューを最後の砦にして、いつでも再表示・既定化できるようにする。
                                 // 「既定に戻す」は影響が大きいのでここ (設定メニュー) にだけ出す (show_reset=true)。
-                                ui.menu_button("ツールバー", |ui| {
+                                ui.menu_button(tr("ツールバー"), |ui| {
                                     // 通常のサブメニューは外側クリックで閉じるため、右クリック設定
                                     // popup 専用の明示的な × は出さない。
                                     self.draw_toolbar_visibility_menu(ui, true, false);
@@ -12979,12 +12986,12 @@ impl App {
                         }
                         TopMenuId::Help => {
                             let help_menu_commands = &resolved_top_menu.commands;
-                            let response = ui.menu_button(TopMenuId::Help.label(), |ui| {
+                            let response = ui.menu_button(tr(TopMenuId::Help.label()), |ui| {
                                 let mut update_check_drawn = false;
                                 for &command in help_menu_commands {
                                     match command {
                                         MenuCommandId::HelpOpenManual => {
-                                            if ui.button(&help_open_manual_menu_label).clicked() {
+                                            if ui.button(tr_owned(&help_open_manual_menu_label)).clicked() {
                                                 let url =
                                                     crate::ui_helpers::manual_url("index.html", None);
                                                 crate::ui_helpers::open_url(&url);
@@ -12993,18 +13000,18 @@ impl App {
                                         }
                                         MenuCommandId::HelpAskManual => {
                                             let label = self.keymap.menu_command_label(MenuCommandId::HelpAskManual);
-                                            if ui.button(label).clicked() {
+                                            if ui.button(tr_owned(&label)).clicked() {
                                                 ui.close();
                                                 self.open_help_ask(ctx);
                                             }
                                         }
                                         MenuCommandId::HelpAskAi => {
                                             let label = self.keymap.menu_command_label(MenuCommandId::HelpAskAi);
-                                            ui.menu_button(label, |ui| self.draw_ask_ai_menu(ui));
+                                            ui.menu_button(tr_owned(&label), |ui| self.draw_ask_ai_menu(ui));
                                         }
                                         MenuCommandId::HelpOpenLogs => {
                                             ui.separator();
-                                            if ui.button(&help_open_logs_menu_label).clicked() {
+                                            if ui.button(tr_owned(&help_open_logs_menu_label)).clicked() {
                                                 let dir = crate::data_dir::logs_dir();
                                                 let _ = std::fs::create_dir_all(&dir);
                                                 crate::ui_helpers::open_external_player(&dir);
@@ -13015,11 +13022,11 @@ impl App {
                                             if ui
                                                 .add_enabled(
                                                     !checking,
-                                                    egui::Button::new(if checking {
+                                                    egui::Button::new(tr(if checking {
                                                         "更新を確認中…"
                                                     } else {
                                                         "更新を確認…"
-                                                    }),
+                                                    })),
                                                 )
                                                 .clicked()
                                             {
@@ -13030,9 +13037,9 @@ impl App {
                                         }
                                         MenuCommandId::HelpShowWhatsNew => {
                                             if ui
-                                                .button(&help_show_whats_new_menu_label)
+                                                .button(tr_owned(&help_show_whats_new_menu_label))
                                                 .on_hover_text(
-                                                    "このバージョンの主な変更点をもう一度表示します",
+                                                    tr("このバージョンの主な変更点をもう一度表示します"),
                                                 )
                                                 .clicked()
                                             {
@@ -13041,7 +13048,7 @@ impl App {
                                             }
                                         }
                                         MenuCommandId::HelpAbout => {
-                                            if ui.button(&help_about_menu_label).clicked() {
+                                            if ui.button(tr_owned(&help_about_menu_label)).clicked() {
                                                 self.show_about_dialog = true;
                                                 ui.close();
                                             }
@@ -13055,11 +13062,11 @@ impl App {
                                     if ui
                                         .add_enabled(
                                             !checking,
-                                            egui::Button::new(if checking {
+                                            egui::Button::new(tr(if checking {
                                                 "更新を確認中…"
                                             } else {
                                                 "更新を確認…"
-                                            }),
+                                            })),
                                         )
                                         .clicked()
                                     {
@@ -13082,16 +13089,16 @@ impl App {
                         let resp = ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new(format!("🔔 新バージョン {tag}"))
+                                    egui::RichText::new(tr("🔔 新バージョン {tag}").replace("{tag}", &tag))
                                         .color(egui::Color32::from_rgb(100, 170, 100))
                                         .size(12.0),
                                 )
                                 .fill(egui::Color32::from_rgb(40, 70, 40)),
                             )
-                            .hover_tip(
+                            .hover_tip(tr(
                                 "新しいバージョンがリリースされています。\n\
                                      クリックで詳細を表示します。",
-                            );
+                            ));
                         if resp.clicked() {
                             self.show_update_dialog = true;
                         }
