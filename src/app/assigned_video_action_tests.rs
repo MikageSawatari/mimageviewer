@@ -1228,6 +1228,132 @@ fn assigned_native_pending_drain_key_and_browser_use_same_source_and_target() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+fn install_prep_1406_public_scan(app: &mut App) {
+    let key = app.normalize_key_for_player(0).unwrap();
+    app.playback_preparation = Some(prep::PlaybackPreparation {
+        owner_context_id: app.projected_viewer_context_id(),
+        fs_idx: 0,
+        file_path: key.file_path,
+        stream_index: key.stream_index,
+        resume_owed: false,
+        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress: std::sync::Arc::new(
+                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+            ),
+            rx: std::sync::mpsc::channel().1,
+            target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+            provisional_result: None,
+            _join: None,
+        }),
+    });
+    assert!(app.preparation_blocks_input(0));
+}
+
+#[test]
+fn prep_1406_public_delivery_modal_off_only_and_existing_navigation() {
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    for (action, enabled) in [
+        (KeyAction::VideoNormalizeToggle, true),
+        (KeyAction::VideoNormalizeToggle, false),
+        (KeyAction::VideoAudioEffectsToggle, true),
+        (KeyAction::VideoPrevFile, true),
+        (KeyAction::VideoNextFile, true),
+        (KeyAction::FsVideoScriptSlot1, true),
+    ] {
+        for entry in 0..8 {
+            let ctx = egui::Context::default();
+            let mut app = public_ready(action, false);
+            app.settings.audio_normalize_enabled = enabled;
+            install_prep_1406_public_scan(&mut app);
+            if action == KeyAction::FsVideoScriptSlot1 {
+                use crate::operation_script::{CompiledOperationScript, OperationScriptState};
+                app.settings.operation_script_enabled = true;
+                app.operation_script.state = OperationScriptState::Ready(Box::new(
+                    CompiledOperationScript::compile("fn slots() { [#{slot:1,label:\"mute\",run:\"entry\"}] }\nfn entry(s) { [\"VideoMute\"] }").unwrap()
+                ));
+            }
+            let navigation = matches!(action, KeyAction::VideoPrevFile | KeyAction::VideoNextFile);
+            let (request_tx, request_rx) = std::sync::mpsc::channel();
+            let (_result_tx, result_rx) = std::sync::mpsc::channel();
+            if navigation {
+                let other_path = app.tmp.path().join("other.mp4");
+                app.items.push(GridItem::Video(other_path));
+                app.rebuild_page_identities_for_test();
+                app.visible_indices = if action == KeyAction::VideoPrevFile {
+                    vec![1, 0]
+                } else {
+                    vec![0, 1]
+                };
+                app.details_order = app.visible_indices.clone();
+                app.media_navigation_resolver = Some(crate::app::MediaNavigationResolver {
+                    request_tx,
+                    result_rx,
+                    next_request_id: 0,
+                });
+            }
+            let before = public_snapshot(&mut app);
+            let seq = app.input_seq;
+            public_pass(&mut app, &ctx, entry, false);
+            if navigation {
+                let allowed = matches!(entry, 0 | 6 | 7);
+                assert_eq!(
+                    request_rx.try_recv().is_ok(),
+                    allowed,
+                    "{action:?} {}",
+                    PUBLIC_ENTRIES[entry]
+                );
+                assert_eq!(app.media_navigation_pending.is_some(), allowed);
+            }
+            let off = action == KeyAction::VideoNormalizeToggle && enabled;
+            assert_eq!(
+                app.settings.audio_normalize_enabled,
+                enabled && !off,
+                "{action:?} {}",
+                PUBLIC_ENTRIES[entry]
+            );
+            if off {
+                assert!(
+                    app.playback_preparation.is_none(),
+                    "{}",
+                    PUBLIC_ENTRIES[entry]
+                );
+            } else if (1..=5).contains(&entry)
+                || !matches!(action, KeyAction::VideoPrevFile | KeyAction::VideoNextFile)
+            {
+                assert!(app.playback_preparation.is_some());
+                assert_eq!(
+                    public_snapshot(&mut app),
+                    before,
+                    "{action:?} {}",
+                    PUBLIC_ENTRIES[entry]
+                );
+                if (1..=5).contains(&entry) {
+                    assert_eq!(app.input_seq, seq, "{action:?} {}", PUBLIC_ENTRIES[entry]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn prep_1406_modal_browser_key_repeat_stays_blocked() {
+    let mut app = public_ready(KeyAction::VideoNormalizeToggle, false);
+    install_prep_1406_public_scan(&mut app);
+    let ctx = egui::Context::default();
+    for vk in [0xa6, 0xa7] {
+        let mut event = native_key(true);
+        event.virtual_key = vk;
+        assert_eq!(
+            app.dispatch_native_video_key_event(&ctx, 0, event),
+            NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal)
+        );
+        assert!(app.settings.audio_normalize_enabled);
+        assert!(app.playback_preparation.is_some());
+    }
+}
+
 #[test]
 fn normalize_toggle_1377_native_public_entries_and_shell_admission() {
     let _serial = crate::key_input::lock_test_input();

@@ -40992,9 +40992,11 @@ impl App {
         }
         #[cfg(windows)]
         if self.music_normalize_off_allowed(ctx, fs_idx, KeyAction::VideoNormalizeToggle)
-            && self
-                .keymap
-                .consume_action_no_repeat(ctx, KeyAction::VideoNormalizeToggle)
+            && self.keymap.consume_action_no_repeat_filtered(
+                ctx,
+                KeyAction::VideoNormalizeToggle,
+                |chord| self.music_preparation_norm_key_admitted(chord),
+            )
         {
             return self.execute_egui_media_key_action(
                 ctx,
@@ -41341,14 +41343,7 @@ impl App {
             && self.music_vst_shell.is_none()
             && !self.video_audio_vst_active_for(fs_idx)
         {
-            for action in [
-                KeyAction::VideoSpeedUp,
-                KeyAction::VideoSpeedDown,
-                KeyAction::VideoSpeedFineUp,
-                KeyAction::VideoSpeedFineDown,
-                KeyAction::VideoSpeedReset,
-                KeyAction::VideoSpeedCycle,
-            ] {
+            for action in Self::music_playback_speed_actions() {
                 if self.keymap.consume_action_no_repeat(ctx, action) {
                     self.execute_egui_media_key_action(
                         ctx,
@@ -48658,6 +48653,10 @@ impl App {
             FsCanvasClickAction::CloseViewer => close = true,
             FsCanvasClickAction::ResetTransform => self.reset_fs_canvas_transform(),
             FsCanvasClickAction::ToggleVideo(idx) => {
+                #[cfg(windows)]
+                if self.toggle_preparation_playback_intent(idx) {
+                    return close;
+                }
                 if let Some(player) = self.fs_video_player(idx) {
                     player.toggle_play();
                 }
@@ -70008,6 +70007,62 @@ impl App {
         self.music_timeline_reanchor_playhead_once = true;
         self.settings.save();
         true
+    }
+
+    #[cfg(windows)]
+    fn music_playback_speed_actions() -> [KeyAction; 6] {
+        [
+            KeyAction::VideoSpeedUp,
+            KeyAction::VideoSpeedDown,
+            KeyAction::VideoSpeedFineUp,
+            KeyAction::VideoSpeedFineDown,
+            KeyAction::VideoSpeedReset,
+            KeyAction::VideoSpeedCycle,
+        ]
+    }
+
+    /// The modal exception must not take a chord owned by an earlier music
+    /// operation or a rating/fixed viewer key.
+    #[cfg(windows)]
+    fn music_preparation_norm_key_admitted(&self, chord: crate::keymap::Chord) -> bool {
+        if self.keymap.rating_has_chord(chord)
+            || (self.viewer_session_is_detached()
+                && chord == crate::keymap::Chord::key(crate::keymap::KeyName::Enter))
+        {
+            return false;
+        }
+        if self.music_vst_shell.is_none()
+            && !self
+                .fullscreen_idx
+                .is_some_and(|idx| self.video_audio_vst_active_for(idx))
+            && Self::music_playback_speed_actions()
+                .into_iter()
+                .any(|action| self.keymap.action_has_chord(action, chord))
+        {
+            return false;
+        }
+        ![
+            KeyAction::HelpShowContextShortcuts,
+            KeyAction::VideoAddToCollectionTarget,
+            KeyAction::VideoCloseFullscreen,
+            KeyAction::VideoToggleAudioMode,
+            KeyAction::VideoNextAudioTrack,
+            KeyAction::VideoPlayPause,
+            KeyAction::VideoBookmark,
+            KeyAction::VideoLoop,
+            KeyAction::VideoAbRepeat,
+            KeyAction::VideoAbRepeatSetStart,
+            KeyAction::VideoAbRepeatSetEnd,
+            KeyAction::VideoAbRepeatClear,
+            KeyAction::VideoSeekStart,
+            KeyAction::VideoMarkerPrev,
+            KeyAction::VideoMarkerNext,
+            KeyAction::VideoVolumeUp,
+            KeyAction::VideoVolumeDown,
+            KeyAction::VideoAudioEffectsToggle,
+        ]
+        .into_iter()
+        .any(|action| self.keymap.action_has_chord(action, chord))
     }
 
     fn music_fullscreen_editor_or_modal_blocks_input(

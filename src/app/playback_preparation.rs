@@ -67,6 +67,10 @@ impl PlaybackPreparation {
         }
     }
 
+    pub(super) fn holds_playback(&self) -> bool {
+        self.blocks_input() || self.resume_owed
+    }
+
     fn cancel(&self) {
         match &self.step {
             PreparationStep::Normalize(scan) => scan.cancel.store(true, Ordering::Release),
@@ -284,7 +288,7 @@ impl App {
                 "scan_provisional",
             );
             let selected = player.applied_audio_stream_index() == Some(stream);
-            if selected {
+            if selected || !preparation.resume_owed {
                 release_preparation_playback(player, preparation.resume_owed);
             }
             let preparation = self.playback_preparation.as_mut().unwrap();
@@ -499,6 +503,6 @@ thread_local! {
 }
 
 #[cfg(all(test, windows))]
-pub(super) fn take_preparation_resume_calls() -> usize {
+pub(crate) fn take_preparation_resume_calls() -> usize {
     PREPARATION_RESUME_CALLS.with(|calls| calls.replace(0))
 }

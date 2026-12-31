@@ -72441,6 +72441,7 @@ mod still_window_mode_key_tests {
         let path = app.tmp.path().join("prep-same-source.mp4");
         app.settings.audio_normalize_enabled = true;
         push_image(&mut app, r"C:\pics\first.jpg");
+        push_image(&mut app, r"C:\pics\second.jpg");
         let key = normalize_1431_install_unmeasured(&mut app, path.clone(), false);
         let mut preparation = normalize_scan_state_for_test(key.fs_idx, path.clone());
         preparation.owner_context_id = app.projected_viewer_context_id();
@@ -72448,11 +72449,23 @@ mod still_window_mode_key_tests {
         app.playback_preparation = Some(preparation);
         let owner = app.stash_mounted_and_start_fresh("prep_1406_same_source");
         push_image(&mut app, r"C:\pics\first.jpg");
+        push_image(&mut app, r"C:\pics\second.jpg");
         let sibling = normalize_1431_install_unmeasured(&mut app, path, false);
         assert_eq!(sibling.fs_idx, key.fs_idx);
         assert!(!app.preparation_blocks_input(sibling.fs_idx));
 
+        app.current_folder = Some(app.tmp.path().to_path_buf());
+        app.visible_indices = vec![1, sibling.fs_idx, 0];
+        app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(
+            app.playback_preparation.as_ref().unwrap().fs_idx,
+            key.fs_idx
+        );
+        assert!(!cancel.load(Ordering::Acquire));
+        // Remove the sibling's preceding item without changing the original owner's index.
         app.remove_items_batch(&[0]);
+        assert_eq!(app.fullscreen_idx, Some(0));
         assert_eq!(
             app.playback_preparation.as_ref().unwrap().fs_idx,
             key.fs_idx
@@ -72460,7 +72473,15 @@ mod still_window_mode_key_tests {
         assert!(!cancel.load(Ordering::Acquire));
         app.close_fullscreen();
         assert!(!cancel.load(Ordering::Acquire));
-        app.remove_items_batch(&[0]);
+        let sibling_idx = app
+            .items
+            .iter()
+            .position(|item| {
+                matches!(item,
+            GridItem::Video(path) if path == &sibling.file_path)
+            })
+            .unwrap();
+        app.remove_items_batch(&[sibling_idx]);
         assert_eq!(
             app.playback_preparation.as_ref().unwrap().owner_context_id,
             owner

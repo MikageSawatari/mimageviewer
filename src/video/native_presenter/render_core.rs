@@ -6324,6 +6324,7 @@ impl Drop for KeyedMutexReadGuard {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NativeOverlayInputRouting {
     pub wants_pointer_input: bool,
+    pub normalize_scanning: bool,
     pub wants_keyboard_input: bool,
     pub text_input_active: bool,
     /// ParkedLive の inert/dimmed HUD。ボタン機能は App 側 filter で実行されないため、
@@ -7701,6 +7702,15 @@ impl NativeOverlayInputRouting {
             }
             NativeEvent::MouseMove(_) | NativeEvent::MouseLeave => {
                 !self.wants_pointer_input && !self.modal_dialog_active
+            }
+            // The measuring board covers the whole surface, so the pointer is always over it.
+            // App decides which assignment of these buttons may run meanwhile.
+            NativeEvent::MouseButton(button)
+                if self.normalize_scanning
+                    && button.button
+                        != crate::video::native_window::NativeVideoMouseButton::Left =>
+            {
+                self.hud_dimmed || !self.modal_dialog_active
             }
             NativeEvent::MouseButton(_) => {
                 self.hud_dimmed || (!self.wants_pointer_input && !self.modal_dialog_active)
@@ -16394,6 +16404,7 @@ impl NativeEguiOverlayState {
     fn input_routing(&self) -> NativeOverlayInputRouting {
         NativeOverlayInputRouting {
             wants_pointer_input: self.wants_pointer_input,
+            normalize_scanning: self.normalize_state.ui_state.modal_active(),
             wants_keyboard_input: self.wants_keyboard_input,
             text_input_active: self.text_input_active(),
             hud_dimmed: self.hud_dimmed,
@@ -23583,6 +23594,7 @@ mod chrome_suppression_interaction_tests {
 
         fn focused_hud_routing(pointer: bool) -> NativeOverlayInputRouting {
             NativeOverlayInputRouting {
+                normalize_scanning: false,
                 wants_pointer_input: pointer,
                 wants_keyboard_input: true,
                 text_input_active: false,
@@ -27288,6 +27300,72 @@ mod chrome_suppression_interaction_tests {
             assert_eq!(target.state.render_count, 0);
             assert_eq!(target.state.seek_strip_committed_inventory, previous);
             assert!(target.state.seek_strip_pending_inventory.is_none());
+        }
+    }
+
+    #[test]
+    fn prep_1406_overlay_board_forwards_only_extra_and_middle_button_paths() {
+        use crate::video::native_window::{
+            NativeVideoMouseButton as B, NativeVideoMouseButtonEvent,
+        };
+        use crate::video::normalize_types::{NormalizeOverlayState, NormalizeUiState};
+        for scanning in [false, true] {
+            for dialog in [false, true] {
+                for button in [B::Middle, B::Extra1, B::Extra2, B::Left, B::Right] {
+                    let mut target = CpuOverlayBatchTarget::new(false);
+                    if scanning {
+                        target.state.set_normalize_state(NormalizeOverlayState {
+                            ui_state: NormalizeUiState::Scanning,
+                            progress: Some(Default::default()),
+                            ..Default::default()
+                        });
+                    }
+                    if dialog {
+                        target
+                            .state
+                            .set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+                        target.state.shortcut_help_open = true;
+                    }
+                    for _ in 0..3 {
+                        frame(&mut target.state);
+                    }
+                    let event = NativeVideoWindowEvent::MouseButton(NativeVideoMouseButtonEvent {
+                        receipt: crate::mouse_seek_debug::test_receipt(1),
+                        owner: crate::video::native_window::test_mouse_input_owner(),
+                        button,
+                        down: true,
+                        double_click: false,
+                        x: 640,
+                        y: 360,
+                        shift: false,
+                        ctrl: false,
+                        #[cfg(feature = "test-script")]
+                        smoke_metadata: None,
+                    });
+                    let run = run_native_event_batch(&mut target, &[event.clone()]).unwrap();
+                    let NativeOverlayInputDisposition::Routing(routing) = run.event_dispositions[0]
+                    else {
+                        panic!("button must have per-event routing");
+                    };
+                    assert_eq!(routing.normalize_scanning, scanning);
+                    assert_eq!(routing.modal_dialog_active, dialog);
+                    let expected = if dialog {
+                        false
+                    } else if button == B::Right {
+                        true
+                    } else if scanning {
+                        assert!(routing.wants_pointer_input);
+                        button != B::Left
+                    } else {
+                        !routing.wants_pointer_input
+                    };
+                    assert_eq!(
+                        routing.should_forward_to_ui(&event),
+                        expected,
+                        "{button:?} scan={scanning} dialog={dialog}"
+                    );
+                }
+            }
         }
     }
 

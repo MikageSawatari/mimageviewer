@@ -10584,7 +10584,7 @@ impl Keymap {
 
     /// Edit one assignment the way a rebuilt keymap would see it.
     #[cfg(test)]
-    fn set_override_for_test(&mut self, action: KeyAction, chords: Vec<Chord>) {
+    pub(crate) fn set_override_for_test(&mut self, action: KeyAction, chords: Vec<Chord>) {
         self.overrides.insert(action, chords);
         self.resolved_overrides = resolve_yielding_defaults(&self.overrides);
     }
@@ -11060,7 +11060,7 @@ impl Keymap {
         })
     }
 
-    fn action_has_chord(&self, action: KeyAction, chord: Chord) -> bool {
+    pub(crate) fn action_has_chord(&self, action: KeyAction, chord: Chord) -> bool {
         self.effective_chords(action)
             .into_iter()
             .any(|c| c == chord)
@@ -11265,6 +11265,24 @@ impl Keymap {
                 .collect::<Vec<_>>()
                 .join(" / "),
         )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn rating_has_chord(&self, chord: Chord) -> bool {
+        [
+            RatingTargetFamily::Container,
+            RatingTargetFamily::Item,
+            RatingTargetFamily::BookPreferred,
+        ]
+        .into_iter()
+        .any(|family| {
+            rating_actions(family)
+                .iter()
+                .any(|&(action, _)| self.action_has_chord(action, chord))
+                || rating_step_actions(family)
+                    .into_iter()
+                    .any(|(action, _)| self.action_has_chord(action, chord))
+        })
     }
 
     pub fn consume_rating_action(
@@ -11699,9 +11717,36 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
+        self.consume_action_no_repeat_chords(ctx, action, |_| true)
+    }
+
+    /// Consume only a binding that is admitted by the current owner.
+    #[cfg(windows)]
+    pub(crate) fn consume_action_no_repeat_filtered(
+        &self,
+        ctx: &egui::Context,
+        action: KeyAction,
+        allowed: impl Fn(Chord) -> bool,
+    ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
+        let accepted = self.consume_action_no_repeat_chords(ctx, action, allowed);
+        #[cfg(test)]
+        if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return false;
+        }
+        accepted
+    }
+
+    fn consume_action_no_repeat_chords(
+        &self,
+        ctx: &egui::Context,
+        action: KeyAction,
+        allowed: impl Fn(Chord) -> bool,
+    ) -> bool {
         if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
-                if self.consume_chord_no_repeat(ctx, chord) {
+                if allowed(chord) && self.consume_chord_no_repeat(ctx, chord) {
                     #[cfg(windows)]
                     crate::key_debug::record_consumed_action(
                         action,
@@ -11715,7 +11760,7 @@ impl Keymap {
             return false;
         }
         for chord in action.default_chords().iter() {
-            if self.consume_chord_no_repeat(ctx, chord) {
+            if allowed(chord) && self.consume_chord_no_repeat(ctx, chord) {
                 #[cfg(windows)]
                 crate::key_debug::record_consumed_action(
                     action,
@@ -15037,8 +15082,10 @@ mod tests {
         let speed_actions = "KeyAction::VideoSpeedUp,KeyAction::VideoSpeedDown,KeyAction::VideoSpeedFineUp,KeyAction::VideoSpeedFineDown,KeyAction::VideoSpeedReset,KeyAction::VideoSpeedCycle,";
         assert!(
             egui_compact.contains(&format!(
-                "foractionin[{speed_actions}]{{ifself.keymap.consume_action_no_repeat(ctx,action)"
-            )),
+                "fnmusic_playback_speed_actions()->[KeyAction;6]{{[{speed_actions}]}}"
+            )) && egui_compact.contains(
+                "foractioninSelf::music_playback_speed_actions(){ifself.keymap.consume_action_no_repeat(ctx,action)"
+            ),
             "music speed consume route changed"
         );
         assert!(egui_compact.contains(&format!(

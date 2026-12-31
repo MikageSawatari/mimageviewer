@@ -9650,6 +9650,33 @@ impl App {
             ctx, slot, surface, source, false, opened,
         )
     }
+    /// Resolve the same screen-owned or legacy binding used by button delivery.
+    fn resolve_mouse_button_action(
+        &self,
+        context: RingShortcutContext,
+        slot: MouseButtonSlot,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> (crate::assigned_route::AssignmentOrigin, RingActionId) {
+        let screen = self.assignment_screen(context);
+        self.resolve_input_origin(
+            screen,
+            crate::assigned_route::AssignmentSlot::Button(slot),
+            crate::assigned_route::screen_for_context(context),
+            opened,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(super) fn native_mouse_button_allows_norm_off(&self, slot: MouseButtonSlot) -> bool {
+        let context = self.ring_shortcut_context_for_surface(crate::app::ActionSurface::Viewer);
+        let (_, action) = self.resolve_mouse_button_action(
+            context,
+            slot,
+            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+        );
+        matches!(action, RingActionId::Key(key) if self.preparation_allows_norm_off(key))
+    }
+
     pub(crate) fn dispatch_mouse_button_with_repeat_and_screens(
         &mut self,
         ctx: &egui::Context,
@@ -9661,13 +9688,7 @@ impl App {
     ) -> MouseButtonDispatchResult {
         self.note_input_surface(surface);
         let context = self.ring_shortcut_context_for_surface(surface);
-        let screen = self.assignment_screen(context);
-        let (origin, action) = self.resolve_input_origin(
-            screen,
-            crate::assigned_route::AssignmentSlot::Button(slot),
-            crate::assigned_route::screen_for_context(context),
-            opened,
-        );
+        let (origin, action) = self.resolve_mouse_button_action(context, slot, opened);
         if repeat && action.script_slot_key_action().is_some() {
             return MouseButtonDispatchResult::default();
         }
@@ -13723,6 +13744,44 @@ mod tests {
         FAVORITE_PICKER_HELP, GAMEPAD_LIST_VISIBLE_ROWS, GamepadListPickerHeading,
         draw_gamepad_list_picker_overlay_layout, draw_gamepad_ring_picker_overlay_layout,
     };
+
+    #[cfg(windows)]
+    #[test]
+    fn prep_1406_button_resolver_shares_legacy_and_screen_owned_bindings() {
+        use crate::assigned_route::{AssignmentOrigin, NEW_ASSIGNMENT_SCREENS, ScreenAssignments};
+        use crate::keymap::{KeyAction, OperationScreenId as Screen};
+        use crate::ring_shortcut::{MouseButtonSlot, RingActionId, RingShortcutContext};
+        let mut app = crate::app::setup_app_for_test();
+        let norm = RingActionId::Key(KeyAction::VideoNormalizeToggle);
+        app.settings.ring_shortcuts.mouse_buttons_video.back = norm.clone();
+        let (origin, action) = app.resolve_mouse_button_action(
+            RingShortcutContext::VideoFullscreen,
+            MouseButtonSlot::Back,
+            NEW_ASSIGNMENT_SCREENS,
+        );
+        assert_eq!(origin, AssignmentOrigin::Legacy(Screen::Video));
+        assert_eq!(action, norm);
+        app.settings.audio_normalize_enabled = true;
+        app.items = vec![crate::grid_item::GridItem::Image(
+            app.tmp.path().join("binding.png"),
+        )];
+        app.fullscreen_idx = Some(0);
+        app.erase_mode = true;
+        app.settings.ring_shortcuts.screens.insert(
+            Screen::Erase.name().into(),
+            ScreenAssignments {
+                back: Some(RingActionId::None),
+                ..Default::default()
+            },
+        );
+        let (origin, action) = app.resolve_mouse_button_action(
+            RingShortcutContext::ImageFullscreen,
+            MouseButtonSlot::Back,
+            NEW_ASSIGNMENT_SCREENS,
+        );
+        assert_eq!(origin, AssignmentOrigin::Own(Screen::Erase));
+        assert_eq!(action, RingActionId::None);
+    }
 
     #[test]
     fn auto_aspect_gamepad_start_accept_keeps_same_root_guard_and_other_root_navigation() {

@@ -2270,7 +2270,7 @@ impl App {
             state.owner_context_id == self.projected_viewer_context_id()
                 && state.fs_idx == fs_idx
                 && state.stream_index != stream_index
-                && state.blocks_input()
+                && state.holds_playback()
                 && matches!(
                     self.fs_cache.get(&fs_idx),
                     Some(FsCacheEntry::Video { player, .. }) if player.path() == state.file_path.as_path()
@@ -8221,6 +8221,27 @@ impl App {
         }
     }
 
+    /// A transport toggle while the board is visible changes the debt only.
+    #[cfg(windows)]
+    pub(crate) fn toggle_preparation_playback_intent(&mut self, fs_idx: usize) -> bool {
+        if !self.preparation_blocks_input(fs_idx) {
+            return false;
+        }
+        if self
+            .playback_preparation
+            .as_ref()
+            .is_some_and(|preparation| preparation.resume_owed)
+        {
+            self.relinquish_preparation_resume(fs_idx);
+        } else {
+            if let Some(player) = self.fs_video_player(fs_idx) {
+                player.register_playback_start(crate::video::PlaybackStartOrigin::UserPlay);
+            }
+            self.mark_existing_normalize_scan_for_deferred_play(fs_idx);
+        }
+        true
+    }
+
     #[cfg(windows)]
     pub(super) fn handle_native_video_toggle_play_command(
         &mut self,
@@ -8230,13 +8251,7 @@ impl App {
         if self.fullscreen_idx != Some(fs_idx) {
             return;
         }
-        if self.preparation_blocks_input(fs_idx)
-            && self
-                .playback_preparation
-                .as_ref()
-                .is_some_and(|preparation| preparation.resume_owed)
-        {
-            self.relinquish_preparation_resume(fs_idx);
+        if self.toggle_preparation_playback_intent(fs_idx) {
             self.mark_native_video_hud_activity(ctx);
             return;
         }
@@ -14034,7 +14049,9 @@ impl App {
                 }
             }
             KeyAction::VideoPlayPause => {
-                if surface != EguiMusic && self.video_tile_mode_active {
+                if surface != Native && self.toggle_preparation_playback_intent(fs_idx) {
+                    // The preparation owns the pending play intent.
+                } else if surface != EguiMusic && self.video_tile_mode_active {
                     if !self.play_selected_video_tile(ctx, fs_idx) {
                         return rejected();
                     }
@@ -14323,12 +14340,24 @@ impl App {
                 return Some(action);
             }
         }
+        for action in [
+            KeyAction::VideoVolumeUp,
+            KeyAction::VideoVolumeDown,
+            KeyAction::VideoAudioEffectsToggle,
+            KeyAction::VideoNormalizeToggle,
+        ] {
+            if (!key.repeat
+                || matches!(
+                    action,
+                    KeyAction::VideoVolumeUp | KeyAction::VideoVolumeDown
+                ))
+                && matches(action)
+            {
+                return Some(action);
+            }
+        }
         if plain_arrow {
             for action in [
-                KeyAction::VideoVolumeUp,
-                KeyAction::VideoVolumeDown,
-                KeyAction::VideoAudioEffectsToggle,
-                KeyAction::VideoNormalizeToggle,
                 KeyAction::VideoMute,
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
@@ -14491,25 +14520,28 @@ impl App {
         // Its priority is resolved above, so a conflicting navigation binding still exits VST.
         let modal_vst_exit =
             video_audio_vst_active && resolved_action == Some(KeyAction::VideoToggleAudioMode);
+        let modal_browser_norm_off = self.preparation_blocks_input(fs_idx)
+            && !key.repeat
+            && resolved_action.is_none()
+            && rating_key.is_none()
+            && match key.virtual_key {
+                0xA6 => self.native_mouse_button_allows_norm_off(
+                    crate::ring_shortcut::MouseButtonSlot::Back,
+                ),
+                0xA7 => self.native_mouse_button_allows_norm_off(
+                    crate::ring_shortcut::MouseButtonSlot::Forward,
+                ),
+                _ => false,
+            };
         if self.preparation_blocks_input(fs_idx)
             && !modal_escape_fixed
             && !modal_vst_exit
+            && !modal_browser_norm_off
             && !resolved_action.is_some_and(|action| {
                 Self::native_video_normalize_allows_action(action)
                     || self.preparation_allows_norm_off(action)
             })
         {
-            // The resolver names this action only for plain arrows. Run it here, so a binding
-            // shared with another action cannot reach that action through the modal.
-            let action = KeyAction::VideoNormalizeToggle;
-            if resolved_action.is_none()
-                && !key.repeat
-                && self.preparation_allows_norm_off(action)
-                && self.keymap.matches_vk_action(action, &key)
-            {
-                self.execute_video_key_action(ctx, fs_idx, action, VideoKeyActionSurface::Native);
-                return NativeVideoKeyOutcome::Action(action);
-            }
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal);
         }
         if key.repeat
@@ -18419,6 +18451,26 @@ impl App {
         event: crate::video::native_window::NativeVideoMouseButtonEvent,
     ) -> Option<super::DetachedCloseOwner> {
         use crate::video::native_window::NativeVideoMouseButton;
+
+        if self.preparation_blocks_input(fs_idx) {
+            use crate::ring_shortcut::MouseButtonSlot;
+            let slot = match event.button {
+                NativeVideoMouseButton::Extra1 => Some(MouseButtonSlot::Back),
+                NativeVideoMouseButton::Extra2 => Some(MouseButtonSlot::Forward),
+                NativeVideoMouseButton::Middle => Some(MouseButtonSlot::Middle),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                if !self.native_mouse_button_allows_norm_off(slot)
+                    || (!event.down && slot != MouseButtonSlot::Middle)
+                {
+                    if slot == MouseButtonSlot::Middle {
+                        self.native_video_middle_press_start = None;
+                    }
+                    return None;
+                }
+            }
+        }
 
         self.mark_native_video_hud_activity(ctx);
         if matches!(
@@ -24237,6 +24289,91 @@ mod configurable_video_seek_dispatch_tests {
         app.handle_cancel_normalize_scan(&ctx, idx);
         assert!(!app.fs_video_player(idx).unwrap().intent_playing());
         assert!(!app.fs_video_player(idx).unwrap().audio_preroll_suspended());
+    }
+
+    #[test]
+    fn prep_1406_track_applied_before_provisional_releases_debt_once() {
+        use super::super::playback_preparation::take_preparation_resume_calls;
+        use crate::app::normalize::NormalizeMessage;
+        let ctx = egui::Context::default();
+        for owed in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let tx = normalize_1229_scan(&mut app, idx);
+            app.playback_preparation.as_mut().unwrap().resume_owed = owed;
+            let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) else {
+                unreachable!()
+            };
+            player.set_opened_audio_stream_for_test(2, 0);
+            take_preparation_resume_calls();
+            tx.send(NormalizeMessage::Provisional(normalize_1229_result()))
+                .unwrap();
+            app.poll_normalize_scan(&ctx);
+            assert_eq!(take_preparation_resume_calls(), 0);
+            assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+            app.cancel_blocking_normalize_scan_for_other_track(idx, 2);
+            assert_eq!(take_preparation_resume_calls(), usize::from(owed));
+            assert_eq!(app.fs_video_player(idx).unwrap().intent_playing(), owed);
+            assert!(!app.fs_video_player(idx).unwrap().audio_preroll_suspended());
+            assert_eq!(app.playback_preparation.is_none(), owed);
+            app.cancel_blocking_normalize_scan_for_other_track(idx, 2);
+            assert_eq!(take_preparation_resume_calls(), 0);
+        }
+    }
+
+    #[test]
+    fn prep_1406_native_modal_norm_does_not_steal_overlapping_keys() {
+        use crate::keymap::{Chord, KeyName};
+        let ctx = egui::Context::default();
+        for other in [
+            Some(KeyAction::RatingItem1),
+            Some(KeyAction::VideoVolumeUp),
+            Some(KeyAction::VideoVolumeDown),
+            Some(KeyAction::VideoAudioEffectsToggle),
+            None,
+        ] {
+            let (mut app, idx) = setup_seek_app();
+            let _tx = normalize_1229_scan(&mut app, idx);
+            let (chord, vk) = if let Some(action) = other {
+                let chord = Chord::key(KeyName::F16);
+                app.keymap.set_override_for_test(action, vec![chord]);
+                (chord, 0x7f)
+            } else {
+                app.viewer_presentation = ViewerPresentation::DetachedWindow;
+                (Chord::key(KeyName::Enter), 0x0d)
+            };
+            app.keymap
+                .set_override_for_test(KeyAction::VideoNormalizeToggle, vec![chord]);
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, idx, native_key(vk, false, false)),
+                NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal)
+            );
+            assert!(app.settings.audio_normalize_enabled);
+            assert!(app.playback_preparation.is_some());
+        }
+    }
+
+    #[test]
+    fn prep_1406_nonmodal_native_volume_and_fx_precede_norm_on_same_key() {
+        use crate::keymap::{Chord, KeyName};
+        let ctx = egui::Context::default();
+        for action in [
+            KeyAction::VideoVolumeUp,
+            KeyAction::VideoVolumeDown,
+            KeyAction::VideoAudioEffectsToggle,
+        ] {
+            let (mut app, idx) = setup_seek_app();
+            app.settings.audio_normalize_enabled = true;
+            for binding in [action, KeyAction::VideoNormalizeToggle] {
+                app.keymap
+                    .set_override_for_test(binding, vec![Chord::key(KeyName::F16)]);
+            }
+            assert_eq!(
+                app.dispatch_native_video_key_event(&ctx, idx, native_key(0x7f, false, false)),
+                NativeVideoKeyOutcome::Action(action)
+            );
+            assert!(app.settings.audio_normalize_enabled);
+            assert!(app.playback_preparation.is_none());
+        }
     }
 
     #[test]
