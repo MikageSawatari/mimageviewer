@@ -57,7 +57,7 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 | 補正 / プリセット / AI アップスケール / 消しゴム | [preset-and-adjustment.md](docs/preset-and-adjustment.md) |
 | 補正レイヤー / ローカル調整 | [local-adjustment-layer-v1.1.0-plan.md](docs/local-adjustment-layer-v1.1.0-plan.md)、[local-adjust-filter-candidates.md](docs/local-adjust-filter-candidates.md) |
 | キー操作 / `consume_key` / `key_pressed` / native VK 判定 | [keymap-spec.md](docs/keymap-spec.md)、[key-customization-impl-plan.md](docs/key-customization-impl-plan.md) |
-| 操作とダイアログの決まり (マウス・ダイアログの形・共通の部品) | `docs/ui-rules.md` (§1.1456 で作成中。できたらリンクにする) |
+| 操作とダイアログの決まり (マウス・ダイアログの形・共通の部品) | [ui-rules.md](docs/ui-rules.md) |
 | UI の見た目・配色 | [ui-snapshot-policy.md](docs/ui-snapshot-policy.md)、レビューは画像を先に見る [ui-review-checklist.md](docs/ui-review-checklist.md) |
 | detached viewer / F12 / 複数ウィンドウ | [detached-rework-plan.md](docs/detached-rework-plan.md) §2。凍結の決まりあり |
 
@@ -118,6 +118,8 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 ## 動きを決めるときは、判断基準に従う
 
 [docs/behavior-principles.md](docs/behavior-principles.md) を先に読む (2026-12-27 利用者指示)。基準 K1〜K5 で決まることは、聞かずに決めて基準の番号を書く。基準に無い・ぶつかる時は、その件だけの答えではなく**基準の改定として**、変わるほかの画面も示して聞く。
+
+- マウスの操作・ダイアログ・共通の部品を作る / 直すときは、[docs/ui-rules.md](docs/ui-rules.md) の決まりと手本に合わせる。外れるなら理由を設計書に書く。
 
 ## 通常の使い方が不便になる変更は、着手前に利用者へ相談する
 

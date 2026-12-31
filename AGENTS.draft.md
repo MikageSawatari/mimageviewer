@@ -79,8 +79,6 @@ user instructions override these defaults.
   paths, is allowed once ClaudeCode and Codex both agree it is not a symptom
   patch, and the change is recorded in that plan's §11. See CLAUDE.md
   "Detached viewer リワーク中のルール".
-- For UI interaction and dialog rules (mouse, dialog types, shared parts), read
-  `docs/ui-rules.md` (being written under backlog 1.1456; skip until it exists).
 - PowerShell 5.1 may mojibake BOM-less UTF-8; use `Get-Content -Encoding UTF8`.
 - Check the current git status before editing. Do not revert or overwrite
   unrelated user changes.
@@ -207,6 +205,8 @@ user instructions override these defaults.
 - UI-change reviews look at the snapshot images first: `docs/ui-review-checklist.md`.
 - Before deciding or reviewing user-visible behavior, read `docs/behavior-principles.md`; cite the principle (K1-K5).
   If none decides it, propose a principle change, not a one-off answer.
+- For mouse actions, dialogs and shared controls, read and follow
+  [docs/ui-rules.md](docs/ui-rules.md) and copy the listed model; state any deviation.
 - Run the narrowest relevant tests first, then broaden when the change touches
   shared behavior. During iteration use `scripts/test-focused.ps1` or an
   explicit filter (`cargo check -p mimageviewer --bin mimageviewer-core`,
