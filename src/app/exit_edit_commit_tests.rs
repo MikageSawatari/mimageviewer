@@ -1,5 +1,8 @@
 //! §1.1449: quitting mIV must commit an open conceal or text edit exactly like
 //! leaving the mode. Every quit route ends in `App::on_exit`.
+//!
+//! Not fixed yet. On 2026-12-31 both `*_quit_saves` tests failed (nothing was
+//! saved) and the other three passed.
 
 use super::unreadable_edit_record_tests::{
     fixture, mask_row, materialize_conceal_and_poll, objects, shapes,
