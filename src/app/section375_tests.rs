@@ -356,7 +356,8 @@ fn section1403_book_delete_invalidates_deleted_row_and_keeps_survivor_values() {
                 name: "Book".into(),
                 path: book.clone(),
                 video_paths: Vec::new(),
-                leftover: None,
+                purge_deferred: false,
+                purged_pdf_password_paths: Vec::new(),
                 metadata: crate::books::BookStoreSummary {
                     store_mutations: report.store_mutations,
                     ..Default::default()

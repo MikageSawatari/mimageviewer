@@ -249,7 +249,8 @@ fn book_video_completion_delete_and_undo_purge_successful_paths_only() {
                 name: "delete-book".into(),
                 path: folder,
                 video_paths: vec![video.clone()],
-                leftover: None,
+                purge_deferred: false,
+                purged_pdf_password_paths: Vec::new(),
                 metadata: BookStoreSummary::default(),
             }
         };
@@ -439,7 +440,8 @@ fn book_video_completion_delete_and_undo_preserve_image_viewers() {
                     name: "viewer-book".into(),
                     path: folder,
                     video_paths,
-                    leftover: None,
+                    purge_deferred: false,
+                    purged_pdf_password_paths: Vec::new(),
                     metadata: BookStoreSummary::default(),
                 }
             };
