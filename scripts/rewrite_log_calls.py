@@ -162,12 +162,33 @@ READ_METHODS = set('''as_ref as_deref as_str as_path as_os_str as_ptr as_bytes
     stage_label device_error_category_label normalize_gain pending_frames
     audio_tx_queued_secs pending_video_pts_span_ms total_audio_buffer_secs
     audio_processed_secs audio_raw_pending_secs video_pacing_now_secs channels
-    hw_decode_active d3d11va_supported d3d11va_config decoder_name'''.split())
+    hw_decode_active d3d11va_supported d3d11va_config decoder_name
+    hex model_id as_saved display_label output path hresult_hex vram_budget_mode
+    aspect_layout current_viewer_session_is_detached_or_switching
+    detached_viewer_window_id log_label item_id log_name job_id missing_suspected
+    canonical_name log_reason active released is_preview origin
+    work_admission_label viewer_navigation_order allocated_cpu_buffers
+    cumulative_frame_nr name_width_auto pos offset travel_y owner clip_rect
+    undo_len redo_len total_latency_samples bytes_read ch_layout description
+    process_id decode_ms record_count collection_id generation edit_result_generation_observed
+    requested_position input_kind source_texture_id paint_texture_id page_turn_destination
+    viewer_unit_mode pixels_per_point current_erase_result_key
+    audio_preroll_suspended clamped_audio_normalize_target_lufs_milli
+    last_displayed_pts_secs native_committed_generation playback_speed applied_gain_db
+    is_enabled active_slot_count rejected needs_postprocessing reserved_bytes
+    source_size cached_latency_samples_value worker_count is_ok_and ok
+    canvas_size descriptor bypasses_cache scanned reused sequence filter join
+    contains_rect expand intent_playing total_bytes'''.split())
 READ_FUNCTIONS = set('''Some Ok Err from from_secs from_millis from_micros
     from_nanos from_secs_f64 from_secs_f32 from_bits try_from size_of
     min max clamp current_thread_id_num engine_state_code_name elapsed_micros
     active_transition_id fmt_hwnd describe_pending current_thread_priority
-    GetCurrentThreadId GetTickCount64 last_os_error'''.split())
+    GetCurrentThreadId GetTickCount64 last_os_error panicking
+    rgba8_texels_to_bytes rgba8_texture_bytes retained_final_ai_image_bytes
+    color_log_summary viewport_points_to_window_geometry texture_size_texels
+    frame_error_kind message_name device_type_label origin_label slot_key_label
+    format_details_layout_debug_rect device_error_category_label pending_video_pts_span_ms
+    book_query_elapsed_ms book_query_terminal_label nav_noop_title seconds'''.split())
 READ_MACROS = {'format', 'stringify', 'file', 'line', 'column', 'module_path', 'cfg', 'matches', 'env'}
 EFFECT_METHODS = {'take', 'pop', 'pop_front', 'pop_back', 'fetch_add', 'fetch_sub', 'swap'}
 
@@ -294,6 +315,16 @@ class Rewrite:
         if w[a:b] in (['Value', '::', 'Null'], ['serde_json', '::', 'Value', '::', 'Null']):
             return 'None::<u64>'
         for i in range(a+1, b-2):
+            if w[i:i+3] != ['.', 'map', '('] or i+2 not in self.pairs:
+                continue
+            close = self.pairs[i+2]
+            if w[close+1:close+4] != ['.', 'unwrap_or', '('] or self.pairs.get(close+3) != b-1:
+                continue
+            null = w[close+4:b-1]
+            convert = w[i+3:close]
+            if null in (['Value', '::', 'Null'], ['serde_json', '::', 'Value', '::', 'Null']) and convert in (['Value', '::', 'from'], ['serde_json', '::', 'Value', '::', 'from']):
+                return self.json_value(a, i)
+        for i in range(a+1, b-2):
             if w[i:i+3] != ['.', 'map_or', '('] or self.pairs.get(i+2) != b-1:
                 continue
             parts = self.args(i+3, b-1)
@@ -328,12 +359,16 @@ class Rewrite:
             if len(parts) != 2:
                 return None, 'field-shape'
             p, q = parts[0]
-            if q != p+1 or self.tokens[p].kind != 'string':
+            if q == p+1 and self.tokens[p].kind == 'string':
+                field_name = w[p]
+            elif q == p+5 and w[p:p+3] == ['stringify', '!', '('] and self.tokens[p+3].kind == 'word' and w[p+4] == ')':
+                field_name = '"' + w[p+3] + '"'
+            else:
                 return None, 'dynamic-field'
             value = self.perf_value(*parts[1])
             if value is None:
                 return None, 'field-value'
-            fields.append(f'{w[p]}: {value}')
+            fields.append(f'{field_name}: {value}')
         header = [cat, kind]
         if key:
             header.append(key[2:])
@@ -412,7 +447,7 @@ def rust_files(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--check', action='store_true', help='Report without editing; fail if rewritable calls remain.')
+    parser.add_argument('--check', action='store_true', help='Report without editing; also fail if rewritable calls remain.')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
     options = parser.parse_args()
     counts = Counter()
@@ -431,7 +466,13 @@ def main():
             path.write_bytes(result.encode(encoding))
     for (owner, reason), count in sorted(counts.items()):
         print(f'{owner}: {reason}: {count}')
-    return int(options.check and any(reason == 'rewritten' for _, reason in counts))
+    undecided = sum(
+        count for (_, reason), count in counts.items() if reason not in {'rewritten', 'legacy-test'}
+    )
+    if undecided:
+        print(f'{undecided} calls above need a manual rewrite.')
+    rewritable = options.check and any(reason == 'rewritten' for _, reason in counts)
+    return int(bool(undecided) or rewritable)
 
 
 if __name__ == '__main__':

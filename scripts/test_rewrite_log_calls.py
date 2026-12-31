@@ -72,6 +72,79 @@ perf::event("ui", "frame", None, 2, &[("name", json!({(name): 1}))]);'''
         expected = 'crate::perf_event!("ui", "start", seq = 0, {"n": n});'
         self.assertEqual(self.rewrite(source)[0], expected)
 
+    def test_option_map_and_static_field_name(self):
+        source = ('perf::event("ui", "start", None, 0, '
+                  '&[(stringify!(status), status.map(Value::from).unwrap_or(Value::Null))]);')
+        expected = 'crate::perf_event!("ui", "start", seq = 0, {"status": status});'
+        self.assertEqual(self.rewrite(source)[0], expected)
+
+    def test_analysis_producer_contracts(self):
+        root = Path(__file__).resolve().parents[1]
+
+        def source(path):
+            return (root / path).read_text(encoding="utf-8")
+
+        def function(path, name):
+            text = source(path)
+            rewrite = Rewrite(text, path)
+            words = rewrite.words
+            start = next(i for i in range(len(words) - 1)
+                         if words[i:i + 2] == ["fn", name])
+            body = next(i for i in range(start + 2, len(words)) if words[i] == "{")
+            return rewrite.raw(body + 1, rewrite.pairs[body])
+
+        tile = function("src/ai/upscale.rs", "emit_tile_timing")
+        self.assertIn('"route": timing.route', tile)
+        upscale = source("src/ai/upscale.rs")
+        for route in ("trt", "trt_fallback_dml"):
+            self.assertIn(f'breakdown.route = "{route}"', upscale)
+        self.assertIn("'trt'", source("scripts/run-trt-1122-bench.ps1"))
+        self.assertIn('"model": model_kind.log_label().as_ref()', upscale)
+        self.assertIn('kind.as_str()', source("src/ai/trt_worker_runtime.rs"))
+        self.assertIn('ScriptMarker::new(message)', source("src/test_script.rs"))
+
+        request = function("src/video/mod.rs", "play_requested_perf_fields")
+        self.assertIn('"engine_state": self.engine_state_name()', request)
+        states = function("src/video/mod.rs", "engine_state_code_name")
+        for state in ("Paused", "Seeking", "Buffering"):
+            self.assertIn(f'"{state}"', states)
+        clock = source("src/video/clock.rs")
+        for kind in ("precise", "frame_step"):
+            self.assertIn(f'"seek_kind": "{kind}"', clock)
+        self.assertIn('"direction": direction', clock)
+        entered = function("src/video/engine/actor.rs", "playing_entered_perf_fields")
+        for word in ("audio", "wall"):
+            self.assertIn(f'=> "{word}"', entered)
+        self.assertIn('"source": match anchor.source', entered)
+        audio = source("src/video/audio.rs")
+        for stage in ("user_vst", "effetune"):
+            self.assertIn(f'crate::perf_value!("{stage}")', audio)
+
+        turn = function("src/ui_fullscreen/page_turn.rs", "emit")
+        for field in ("context", "window", "operation_id", "style", "reason", "phase"):
+            self.assertIn(f'"{field}":', turn)
+        self.assertRegex(turn, r'crate::perf_event!\(\s*"page_turn_animation"')
+        self.assertIn('"allocation":', source("src/ui_fullscreen/page_turn.rs"))
+        self.assertIn('"source_texture_id":', source("src/ui_fullscreen/page_turn.rs"))
+
+        qa = function("src/test_script/release_checks.rs", "qa_perf_fields")
+        for field in ("request_id", "key", "idx", "items_gen", "origin", "from_cache",
+                      "close_sequence", "targets", "model", "backend"):
+            self.assertIn(f'"{field}"', qa)
+        self.assertIn("'--log-names'", source("scripts/ui-smoke/release-checks/Run.ps1"))
+
+        pdf = source("src/pdf_loader.rs")
+        for field in ('"busy": busy_count', '"priority": priority',
+                      '"rtt_ms": ms', '"worker_render_ms": worker_render_ms'):
+            self.assertIn(field, pdf)
+        queue_analyzer = source("scripts/_analyze_pdf_queue.py")
+        self.assertIn("ev.get('rtt_ms')", queue_analyzer)
+        self.assertIn("ev.get('worker_render_ms')", queue_analyzer)
+        gesture = function("src/folder_pane.rs", "log_folder_pane_gesture")
+        for kind in ("reset", "input_discard", "continuation_gate", "not_continued",
+                     "toggle", "continued", "single"):
+            self.assertIn(f'"{kind}" => "gesture_{kind}"', gesture)
+
     def test_eager_single_effect(self):
         source = 'logger::log(format!("{value:?}", value = queue.pop(),));'
         expected = '{ let __miv_log_arg = queue.pop(); crate::log!("{value:?}", value = __miv_log_arg,) };'
@@ -85,6 +158,27 @@ perf::event("ui", "frame", None, 2, &[("name", json!({(name): 1}))]);'''
         source = r'logger::log("\u{7b}\u{3042}\x7d\\{".into(),);'
         expected = r'crate::log!("\u{7b}\u{7b}\u{3042}\x7d\x7d\\{{",);'
         self.assertEqual(self.rewrite(source)[0], expected)
+
+    def test_undecided_call_is_listed_and_fails_in_both_modes(self):
+        root = Path(__file__).resolve().parent / f'rewrite-test-{uuid4().hex}'
+        root.mkdir()
+        try:
+            path = root / 'src' / 'file.rs'
+            path.parent.mkdir()
+            original = b'fn f(line: String) { logger::log(line); }\n'
+            path.write_bytes(original)
+            for extra in ([], ['--check']):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    with patch('sys.argv', ['rewrite_log_calls', '--root', str(root), *extra]):
+                        self.assertEqual(main(), 1)
+                self.assertIn('src/file.rs:1: logger: ', output.getvalue())
+                self.assertIn('1 calls above need a manual rewrite.', output.getvalue())
+                self.assertEqual(path.read_bytes(), original)
+        finally:
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
+            root.rmdir()
 
     def test_bom_crlf_no_second_change_and_check(self):
         root = Path(__file__).resolve().parent / f'rewrite-test-{uuid4().hex}'
