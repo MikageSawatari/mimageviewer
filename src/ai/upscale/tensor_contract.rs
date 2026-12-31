@@ -98,6 +98,8 @@ impl TileOutputError {
                     Some(TensorElementType::Int2) => "Int2",
                     Some(TensorElementType::Float8E8M0) => "Float8E8M0",
                     Some(TensorElementType::Undefined) => "Undefined",
+                    // ort marks the enum non-exhaustive.
+                    Some(_) => "Other",
                     None => "None",
                 },
             ),
