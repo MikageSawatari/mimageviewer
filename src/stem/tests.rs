@@ -435,6 +435,7 @@ fn stem_1406_prep_worker_reuses_fake_model_and_releases_activity() {
                 Ok(Box::new(TrackedModel(FakeModel(mode), dropped_tx.clone())))
             }),
             std::time::Duration::from_secs(3),
+            super::store::StemKey::capture,
         )
         .unwrap();
     for (expected_id, mode) in [
@@ -481,6 +482,80 @@ fn stem_1406_prep_worker_reuses_fake_model_and_releases_activity() {
             .unwrap(),
         StemMode::Four
     );
+}
+
+#[test]
+fn stem_1406_prep_cancel_after_activity_or_key_never_loads_model() {
+    use super::worker::{StemWorkRequest, StemWorker};
+    use std::sync::{Arc, atomic::AtomicUsize, mpsc};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.wav");
+    std::fs::write(&source, b"fixture").unwrap();
+    for after_key in [false, true] {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let captures = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(AtomicUsize::new(0));
+        let (reached_tx, reached_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let mut worker = StemWorker::default();
+        let load_count = loads.clone();
+        let capture_count = captures.clone();
+        let key_reached = reached_tx.clone();
+        let (key_resume, activity_resume) = if after_key {
+            (Some(resume_rx), None)
+        } else {
+            (None, Some(resume_rx))
+        };
+        worker
+            .spawn(
+                Box::new(move |_, mode| {
+                    load_count.fetch_add(1, Ordering::AcqRel);
+                    Ok(Box::new(FakeModel(mode)))
+                }),
+                Duration::from_secs(60),
+                move |source, stream, mode, version| {
+                    capture_count.fetch_add(1, Ordering::AcqRel);
+                    let key = super::store::StemKey::capture(source, stream, mode, version)?;
+                    if let Some(resume) = &key_resume {
+                        key_reached.send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                    Ok(key)
+                },
+            )
+            .unwrap();
+        let counter = active.clone();
+        let job = worker
+            .start(StemWorkRequest {
+                source: source.clone(),
+                stream: 0,
+                mode: StemMode::Vocals,
+                model_path: dir.path().join("fake.onnx"),
+                version: "fixture".into(),
+                wake: Arc::new(crate::video::VideoUiWake::default()),
+                activity: Box::new(move || {
+                    let lease = crate::app::LocalAiActivityLease::new(counter);
+                    if let Some(resume) = activity_resume {
+                        reached_tx.send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                    lease
+                }),
+            })
+            .unwrap();
+        reached_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        job.cancel.store(true, Ordering::Release);
+        resume_tx.send(()).unwrap();
+        let (id, result) = job.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(id, job.id);
+        assert!(matches!(result, Err(StemError::Cancelled)));
+        assert_eq!(loads.load(Ordering::Acquire), 0);
+        assert_eq!(captures.load(Ordering::Acquire), usize::from(after_key));
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
 }
 
 #[test]

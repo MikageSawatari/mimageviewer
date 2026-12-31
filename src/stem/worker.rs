@@ -73,7 +73,7 @@ impl StemWorker {
                 });
             #[cfg(test)]
             let load = self.test_loader.take().unwrap_or(load);
-            self.spawn(load, Duration::from_secs(60))?;
+            self.spawn(load, Duration::from_secs(60), StemKey::capture)?;
         }
         let (slot, wake) = self.mailbox.as_ref().unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -110,6 +110,9 @@ impl StemWorker {
         &mut self,
         mut load: ModelLoader,
         idle_timeout: Duration,
+        mut capture_key: impl FnMut(&Path, usize, StemMode, String) -> std::io::Result<StemKey>
+        + Send
+        + 'static,
     ) -> Result<(), StemError> {
         let slot = Arc::new(Mutex::new(None::<Job>));
         let worker_slot = slot.clone();
@@ -156,8 +159,10 @@ impl StemWorker {
                     let result = (|| {
                         super::check_cancel(&cancel)?;
                         let _activity = activity();
-                        let key = StemKey::capture(&source, stream, mode, version.clone())
+                        super::check_cancel(&cancel)?;
+                        let key = capture_key(&source, stream, mode, version.clone())
                             .map_err(|error| StemError::Other(error.to_string()))?;
+                        super::check_cancel(&cancel)?;
                         if !model.as_ref().is_some_and(|(path, ver, kind, _)| {
                             path == &model_path && ver == &version && *kind == mode
                         }) {

@@ -8948,6 +8948,7 @@ impl App {
             // Keep the existing Norm admission policy and settle a Stem request
             // only after Norm has no stage to run.
             if self.stem_control.configuration.enabled
+                && !self.preparation_blocks_input(fs_idx)
                 && !self.normalize_auto_scan_target_ready(fs_idx)
                 && self.stem_preparation_needed(fs_idx, false)
             {
@@ -9184,11 +9185,18 @@ impl App {
                 }
                 Ok((id, Err(error))) if id == job.work.id => {
                     crate::logger::log(format!("stem preparation failed: {error:?}"));
-                    PreparationFinishReason::StemFailed
+                    PreparationFinishReason::StemFailed(match error {
+                        crate::stem::StemError::TooLong => {
+                            crate::video::stem_source::StemOriginalReason::Unavailable
+                        }
+                        _ => crate::video::stem_source::StemOriginalReason::Failed,
+                    })
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
                 Ok(_) => return,
-                Err(mpsc::TryRecvError::Disconnected) => PreparationFinishReason::StemFailed,
+                Err(mpsc::TryRecvError::Disconnected) => PreparationFinishReason::StemFailed(
+                    crate::video::stem_source::StemOriginalReason::Failed,
+                ),
             }
         } else {
             return;

@@ -14812,17 +14812,8 @@ impl VideoPlayer {
         if let Some(position) = self.settle_pending_stem_preparation_seek() {
             return position;
         }
-        let inherited = if self.preserves_preparation_loop_baseline() {
-            self.user_seek_coalesce
-                .lock()
-                .unwrap()
-                .last_issued
-                .map(|issued| issued.target_secs)
-        } else {
-            None
-        };
         (
-            inherited.unwrap_or_else(|| self.take_stem_preparation_seek_position()),
+            self.take_stem_preparation_seek_position(),
             self.current_seek_serial(),
         )
     }
@@ -15831,6 +15822,11 @@ impl VideoPlayer {
             .take();
         if let Some(target) = pending {
             return target;
+        }
+        if self.preserves_preparation_loop_baseline()
+            && let Some(issued) = self.user_seek_coalesce.lock().unwrap().last_issued
+        {
+            return issued.target_secs;
         }
         if self.is_frame_step_active() {
             return self.current_marker_secs_or(self.position());

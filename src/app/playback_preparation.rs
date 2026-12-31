@@ -99,7 +99,7 @@ pub(crate) enum PreparationFinishReason {
     StemDisabled,
     StemModeChanged,
     StemDone(crate::stem::store::StemKey, Arc<crate::stem::StemData>),
-    StemFailed,
+    StemFailed(crate::video::stem_source::StemOriginalReason),
     SupersededByOtherContext,
     SupersededInSameContext,
     TrackChanged,
@@ -393,7 +393,7 @@ impl App {
             TrackChanged => "track_changed",
             RemoteStarted => "remote_started",
             DiscardPlayer => "owner_cleanup",
-            StemDisabled | StemModeChanged | StemDone(..) | StemFailed => {
+            StemDisabled | StemModeChanged | StemDone(..) | StemFailed(_) => {
                 unreachable!("stem result on normalize preparation")
             }
         };
@@ -573,7 +573,7 @@ impl App {
         else {
             return;
         };
-        let reason = if matches!(reason, StemDone(..) | StemFailed)
+        let reason = if matches!(reason, StemDone(..) | StemFailed(_))
             && player.stem_active_stream() != Some(stream)
         {
             TrackChanged
@@ -597,7 +597,11 @@ impl App {
                     .set(stream, Source::Original(Reason::Cancelled));
                 None
             }
-            StemFailed | Failed(_) => {
+            StemFailed(reason) => {
+                player.stem_table().set(stream, Source::Original(reason));
+                None
+            }
+            Failed(_) => {
                 player
                     .stem_table()
                     .set(stream, Source::Original(Reason::Failed));
