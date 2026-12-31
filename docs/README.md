@@ -9,6 +9,8 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [editor-files-1460-research.md](editor-files-1460-research.md) | §1.1460 PSD・CLIP STUDIO の .clip など、画像エディタのファイルを見る機能の調査 (未実装)。形式ごとの難しさ、ライブラリとライセンス、段階と手間、競合 |
+| [model-files-1461-research.md](model-files-1461-research.md) | §1.1461 VRM・.blend・GLB など、3D のファイルを見る機能の調査 (未実装)。描き方の比較 (自前 wgpu / Rust の部品 / WebView2 + three-vrm)、段階と手間、競合 |
 | [addon-removal-1445-plan.md](addon-removal-1445-plan.md) | §1.1445 追加モデル・編集用パック・TensorRT 部品・動画の途中データ等の削除と再導入。把握しているファイルだけを削除する共通処理、退避、リンク、予約削除の順序 |
 | [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) | §1.1212 キー・マウス・ジェスチャ・リング・パッドX+方向の全10画面共通化。候補と実行、3タブの設定、矢印優先、右クリックとの共通操作、互換性と更新履歴案。画面の対応は [ui-parity.md](input-assignment-1212/ui-parity.md)、修正記録は [stage5-fixes.md](input-assignment-1212/stage5-fixes.md)・[stage7-fixes.md](input-assignment-1212/stage7-fixes.md) |
 | [row-stars-1403-1404.md](row-stars-1403-1404.md) | §1.1403・§1.1404 削除・名前の変更の後に、ほかの行の★と回転を保つ。行の番号で持つ値の持ち主、当たった行だけの読み直し、読み取りに失敗した時、残る制限 |
@@ -314,6 +316,9 @@
 | [test-video-generation.md](test-video-generation.md) | `testimage/movie/test_*fps_*p_sync.mp4` (FFmpeg testsrc2 + sine ビープ) の再生成手順 |
 | [ui-snapshot-policy.md](ui-snapshot-policy.md) | egui_kittest によるスナップショットテストの運用方針 |
 | [ui-review-checklist.md](ui-review-checklist.md) | UI を変えたブランチのレビューで、画像を初見で読ませる手順と、切り替え・効く範囲・重ね表示のチェックリスト |
+| [ui-rules.md](ui-rules.md) | **2026-12-31 決定 (§1.1456)**。マウスの操作 (開くと付けるの分け方)・ダイアログの形 (大きさ・動かす・暗さ・Esc と Enter・ボタン)・共通の部品の決まりと、真似る手本の一覧。新しい画面を作る時・作り直す時・レビューの時に読む |
+| [ui-rules-inventory.md](ui-rules-inventory.md) | ui-rules.md の付録。2026-12-31 時点の窓 175 か所・マウスの動き・共通の部品の洗い出し (コードの読み) |
+| [ui-rules-proposal-1456.md](ui-rules-proposal-1456.md) | §1.1456 の利用者への質問と答え、CLAUDE.md・指示書・レビューへの入れ方、機械で見張るもの、定期の見回りの案 |
 | [dialog-stability-test-plan.md](dialog-stability-test-plan.md) | §1.1249 ダイアログが勝手に伸びる・動くのをまとめて拾う共通の検査。決まり、ケースの書き方、安全の決まり、例外と既知の不具合の扱い |
 | [dialog-stability-fix-1277.md](dialog-stability-fix-1277.md) | §1.1277 中央の窓の配置、部品と操作行の固定、初回サイズと倍率変更時の復元の設計 |
 | [ui-snapshot-gpu-investigation.md](ui-snapshot-gpu-investigation.md) | §1.175 の GPU test executable AV / 停滞調査。WGL 初期化で捕捉した AV、CDB 採取ハーネス、共有 GPU fixture の未確定な修正候補 |
