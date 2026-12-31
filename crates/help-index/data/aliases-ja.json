@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -407,13 +407,13 @@
    ]
   },
   "annotation.html#13": {
-   "hash": "dfcddc352b47b762",
+   "hash": "663573d7295d882b",
    "aliases": [
-    "注釈が消えない",
-    "画像に書き込む",
-    "ページを開く",
-    "注釈を消す",
-    "画像を保存"
+    "吹き出しを消したい",
+    "ピンクのバッジが見えない",
+    "焼き込みで画像が重くなる",
+    "Ctrl+E で出せない",
+    "スタンプを保存できない"
    ]
   },
   "annotation.html#14": {
@@ -889,13 +889,13 @@
    ]
   },
   "conceal.html#2": {
-   "hash": "034cef1d21080e67",
+   "hash": "38062e2d35e8eebb",
    "aliases": [
-    "画像の一部分を白くしたい",
-    "範囲を黒くしたい",
-    "画像の一部をぼかしたい",
-    "画像をタイル状にしたい",
-    "加工タイプを"
+    "画像の一部分をタイル状にぼかしたい",
+    "指定した範囲を白く塗りつぶしたい",
+    "黒く塗りつぶして隠したい",
+    "範囲にぼかしをかけたい",
+    "画像を保存しても範囲がズレない"
    ]
   },
   "conceal.html#3": {
@@ -949,13 +949,13 @@
    ]
   },
   "conceal.html#9": {
-   "hash": "4befef9037a2a71b",
+   "hash": "926999622c192851",
    "aliases": [
     "加工した画像を保存したい",
-    "元画像を加工済みとして書き出し",
-    "設定をまとめて保存したい",
-    "画像をエクスポートする方法",
-    "同じ画像を開くと加工が適用される"
+    "元画像と加工画像を別々に保存したい",
+    "設定を保存して次も同じようにしたい",
+    "加工した画像を別の名前で保存したい",
+    "設定をまとめて保存したい"
    ]
   },
   "conceal.html#auto-detect": {
@@ -1644,64 +1644,74 @@
     "メタデータも読み込みたい"
    ]
   },
-  "formats.html#3": {
-   "hash": "979b393d8459b594",
+  "formats.html#10": {
+   "hash": "45c5f91a29f9a8c5",
    "aliases": [
-    "HEIC",
-    "画像が映らない",
-    "AVIF",
-    "画像が見られない",
-    "JPEG"
+    "AI 生成の情報を PNG で見たい",
+    "JPEG の AI 設定が見えない",
+    "メタデータパネルで AI 情報表示したい",
+    "Negative Prompt を検索で除外したい",
+    "生成前のテンプレートも検索除外したい"
    ]
   },
   "formats.html#4": {
-   "hash": "9238126c7bbf062a",
+   "hash": "979b393d8459b594",
    "aliases": [
-    "動画倍速再生したいけどできない",
-    "フルスクリーンで動画見たい",
-    "音声ピッチ維持再生したい",
-    "動画ファイル拡張子確認したい",
-    "ハードウェアデコード設定したい"
+    "HEIC 画像が映らない",
+    "AVIF 画像が見られない",
+    "JPEG XL 画像が読めない",
+    "TIFF 画像が映らない",
+    "HEVC 機能がないと映らない"
    ]
   },
   "formats.html#5": {
-   "hash": "e1dc2f10d10c997d",
+   "hash": "9238126c7bbf062a",
    "aliases": [
-    "PDF を開くのにパスワードが必要だけど、どうすればいいの？",
-    "EPUB の表紙画像だけ見たいけど、全文読みたい",
-    "EPUB を開くと変換画面が出るけど、どうすればいいの？",
-    "EPUB の文字サイズを変えたり、音声読み上げはできないの？",
-    "EPUB を変換中にキャンセルしたいけど、どうすればいいの？"
+    "動画がフル画面で再生できない",
+    "倍速再生の設定方法が知りたい",
+    "サムネールが正しく表示されない",
+    "音声のピッチが変わらない",
+    "ハードウェアデコードが効かない"
    ]
   },
   "formats.html#6": {
-   "hash": "349b05a6c0fd2e09",
+   "hash": "e1dc2f10d10c997d",
    "aliases": [
-    "画像が中に入っているのに開けない",
-    "圧縮されたファイルを直接見たい",
-    "コミック本の中身が見られない",
-    "ファイルを変換して保存したい",
-    "中身が隠れているフォルダを開きたい"
+    "PDF のパスワード解除方法が知りたい",
+    "EPUB の表紙画像が見えない",
+    "EPUB を PDF に変換したい",
+    "変換中に他の本を開けない",
+    "EPUB の文字サイズ変更できない"
    ]
   },
-  "formats.html#8": {
-   "hash": "e06e8fad53d2dacd",
+  "formats.html#7": {
+   "hash": "349b05a6c0fd2e09",
    "aliases": [
-    "動画みたいに見たいけど GIF だけ映る",
-    "画像が動いてるのに再生されない",
-    "アニメーション PNG が見られない",
-    "動画 WebP 形式で画像が映らない",
-    "画像を動画のように見たい"
+    "ZIP ファイルの中身が見たい",
+    "CBZ ファイルを開く方法がわからない",
+    "RAR ファイルを変換して見たい",
+    "7z ファイルを直接開く方法",
+    "画像を ZIP に変換したい"
    ]
   },
   "formats.html#9": {
-   "hash": "45c5f91a29f9a8c5",
+   "hash": "e06e8fad53d2dacd",
    "aliases": [
-    "AI で作った画像の説明が見たい",
-    "画像に書き込まれた生成設定を表示したい",
-    "画像の裏側の情報が見えない",
-    "画像の生成設定を元に戻したい",
-    "画像の裏側の情報が見えない"
+    "GIF の動画が再生されない",
+    "APNG 形式のアニメーションが見られない",
+    "WebP 動画が動かない",
+    "画像を動画として見たい",
+    "アニメーション表示がうまくいかない"
+   ]
+  },
+  "formats.html#editor-files": {
+   "hash": "018fd7886ab1778a",
+   "aliases": [
+    "PSD ファイルを開きたいけど、追加ソフト入れなくていいの？",
+    "CLIP STUDIO PAINT の作品、縮小版しか出ないよ",
+    "同じ名前の画像、優先表示したいけどどうすればいい？",
+    "ZIP の中にある画像、直接開く方法知りたい",
+    "色味が変わるけど、元のファイルは変えないの？"
    ]
   },
   "formats.html#export-formats": {
@@ -2393,7 +2403,7 @@
    ]
   },
   "grid.html#folder-thumb-pin": {
-   "hash": "aecbc61d94342957",
+   "hash": "b205c4c731eb43c0",
    "aliases": [
     "表紙だけ見たいけど、画像全体で表示されて困る",
     "右クリックで範囲指定したいけど、メニューが見つからない",
@@ -11640,13 +11650,13 @@
    ]
   },
   "tut-annotation.html#6": {
-   "hash": "35986e5e7b1d03de",
+   "hash": "d3ff6f2d75aeee09",
    "aliases": [
-    "注釈が消えないようにしたい",
-    "画像に書き込みたい",
-    "PDF にも注釈を付けたい",
-    "ピンクのバッジが見たい",
-    "保存して後で開きたい"
+    "注釈を消したいけど消せない",
+    "画像に書き込む方法がわからない",
+    "PDF に注釈を付けたい",
+    "ピンクのバッジの意味がわからない",
+    "アプリを閉じても保存されるか"
    ]
   },
   "tut-annotation.html#7": {
@@ -12060,13 +12070,13 @@
    ]
   },
   "tut-conceal.html#5": {
-   "hash": "c862d8d7a83203c6",
+   "hash": "c3bfc0d56dac55db",
    "aliases": [
-    "画像の隠し加工を保存したい",
-    "加工した画像を別ファイルにしたい",
-    "設定を保存してまた開くと消えないようにしたい",
-    "プリセットの見た目もまとめて保存したい",
-    "画像補正パネルから書き出す方法が知りたい"
+    "画像の加工結果を保存したい",
+    "書き出すボタンはどこにある",
+    "プリセットの全部を保存したい",
+    "エクスポートアイコンがわからない",
+    "同じ画像で加工が復活する"
    ]
   },
   "tut-crop.html#0": {
