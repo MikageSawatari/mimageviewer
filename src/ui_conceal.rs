@@ -4274,6 +4274,9 @@ mod tests {
             ([19, 17], [31, 27], [19, 17]),
             ([31, 17], [19, 27], [19, 27]),
             ([19, 27], [31, 17], [31, 17]),
+            // One equal side must not select the same-size path.
+            ([31, 27], [31, 17], [31, 17]),
+            ([31, 27], [19, 27], [19, 27]),
         ] {
             app.conceal_mask_size = size;
             app.conceal_entry_image_size = image_size;
