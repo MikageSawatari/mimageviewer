@@ -618,73 +618,8 @@ pub(crate) fn transfer_region(
     Some(result)
 }
 
-/// A line's transformed endpoints are exact, but scale_xy uses the mean
-/// thickness and the normal of those transformed endpoints. Bound the offset
-/// error at both endpoints (including the normal's change of direction).
-fn line_scale_deviation(p0: (f32, f32), p1: (f32, f32), thickness: f32, sx: f64, sy: f64) -> f64 {
-    let normal = |dx: f64, dy: f64| {
-        let len = dx.hypot(dy).max(1e-6);
-        (-dy / len, dx / len)
-    };
-    let dx = f64::from(p1.0) - f64::from(p0.0);
-    let dy = f64::from(p1.1) - f64::from(p0.1);
-    let (nx, ny) = normal(dx, dy);
-    let (scaled_nx, scaled_ny) = normal(sx * dx, sy * dy);
-    let mean = (sx + sy) * 0.5;
-    let normal_error = (sx * nx - mean * scaled_nx).hypot(sy * ny - mean * scaled_ny);
-    // At an oblique angle the normal error can slightly exceed the axis
-    // difference itself. Use the larger bound for both Add and Subtract.
-    f64::from(thickness.abs()) * 0.5 * normal_error.max((sx - sy).abs())
-}
-
-/// Redraw at a near-uniform enlargement only when every shape's geometric
-/// approximation stays within half an output pixel.
-fn can_redraw_conceal_shapes(size: [usize; 2], target: [usize; 2], shapes: &[Shape]) -> bool {
-    if size.contains(&0) || target[0] < size[0] || target[1] < size[1] {
-        return false;
-    }
-    let sx = target[0] as f64 / size[0] as f64;
-    let sy = target[1] as f64 / size[1] as f64;
-    if sx.max(sy) > sx.min(sy) * 1.01 {
-        return false;
-    }
-    let difference = (sx - sy).abs();
-    if difference == 0.0 {
-        return true;
-    }
-    shapes.iter().all(|shape| {
-        let deviation = match *shape {
-            Shape::Rect {
-                half_w,
-                half_h,
-                rotation_rad,
-                ..
-            }
-            | Shape::Ellipse {
-                rx: half_w,
-                ry: half_h,
-                rotation_rad,
-                ..
-            } => {
-                if rotation_rad == 0.0 {
-                    0.0
-                } else {
-                    // scale_xy scales the local axes without rotating them.
-                    // The commutator of diagonal scale and rotation has norm
-                    // |sx - sy| * |sin(rotation)|, and the half diagonal bounds
-                    // every point of either shape relative to its center.
-                    f64::from(half_w).hypot(f64::from(half_h)) * difference
-                }
-            }
-            Shape::Line {
-                p0, p1, thickness, ..
-            } => line_scale_deviation(p0, p1, thickness, sx, sy),
-        };
-        deviation <= 0.5
-    })
-}
-
-/// Compose concealment in its canonical pixel space before any shrinking or aspect change.
+/// Keep the legacy raster at equal dimensions. At other sizes, preserve painted
+/// overlap and apply each shape's compatibility raster and geometric coverage.
 pub(crate) fn composite_for_image(
     bitmap: &[bool],
     shapes: &[Shape],
@@ -695,32 +630,21 @@ pub(crate) fn composite_for_image(
     if size.contains(&0) || target.contains(&0) || bitmap.len() != size[0].checked_mul(size[1])? {
         return None;
     }
-    let sx = target[0] as f64 / size[0] as f64;
-    let sy = target[1] as f64 / size[1] as f64;
-    if can_redraw_conceal_shapes(size, target, shapes) {
-        let mut out = transfer_region(bitmap, size, target, true, Some(cancel))?;
-        let mut shapes = shapes.to_vec();
-        if size != target {
-            for shape in &mut shapes {
-                shape.scale_xy(sx as f32, sy as f32);
-            }
-        }
-        crate::mask_db::rasterize_shapes_into_cancel(
-            &mut out, &shapes, target[0], target[1], cancel,
-        )
-        .then_some(out)
-    } else {
+    target[0].checked_mul(target[1])?;
+    if size == target {
         let mut composite = bitmap.to_vec();
-        if !crate::mask_db::rasterize_shapes_into_cancel(
+        crate::mask_db::rasterize_shapes_into_cancel(
             &mut composite,
             shapes,
             size[0],
             size[1],
             cancel,
-        ) {
-            return None;
-        }
-        transfer_region(&composite, size, target, true, Some(cancel))
+        )
+        .then_some(composite)
+    } else {
+        let mut composite = transfer_region(bitmap, size, target, true, Some(cancel))?;
+        crate::mask_db::rasterize_conceal_for_image(&mut composite, shapes, size, target, cancel)
+            .then_some(composite)
     }
 }
 
@@ -857,136 +781,753 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn section1453_redraw_limits_geometric_error_for_each_shape() {
-        let rect = |half_w, half_h, rotation_rad, op| Shape::Rect {
-            op,
-            center: (500.0, 500.0),
-            half_w,
-            half_h,
-            rotation_rad,
+    fn sample_shapes(size: [usize; 2], count: usize, seed: u32, measurement: bool) -> Vec<Shape> {
+        let mut state = seed;
+        let mut random = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / 16777216.0
         };
-        let angle = std::f32::consts::FRAC_PI_2;
-        for op in [ShapeOp::Add, ShapeOp::Subtract] {
-            let ordinary = rect(100.0, 50.0, angle, op);
-            assert!(can_redraw_conceal_shapes(
-                [827, 1169],
-                [1240, 1754],
-                &[ordinary]
-            ));
-            assert!(can_redraw_conceal_shapes(
-                [827, 1169],
-                [1654, 2339],
-                &[ordinary]
-            ));
-            let below = rect(10.0, 123.0, angle, op);
-            let above = rect(10.0, 125.0, angle, op);
-            assert!(can_redraw_conceal_shapes(
-                [1000, 1000],
-                [1000, 1004],
-                &[below]
-            ));
-            assert!(!can_redraw_conceal_shapes(
-                [1000, 1000],
-                [1000, 1004],
-                &[below, above]
-            ));
-            assert!(!can_redraw_conceal_shapes(
-                [1000, 1000],
-                [1000, 1009],
-                &[rect(10.0, 400.0, angle, op)]
-            ));
-            assert!(can_redraw_conceal_shapes(
-                [1000, 1000],
-                [1000, 1009],
-                &[rect(10.0, 400.0, 0.0, op)]
-            ));
-            let ellipse = Shape::Ellipse {
-                op,
-                center: (500.0, 500.0),
-                rx: 10.0,
-                ry: 125.0,
-                rotation_rad: angle,
-            };
-            assert!(!can_redraw_conceal_shapes(
-                [1000, 1000],
-                [1000, 1004],
-                &[ellipse]
-            ));
+        let short = size[0].min(size[1]) as f32;
+        (0..count)
+            .map(|i| {
+                let op = if i % 10 < 7 {
+                    ShapeOp::Add
+                } else {
+                    ShapeOp::Subtract
+                };
+                let center = if measurement {
+                    (random() * size[0] as f32, random() * size[1] as f32)
+                } else {
+                    (
+                        (random() * 1.5 - 0.25) * size[0] as f32,
+                        (random() * 1.5 - 0.25) * size[1] as f32,
+                    )
+                };
+                let a = (0.02 + 0.28 * random()) * short;
+                let b = (0.02 + 0.28 * random()) * short;
+                let rotation_rad = (random() * 2.0 - 1.0) * std::f32::consts::PI;
+                match i % 3 {
+                    0 => {
+                        let (sin, cos) = rotation_rad.sin_cos();
+                        Shape::Line {
+                            op,
+                            kind: LineKind::Diagonal,
+                            p0: center,
+                            p1: (center.0 + a * cos, center.1 + a * sin),
+                            thickness: if measurement { b } else { b * random() + 0.01 },
+                        }
+                    }
+                    1 => Shape::Rect {
+                        op,
+                        center,
+                        half_w: a * 0.5,
+                        half_h: b * 0.5,
+                        rotation_rad,
+                    },
+                    _ => Shape::Ellipse {
+                        op,
+                        center,
+                        rx: a * 0.5,
+                        ry: b * 0.5,
+                        rotation_rad,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn assert_includes_v690(
+        bitmap: &[bool],
+        shapes: &[Shape],
+        size: [usize; 2],
+        target: [usize; 2],
+    ) {
+        let old = v690::composite(bitmap, shapes, size, target);
+        let new =
+            composite_for_image(bitmap, shapes, size, target, &AtomicBool::new(false)).unwrap();
+        for (i, (&old, &new)) in old.iter().zip(&new).enumerate() {
+            assert!(!old || new, "{size:?} -> {target:?}, pixel {i}, {shapes:?}");
         }
-        let thin = Shape::Line {
-            op: ShapeOp::Add,
-            kind: LineKind::Diagonal,
-            p0: (0.0, 0.0),
-            p1: (100.0, 100.4),
-            thickness: 98.0,
-        };
-        let thick = Shape::Line {
-            op: ShapeOp::Add,
-            kind: LineKind::Diagonal,
-            p0: (0.0, 0.0),
-            p1: (100.0, 100.4),
-            thickness: 102.0,
-        };
-        assert!(can_redraw_conceal_shapes(
-            [1000, 1000],
-            [1010, 1000],
-            &[thin]
-        ));
-        assert!(!can_redraw_conceal_shapes(
-            [1000, 1000],
-            [1010, 1000],
-            &[thick]
-        ));
-        let naive = 50.0 * (1.01_f64 - 1.0);
-        assert!(line_scale_deviation((0.0, 0.0), (100.0, 100.4), 100.0, 1.01, 1.0) > naive);
-        assert!(can_redraw_conceal_shapes([1, 1], [2, 2], &[]));
-        assert!(!can_redraw_conceal_shapes([827, 1169], [826, 1169], &[]));
-        assert!(!can_redraw_conceal_shapes([1000, 1000], [1000, 1011], &[]));
     }
 
     #[test]
-    fn section1453_aspect_change_preserves_rotated_shape_coverage() {
-        for (size, target, center, half_h, outside_x) in [
-            ([1000, 1000], [1000, 1009], (500.0, 500.0), 400.0, 902),
-            ([4000, 500], [4000, 501], (2000.0, 250.0), 1800.0, 3802),
+    fn section1453_resized_composite_includes_v690() {
+        for case in 0..80 {
+            let k = 4 + case % 9;
+            let (size, target) = match case % 4 {
+                0 => ([k, k * 2], [k * 2, k * 4]),
+                1 => ([k * 2, k * 4], [k, k * 2]),
+                2 => ([k, k + 3], [k + 2, k * 2]),
+                _ => ([k * 2, k + 1], [k, k * 2]),
+            };
+            let bitmap: Vec<_> = (0..size[0] * size[1])
+                .map(|i| case % 2 == 0 && (i * 13 + case) % 17 < 4)
+                .collect();
+            let shapes = sample_shapes(size, 15, 0x1453_0000 + case as u32, false);
+            assert_includes_v690(&bitmap, &shapes, size, target);
+        }
+        for (size, target) in [
+            ([83, 117], [124, 175]),
+            ([83, 117], [166, 235]),
+            ([83, 117], [290, 410]),
+            ([59, 83], [83, 117]),
         ] {
-            for op in [ShapeOp::Add, ShapeOp::Subtract] {
-                let mut bitmap = vec![false; size[0] * size[1]];
-                let y = center.1 as usize;
-                let index = y * size[0] + outside_x;
-                if op == ShapeOp::Subtract {
-                    bitmap[index] = true;
+            for seed in 1..=3 {
+                let bitmap: Vec<_> = (0..size[0] * size[1])
+                    .map(|i| seed != 1 && i % 13 == 0)
+                    .collect();
+                let shapes = sample_shapes(size, 18, seed, false);
+                assert_includes_v690(&bitmap, &shapes, size, target);
+            }
+        }
+    }
+
+    // Independent geometry oracle: SAT in output coordinates for polygons,
+    // and minimum distance to the transformed cell in unit-circle coordinates
+    // for ellipses. The three flags are possible touch, definite touch and
+    // possible containment, with a one-micro-pixel tolerance at boundaries.
+    fn reference_cell(
+        shape: Shape,
+        size: [usize; 2],
+        target: [usize; 2],
+        x: usize,
+        y: usize,
+    ) -> (bool, bool, bool) {
+        let sx = target[0] as f64 / size[0] as f64;
+        let sy = target[1] as f64 / size[1] as f64;
+        let x = x as f64;
+        let y = y as f64;
+        let cell = [(x, y), (x + 1.0, y), (x + 1.0, y + 1.0), (x, y + 1.0)];
+        let eps = 1e-6_f64;
+        let corners = match shape {
+            Shape::Line {
+                kind,
+                p0,
+                p1,
+                thickness,
+                ..
+            } => v690::LineObject {
+                kind,
+                p0,
+                p1,
+                thickness,
+            }
+            .corners(0.0),
+            Shape::Rect {
+                center,
+                half_w,
+                half_h,
+                rotation_rad,
+                ..
+            } => v690::rect_corners(center, half_w, half_h, rotation_rad),
+            Shape::Ellipse {
+                center,
+                rx,
+                ry,
+                rotation_rad,
+                ..
+            } => {
+                let (sin, cos) = f64::from(rotation_rad).sin_cos();
+                let (rx, ry) = (f64::from(rx), f64::from(ry));
+                let points = cell.map(|(x, y)| {
+                    let dx = x / sx - f64::from(center.0);
+                    let dy = y / sy - f64::from(center.1);
+                    ((cos * dx + sin * dy) / rx, (-sin * dx + cos * dy) / ry)
+                });
+                let mut min_distance = f64::INFINITY;
+                let mut positive = true;
+                let mut negative = true;
+                let mut max_distance = 0.0_f64;
+                for i in 0..4 {
+                    let (ax, ay) = points[i];
+                    let (bx, by) = points[(i + 1) % 4];
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let cross = ax * by - ay * bx;
+                    positive &= cross >= 0.0;
+                    negative &= cross <= 0.0;
+                    let t = (-(ax * dx + ay * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                    min_distance = min_distance.min((ax + t * dx).hypot(ay + t * dy));
+                    max_distance = max_distance.max(ax.hypot(ay));
                 }
-                let shape = Shape::Rect {
-                    op,
-                    center,
-                    half_w: 10.0,
-                    half_h,
-                    rotation_rad: std::f32::consts::FRAC_PI_2,
-                };
-                assert!(!can_redraw_conceal_shapes(size, target, &[shape]));
-                let mut native = bitmap.clone();
-                crate::mask_db::rasterize_shapes_into(&mut native, &[shape], size[0], size[1]);
-                let expected = transfer_region(&native, size, target, true, None).unwrap();
-                let result =
-                    composite_for_image(&bitmap, &[shape], size, target, &AtomicBool::new(false))
-                        .unwrap();
-                assert_eq!(result, expected);
-                let mapped_y = y * target[1] / size[1];
-                assert_eq!(
-                    result[mapped_y * target[0] + outside_x],
-                    op == ShapeOp::Subtract
+                if positive || negative {
+                    min_distance = 0.0;
+                }
+                let unit_eps = eps / (sx.min(sy) * rx.min(ry));
+                return (
+                    min_distance <= 1.0 + unit_eps,
+                    min_distance < 1.0 - unit_eps,
+                    max_distance <= 1.0 + unit_eps,
                 );
-                assert!(result.iter().any(|&bit| bit));
+            }
+        };
+        let points = corners.map(|(x, y)| (f64::from(x) * sx, f64::from(y) * sy));
+        let projection = |pts: &[(f64, f64); 4], (nx, ny): (f64, f64)| {
+            pts.iter()
+                .map(|(x, y)| x * nx + y * ny)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                })
+        };
+        let mut axes = vec![(1.0, 0.0), (0.0, 1.0)];
+        for i in 0..4 {
+            let (ax, ay) = points[i];
+            let (bx, by) = points[(i + 1) % 4];
+            let length = (bx - ax).hypot(by - ay);
+            if length > 0.0 {
+                axes.push((-(by - ay) / length, (bx - ax) / length));
+            }
+        }
+        let mut possible = true;
+        let mut definite = true;
+        let mut contained = true;
+        for axis in axes {
+            let (a, b) = projection(&points, axis);
+            let (c, d) = projection(&cell, axis);
+            let overlap = b.min(d) - a.max(c);
+            possible &= overlap >= -eps;
+            definite &= overlap > eps;
+            contained &= c >= a - eps && d <= b + eps;
+        }
+        (possible, definite, contained)
+    }
+
+    #[test]
+    fn section1453_resized_shape_ranges_match_independent_geometry() {
+        for case in 0..32 {
+            let size = [9 + case % 7, 12 + case % 5];
+            let target = if case % 2 == 0 {
+                [size[0] * 2, size[1] + 3]
+            } else {
+                [size[0] - 3, size[1] - 2]
+            };
+            for shape in sample_shapes(size, 9, 0x7345_0000 + case as u32, false) {
+                let empty = vec![false; size[0] * size[1]];
+                let full = vec![true; size[0] * size[1]];
+                let add = shape.with_op(ShapeOp::Add);
+                let subtract = shape.with_op(ShapeOp::Subtract);
+                let legacy = v690::composite(&empty, &[add], size, target);
+                let added =
+                    composite_for_image(&empty, &[add], size, target, &AtomicBool::new(false))
+                        .unwrap();
+                let erased =
+                    composite_for_image(&full, &[subtract], size, target, &AtomicBool::new(false))
+                        .unwrap();
+                for y in 0..target[1] {
+                    for x in 0..target[0] {
+                        let i = y * target[0] + x;
+                        let (touch, strict_touch, contained) =
+                            reference_cell(shape, size, target, x, y);
+                        assert!(
+                            !added[i] || legacy[i] || touch,
+                            "excess add {shape:?}, {x},{y}"
+                        );
+                        assert!(!strict_touch || added[i], "missing add {shape:?}, {x},{y}");
+                        assert!(!legacy[i] || added[i]);
+                        assert!(
+                            erased[i] || (legacy[i] && contained),
+                            "excess erase {shape:?}, {x},{y}"
+                        );
+                    }
+                }
             }
         }
     }
 
     #[test]
-    fn section1453_shrink_composes_rotated_and_subtract_shapes_first() {
+    fn section1453_thin_top_and_very_short_lines_keep_coverage() {
+        let size = [32, 32];
+        let origin = 16.5_f32;
+        let next = f32::from_bits(origin.to_bits() + 1);
+        let next2 = f32::from_bits(origin.to_bits() + 2);
+        let short = Shape::Line {
+            op: ShapeOp::Add,
+            kind: LineKind::Diagonal,
+            p0: (origin, next),
+            p1: (next, next2),
+            thickness: 20.0,
+        };
+        let empty = vec![false; size[0] * size[1]];
+        let full = vec![true; size[0] * size[1]];
+        for target in [[48, 48], [19, 19], [48, 49]] {
+            let mut shapes = vec![short];
+            for y in [0.0, 0.125, 0.24] {
+                shapes.push(Shape::Line {
+                    op: ShapeOp::Add,
+                    kind: LineKind::Horizontal,
+                    p0: (0.0, y),
+                    p1: (32.0, y),
+                    thickness: 0.25,
+                });
+            }
+            for shape in shapes {
+                let result =
+                    composite_for_image(&empty, &[shape], size, target, &AtomicBool::new(false))
+                        .unwrap();
+                assert!(result.iter().any(|&v| v), "{shape:?}, {target:?}");
+                assert_includes_v690(&empty, &[shape], size, target);
+                assert_includes_v690(&full, &[shape.with_op(ShapeOp::Subtract)], size, target);
+            }
+        }
+        let mut single = empty.clone();
+        single[20 * size[0] + 14] = true;
+        let subtract = short.with_op(ShapeOp::Subtract);
+        let target = [48, 48];
+        let old = v690::composite(&single, &[subtract], size, target);
+        let actual =
+            composite_for_image(&single, &[subtract], size, target, &AtomicBool::new(false))
+                .unwrap();
+        assert!(!old[30 * target[0] + 21]);
+        assert!(actual[30 * target[0] + 21]);
+
+        // A rounded, very short line at large source coordinates, with small output.
+        let size = [8192, 2];
+        let origin = 4096.0_f32;
+        let next = f32::from_bits(origin.to_bits() + 1);
+        let shape = Shape::Line {
+            op: ShapeOp::Add,
+            kind: LineKind::Diagonal,
+            p0: (origin, 0.5),
+            p1: (next, 0.5001),
+            thickness: 1.0,
+        };
+        let empty = vec![false; size[0] * size[1]];
+        let full = vec![true; size[0] * size[1]];
+        let target = [41, 3];
+        assert!(
+            composite_for_image(&empty, &[shape], size, target, &AtomicBool::new(false))
+                .unwrap()
+                .iter()
+                .any(|&v| v)
+        );
+        assert_includes_v690(&empty, &[shape], size, target);
+        assert_includes_v690(&full, &[shape.with_op(ShapeOp::Subtract)], size, target);
+    }
+
+    #[test]
+    fn section1453_exact_edges_do_not_touch_adjacent_cells() {
+        let size = [4, 4];
+        let target = [8, 8];
+        let shape = Shape::Rect {
+            op: ShapeOp::Add,
+            center: (2.0, 2.0),
+            half_w: 1.0,
+            half_h: 1.0,
+            rotation_rad: 0.0,
+        };
+        let added = composite_for_image(
+            &[false; 16],
+            &[shape],
+            size,
+            target,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let erased = composite_for_image(
+            &[true; 16],
+            &[shape.with_op(ShapeOp::Subtract)],
+            size,
+            target,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        for y in 0..8 {
+            for x in 0..8 {
+                let inside = (2..6).contains(&x) && (2..6).contains(&y);
+                assert_eq!(added[y * 8 + x], inside);
+                assert_eq!(!erased[y * 8 + x], inside);
+            }
+        }
+        let point = Shape::Rect {
+            op: ShapeOp::Add,
+            center: (2.0, 2.0),
+            half_w: 0.0,
+            half_h: 0.0,
+            rotation_rad: 0.0,
+        };
+        let result = composite_for_image(
+            &[false; 16],
+            &[point],
+            size,
+            target,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(result.iter().filter(|&&v| v).count(), 1);
+        assert!(result[4 * 8 + 4]);
+    }
+
+    #[test]
+    fn section1453_bitmap_overlap_at_integer_boundary() {
+        let size = [26, 1];
+        let target = [22, 1];
+        let mut bitmap = vec![false; size[0]];
+        bitmap[12] = true;
+        let actual =
+            composite_for_image(&bitmap, &[], size, target, &AtomicBool::new(false)).unwrap();
+        for (x, &covered) in actual.iter().enumerate() {
+            let overlaps = x * 26 < 13 * 22 && 12 * 22 < (x + 1) * 26;
+            assert_eq!(covered, overlaps, "output x={x}");
+        }
+        assert!(actual[10]);
+        assert!(!actual[11]);
+    }
+
+    #[test]
+    fn section1453_invalid_coordinates_and_cancel_are_safe() {
+        let size = [7, 9];
+        let bitmap = vec![true; size[0] * size[1]];
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let shapes = [
+                Shape::Line {
+                    op: ShapeOp::Add,
+                    kind: LineKind::Diagonal,
+                    p0: (value, 0.0),
+                    p1: (4.0, 5.0),
+                    thickness: 2.0,
+                },
+                Shape::Rect {
+                    op: ShapeOp::Subtract,
+                    center: (3.0, 3.0),
+                    half_w: value,
+                    half_h: 2.0,
+                    rotation_rad: 0.2,
+                },
+                Shape::Ellipse {
+                    op: ShapeOp::Add,
+                    center: (2.0, 3.0),
+                    rx: value,
+                    ry: 3.0,
+                    rotation_rad: 0.5,
+                },
+            ];
+            for target in [size, [11, 13], [3, 5]] {
+                let result =
+                    composite_for_image(&bitmap, &shapes, size, target, &AtomicBool::new(false))
+                        .unwrap();
+                assert_eq!(result.len(), target[0] * target[1]);
+                assert!(
+                    composite_for_image(&bitmap, &shapes, size, target, &AtomicBool::new(true))
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn section1453_measure_large_composite() {
+        for (size, target) in [([1638, 1638], [4096, 4096]), ([1638, 2317], [4096, 5792])] {
+            let bitmap: Vec<_> = (0..size[0] * size[1]).map(|i| i % 13 == 0).collect();
+            let shapes = sample_shapes(size, 100, 0x1453, true);
+            let cancel = AtomicBool::new(false);
+            for name in ["transfer", "v6.9", "new"] {
+                let mut times = Vec::with_capacity(5);
+                for _ in 0..5 {
+                    let start = std::time::Instant::now();
+                    let result = match name {
+                        "transfer" => {
+                            transfer_region(&bitmap, size, target, true, Some(&cancel)).unwrap()
+                        }
+                        "v6.9" => v690::composite(&bitmap, &shapes, size, target),
+                        _ => composite_for_image(&bitmap, &shapes, size, target, &cancel).unwrap(),
+                    };
+                    times.push(start.elapsed().as_secs_f64() * 1000.0);
+                    assert!(result.iter().any(|&v| v));
+                }
+                times.sort_by(f64::total_cmp);
+                eprintln!(
+                    "{size:?}->{target:?} {name} median={:.2}ms max={:.2}ms",
+                    times[2], times[4]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn section1453_same_size_matches_v690_rasterization() {
+        let mut seed = 0x6d69_0001_u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        let cancel = AtomicBool::new(false);
+        for case in 0..64 {
+            let size = [23 + case % 17, 19 + case % 13];
+            let bitmap: Vec<_> = (0..size[0] * size[1]).map(|_| random() < 0.25).collect();
+            let mut expected = bitmap.clone();
+            let mut shapes = Vec::new();
+            for i in 0..24 {
+                let op = if i % 2 == 0 {
+                    ShapeOp::Add
+                } else {
+                    ShapeOp::Subtract
+                };
+                let center = (
+                    (random() * 2.0 - 0.5) * size[0] as f32,
+                    (random() * 2.0 - 0.5) * size[1] as f32,
+                );
+                let a = random() * 16.0 + 0.01;
+                let b = random() * 16.0 + 0.01;
+                let rotation_rad = if i % 4 == 0 {
+                    0.0
+                } else {
+                    (random() * 2.0 - 1.0) * std::f32::consts::PI
+                };
+                let shape = match i % 3 {
+                    0 => Shape::Line {
+                        op,
+                        kind: LineKind::Diagonal,
+                        p0: center,
+                        p1: (
+                            (random() * 2.0 - 0.5) * size[0] as f32,
+                            (random() * 2.0 - 0.5) * size[1] as f32,
+                        ),
+                        thickness: a,
+                    },
+                    1 => Shape::Rect {
+                        op,
+                        center,
+                        half_w: a,
+                        half_h: b,
+                        rotation_rad,
+                    },
+                    _ => Shape::Ellipse {
+                        op,
+                        center,
+                        rx: a,
+                        ry: b,
+                        rotation_rad,
+                    },
+                };
+                v690::rasterize_shapes_into(&mut expected, &[shape], size[0], size[1]);
+                shapes.push(shape);
+                assert_eq!(
+                    composite_for_image(&bitmap, &shapes, size, size, &cancel).unwrap(),
+                    expected,
+                    "case {case}, shape {i}"
+                );
+            }
+        }
+    }
+
+    // Reference rasterizer copied from v6.9.0:src/mask_db.rs. Keep it independent
+    // of the current scanline and geometry helpers to check same-size compatibility.
+    mod v690 {
+        use crate::mask_db::{LineKind, Shape, ShapeOp};
+
+        // PC display and export used integer nearest-neighbor in v6.9.
+        pub fn resize_bitmap(bitmap: &[bool], size: [usize; 2], target: [usize; 2]) -> Vec<bool> {
+            let mut out = vec![false; target[0] * target[1]];
+            for y in 0..target[1] {
+                let sy = (y * size[1] / target[1]).min(size[1] - 1);
+                for x in 0..target[0] {
+                    let sx = (x * size[0] / target[0]).min(size[0] - 1);
+                    out[y * target[0] + x] = bitmap[sy * size[0] + sx];
+                }
+            }
+            out
+        }
+
+        pub fn composite(
+            bitmap: &[bool],
+            shapes: &[Shape],
+            size: [usize; 2],
+            target: [usize; 2],
+        ) -> Vec<bool> {
+            let mut out = resize_bitmap(bitmap, size, target);
+            let mut scaled = shapes.to_vec();
+            for shape in &mut scaled {
+                shape.scale_xy(
+                    target[0] as f32 / size[0] as f32,
+                    target[1] as f32 / size[1] as f32,
+                );
+            }
+            rasterize_shapes_into(&mut out, &scaled, target[0], target[1]);
+            out
+        }
+
+        #[allow(dead_code)]
+        pub struct LineObject {
+            pub kind: LineKind,
+            pub p0: (f32, f32),
+            pub p1: (f32, f32),
+            pub thickness: f32,
+        }
+
+        impl LineObject {
+            pub fn corners(&self, extra_thickness: f32) -> [(f32, f32); 4] {
+                let dx = self.p1.0 - self.p0.0;
+                let dy = self.p1.1 - self.p0.1;
+                let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+                let nx = -dy / len;
+                let ny = dx / len;
+                let half = (self.thickness * 0.5 + extra_thickness).max(0.0);
+                [
+                    (self.p0.0 + nx * half, self.p0.1 + ny * half),
+                    (self.p1.0 + nx * half, self.p1.1 + ny * half),
+                    (self.p1.0 - nx * half, self.p1.1 - ny * half),
+                    (self.p0.0 - nx * half, self.p0.1 - ny * half),
+                ]
+            }
+        }
+
+        pub fn rect_corners(
+            center: (f32, f32),
+            half_w: f32,
+            half_h: f32,
+            rotation_rad: f32,
+        ) -> [(f32, f32); 4] {
+            let (s, c) = rotation_rad.sin_cos();
+            let local = [
+                (-half_w, -half_h),
+                (half_w, -half_h),
+                (half_w, half_h),
+                (-half_w, half_h),
+            ];
+            let mut out = [(0.0_f32, 0.0_f32); 4];
+            for i in 0..4 {
+                let (lx, ly) = local[i];
+                out[i] = (center.0 + c * lx - s * ly, center.1 + s * lx + c * ly);
+            }
+            out
+        }
+
+        pub fn scanline_fill_polygon(
+            mask: &mut [bool],
+            pts: &[(f32, f32)],
+            w: usize,
+            h: usize,
+            value: bool,
+        ) {
+            if pts.len() < 3 {
+                return;
+            }
+            let min_y = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as usize;
+            let max_y = pts
+                .iter()
+                .map(|p| p.1)
+                .fold(f32::MIN, f32::max)
+                .min(h as f32) as usize;
+            let n = pts.len();
+            let mut intersections = Vec::with_capacity(8);
+            for y in min_y..max_y {
+                let scan_y = y as f32 + 0.5;
+                intersections.clear();
+                for i in 0..n {
+                    let (x0, y0) = pts[i];
+                    let (x1, y1) = pts[(i + 1) % n];
+                    if (y0 <= scan_y && y1 > scan_y) || (y1 <= scan_y && y0 > scan_y) {
+                        let t = (scan_y - y0) / (y1 - y0);
+                        intersections.push(x0 + t * (x1 - x0));
+                    }
+                }
+                intersections.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                for pair in intersections.chunks(2) {
+                    if pair.len() == 2 {
+                        let px0 = (pair[0].max(0.0) as usize).min(w);
+                        let px1 = (pair[1].max(0.0).ceil() as usize).min(w);
+                        for px in px0..px1 {
+                            mask[y * w + px] = value;
+                        }
+                    }
+                }
+            }
+        }
+
+        pub fn scanline_fill_ellipse(
+            mask: &mut [bool],
+            center: (f32, f32),
+            rx: f32,
+            ry: f32,
+            rotation_rad: f32,
+            w: usize,
+            h: usize,
+            value: bool,
+        ) {
+            if rx <= 0.0 || ry <= 0.0 {
+                return;
+            }
+            // bbox 計算: 回転楕円の半径 (任意角度)
+            //   bbox 半幅 = sqrt(rx² cos²θ + ry² sin²θ)
+            //   bbox 半高 = sqrt(rx² sin²θ + ry² cos²θ)
+            let (s, c) = rotation_rad.sin_cos();
+            let hw = (rx * rx * c * c + ry * ry * s * s).sqrt();
+            let hh = (rx * rx * s * s + ry * ry * c * c).sqrt();
+            let min_x = (center.0 - hw).floor().max(0.0) as usize;
+            let max_x = ((center.0 + hw).ceil()).min(w as f32) as usize;
+            let min_y = (center.1 - hh).floor().max(0.0) as usize;
+            let max_y = ((center.1 + hh).ceil()).min(h as f32) as usize;
+            let inv_rx2 = 1.0 / (rx * rx);
+            let inv_ry2 = 1.0 / (ry * ry);
+            // 逆回転: (u, v) = R(-θ) (px, py) = (c·px + s·py, -s·px + c·py)
+            for y in min_y..max_y {
+                let py = (y as f32 + 0.5) - center.1;
+                let row = y * w;
+                for x in min_x..max_x {
+                    let px = (x as f32 + 0.5) - center.0;
+                    let u = c * px + s * py;
+                    let v = -s * px + c * py;
+                    if u * u * inv_rx2 + v * v * inv_ry2 <= 1.0 {
+                        mask[row + x] = value;
+                    }
+                }
+            }
+        }
+
+        pub fn rasterize_shape_into(
+            mask: &mut [bool],
+            shape: &Shape,
+            w: usize,
+            h: usize,
+            value: bool,
+        ) {
+            match shape {
+                Shape::Line {
+                    p0, p1, thickness, ..
+                } => {
+                    // 既存の LineObject::corners と同じ「中心軸 + 太さの矩形帯」表現。
+                    let line = LineObject {
+                        kind: LineKind::Diagonal, // kind は corners 計算に影響しない
+                        p0: *p0,
+                        p1: *p1,
+                        thickness: *thickness,
+                    };
+                    let pts = line.corners(0.0);
+                    scanline_fill_polygon(mask, &pts, w, h, value);
+                }
+                Shape::Rect {
+                    center,
+                    half_w,
+                    half_h,
+                    rotation_rad,
+                    ..
+                } => {
+                    let pts = rect_corners(*center, *half_w, *half_h, *rotation_rad);
+                    scanline_fill_polygon(mask, &pts, w, h, value);
+                }
+                Shape::Ellipse {
+                    center,
+                    rx,
+                    ry,
+                    rotation_rad,
+                    ..
+                } => {
+                    scanline_fill_ellipse(mask, *center, *rx, *ry, *rotation_rad, w, h, value);
+                }
+            }
+        }
+
+        pub fn rasterize_shapes_into(mask: &mut [bool], shapes: &[Shape], w: usize, h: usize) {
+            for s in shapes {
+                let value = matches!(s.op(), ShapeOp::Add);
+                rasterize_shape_into(mask, s, w, h, value);
+            }
+        }
+    }
+
+    #[test]
+    fn section1453_native_overlay_composes_rotated_and_subtract_shapes() {
         let size = [13, 9];
-        let target = [4, 7];
         let mut bitmap = vec![false; 117];
         bitmap[12] = true;
         bitmap[116] = true;
@@ -1008,12 +1549,6 @@ mod tests {
         ];
         let mut reference = bitmap.clone();
         crate::mask_db::rasterize_shapes_into(&mut reference, &shapes, size[0], size[1]);
-        let expected = transfer_region(&reference, size, target, true, None).unwrap();
-        let actual =
-            composite_for_image(&bitmap, &shapes, size, target, &AtomicBool::new(false)).unwrap();
-        assert_eq!(actual, expected);
-        assert!(actual[3]);
-        assert!(actual[27]);
         let region =
             crate::mask_db::composite_conceal_region(&bitmap, &shapes, 13, 9, (3, 2, 11, 8))
                 .unwrap();

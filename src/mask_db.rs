@@ -485,7 +485,16 @@ pub fn scanline_fill_ellipse(
     h: usize,
     value: bool,
 ) {
-    scanline_fill_ellipse_region(mask, center, rx, ry, rotation_rad, (0, 0, w, h), value);
+    scanline_fill_ellipse_region(
+        mask,
+        center,
+        rx,
+        ry,
+        rotation_rad,
+        (0, 0, w, h),
+        value,
+        None,
+    );
 }
 
 fn scanline_fill_ellipse_region(
@@ -496,6 +505,7 @@ fn scanline_fill_ellipse_region(
     rotation_rad: f32,
     (x0, y0, x1, y1): (usize, usize, usize, usize),
     value: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) {
     if rx <= 0.0 || ry <= 0.0 {
         return;
@@ -514,6 +524,9 @@ fn scanline_fill_ellipse_region(
     let inv_ry2 = 1.0 / (ry * ry);
     // 逆回転: (u, v) = R(-θ) (px, py) = (c·px + s·py, -s·px + c·py)
     for y in min_y..max_y {
+        if y % 32 == 0 && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
         let py = (y as f32 + 0.5) - center.1;
         let row = (y - y0) * (x1 - x0);
         for x in min_x..max_x {
@@ -531,7 +544,7 @@ fn scanline_fill_ellipse_region(
 ///
 /// `value=true` でマスクを ON、`false` で OFF (消去) として塗る。
 pub fn rasterize_shape_into(mask: &mut [bool], shape: &Shape, w: usize, h: usize, value: bool) {
-    rasterize_shape_region(mask, shape, (0, 0, w, h), value);
+    rasterize_shape_region(mask, shape, (0, 0, w, h), value, None);
 }
 
 fn rasterize_shape_region(
@@ -539,6 +552,7 @@ fn rasterize_shape_region(
     shape: &Shape,
     rect: (usize, usize, usize, usize),
     value: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) {
     match shape {
         Shape::Line {
@@ -552,7 +566,7 @@ fn rasterize_shape_region(
                 thickness: *thickness,
             };
             let pts = line.corners(0.0);
-            scanline_fill_polygon_region(mask, &pts, rect, value);
+            scanline_fill_polygon_region(mask, &pts, rect, value, cancel);
         }
         Shape::Rect {
             center,
@@ -562,7 +576,7 @@ fn rasterize_shape_region(
             ..
         } => {
             let pts = rect_corners(*center, *half_w, *half_h, *rotation_rad);
-            scanline_fill_polygon_region(mask, &pts, rect, value);
+            scanline_fill_polygon_region(mask, &pts, rect, value, cancel);
         }
         Shape::Ellipse {
             center,
@@ -571,9 +585,286 @@ fn rasterize_shape_region(
             rotation_rad,
             ..
         } => {
-            scanline_fill_ellipse_region(mask, *center, *rx, *ry, *rotation_rad, rect, value);
+            scanline_fill_ellipse_region(
+                mask,
+                *center,
+                *rx,
+                *ry,
+                *rotation_rad,
+                rect,
+                value,
+                cancel,
+            );
         }
     }
+}
+
+// Convex outline in the original mask coordinates. Polygon corners come from
+// the editing geometry; an ellipse is represented by its axis projections.
+enum ConcealOutline {
+    Polygon([(f64, f64); 4]),
+    Ellipse {
+        center: (f64, f64),
+        half_width: f64,
+        half_height: f64,
+        cross: f64,
+        determinant: f64,
+    },
+}
+
+impl ConcealOutline {
+    fn from_shape(shape: &Shape) -> Option<Self> {
+        let corners = match *shape {
+            Shape::Line {
+                kind,
+                p0,
+                p1,
+                thickness,
+                ..
+            } => LineObject {
+                kind,
+                p0,
+                p1,
+                thickness,
+            }
+            .corners(0.0),
+            Shape::Rect {
+                center,
+                half_w,
+                half_h,
+                rotation_rad,
+                ..
+            } => rect_corners(center, half_w, half_h, rotation_rad),
+            Shape::Ellipse {
+                center,
+                rx,
+                ry,
+                rotation_rad,
+                ..
+            } => {
+                if ![center.0, center.1, rx, ry, rotation_rad]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || rx <= 0.0
+                    || ry <= 0.0
+                {
+                    return None;
+                }
+                let (rx, ry) = (f64::from(rx), f64::from(ry));
+                let (s, c) = f64::from(rotation_rad).sin_cos();
+                let a = rx * c;
+                let b = -ry * s;
+                let d = rx * s;
+                let e = ry * c;
+                return Some(Self::Ellipse {
+                    center: (f64::from(center.0), f64::from(center.1)),
+                    half_width: a.hypot(b),
+                    half_height: d.hypot(e),
+                    cross: a * d + b * e,
+                    determinant: rx * ry,
+                });
+            }
+        };
+        if corners.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+            return None;
+        }
+        Some(Self::Polygon(
+            corners.map(|(x, y)| (f64::from(x), f64::from(y))),
+        ))
+    }
+
+    fn bounds(&self) -> ((f64, f64), (f64, f64)) {
+        match self {
+            Self::Polygon(points) => {
+                let mut x = (points[0].0, points[0].0);
+                let mut y = (points[0].1, points[0].1);
+                for &(px, py) in points {
+                    x = (x.0.min(px), x.1.max(px));
+                    y = (y.0.min(py), y.1.max(py));
+                }
+                (x, y)
+            }
+            Self::Ellipse {
+                center,
+                half_width,
+                half_height,
+                ..
+            } => (
+                (center.0 - half_width, center.0 + half_width),
+                (center.1 - half_height, center.1 + half_height),
+            ),
+        }
+    }
+
+    // Extrema of the intersection with a horizontal line.
+    fn slice(&self, y: f64) -> Option<(f64, f64)> {
+        match self {
+            Self::Polygon(points) => {
+                let mut left = f64::INFINITY;
+                let mut right = f64::NEG_INFINITY;
+                for i in 0..4 {
+                    let (x0, y0) = points[i];
+                    let (x1, y1) = points[(i + 1) % 4];
+                    if y < y0.min(y1) || y > y0.max(y1) {
+                        continue;
+                    }
+                    if y0 == y1 {
+                        left = left.min(x0.min(x1));
+                        right = right.max(x0.max(x1));
+                    } else {
+                        let x = x0 + (y - y0) / (y1 - y0) * (x1 - x0);
+                        left = left.min(x);
+                        right = right.max(x);
+                    }
+                }
+                (left <= right).then_some((left, right))
+            }
+            Self::Ellipse {
+                center,
+                half_height,
+                cross,
+                determinant,
+                ..
+            } => {
+                let dy = (y - center.1) / half_height;
+                if dy.abs() > 1.0 {
+                    return None;
+                }
+                let mid = center.0 + cross / half_height * dy;
+                let half = determinant / half_height * (1.0 - dy * dy).max(0.0).sqrt();
+                Some((mid - half, mid + half))
+            }
+        }
+    }
+
+    // Union of the two slices and any x extrema in the band. Convexity makes
+    // the projection one interval, even when the band cuts a rotated shape.
+    fn touching_band(&self, top: f64, bottom: f64) -> Option<(f64, f64)> {
+        let mut left = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        for (a, b) in [self.slice(top), self.slice(bottom)].into_iter().flatten() {
+            left = left.min(a);
+            right = right.max(b);
+        }
+        match self {
+            Self::Polygon(points) => {
+                for &(x, y) in points {
+                    if top <= y && y <= bottom {
+                        left = left.min(x);
+                        right = right.max(x);
+                    }
+                }
+            }
+            Self::Ellipse {
+                center,
+                half_width,
+                cross,
+                ..
+            } => {
+                let dy = cross / half_width;
+                if top <= center.1 - dy && center.1 - dy <= bottom {
+                    left = left.min(center.0 - half_width);
+                }
+                if top <= center.1 + dy && center.1 + dy <= bottom {
+                    right = right.max(center.0 + half_width);
+                }
+            }
+        }
+        (left <= right).then_some((left, right))
+    }
+
+    // A cell is contained iff both horizontal edges lie in the outline.
+    fn contained_band(&self, top: f64, bottom: f64) -> Option<(f64, f64)> {
+        let (a, b) = self.slice(top)?;
+        let (c, d) = self.slice(bottom)?;
+        Some((a.max(c), b.min(d)))
+    }
+}
+
+fn touching_pixels(
+    (left, right): (f64, f64),
+    source: usize,
+    limit: usize,
+) -> std::ops::Range<usize> {
+    let left = left * limit as f64 / source as f64;
+    let right = right * limit as f64 / source as f64;
+    let start = left.floor() as usize;
+    let mut end = right.ceil() as usize;
+    // A degenerate outline still touches one cell, but not outside the image.
+    if left == right && left >= 0.0 && start < limit {
+        end = end.max(start + 1);
+    }
+    start.min(limit)..end.min(limit)
+}
+
+/// Apply the compatibility raster and the exact convex coverage in saved order.
+/// The subtract raster is limited to the true outline's bounding rectangle.
+pub(crate) fn rasterize_conceal_for_image(
+    mask: &mut [bool],
+    shapes: &[Shape],
+    size: [usize; 2],
+    target: [usize; 2],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    let [w, h] = target;
+    for shape in shapes {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut scaled = *shape;
+        scaled.scale_xy(w as f32 / size[0] as f32, h as f32 / size[1] as f32);
+        let add = shape.op() == ShapeOp::Add;
+        if add {
+            rasterize_shape_region(mask, &scaled, (0, 0, w, h), true, Some(cancel));
+        }
+        let Some(outline) = ConcealOutline::from_shape(shape) else {
+            continue;
+        };
+        let (xb, yb) = outline.bounds();
+        let xs = touching_pixels(xb, size[0], w);
+        let ys = touching_pixels(yb, size[1], h);
+        if add {
+            for y in ys {
+                if y % 32 == 0 && cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let top = y as f64 * size[1] as f64 / h as f64;
+                let bottom = (y + 1) as f64 * size[1] as f64 / h as f64;
+                if let Some(band) = outline.touching_band(top, bottom) {
+                    let range = touching_pixels(band, size[0], w);
+                    mask[y * w + range.start..y * w + range.end].fill(true);
+                }
+            }
+        } else if !xs.is_empty() && !ys.is_empty() {
+            let rw = xs.len();
+            let mut legacy = vec![false; rw * ys.len()];
+            rasterize_shape_region(
+                &mut legacy,
+                &scaled,
+                (xs.start, ys.start, xs.end, ys.end),
+                true,
+                Some(cancel),
+            );
+            for y in ys.clone() {
+                if y % 32 == 0 && cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let top = y as f64 * size[1] as f64 / h as f64;
+                let bottom = (y + 1) as f64 * size[1] as f64 / h as f64;
+                if let Some((left, right)) = outline.contained_band(top, bottom) {
+                    let start = ((left * w as f64 / size[0] as f64).ceil() as usize).max(xs.start);
+                    let end = ((right * w as f64 / size[0] as f64).floor() as usize).min(xs.end);
+                    for x in start..end {
+                        if legacy[(y - ys.start) * rw + x - xs.start] {
+                            mask[y * w + x] = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    !cancel.load(Ordering::Relaxed)
 }
 
 /// `Shape` 群を既存の 1bit マスクに作成順で重ねる。
@@ -1308,7 +1599,7 @@ pub(crate) fn composite_conceal_region(
     }
     for shape in shapes {
         let value = matches!(shape.op(), ShapeOp::Add);
-        rasterize_shape_region(&mut out, shape, rect, value);
+        rasterize_shape_region(&mut out, shape, rect, value, None);
     }
     Some(out)
 }
@@ -1460,7 +1751,7 @@ pub fn scanline_fill_polygon(
     h: usize,
     value: bool,
 ) {
-    scanline_fill_polygon_region(mask, pts, (0, 0, w, h), value);
+    scanline_fill_polygon_region(mask, pts, (0, 0, w, h), value, None);
 }
 
 fn scanline_fill_polygon_region(
@@ -1468,8 +1759,9 @@ fn scanline_fill_polygon_region(
     pts: &[(f32, f32)],
     (x0, y0, x1, y1): (usize, usize, usize, usize),
     value: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) {
-    if pts.len() < 3 {
+    if pts.len() < 3 || pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
         return;
     }
     let min_y = (pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as usize).max(y0);
@@ -1481,6 +1773,9 @@ fn scanline_fill_polygon_region(
     let n = pts.len();
     let mut intersections = Vec::with_capacity(8);
     for y in min_y..max_y {
+        if y % 32 == 0 && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
         let scan_y = y as f32 + 0.5;
         intersections.clear();
         for i in 0..n {
@@ -1491,7 +1786,8 @@ fn scanline_fill_polygon_region(
                 intersections.push(x0 + t * (x1 - x0));
             }
         }
-        intersections.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // Invalid or overflowing coordinates must not panic during sorting.
+        intersections.sort_by(|a, b| a.partial_cmp(b).unwrap_or_else(|| a.total_cmp(b)));
         for pair in intersections.chunks(2) {
             if pair.len() == 2 {
                 let px0 = (pair[0].max(0.0) as usize).clamp(x0, x1);

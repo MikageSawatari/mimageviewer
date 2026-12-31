@@ -97635,7 +97635,7 @@ impl App {
 
     /// 隠蔽加工マスクを DB + サイドカーに保存する。`reset_conceal_mode` 終了時に呼ぶ。
     /// 足す図形が無く、作業用寸法で合成した結果が空なら `delete_conceal_with_sidecar` に委譲する。
-    /// 足す図形は別の解像度で見えることがあるため、現在の合成が空でも保存する。
+    /// 足す図形は異なる出力寸法で描かれることがあるため、現在の合成が空でも保存する。
     pub(crate) fn save_conceal_with_sidecar(
         &mut self,
         idx: usize,
