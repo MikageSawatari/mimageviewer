@@ -1,6 +1,12 @@
 # プロジェクト参照情報 (技術スタック・構成・対応形式)
 
-> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は CLAUDE.md の「移した節の行き先」表を参照。
+> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は [claude-code-notes.md](claude-code-notes.md) の「移した節の行き先」表を参照。
+
+## Overview
+
+A Windows 11 native image viewer built in Rust. Inspired by ViX (legacy 32-bit viewer),
+modernized with GPU acceleration and AI upscaling. Single-window design replacing ViX's
+dual-window approach.
 
 ## Tech Stack
 

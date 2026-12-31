@@ -1,7 +1,8 @@
 # AI で開発する進め方に、公開資料のやり方を取り入れる (§1.1457)
 
-- 状態: **段階 1 の案 (2026-12-31)。何も適用していない。** `CLAUDE.md`・`AGENTS.md`・設定・hook・製品コードは変えていない。
-- 担当: ClaudeCode Opus 5.6。段階 2 は、統括と利用者の返事の後。
+- 状態: **差し替えの準備ができた (2026-12-31)。`CLAUDE.md` と `AGENTS.md` の本体は、まだ変えていない。** 設定・hook・製品コードも変えていない。
+- 利用者の返事 (2026-12-31、統括から): §9 の 1 は「おすすめの、もう一度確認を通してから、v6.11 の区切りで入れる、でおねがいします」。§9 の 2〜5 は、まだ返事が無いので、何もしていない。
+- 担当: ClaudeCode Opus 5.6。
 - 数字は、`11166d3ec` の作業ツリーを、担当がスクリプトで数えたもの。
 
 ## 1. 案の要点
@@ -25,7 +26,7 @@
 | `CLAUDE.md` を指す参照 | 490 ファイル・1,045 か所。「設計の簡素化」だけで 123 か所。**見出しの名前を変えると切れる** |
 | `.claude/` | `.gitignore` に入っている。`.claude/rules/` を置いても、ほかの worktree に配られない |
 | 既にある番人 | ソースを読むテストが約 30 本 (文字欄の helper、スライダー、ダイアログの作成場所、keymap の既定、viewer context など)。約半分は、失敗した時に直し方も出す |
-| 自動で動いていない検査 | `check_ui_glyphs.py`、`check_site_cards.py`、`check_manual_toc.py`、`test_public_privacy_scope.py`、`check-book-append-mutation-admission.py`。CI・`test-full.ps1`・hook のどれも呼ばない。今日流すと、前の 3 本は違反 0 件、**後の 2 本は落ちる** (2 件と 9 件)。9 件のうち `add_music_bookmark_at` は、コードが正しい入口を通っていて、検査の方が古い。残りの真偽は未確認。**動かさない検査は、気付かれずに古くなる**ことの実例 |
+| 自動で動いていない検査 | `check_ui_glyphs.py`、`check_site_cards.py`、`check_manual_toc.py`、`test_public_privacy_scope.py`、`check-book-append-mutation-admission.py`。CI・`test-full.ps1`・hook のどれも呼ばない。今日流すと、前の 3 本は違反 0 件、**後の 2 本は落ちる** (2 件と 9 件)。11 件を 1 つずつ見た結果は §12 (コードの誤りは 0 件)。**動かさない検査は、気付かれずに古くなる**ことの実例 |
 
 つまり、mIV には「決まりをテストにする」やり方が既に根付いている。足りないのは、(a) 入口の軽さ、(b) ある検査を必ず動かすこと、(c) 増え続ける文書の手入れの 3 つ。
 
@@ -49,12 +50,12 @@ DORA は紹介の記事だけを読んだ。本体の PDF 報告は読んでい�
 
 **移し方**
 
-| 移す先 | 中身 | 下書き |
+| 移す先 | 中身 | 今の形 |
 | --- | --- | --- |
-| `docs/dev-policy.md` (新) | バグ修正の一般原則、設計の簡素化とまれな失敗、動きの判断、不便になる変更の相談、観測の出どころ、永続データ、detached のルール。経緯と利用者の決定を含む全文 | [dev-policy.draft.md](dev-policy.draft.md) |
-| `docs/model-roles.md` (新) | 担当の分担の全文と経緯。`AGENTS.md` の担当の節の全文も入れ、正本を 1 つにする | [model-roles.draft.md](model-roles.draft.md) |
-| `docs/claude-code-notes.md` (新) | ツール呼び出しの漏れの原因と予防、「移した節の行き先」の表 | [claude-code-notes.draft.md](claude-code-notes.draft.md) |
-| 既にある 9 本の文書 | 実機の例外と利用者の言葉、ビルドとテスト、依存物、Codex、Git など | [dev-practices-1457-additions.draft.md](dev-practices-1457-additions.draft.md) |
+| `docs/dev-policy.md` (新) | バグ修正の一般原則、設計の簡素化とまれな失敗、動きの判断、不便になる変更の相談、観測の出どころ、永続データ、detached のルール。経緯と利用者の決定を含む全文 | [dev-policy.md](dev-policy.md) |
+| `docs/model-roles.md` (新) | 担当の分担の全文と経緯。`AGENTS.md` の担当の節の全文も入れ、正本を 1 つにする | [model-roles.md](model-roles.md) |
+| `docs/claude-code-notes.md` (新) | ツール呼び出しの漏れの原因と予防、「移した節の行き先」の表 | [claude-code-notes.md](claude-code-notes.md) |
+| 既にある 9 本の文書 | 実機の例外と利用者の言葉、ビルドとテスト、依存物、Codex、Git など | 既に同じ内容を持っていた。足りなかった分 (実機の例外の全文、PowerShell の節、ビルドの決まりの一部、製品の概要) だけを足した |
 
 **守ったこと**
 
@@ -148,23 +149,59 @@ DORA は紹介の記事だけを読んだ。本体の PDF 報告は読んでい�
 4. **「1 メッセージに 1 ツール呼び出し」を続けるか。** 生テキスト漏れの対策で、書かれている例は Opus 4.8 の頃のもの。今のアプリの標準は、独立した呼び出しをまとめて出す形で、守ると作業が遅くなる。下書きでは、短くして残してある。(推奨: 予防は本体から外し、漏れが出た時の対応だけを残す)
 5. **見張りの 1・3・4・5・6・8・10 と、見回りを始めてよいか。** (推奨: はい)
 
-## 10. 見つけた食い違い (段階 2 で直す)
+## 10. 見つけた食い違い (枝の中で直した。最後の行は、本体を差し替えた時に消える)
 
 | 場所 | 食い違い | 直し方 |
 | --- | --- | --- |
 | `development-build-and-test-native.md`「コミットのタイミング」 | 「利用者の実機確認の後にコミット」とある。`CLAUDE.md`・`AGENTS.md`・`git-workflow.md` は「テストが緑なら、確認の前でもブランチにコミットしてよい」 | 後の 3 つに合わせる |
 | `tag-storage-and-xmp.md` | 見出しは「XMP を書く 2 経路」だが、2 つ目は撤去済み。撤去した機能の検証手順も残る | 1 経路に直す |
 | `agy-cli-usage.md` の第 3 の意見の節 | 1 回目のレビューの担当が Sol / xhigh のまま | 今の分担に直す |
-| `release-operations.md` §2.3 | 見出しが「6 段ビルド」。今は 7 段 | 直す |
+| `release-operations.md` §2.2〜2.3 | 見出しと手順が「6 段ビルド」。今は 7 段で、**手順から browser-host が抜けていた** | 7 段に直し、コマンドを足した |
 | `development-build-and-test.md`・`release-operations.md`・`codex-cli-usage.md`・`agy-cli-usage.md` | 担当の正本を `AGENTS.md` と書いている (差し替えた後に食い違う) | `model-roles.md` へ向ける |
 | `AGENTS.md` と `CLAUDE.md` | Fable の条件と、小さな変更のレビュー担当が、片方にしか無い | `model-roles.md` を正本にする |
 
 ## 11. 段階 2 の手順 (承認された分だけ)
 
-1. 新しい文書 3 本を置き、既にある 9 本へ節を足す。二重になる所は、詳しい方を残す。
-2. `CLAUDE.md` と `AGENTS.md` を差し替える。§10 を直す。その時点の master と差分を取り、12-31 より後に足された決まりを拾う。
+1. (済) 新しい文書 3 本を置き、既にある文書へ足りない分を足す。§10 を直す。
+2. `CLAUDE.draft.md` を `CLAUDE.md` へ、`AGENTS.draft.md` を `AGENTS.md` へ写し、下書きを消す。写す前に `git diff 11166d3ec master -- CLAUDE.md AGENTS.md` を見て、後から足された決まりを拾う。**1 の文書と必ず一緒に取り込む** (片方だけだと、正本の指し先が食い違う)。
 3. 照合をもう一度流し、agy に `AGENTS.md` の最後の見出しを答えさせて、切れていないことを確かめる。
-4. 落ちる検査 2 本の 11 件の真偽を確かめる。見張りを、§6 の順に入れる。1 つ 1 コミット。わざと違反を作り、止まることと、エラー文だけで直せることを確かめる。
+4. 見張りを、§6 の順に入れる。1 つ 1 コミット。わざと違反を作り、止まることと、エラー文だけで直せることを確かめる。
 5. `docs/patrol.md` を作り、Phase 6 に 1 行を足す。
 
 戻し方: 文書だけの変更なので、コミットを戻せば元に戻る。進行中のセッションにも、`/compact` の後などに新しい `CLAUDE.md` が届くことがある。差し替えた時に、進行中の担当へ一言知らせる。
+
+## 12. 自動で動いていない検査の、落ちる 11 件 (2026-12-31)
+
+コードを読んで 1 件ずつ見た。**製品コードの誤りは 0 件。古いか、範囲が広すぎるのは検査の方。** 製品も検査も直していない。
+
+「門」は `admit_book_append_followup_mutation()` (本への追加の途中で、利用者の変更を断る入口)。
+
+**`scripts/test_public_privacy_scope.py` (2 件)**
+
+| # | 落ちた所 | 判定 | 根拠 |
+| --- | --- | --- | --- |
+| 1 | `privacy.html` の「確認では」 | 検査が広すぎる | 当たった文は「状態確認では、連携の許可設定…も渡します」。AI アプリ連携で渡す情報の説明で、検査が止めたい「今回の確認では…」ではない |
+| 2 | SFZ の登録の保存先が 2 回あること | 検査が古い | 検査は旧い `%APPDATA%\Frieve\EffeTunePlugin\` を探す。ページは今の保存先 (データフォルダの `effetune\plugin\`) を書いていて、`src/effetune/migration.rs` の移行と合う。同じテストの残り 8 つの文言は、全部ページにある |
+
+**`scripts/check-book-append-mutation-admission.py` (9 件)**
+
+| # | 落ちた所 | 判定 | 根拠 |
+| --- | --- | --- | --- |
+| 3 | `native_video.rs` `add_native_video_bookmark` | 検査が古い | 門を通ってから保存する。保存の関数が `add` から `add_unless_same_position` に替わった |
+| 4 | `ui_music_panels.rs` `add_music_bookmark_at` | 検査が古い | 3 と同じ |
+| 5 | `ui_fullscreen.rs` `handle_video_input` | 検査が古い | 自分では保存せず、3 の関数を呼ぶ形に替わった |
+| 6 | `app.rs` `remove_favorite_view_state` | 検査が古い | 門は、呼び先の `remove_favorite_view_state_deferred` の先頭にある。保存する `remove_favorite_view_states_after_admission` の呼び出し元は 3 か所で、全部が先に門を通る |
+| 7 | `book_resume_meter.rs` `clear_book_resume_async` | 検査が古い | 本体が `clear_book_resume_async_on` へ移った。門は `writer.clear()` の前にある |
+| 8 | `app.rs` `apply_view_trim_for_key_with_fallback` | 検査が古い | 本体が `_with_pending` へ移った。旧い余白の設定を開いた時に移す処理で、検査の「利用者の操作ではない」一覧に元からある |
+| 9 | `app.rs` `apply_view_trim_for_key_with_pending` | 検査が古い | 8 の移った先。一覧に名前が無いだけ |
+| 10 | `preferences.rs` `show_preferences_dialog` | 検査が古い | 閲覧履歴の消去が `clear_reading_history` (`ui_dialogs/clear_history.rs`) へ移った。先頭で門を通る |
+| 11 | `app.rs` `set_folder_thumb_pin_with_cover_crop` | 検査が古い | 門を通る `user_folder_thumb_pin_db()` から保存する。後から足した関数で、一覧に無いだけ |
+
+**検査を直す時に、一緒に塞ぐ穴**: 検査の保存関数の一覧に `add_unless_same_position` と `set_with_cover_crop` が無い。門を通らない呼び出しが増えても気付けない。今の製品コードの呼び出し元 (前者 2 か所・後者 1 か所) は、全部が門を通っている。
+
+## 13. 節名の参照が切れないか (2026-12-31)
+
+- `CLAUDE.md` を**読み込む**テストとスクリプトは無い。指しているのは、コメントと案内の文だけ。
+- 「CLAUDE.md『節名』」の形の引用 144 種類・567 か所を、差し替え後の見出し・行き先の表・移した先の文書と突き合わせた。節の名前は全部引ける。引けない 53 種類・60 か所は、節の名前でなく、言い換えた引用やメモの題名で、今の `CLAUDE.md` の見出しにも無い。
+- 行番号で指す古い記録 (`CLAUDE.md:415` など) は、2026-10-15 の分割で既に合わなくなっている。記録なので直さない。
+- 外からのアンカー `CLAUDE.md#リリース手順チェックリスト` は残した。`AGENTS.md#model-roles-and-coordination` は見出しを残し、今も使う文書の指し先は `model-roles.md` へ替えた。

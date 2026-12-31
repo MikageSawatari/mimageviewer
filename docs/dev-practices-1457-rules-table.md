@@ -3,7 +3,7 @@
 [案の本体](dev-practices-1457-plan.md) の §4 の表。「元の行」は `11166d3ec` の `CLAUDE.md` の行番号。
 
 分け方: **毎** = 毎回要る / **種** = 作業の種類によって要る / **機** = 機械で見張れる (「済」は今も見張っている) / **別** = 既に別の文書に全文がある / **古** = 古い疑い / **経緯** = 理由や記録。
-「(足す)」は、段階 2 でその文書へ原文を足すもの。
+「全文の置き場所」は、差し替えた後に全文がある文書。(新) は、今回作った文書。
 
 **応答言語**
 
@@ -105,7 +105,7 @@
 
 | # | 元の行 | 決まり | 分け方 | 新しい CLAUDE.md | 全文の置き場所 |
 | --- | --- | --- | --- | --- | --- |
-| 57 | 243-250 | 製品の概要・技術の一覧 | 別 | 要約を残す | project-reference.md (足す) |
+| 57 | 243-250 | 製品の概要・技術の一覧 | 別 | 要約を残す | project-reference.md |
 
 **コーディングの必須規則 (UI の細部は §1.1456 の ui-rules.md とも重なる)**
 
@@ -129,8 +129,8 @@
 | # | 元の行 | 決まり | 分け方 | 新しい CLAUDE.md | 全文の置き場所 |
 | --- | --- | --- | --- | --- | --- |
 | 70 | 288-290 | vendor/ の復旧と、再取得できない 2 つのバックアップ | 種・別 | 要約を残す | native-dependencies.md |
-| 71 | 291-294 | リリースビルドの順・出力先の固定・引数の検査・build-dist | 種・別 | 要約を残す | native-dependencies.md (足す) |
-| 72 | 295-296 | FFmpeg は LGPL だけ。DLL 名を変えない。LIBCLANG_PATH | 毎・別 | 要約を残す | native-dependencies.md (足す) |
+| 71 | 291-294 | リリースビルドの順・出力先の固定・引数の検査・build-dist | 種・別 | 要約を残す | native-dependencies.md |
+| 72 | 295-296 | FFmpeg は LGPL だけ。DLL 名を変えない。LIBCLANG_PATH | 毎・別 | 要約を残す | native-dependencies.md |
 | 73 | 297 | ONNX Runtime DLL は ort の C API 版に合わせる (版の組) | 種・別 | 要約を残す | native-dependencies.md |
 | 74 | 298-299 | VST3 bridge は古い worktree の exe を流用しない | 種・別 | 要約を残す | native-dependencies.md |
 
@@ -138,38 +138,38 @@
 
 | # | 元の行 | 決まり | 分け方 | 新しい CLAUDE.md | 全文の置き場所 |
 | --- | --- | --- | --- | --- | --- |
-| 75 | 303-314 | スナップショットの比較・更新・目視・同時コミット | 種・別 | 要約を残す | ui-snapshot-policy.md (足す) |
-| 76 | 318-323 | 利用者へ渡すコマンドは PowerShell | 毎 | 要約を残す | development-build-and-test.md (足す) |
-| 77 | 324-326 | .ps1 が無ければ作る。bash.exe で回避しない | 毎 | 要約を残す | development-build-and-test.md (足す) |
-| 78 | 327-330 | 新しい .ps1 は ASCII だけ | 種・機 | 要約を残す | development-build-and-test.md (足す) |
+| 75 | 303-314 | スナップショットの比較・更新・目視・同時コミット | 種・別 | 要約を残す | ui-snapshot-policy.md |
+| 76 | 318-323 | 利用者へ渡すコマンドは PowerShell | 毎 | 要約を残す | development-build-and-test.md |
+| 77 | 324-326 | .ps1 が無ければ作る。bash.exe で回避しない | 毎 | 要約を残す | development-build-and-test.md |
+| 78 | 327-330 | 新しい .ps1 は ASCII だけ | 種・機 | 要約を残す | development-build-and-test.md |
 
 **開発中のビルド・テスト選択**
 
 | # | 元の行 | 決まり | 分け方 | 新しい CLAUDE.md | 全文の置き場所 |
 | --- | --- | --- | --- | --- | --- |
-| 79 | 334-335 | Windows 専用。ubuntu の CI job を復活させない (2026-09-29) | 種 | 要約を残す | development-build-and-test.md (足す) |
-| 80 | 337-338 | 毎回 cargo test --workspace を流さない | 毎 | 要約を残す | development-build-and-test.md (足す) |
-| 81 | 340-346 | テストの段階分け (2026-11-20 / 12-21 利用者決定) | 毎・別 | 要約を残す | development-build-and-test.md (足す) |
-| 82 | 348-354 | 最小のコマンドの一覧 | 毎 | 要約を残す | development-build-and-test.md (足す) |
-| 83 | 356-365 | lib 全件は test-lib-full.ps1。成功記録を再利用。exit 2 で広げない | 毎・別 | 要約を残す | development-build-and-test.md (足す) |
-| 84 | 367-371 | test-full.ps1 を流す時 | 種・別 | 要約を残す | development-build-and-test.md (足す) |
-| 85 | 373-389 | test-full の前に release の 6 本が要る | 種・別 | 要約を残す | development-build-and-test.md (足す) |
-| 86 | 393-411 | 直した後に build-dev.ps1、起動コマンドと手順、警告、常駐版の終了 | 毎・別 | 要約を残す | development-build-and-test.md (足す) |
-| 87 | 412-413 | 隔離は --data-dir | 種・別 | 要約を残す | development-build-and-test.md (足す) |
-| 88 | 415-417 | 省いてよい場合。作れない時は理由を書く | 毎 | 要約を残す | development-build-and-test.md (足す) |
-| 89 | 419-423 | release 構成に依存する確認は build-release.ps1 | 種・別 | 要約を残す | development-build-and-test.md (足す) |
+| 79 | 334-335 | Windows 専用。ubuntu の CI job を復活させない (2026-09-29) | 種 | 要約を残す | development-build-and-test.md |
+| 80 | 337-338 | 毎回 cargo test --workspace を流さない | 毎 | 要約を残す | development-build-and-test.md |
+| 81 | 340-346 | テストの段階分け (2026-11-20 / 12-21 利用者決定) | 毎・別 | 要約を残す | development-build-and-test.md |
+| 82 | 348-354 | 最小のコマンドの一覧 | 毎 | 要約を残す | development-build-and-test.md |
+| 83 | 356-365 | lib 全件は test-lib-full.ps1。成功記録を再利用。exit 2 で広げない | 毎・別 | 要約を残す | development-build-and-test.md |
+| 84 | 367-371 | test-full.ps1 を流す時 | 種・別 | 要約を残す | development-build-and-test.md |
+| 85 | 373-389 | test-full の前に release の 6 本が要る | 種・別 | 要約を残す | development-build-and-test.md |
+| 86 | 393-411 | 直した後に build-dev.ps1、起動コマンドと手順、警告、常駐版の終了 | 毎・別 | 要約を残す | development-build-and-test.md |
+| 87 | 412-413 | 隔離は --data-dir | 種・別 | 要約を残す | development-build-and-test.md |
+| 88 | 415-417 | 省いてよい場合。作れない時は理由を書く | 毎 | 要約を残す | development-build-and-test.md |
+| 89 | 419-423 | release 構成に依存する確認は build-release.ps1 | 種・別 | 要約を残す | development-build-and-test.md |
 
 **実機検証と設定データの保護 (安全なので本体に残す)**
 
 | # | 元の行 | 決まり | 分け方 | 新しい CLAUDE.md | 全文の置き場所 |
 | --- | --- | --- | --- | --- | --- |
-| 90 | 427-430 | 起動しない実行ファイルの一覧と理由 | 毎 | 要約を残す | development-build-and-test-native.md (足す) |
-| 91 | 431-433 | 使い捨てコピーだけを使う。設定をコピー・削除・復元しない | 毎 | 要約を残す | development-build-and-test-native.md (足す) |
-| 92 | 434-437 | 例外: Sandbox の夜間試験 (2026-11-08) | 種 | 要約を残す | development-build-and-test-native.md (足す) |
-| 93 | 438-442 | 例外: サブ PC のインストーラ (2026-11-15、利用者の言葉) | 種 | 要約を残す | development-build-and-test-native.md (足す) |
-| 94 | 443-446 | 例外: ノート PC も同じ (2026-11-22、利用者の言葉) | 種 | 要約を残す | development-build-and-test-native.md (足す) |
-| 95 | 447-451 | 例外: 2 台の %APPDATA% (2026-11-22、利用者の言葉) | 種 | 要約を残す | development-build-and-test-native.md (足す) |
-| 96 | 452-454 | 確認を頼む前にバイナリを用意。*>&1 を付けない | 種・別 | 要約を残す | development-build-and-test-native.md (足す) |
+| 90 | 427-430 | 起動しない実行ファイルの一覧と理由 | 毎 | 要約を残す | development-build-and-test-native.md |
+| 91 | 431-433 | 使い捨てコピーだけを使う。設定をコピー・削除・復元しない | 毎 | 要約を残す | development-build-and-test-native.md |
+| 92 | 434-437 | 例外: Sandbox の夜間試験 (2026-11-08) | 種 | 要約を残す | development-build-and-test-native.md |
+| 93 | 438-442 | 例外: サブ PC のインストーラ (2026-11-15、利用者の言葉) | 種 | 要約を残す | development-build-and-test-native.md |
+| 94 | 443-446 | 例外: ノート PC も同じ (2026-11-22、利用者の言葉) | 種 | 要約を残す | development-build-and-test-native.md |
+| 95 | 447-451 | 例外: 2 台の %APPDATA% (2026-11-22、利用者の言葉) | 種 | 要約を残す | development-build-and-test-native.md |
+| 96 | 452-454 | 確認を頼む前にバイナリを用意。*>&1 を付けない | 種・別 | 要約を残す | development-build-and-test-native.md |
 
 **永続データ・スキーマ変更時の判断**
 

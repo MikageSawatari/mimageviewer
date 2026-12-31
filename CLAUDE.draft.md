@@ -100,7 +100,7 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 - 排他的な状態が複数の bool / `Option` / pending や field の有無に分かれている時は、新しい分岐を足さず、1 つの型付きの所有者へまとめることを検討する。範囲を超えるなら、症状パッチを入れずに報告する。
 - context 固有の resource (cache・texture・queue・generation・cancel token・worker など) の操作は、所有する context だけに効かせる。読み取り専用の open / close で、変更時用の失効通知や、別 context の再ロードを起こさない。
 - 状態の不具合には状態遷移テスト、入力の振り分けには handler-level test、非同期・複数ウィンドウには request 相関と sibling context 不変を確かめるテストまたはログ検査を足す。
-- キー操作の追加・変更は、言われなくても keymap 対応を検討する。通常のショートカットは `KeyAction` に足す。固定にするなら理由を `docs/keymap-spec.md` に書く。
+- キー操作の追加・変更は、言われなくても keymap 対応を検討する。通常のショートカットは `KeyAction` に足し、keymap helper を通す。固定にするなら理由を `docs/keymap-spec.md` に書く。
 
 ## 設計の簡素化: 状態の組み合わせを減らす
 
