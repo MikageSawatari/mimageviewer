@@ -232,7 +232,7 @@ fn editor_psd_truncation_and_bounds() {
     }
     assert!(matches!(
         read(
-            &psd(2, [300_000, 300_000], 3, 8, 3, &[], &[], &[], &[0, 0]),
+            &psd(2, [300_000, 300_000], 3, 8, 3, &[], &[], &[], &[0, 0, 0]),
             "psb"
         ),
         Err(Error::TooLarge)

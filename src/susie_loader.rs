@@ -903,6 +903,20 @@ pub fn pool_revision() -> u64 {
     })
 }
 
+#[cfg(test)]
+thread_local! {static EDITOR_SUPPORT_OVERRIDE:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};}
+#[cfg(test)]
+pub(crate) fn with_editor_test_support<T>(supported: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EDITOR_SUPPORT_OVERRIDE.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(EDITOR_SUPPORT_OVERRIDE.with(|slot| slot.replace(Some(supported))));
+    run()
+}
+
 /// ある拡張子が Susie プラグインで扱えるか。
 /// `folder_tree::is_recognized_image_ext` から呼ばれる判定。
 ///
@@ -917,19 +931,6 @@ pub fn pool_revision() -> u64 {
 /// 以前は `try_get_pool()` を使っていたが、起動直後の「last folder 復元」等で
 /// プール初期化より先に ZIP / フォルダ列挙が走ると Susie 拡張子が false で
 /// 返ってしまい、MAG / PI がサムネイル一覧から落ちる race があった (v0.7.0 修正)。
-#[cfg(test)]
-thread_local! {static EDITOR_SUPPORT_OVERRIDE:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};}
-#[cfg(test)]
-pub(crate) fn with_editor_test_support<T>(supported: bool, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<bool>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            EDITOR_SUPPORT_OVERRIDE.with(|slot| slot.set(self.0));
-        }
-    }
-    let _restore = Restore(EDITOR_SUPPORT_OVERRIDE.with(|slot| slot.replace(Some(supported))));
-    run()
-}
 pub fn supports_extension(ext_lower: &str) -> bool {
     #[cfg(test)]
     if crate::editor_format::is_editor_ext(ext_lower)
