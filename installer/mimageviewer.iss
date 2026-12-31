@@ -95,31 +95,47 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-// Delete only our managed tree, never follow a junction into user data.
+// Delete a single known regular file. Keep directories and reparse points.
+function RemoveBrowserHostFile(const Path: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := True;
+  if FindFirst(Path, FindRec) then
+  begin
+    try
+      Result := (FindRec.Attributes and (FILE_ATTRIBUTE_DIRECTORY or $400)) = 0;
+    finally
+      FindClose(FindRec);
+    end;
+    if Result then Result := DeleteFile(Path);
+  end;
+end;
+
+// Remove only known registration files; leave other content and links alone.
 procedure RemoveBrowserHostTree(const Dir: String);
 var
   FindRec: TFindRec;
   Child: String;
 begin
-  if FindFirst(Dir + '\*', FindRec) then
+  if FindFirst(Dir + '\generation-*', FindRec) then
   begin
     try
       repeat
-        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+           ((FindRec.Attributes and $400) = 0) then
         begin
           Child := Dir + '\' + FindRec.Name;
-          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
-          begin
-            if (FindRec.Attributes and $400) = 0 then RemoveBrowserHostTree(Child);
-            RemoveDir(Child);
-          end
-          else DeleteFile(Child);
+          if RemoveBrowserHostFile(Child + '\mimageviewer-browser-host.exe') then
+            RemoveBrowserHostFile(Child + '\config.json');
+          RemoveDir(Child);
         end;
       until not FindNext(FindRec);
     finally
       FindClose(FindRec);
     end;
   end;
+  RemoveBrowserHostFile(Dir + '\to.mikage.mimageviewer.json');
   RemoveDir(Dir);
 end;
 
@@ -142,8 +158,8 @@ begin
   if FindFirst(Root, FindRec) then
   begin
     try
-      if (FindRec.Attributes and $400) = 0 then RemoveBrowserHostTree(Root)
-      else RemoveDir(Root);
+      if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+         ((FindRec.Attributes and $400) = 0) then RemoveBrowserHostTree(Root);
     finally
       FindClose(FindRec);
     end;

@@ -43,8 +43,8 @@ pub fn engine_cache_dir() -> PathBuf {
 }
 
 // Keep this list in sync with scripts/upload-trt-pack.ps1 (except manifest.json,
-// which the installer reads in memory). Retain obsolete assets in LEGACY_ASSETS.
-const PACK_ASSETS: &[&str] = &[
+// which the installer reads in memory). Keep previously distributed names in this list.
+pub(super) const PACK_ASSETS: &[&str] = &[
     "NOTICE-NVIDIA.txt",
     "LICENSE-onnxruntime.txt",
     "NOTICE-models.txt",
@@ -68,26 +68,9 @@ const PACK_ASSETS: &[&str] = &[
     "onnxruntime_providers_tensorrt.dll",
     "engines-ampere_plus.zip",
 ];
-const LEGACY_ASSETS: &[&str] = &[
-    "nvinfer_vc_plugin_10.dll",
-    "nvinfer_lean_10.dll",
-    "nvinfer_dispatch_10.dll",
-    "cusparse64_12.dll",
-    "cusolverMg64_11.dll",
-    "cusolver64_11.dll",
-    "curand64_10.dll",
-    "cufftw64_11.dll",
-    "cudnn_heuristic64_9.dll",
-    "cudnn_engines_tensor_ir64_9.dll",
-    "cudnn_engines_runtime_compiled64_9.dll",
-    "cudnn_engines_precompiled64_9.dll",
-    "cudnn_cnn64_9.dll",
-    "cudnn_adv64_9.dll",
-];
-
 fn owned_asset_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    PACK_ASSETS.iter().chain(LEGACY_ASSETS).any(|asset| {
+    PACK_ASSETS.iter().any(|asset| {
         let asset = asset.to_ascii_lowercase();
         if name == asset {
             return true;
@@ -105,6 +88,39 @@ fn owned_asset_name(name: &str) -> bool {
     })
 }
 
+fn is_owned_file_name(name: &str) -> bool {
+    is_sentinel_name(name) || owned_asset_name(name)
+}
+
+fn is_sentinel_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("INSTALL_OK") || name.eq_ignore_ascii_case("INSTALL_OK.tmp")
+}
+
+/// Size of the files eligible for pack removal, excluding folders and links.
+pub(crate) fn owned_pack_size_bytes(root: &Path) -> u64 {
+    let Ok(directory) = root.canonicalize() else {
+        return 0;
+    };
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(is_owned_file_name) {
+                return None;
+            }
+            let path = entry.path();
+            if crate::addon::reject_pack_links("TensorRT", &directory, &path).is_err() {
+                return None;
+            }
+            let metadata = fs::symlink_metadata(path).ok()?;
+            metadata.is_file().then_some(metadata.len())
+        })
+        .fold(0_u64, u64::saturating_add)
+}
+
 /// Remove distributed components only. The root itself may be a user-managed junction.
 pub(crate) fn remove_pack_files(root: &Path) -> Result<(), String> {
     let directory = match root.canonicalize() {
@@ -119,12 +135,12 @@ pub(crate) fn remove_pack_files(root: &Path) -> Result<(), String> {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
         if let Some(text) = name.to_str() {
-            if text.eq_ignore_ascii_case("INSTALL_OK")
-                || text.eq_ignore_ascii_case("INSTALL_OK.tmp")
-            {
-                sentinels.push(PathBuf::from(name));
-            } else if owned_asset_name(text) {
-                assets.push(PathBuf::from(name));
+            if is_owned_file_name(text) {
+                if is_sentinel_name(text) {
+                    sentinels.push(PathBuf::from(name));
+                } else {
+                    assets.push(PathBuf::from(name));
+                }
             }
         }
     }
@@ -164,19 +180,26 @@ mod removal_tests {
     }
 
     fn check_removal(root: &Path) {
-        for name in [
+        let user_files = [
             "memo.txt",
             "my.dll",
             "photo.partial",
             "onnxruntime.dll.txt",
             "onnxruntime.dll.zz.partial",
             "manifest.json",
-        ] {
-            fs::write(root.join(name), b"user").unwrap();
-        }
+            "curand64_10.dll",
+            "curand64_10.dll.partial",
+        ];
+        let expected: std::collections::BTreeMap<_, _> = user_files
+            .into_iter()
+            .map(|name| {
+                let bytes = format!("user:{name}").into_bytes();
+                fs::write(root.join(name), &bytes).unwrap();
+                (name.to_owned(), bytes)
+            })
+            .collect();
         for name in PACK_ASSETS
             .iter()
-            .chain(LEGACY_ASSETS)
             .copied()
             .chain(["INSTALL_OK", "INSTALL_OK.tmp"])
         {
@@ -190,8 +213,23 @@ mod removal_tests {
                 .unwrap();
             }
         }
+        assert_eq!(
+            owned_pack_size_bytes(root),
+            ((PACK_ASSETS.len() * 3 + 2) * b"owned".len()) as u64
+        );
         remove_pack_files(root).unwrap();
-        assert_eq!(fs::read_dir(root).unwrap().count(), 6);
+        let remaining: std::collections::BTreeMap<_, _> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(remaining, expected);
+        assert_eq!(owned_pack_size_bytes(root), 0);
         assert_eq!(pack_status_at(root), PackStatus::Missing);
     }
 
@@ -200,6 +238,22 @@ mod removal_tests {
         let temp = tempfile::tempdir().unwrap();
         check_removal(temp.path());
         remove_pack_files(&temp.path().join("missing")).unwrap();
+    }
+
+    #[test]
+    fn capacity_ignores_a_directory_with_an_owned_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("onnxruntime.dll")).unwrap();
+        fs::write(root.join("onnxruntime.dll/memo.txt"), b"user").unwrap();
+        fs::write(root.join("INSTALL_OK"), b"owned").unwrap();
+        assert_eq!(owned_pack_size_bytes(root), b"owned".len() as u64);
+        remove_pack_files(root).unwrap();
+        assert_eq!(
+            fs::read(root.join("onnxruntime.dll/memo.txt")).unwrap(),
+            b"user"
+        );
+        assert!(!root.join("INSTALL_OK").exists());
     }
 
     #[cfg(windows)]
@@ -211,7 +265,11 @@ mod removal_tests {
         fs::create_dir(&target).unwrap();
         let _junction = crate::addon::TestJunction::new(&root, &target);
         check_removal(&root);
-        assert!(root.is_dir());
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(
+            fs::symlink_metadata(&root).unwrap().file_attributes() & 0x400,
+            0
+        );
         assert!(target.join("memo.txt").is_file());
     }
 }

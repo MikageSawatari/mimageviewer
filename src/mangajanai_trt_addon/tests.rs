@@ -349,6 +349,11 @@ fn startup_reserved_removal_keeps_unknown_root_files() {
     assert_eq!(fs::read(root.join("unknown")).unwrap(), b"keep");
     assert!(!root.join(REMOVE_PENDING).exists());
     assert_eq!(std::fs::read(pack.join("memo.txt")).unwrap(), b"user");
+    let names: Vec<_> = std::fs::read_dir(&pack)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("memo.txt")]);
     assert_eq!(
         std::fs::read(root.join("downloads/partial")).unwrap(),
         b"user"

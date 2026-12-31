@@ -191,33 +191,42 @@ impl Drop for InstallHandle {
     }
 }
 
+/// Respect the UI acceptance order before taking the lock for the complete installation.
+fn run_after_removal(previous: Option<JoinHandle<()>>, body: impl FnOnce()) {
+    editing_addon::wait_for_removal(previous);
+    let _guard = editing_addon::PACK_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    body();
+}
+
 /// インストールを開始する。worker thread を spawn する。
 pub fn start_install() -> InstallHandle {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_for_thread = cancel.clone();
     let tx_for_spawn_error = tx.clone();
+    let previous_removal = editing_addon::take_pending_removal();
     let spawn_result = thread::Builder::new()
         .name("editing-pack-installer".to_string())
         .spawn(move || {
-            let _guard = editing_addon::PACK_WRITE_LOCK
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let cancel_inner = cancel_for_thread.clone();
-            let tx_inner = tx.clone();
-            match run_install(cancel_inner, &tx_inner) {
-                Ok(()) => {}
-                Err(e) => {
-                    // cancel フラグが立っていれば Cancelled、そうでなければ Error。
-                    if cancel_for_thread.load(Ordering::SeqCst) {
-                        // staging の中途半端な展開物を best-effort で掃除 (.partial は残す)。
-                        let _ = fs::remove_dir_all(staging_dir());
-                        let _ = tx.send(InstallProgress::Cancelled);
-                    } else {
-                        let _ = tx.send(InstallProgress::Error { message: e });
+            run_after_removal(previous_removal, || {
+                let cancel_inner = cancel_for_thread.clone();
+                let tx_inner = tx.clone();
+                match run_install(cancel_inner, &tx_inner) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        // cancel フラグが立っていれば Cancelled、そうでなければ Error。
+                        if cancel_for_thread.load(Ordering::SeqCst) {
+                            // staging の中途半端な展開物を best-effort で掃除 (.partial は残す)。
+                            let _ = fs::remove_dir_all(staging_dir());
+                            let _ = tx.send(InstallProgress::Cancelled);
+                        } else {
+                            let _ = tx.send(InstallProgress::Error { message: e });
+                        }
                     }
                 }
-            }
+            })
         });
     let join = match spawn_result {
         Ok(join) => Some(join),
@@ -739,13 +748,6 @@ fn collect_files_rel(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(
 /// The caller owns PACK_WRITE_LOCK until installation and cancellation cleanup finish.
 fn install_staging_at(root: &Path, staging: &Path, version: &str) -> Result<(), String> {
     let destination = root.join("packs").join(version);
-    let resolved = root.canonicalize().map_err(|e| e.to_string())?;
-    crate::addon::reject_pack_links(
-        "editing pack",
-        &resolved,
-        &resolved.join("packs").join(version),
-    )
-    .map_err(crate::addon::PackScanError::message)?;
     let backup = crate::owned_files::replace_dir("editing pack", staging, &destination)?;
     write_install_sentinel(root, version)?;
     write_active_pointer(root, version)?;
@@ -913,6 +915,17 @@ mod tests {
             install_staging_at(&root, &staging, "1.0").unwrap();
             assert!(editing_addon::addon_status_at(&root).is_installed());
         }
+        let backups: Vec<_> = fs::read_dir(root.join("packs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir() && path != &pack)
+            .collect();
+        assert_eq!(backups.len(), 2);
+        assert!(
+            backups
+                .iter()
+                .all(|path| fs::read_dir(path).unwrap().next().is_some())
+        );
         editing_addon::remove_installed_files(&root).unwrap();
         assert!(backup.join("fonts/second.ttf").is_file());
     }
@@ -947,6 +960,91 @@ mod tests {
         assert!(!root.exists());
     }
 
+    #[test]
+    fn editing_install_waits_for_accepted_removal_before_locking() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        run_after_removal(None, || {
+            let staging = stage_fixture(&root, "old.ttf");
+            install_staging_at(&root, &staging, "1.0").unwrap();
+        });
+
+        let (delete_tx, delete_rx) = mpsc::channel();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let removal_root = root.clone();
+        let removal = thread::spawn(move || {
+            delete_rx.recv().unwrap();
+            editing_addon::remove_installed_files(&removal_root).unwrap();
+        });
+        let install_root = root.clone();
+        let installer = thread::spawn(move || {
+            accepted_tx.send(()).unwrap();
+            run_after_removal(Some(removal), || {
+                assert!(!install_root.exists());
+                let staging = stage_fixture(&install_root, "new.ttf");
+                install_staging_at(&install_root, &staging, "1.0").unwrap();
+            });
+        });
+        accepted_rx.recv().unwrap();
+        delete_tx.send(()).unwrap();
+        installer.join().unwrap();
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert!(root.join("packs/1.0/fonts/new.ttf").is_file());
+    }
+
+    #[test]
+    fn editing_install_wrapper_holds_lock_until_body_finishes() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            run_after_removal(None, || {
+                entered_tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+            })
+        });
+        entered_rx.recv().unwrap();
+        assert!(matches!(
+            editing_addon::PACK_WRITE_LOCK.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        finish_tx.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_reinstall_through_packs_junction_cleans_empty_backup() {
+        use std::os::windows::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("editing");
+        let target = temp.path().join("target");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&target).unwrap();
+        let packs = root.join("packs");
+        let _junction = crate::addon::TestJunction::new(&packs, &target);
+        run_after_removal(None, || {
+            for font in ["first.ttf", "second.ttf"] {
+                let staging = stage_fixture(&root, font);
+                install_staging_at(&root, &staging, "1.0").unwrap();
+            }
+        });
+        assert!(editing_addon::addon_status_at(&root).is_installed());
+        assert_eq!(
+            fs::read(target.join("1.0/fonts/second.ttf")).unwrap(),
+            b"owned"
+        );
+        assert!(!target.join("1.0/fonts/first.ttf").exists());
+        let names: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("1.0")]);
+        assert_ne!(
+            fs::symlink_metadata(&packs).unwrap().file_attributes() & 0x400,
+            0
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn editing_removal_preserves_root_junction_and_target() {
@@ -964,7 +1062,11 @@ mod tests {
         }
         fs::write(root.join("packs/1.0/fonts/user.ttf"), b"user").unwrap();
         editing_addon::remove_installed_files(&root).unwrap();
-        assert!(root.is_dir());
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(
+            fs::symlink_metadata(&root).unwrap().file_attributes() & 0x400,
+            0
+        );
         assert!(target.join("packs/1.0/fonts/user.ttf").is_file());
         assert!(!target.join("packs/1.0/fonts/first.ttf").exists());
     }

@@ -164,7 +164,7 @@
       保存後に記録や mIV への受け渡しが失敗しても、保存した画像は残ります。ネットワーク共有や同期フォルダを保存先に選んだ場合は、その保存先や同期ソフトの動作に従います。</p>
     <p>「連携を解除」では、上のキーのうち mIV 自身の案内ファイルを指すものと、案内ファイル・中継プログラム・その設定を削除します。
       使用中で削除できない中継プログラムと設定は残す場合があります。保存した画像とブラウザ拡張は削除しません。
-      インストーラ版のアンインストールでも、実行した Windows アカウントの登録と <code>browser-host</code> を削除します。
+      インストーラ版のアンインストールでも、実行した Windows アカウントの登録と <code>browser-host</code> 内の連携用ファイルを削除します。自分で置いたファイルは残ります。
       別の管理者アカウントで実行すると、使っていたアカウントの登録は残るため、<strong>アンインストールの前に mIV の環境設定で連携を解除してください</strong>。
       保存先を <code>%APPDATA%\mimageviewer</code> の中に変更し、アンインストール時に保存したデータの削除を選んだ場合は、その中の画像も削除対象になります。
       <a href="manual/browser-integration.html">登録・解除と拡張機能の入れ方</a>もご覧ください。</p>
@@ -541,7 +541,7 @@
       An image that has been saved remains even if writing this information or handing it to mIV subsequently fails. Network shares and synchronized destinations follow the behavior of that destination or synchronization software.</p>
     <p>Unregistering removes the registry entries above only when they point to mIV's own manifest, along with the manifest, handoff program, and its settings.
       A program and its settings may remain if they are in use and cannot be deleted. Saved images and the browser extension are not removed.
-      The installer uninstaller also removes registration and <code>browser-host</code> for the Windows account running it.
+      The installer uninstaller also removes registration and integration files in <code>browser-host</code> for the Windows account running it. Files you placed there are kept.
       If you uninstall using a different administrator account, the original account's registration remains. <strong>Unregister browser integration in mIV Preferences before uninstalling.</strong>
       If you changed the image destination to a folder inside <code>%APPDATA%\mimageviewer</code> and choose to delete all saved data during uninstall, those images are also included in that deletion.
       See the <a href="manual/browser-integration.html">manual for registration, removal, and installing the extension</a>.</p>

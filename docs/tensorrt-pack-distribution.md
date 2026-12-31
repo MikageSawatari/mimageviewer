@@ -187,7 +187,7 @@ sha256 がすべて一致。取り直したものを 127.0.0.1 で配った新�
 部品の削除に失敗しても変換結果の削除は行う。
 
 配布物の名前を変更・追加する時は `src/ai/tensorrt_pack.rs` の `PACK_ASSETS` と
-`scripts/upload-trt-pack.ps1` の `$Assets` を同時に更新し、旧名は `LEGACY_ASSETS` へ残す。
+`scripts/upload-trt-pack.ps1` の `$Assets` を同時に更新し、実際に配布していた旧名は `PACK_ASSETS` に残す。開発用 setup スクリプトが置く配布外の DLL は削除対象に含めない。
 配布一覧の一致テストが `manifest.json` を除いた名前を照合する。詳細は [§1.1445 の設計](addon-removal-1445-plan.md)。
 
 ## 付録: DLL trim 再検証手順 (CUDA/cuDNN/TRT 更新時)

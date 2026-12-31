@@ -94,12 +94,14 @@ impl Fixture {
         fs::create_dir_all(&paths.pack).unwrap();
         let mut bodies = BTreeMap::new();
         let mut common = Vec::new();
-        for index in 0..17 {
-            let name = if index == 0 {
-                "onnxruntime.dll".into()
-            } else {
-                format!("runtime-{index:02}.dll")
-            };
+        let dlls = std::iter::once("onnxruntime.dll").chain(
+            tensorrt_pack::PACK_ASSETS
+                .iter()
+                .copied()
+                .filter(|name| name.ends_with(".dll") && *name != "onnxruntime.dll"),
+        );
+        for (index, name) in dlls.enumerate() {
+            let name = name.to_owned();
             let body = format!("runtime-bytes:{index}").into_bytes();
             common.push(asset(&name, &body));
             if installed {
@@ -215,6 +217,39 @@ impl Fixture {
     }
 }
 
+fn assert_removed_components_and_fresh_install(f: &mut Fixture) {
+    let remaining: BTreeMap<_, _> = fs::read_dir(&f.paths.pack)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().into_string().unwrap(),
+                fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        remaining,
+        BTreeMap::from([("memo.txt".to_owned(), b"user".to_vec())])
+    );
+    fs::remove_dir_all(&f.paths.engines).unwrap();
+    f.source.expected_sentinel = None;
+    assert_eq!(
+        f.run(InstallOperation::Install),
+        InstallOutcome::Success(InstallSuccess::Installed)
+    );
+    let downloaded: BTreeMap<_, _> = f.source.downloads.iter().cloned().collect();
+    assert_eq!(
+        downloaded,
+        f.source
+            .bodies
+            .keys()
+            .map(|name| (name.clone(), 0))
+            .collect::<BTreeMap<_, _>>()
+    );
+    assert_eq!(f.source.downloads.len(), f.source.bodies.len());
+}
+
 #[test]
 fn reinstall_after_owned_components_removed_preserves_unknown_files() {
     let mut f = Fixture::new(true);
@@ -224,12 +259,7 @@ fn reinstall_after_owned_components_removed_preserves_unknown_files() {
         tensorrt_pack::pack_status_at(&f.paths.pack),
         tensorrt_pack::PackStatus::Missing
     );
-    fs::remove_dir_all(&f.paths.engines).unwrap();
-    f.source.expected_sentinel = None;
-    assert_eq!(
-        f.run(InstallOperation::Install),
-        InstallOutcome::Success(InstallSuccess::Installed)
-    );
+    assert_removed_components_and_fresh_install(&mut f);
     assert_eq!(
         tensorrt_pack::pack_status_at(&f.paths.pack),
         tensorrt_pack::PackStatus::Valid
@@ -250,18 +280,27 @@ fn reinstall_after_owned_components_removed_through_root_junction() {
         tensorrt_pack::pack_status_at(&f.paths.pack),
         tensorrt_pack::PackStatus::Missing
     );
-    assert!(f.paths.pack.is_dir());
-    fs::remove_dir_all(&f.paths.engines).unwrap();
-    f.source.expected_sentinel = None;
-    assert_eq!(
-        f.run(InstallOperation::Install),
-        InstallOutcome::Success(InstallSuccess::Installed)
+    use std::os::windows::fs::MetadataExt;
+    assert_ne!(
+        fs::symlink_metadata(&f.paths.pack)
+            .unwrap()
+            .file_attributes()
+            & 0x400,
+        0
     );
+    assert_removed_components_and_fresh_install(&mut f);
     assert_eq!(
         tensorrt_pack::pack_status_at(&target),
         tensorrt_pack::PackStatus::Valid
     );
     assert_eq!(fs::read(target.join("memo.txt")).unwrap(), b"user");
+    assert_ne!(
+        fs::symlink_metadata(&f.paths.pack)
+            .unwrap()
+            .file_attributes()
+            & 0x400,
+        0
+    );
 }
 
 #[test]
@@ -306,7 +345,10 @@ fn update_keeps_install_ok_during_preparation_and_promotes_legacy_five_to_seven(
 
 #[test]
 fn update_runtime_hash_mismatch_changes_nothing() {
-    for name in ["runtime-16.dll", "LICENSE-onnxruntime.txt"] {
+    for name in [
+        "onnxruntime_providers_tensorrt.dll",
+        "LICENSE-onnxruntime.txt",
+    ] {
         let mut f = Fixture::new(true);
         fs::write(f.paths.pack.join(name), b"tampered").unwrap();
         let before = f.active();

@@ -283,12 +283,15 @@ pub fn cleanup(
                 continue;
             }
         }
-        crate::owned_files::remove_listed(
+        if let Err(error) = crate::owned_files::remove_listed(
             "browser registration",
             &path,
             &["config.json".into()],
             &[],
-        )?;
+        ) {
+            crate::logger::log(format!("browser_registration: keeping generation: {error}"));
+            continue;
+        }
         crate::owned_files::remove_empty_root("browser registration", &path);
     }
     Ok(())

@@ -2327,7 +2327,8 @@ impl PreferencesState {
         let trt_pack_installed = !trt_worker_snapshot.is_pack_uninstalling()
             && crate::ai::tensorrt_pack::is_pack_installed();
         let trt_pack_size_mib = if trt_pack_installed {
-            dir_size_bytes(&crate::ai::tensorrt_pack::pack_dir()) / (1024 * 1024)
+            crate::ai::tensorrt_pack::owned_pack_size_bytes(&crate::ai::tensorrt_pack::pack_dir())
+                / (1024 * 1024)
         } else {
             0
         };
@@ -2588,7 +2589,7 @@ impl PreferencesState {
             .name("trt-pack-sizes".into())
             .spawn(move || {
                 let sizes = (
-                    dir_size_bytes(&pack_dir) / (1024 * 1024),
+                    crate::ai::tensorrt_pack::owned_pack_size_bytes(&pack_dir) / (1024 * 1024),
                     dir_size_bytes(&engine_dir) / (1024 * 1024),
                 );
                 let _ = tx.send(sizes);
@@ -5063,18 +5064,7 @@ impl App {
                 .to_string(),
         );
         // 3. mIV が取得したファイルの削除は背景 thread で行う。
-        let root = crate::editing_addon::addon_root();
-        std::thread::Builder::new()
-            .name("editing-pack-uninstall".to_string())
-            .spawn(move || {
-                if let Err(error) = crate::editing_addon::remove_installed_files(&root) {
-                    crate::logger::log(format!(
-                        "[editing pack] 削除に失敗: {} ({error})",
-                        root.display()
-                    ));
-                }
-            })
-            .ok();
+        crate::editing_addon::start_removal(crate::editing_addon::addon_root());
     }
 
     /// 編集用追加パックのインストール先 (`%APPDATA%/mimageviewer/addons/editing/`) を

@@ -274,7 +274,7 @@ AI モデル:
 
 - UI で先に active pointer を外し、背景で取得物だけを削除する。各版の旧 manifest に列挙されたファイル、導入の印、manifest 自身、downloads の取得途中のファイルと staging が対象。未知ファイルは残し、空のディレクトリだけを削除する。壊れた manifest では固定名だけを消す。
 - 同じ版を導入し直す時は旧版を `<version>.old-<日時>` に退避し、staging を配置してから sentinel と active pointer を公開する。旧版の manifest だけで掃除し、残った利用者ファイルは退避先のままにする。掃除の失敗はログに記録する。
-- 背景の導入・削除本体を同じ Mutex で直列化する。status の読み取りは排他しない。根の junction はリンク先で作業し、リンクとリンク先は残す。詳細は [§1.1445 の設計](addon-removal-1445-plan.md)。
+- 背景の導入・削除本体を同じ Mutex で直列化する。導入受付時に UI が前の削除の JoinHandle を取り出し、導入 worker が join してから Mutex を取る。status の読み取りは排他しない。版が一致しない一覧を持つフォルダは何も消さず、一覧の経路は安全な相対パスだけを信用する。導入では従来どおり packs・downloads の junction を許す。根の junction はリンク先で作業し、リンクとリンク先は残す。詳細は [§1.1445 の設計](addon-removal-1445-plan.md)。
 - ユーザー追加フォントや保存済み編集データは削除しない。
 - 削除後は未導入状態と同じ disabled 表示へ戻る。
 

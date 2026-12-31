@@ -1346,6 +1346,15 @@ impl TestJunction {
 #[cfg(all(test, windows))]
 impl Drop for TestJunction {
     fn drop(&mut self) {
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(
+            fs::symlink_metadata(&self.0)
+                .expect("test junction must remain")
+                .file_attributes()
+                & 0x400,
+            0,
+            "test junction must remain a reparse point"
+        );
         fs::remove_dir(&self.0).expect("unlink test junction before recursive cleanup");
     }
 }
@@ -1689,27 +1698,34 @@ fn listed_pack_files(kind: AddonKind, pack: &Path) -> Result<Option<Vec<PathBuf>
         Err(PackScanError::Invalid(_)) => None,
         Err(PackScanError::Unreadable(message)) => return Err(message),
     };
-    let index = bytes.and_then(|bytes| serde_json::from_slice::<ModelIndex>(&bytes).ok());
-    let name = pack
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if let Some(index) = index.filter(|index| {
-        let retired_name = name
-            .strip_prefix(index.model_id.as_str())
-            .and_then(|suffix| suffix.strip_prefix(".old-"));
-        let retired = retired_name.is_some_and(|timestamp| {
-            let bytes = timestamp.as_bytes();
-            bytes.len() == 16
-                && bytes[8] == b'T'
-                && bytes[15] == b'Z'
-                && bytes[..8]
-                    .iter()
-                    .chain(&bytes[9..15])
-                    .all(u8::is_ascii_digit)
+    let index = bytes
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<ModelIndex>(bytes).ok());
+    // Even a malformed list may still identify another version.
+    let identity = bytes
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok());
+    let model_id = index
+        .as_ref()
+        .map(|index| index.model_id.as_str())
+        .or_else(|| {
+            identity
+                .as_ref()
+                .and_then(|value| value.get("model_id"))
+                .and_then(serde_json::Value::as_str)
         });
-        (index.model_id == name || retired)
-            && validate_name_for_kind(kind, &index.model_id).is_ok()
+    if let Some(model_id) = model_id {
+        if !crate::owned_files::matches_pack_version(pack, model_id) {
+            crate::logger::log(format!(
+                "[{} addon] Keeping pack with mismatched model ID: {}",
+                kind.label(),
+                pack.display()
+            ));
+            return Ok(None);
+        }
+    }
+    if let Some(index) = index.filter(|index| {
+        validate_name_for_kind(kind, &index.model_id).is_ok()
             && index.files.iter().all(|file| {
                 validate_name_for_kind(kind, &file.name).is_ok()
                     && file
@@ -2966,6 +2982,17 @@ mod tests {
                 b"user same name"
             );
             install_fixture(kind, &root, &index, &bodies);
+            let retired: Vec<_> = fs::read_dir(root.join("packs"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .contains(".old-")
+                })
+                .collect();
+            assert_eq!(retired, vec![backup.clone()]);
             remove_for_kind(kind, &root).unwrap();
             assert_eq!(fs::read(backup.join("memo.txt")).unwrap(), b"user");
             assert!(unknown_pack.is_dir());
@@ -3075,8 +3102,11 @@ mod tests {
         );
         for version in ["old-valid", "broken", "mismatched", "unsafe"] {
             let pack = root.join("packs").join(version);
-            assert!(!pack.join("INSTALL_OK").exists());
-            assert!(!pack.join(kind.index_name()).exists());
+            assert_eq!(pack.join("INSTALL_OK").exists(), version == "mismatched");
+            assert_eq!(
+                pack.join(kind.index_name()).exists(),
+                version == "mismatched"
+            );
             assert_eq!(fs::read(pack.join("memo.txt")).unwrap(), b"user");
             assert_eq!(
                 pack.join(crate::tagger_addon::MODEL_FILENAME).exists(),

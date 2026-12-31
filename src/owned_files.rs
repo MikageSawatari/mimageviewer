@@ -3,8 +3,8 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::addon::{PackScanError, reject_pack_links};
 
-fn check_relative(label: &str, root: &Path, relative: &Path) -> Result<(), String> {
-    if relative.as_os_str().is_empty()
+pub(crate) fn is_safe_relative(relative: &Path) -> bool {
+    !(relative.as_os_str().is_empty()
         || relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
@@ -17,14 +17,39 @@ fn check_relative(label: &str, root: &Path, relative: &Path) -> Result<(), Strin
                     || part.ends_with(b".")
                     || part.ends_with(b" ")
                     || part.contains(&b':')
-            })
-    {
+            }))
+}
+
+fn check_relative(label: &str, root: &Path, relative: &Path) -> Result<(), String> {
+    if !is_safe_relative(relative) {
         return Err(format!(
             "{label} path has invalid components: {}",
             relative.display()
         ));
     }
     reject_pack_links(label, root, &root.join(relative)).map_err(PackScanError::message)
+}
+
+/// A manifest identifies either its original directory or an mIV retirement name.
+pub(crate) fn matches_pack_version(pack: &Path, version: &str) -> bool {
+    let Some(name) = pack.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name == version
+        || !version.is_empty()
+            && name
+                .strip_prefix(version)
+                .and_then(|suffix| suffix.strip_prefix(".old-"))
+                .is_some_and(|timestamp| {
+                    let bytes = timestamp.as_bytes();
+                    bytes.len() == 16
+                        && bytes[8] == b'T'
+                        && bytes[15] == b'Z'
+                        && bytes[..8]
+                            .iter()
+                            .chain(&bytes[9..15])
+                            .all(u8::is_ascii_digit)
+                })
 }
 
 /// Remove only listed files, then their parents and explicit directories, deepest first.
@@ -249,6 +274,11 @@ mod tests {
         assert!(remove_listed("test", &root, &["link/known".into()], &[]).is_err());
         assert!(remove_listed("test", &link, &["known".into()], &[]).is_err());
         remove_empty_root("test", &link);
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(
+            fs::symlink_metadata(&link).unwrap().file_attributes() & 0x400,
+            0
+        );
         assert!(outside.join("known").is_file());
     }
 
