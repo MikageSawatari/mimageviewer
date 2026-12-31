@@ -406,6 +406,7 @@ fn decode_full(
             &self,
             source: crate::image_decode::Source<'_>,
             budget: Option<u64>,
+            cancel: Option<&AtomicBool>,
         ) -> Option<DynamicImage> {
             self.0
                 .and_then(|path| {
@@ -413,10 +414,16 @@ fn decode_full(
                         &crate::image_decode::System,
                         crate::image_decode::Source::Path(path),
                         budget,
+                        cancel,
                     )
                 })
                 .or_else(|| {
-                    crate::image_decode::Backend::wic(&crate::image_decode::System, source, budget)
+                    crate::image_decode::Backend::wic(
+                        &crate::image_decode::System,
+                        source,
+                        budget,
+                        cancel,
+                    )
                 })
         }
     }

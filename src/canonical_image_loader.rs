@@ -313,7 +313,9 @@ trait FallbackDecoder {
         match source {
             Source::Path(path) => self.susie_path(path, options),
             Source::Bytes { bytes, hint } => self.susie_bytes(hint, bytes, options),
-            Source::Handle { file, hint } => self.susie_bytes(hint, file.bytes()?, options),
+            Source::Handle { file, hint } => {
+                self.susie_bytes(hint, file.bytes(options.cancel.map(Arc::as_ref))?, options)
+            }
         }
         .map(|image| crate::image_decode::Decoded::legacy(image, crate::stats::DecodeSource::Susie))
     }
@@ -359,7 +361,7 @@ impl<T: FallbackDecoder> crate::image_decode::Backend for T {
             crate::image_decode::Source::Path(path) => self.avif_path(path, workload),
             crate::image_decode::Source::Bytes { bytes, .. } => self.avif_bytes(bytes, workload),
             crate::image_decode::Source::Handle { file, .. } => self.avif_bytes(
-                file.bytes().map_err(|e| {
+                file.bytes(None).map_err(|e| {
                     crate::avif_decoder::Error::local(
                         crate::avif_decoder::Stage::Read,
                         e.to_string(),
@@ -373,6 +375,7 @@ impl<T: FallbackDecoder> crate::image_decode::Backend for T {
         &self,
         source: crate::image_decode::Source<'_>,
         _budget: Option<u64>,
+        cancel: Option<&AtomicBool>,
     ) -> Option<image::DynamicImage> {
         match source {
             crate::image_decode::Source::Path(path) => self.wic_path(path),
@@ -380,7 +383,7 @@ impl<T: FallbackDecoder> crate::image_decode::Backend for T {
                 self.wic_bytes(bytes, source.extension())
             }
             crate::image_decode::Source::Handle { file, .. } => {
-                self.wic_bytes(file.bytes().ok()?, source.extension())
+                self.wic_bytes(file.bytes(cancel).ok()?, source.extension())
             }
         }
     }
@@ -855,7 +858,7 @@ fn decode_canonical_resolved_to(
             crate::image_decode::Source::Bytes { bytes, .. } => image::load_from_memory(bytes),
             crate::image_decode::Source::Path(path) => image::open(path),
             crate::image_decode::Source::Handle { file, .. } => {
-                image::load_from_memory(file.bytes()?)
+                image::load_from_memory(file.bytes(cancel)?)
             }
         },
         fallbacks,

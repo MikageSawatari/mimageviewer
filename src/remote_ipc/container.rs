@@ -2724,6 +2724,7 @@ fn collect_zip_entry_dims(
                             hint: &entry_name,
                         },
                         crate::avif_decoder::Workload::Background,
+                        None,
                     )?
                     .ok()
                 }) {
@@ -2768,6 +2769,12 @@ fn collect_zip_entry_dims(
 /// 参照でもある。実ファイル画像だけを扱う — ZIP / PDF は書庫展開と worker 往復が要るので
 /// [`collect_zip_entry_dims`] / [`catalog_free_dims`] が別に持つ。
 pub(crate) fn file_image_dims(path: &Path) -> Option<(u32, u32)> {
+    file_image_dims_cancellable(path, None)
+}
+pub(crate) fn file_image_dims_cancellable(
+    path: &Path,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<(u32, u32)> {
     if crate::raw_format::is_raw_path(path) {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Path(path))
             .ok()?
@@ -2777,6 +2784,7 @@ pub(crate) fn file_image_dims(path: &Path) -> Option<(u32, u32)> {
     if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Path(path),
         crate::avif_decoder::Workload::Background,
+        cancel,
     ) {
         return result.ok();
     }

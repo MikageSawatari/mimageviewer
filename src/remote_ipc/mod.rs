@@ -16,7 +16,7 @@ mod thumbnail;
 mod video_jump;
 mod video_stream;
 
-pub(crate) use container::file_image_dims;
+pub(crate) use container::file_image_dims_cancellable;
 
 #[cfg(windows)]
 mod pipe;

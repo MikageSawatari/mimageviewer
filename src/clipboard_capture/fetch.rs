@@ -943,6 +943,7 @@ fn decode_fetched(path: &Path) -> Result<(image::DynamicImage, String), String> 
                     &self,
                     _: crate::image_decode::Source<'_>,
                     _: Option<u64>,
+                    _: Option<&std::sync::atomic::AtomicBool>,
                 ) -> Option<image::DynamicImage> {
                     decode_wic_bounded(self.0).ok()
                 }

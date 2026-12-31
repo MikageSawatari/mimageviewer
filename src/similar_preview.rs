@@ -1701,8 +1701,9 @@ pub(crate) fn load_similar_preview_pixels(
                     path,
                     verified_bytes: None,
                 },
-                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen(
+                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen_cancellable(
                     crate::canonical_image_loader::AnimationPolicy::FirstFrameOnly,
+                    &cancel,
                     crate::canonical_image_loader::RawStage::Preview,
                 ),
             )
@@ -1760,8 +1761,9 @@ pub(crate) fn load_similar_preview_pixels(
                     archive_path: zip_path,
                     entry_name: &entry_name,
                 },
-                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen(
+                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen_cancellable(
                     crate::canonical_image_loader::AnimationPolicy::FirstFrameOnly,
+                    &cancel,
                     crate::canonical_image_loader::RawStage::Preview,
                 ),
             )

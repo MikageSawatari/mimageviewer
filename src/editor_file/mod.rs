@@ -15,6 +15,7 @@ use std::time::Duration;
 pub const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PNG_EDGE: u32 = 32768;
 const LARGE_PIXELS: u64 = 32_000_000;
+const LARGE_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const BACKGROUND_PERMITS: usize = 2;
 
 #[derive(Debug)]
@@ -108,12 +109,19 @@ pub struct Plan {
     pub dimensions: [u32; 2],
 }
 
-pub fn plan(reader: &mut (impl Read + Seek), ext: &str, limits: Limits) -> Result<Plan> {
+pub fn plan(
+    reader: &mut (impl Read + Seek),
+    ext: &str,
+    limits: Limits,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+) -> Result<Plan> {
+    checkpoint(cancel)?;
     reader.rewind()?;
     let dimensions = match ext.to_ascii_lowercase().as_str() {
-        "psd" | "psb" => psd::plan(reader, limits)?,
-        "clip" => clip::plan(reader, limits)?,
-        "kra" | "ora" => zip_based::plan(reader, limits)?,
+        "psd" | "psb" => psd::plan(reader, limits, cancel)?,
+        "clip" => clip::plan(reader, limits, workload, cancel)?,
+        "kra" | "ora" => zip_based::plan(reader, limits, cancel)?,
         _ => return Err(Error::NotFormat),
     };
     Ok(Plan { dimensions })
@@ -170,7 +178,7 @@ static GATE: Gate = Gate {
     count: Mutex::new(0),
     ready: Condvar::new(),
 };
-struct Permit<'a>(&'a Gate);
+pub(crate) struct Permit<'a>(&'a Gate);
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut count = self.0.count.lock().unwrap_or_else(|e| e.into_inner());
@@ -182,12 +190,16 @@ impl Gate {
     fn acquire(
         &self,
         dims: [u32; 2],
+        input_bytes: u64,
         workload: Workload,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<Permit<'_>>> {
         checkpoint(cancel)?;
-        if matches!(workload, Workload::Display)
-            || u64::from(dims[0]) * u64::from(dims[1]) <= LARGE_PIXELS
+        let threshold = LARGE_INPUT_BYTES;
+        #[cfg(test)]
+        let threshold = TEST_INPUT_THRESHOLD.with(|slot| slot.get().unwrap_or(threshold));
+        if !matches!(workload, Workload::Background)
+            || (u64::from(dims[0]) * u64::from(dims[1]) <= LARGE_PIXELS && input_bytes <= threshold)
         {
             return Ok(None);
         }
@@ -196,6 +208,8 @@ impl Gate {
             checkpoint(cancel)?;
             if *count < BACKGROUND_PERMITS {
                 *count += 1;
+                #[cfg(test)]
+                TEST_ACQUISITIONS.with(|count| count.set(count.get() + 1));
                 return Ok(Some(Permit(self)));
             }
             count = self
@@ -205,6 +219,25 @@ impl Gate {
                 .0;
         }
     }
+}
+#[cfg(test)]
+thread_local! {
+    static TEST_INPUT_THRESHOLD:std::cell::Cell<Option<u64>>=const{std::cell::Cell::new(None)};
+    static TEST_ACQUISITIONS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};
+}
+pub(crate) fn acquire_input(
+    input_bytes: u64,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<Permit<'static>>> {
+    GATE.acquire([0, 0], input_bytes, workload, cancel)
+}
+fn read_chunks(r: &mut impl Read, bytes: &mut [u8], cancel: Option<&AtomicBool>) -> Result<()> {
+    for chunk in bytes.chunks_mut(64 * 1024) {
+        checkpoint(cancel)?;
+        r.read_exact(chunk)?;
+    }
+    checkpoint(cancel)
 }
 fn buffer(size: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();

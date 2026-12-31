@@ -40,7 +40,7 @@ struct Archive<R> {
     count: u16,
 }
 impl<R: Read + Seek> Archive<R> {
-    fn open(mut reader: R) -> Result<Self> {
+    fn open(mut reader: R, cancel: Option<&AtomicBool>) -> Result<Self> {
         let len = file_len(&mut reader)?;
         if len > MAX_FILE {
             return Err(Error::TooLarge);
@@ -52,29 +52,39 @@ impl<R: Read + Seek> Archive<R> {
         let start = len.saturating_sub(EOCD_WINDOW);
         reader.seek(SeekFrom::Start(start))?;
         let mut tail = buffer((len - start) as usize)?;
-        reader.read_exact(&mut tail)?;
+        read_chunks(&mut reader, &mut tail, cancel)?;
         for (i, record) in tail.windows(22).enumerate().rev() {
             if !record.starts_with(b"PK\x05\x06")
                 || i + 22 + usize::from(le16(record, 20)?) != tail.len()
             {
                 continue;
             }
+            checkpoint(cancel)?;
             let count = le16(record, 10)?;
             let central = u64::from(le32(record, 16)?);
             let size = u64::from(le32(record, 12)?);
-            if count > MAX_ENTRIES
-                || le16(record, 8)? == u16::MAX
-                || central == u64::from(u32::MAX)
-                || size == u64::from(u32::MAX)
-            {
-                return Err(Error::UnsupportedMode);
-            }
             if le16(record, 4)? != 0 || le16(record, 6)? != 0 || le16(record, 8)? != count {
-                return Err(Error::UnsupportedMode);
+                continue;
             }
             let Ok(end) = end_at(central, size, start + i as u64) else {
                 continue;
             };
+            if count == 0 && size != 0 || count > 0 && size < 46 {
+                continue;
+            }
+            if count > 0 {
+                reader.seek(SeekFrom::Start(central))?;
+                if read_array::<4>(&mut reader)? != *b"PK\x01\x02" {
+                    continue;
+                }
+            }
+            if count > MAX_ENTRIES || central == u64::from(u32::MAX) || size == u64::from(u32::MAX)
+            {
+                return Err(Error::UnsupportedMode);
+            }
+            if size < u64::from(count) * 46 {
+                continue;
+            }
             if size > MAX_CENTRAL {
                 return Err(Error::TooLarge);
             }
@@ -137,37 +147,54 @@ impl<R: Read + Seek> Archive<R> {
         }
         found.ok_or(Error::NoComposite)
     }
-    fn input(&mut self, e: Entry, cap: u64) -> Result<impl Read + '_> {
+    fn input(
+        &mut self,
+        e: Entry,
+        wanted: &[u8],
+        cap: u64,
+    ) -> Result<std::io::Take<&mut BufReader<R>>> {
         if e.size > cap {
             return Err(Error::TooLarge);
         }
         end_at(e.offset, 30, self.central)?;
         self.reader.seek(SeekFrom::Start(e.offset))?;
         let h = read_array::<30>(&mut self.reader)?;
-        if !h.starts_with(b"PK\x03\x04") {
+        if !h.starts_with(b"PK\x03\x04") || le16(&h, 8)? != e.method || le16(&h, 6)? & 1 != 0 {
             return Err(Error::Corrupt);
         }
-        let start = skip(
-            &mut self.reader,
-            u64::from(le16(&h, 26)?) + u64::from(le16(&h, 28)?),
-            self.central,
-        )?;
+        let n = usize::from(le16(&h, 26)?);
+        if n != wanted.len() {
+            return Err(Error::Corrupt);
+        }
+        end_at(self.reader.stream_position()?, n as u64, self.central)?;
+        let mut name = buffer(n)?;
+        self.reader.read_exact(&mut name)?;
+        if name != wanted {
+            return Err(Error::Corrupt);
+        }
+        let start = skip(&mut self.reader, u64::from(le16(&h, 28)?), self.central)?;
         end_at(start, e.compressed, self.central)?;
         Ok((&mut self.reader).take(e.compressed))
     }
-    fn header(&mut self, e: Entry) -> Result<[u8; 24]> {
+    fn header(&mut self, e: Entry, wanted: &[u8]) -> Result<[u8; 24]> {
         if e.size < 24 {
             return Err(Error::Corrupt);
         }
-        let mut input = self.input(e, MAX_PNG)?;
+        let mut input = self.input(e, wanted, MAX_PNG)?;
         match e.method {
             0 if e.compressed == e.size => read_array(&mut input),
             8 => read_array(&mut DeflateDecoder::new(input)),
             _ => Err(Error::UnsupportedMode),
         }
     }
-    fn read(&mut self, e: Entry, cap: u64, cancel: Option<&AtomicBool>) -> Result<Vec<u8>> {
-        let mut input = self.input(e, cap)?;
+    fn read(
+        &mut self,
+        e: Entry,
+        wanted: &[u8],
+        cap: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<u8>> {
+        let mut input = self.input(e, wanted, cap)?;
         let bytes = match e.method {
             0 if e.compressed == e.size => read_payload(&mut input, e.size, cancel)?,
             8 => {
@@ -180,6 +207,7 @@ impl<R: Read + Seek> Archive<R> {
             }
             _ => return Err(Error::UnsupportedMode),
         };
+        checkpoint(cancel)?;
         let mut crc = Crc::new();
         crc.update(&bytes);
         if crc.sum() != e.crc {
@@ -221,10 +249,14 @@ fn read_payload(
     }
     Ok(bytes)
 }
-pub(super) fn plan(reader: &mut (impl Read + Seek), limits: Limits) -> Result<[u32; 2]> {
-    let mut zip = Archive::open(reader)?;
-    let e = zip.find(b"mergedimage.png", None)?;
-    png_dims(&zip.header(e)?, limits)
+pub(super) fn plan(
+    reader: &mut (impl Read + Seek),
+    limits: Limits,
+    cancel: Option<&AtomicBool>,
+) -> Result<[u32; 2]> {
+    let mut zip = Archive::open(reader, cancel)?;
+    let e = zip.find(b"mergedimage.png", cancel)?;
+    png_dims(&zip.header(e, b"mergedimage.png")?, limits)
 }
 pub(super) fn decode(
     reader: &mut (impl Read + Seek),
@@ -232,11 +264,11 @@ pub(super) fn decode(
     workload: Workload,
     cancel: Option<&AtomicBool>,
 ) -> Result<Raster> {
-    let mut zip = Archive::open(reader)?;
+    let mut zip = Archive::open(reader, cancel)?;
     let e = zip.find(b"mergedimage.png", cancel)?;
-    let dims = png_dims(&zip.header(e)?, limits)?;
-    let _permit = GATE.acquire(dims, workload, cancel)?;
-    let bytes = zip.read(e, MAX_PNG, cancel)?;
+    let dims = png_dims(&zip.header(e, b"mergedimage.png")?, limits)?;
+    let _permit = GATE.acquire(dims, e.size, workload, cancel)?;
+    let bytes = zip.read(e, b"mergedimage.png", MAX_PNG, cancel)?;
     if png_dims(&bytes, limits)? != dims {
         return Err(Error::Corrupt);
     }
@@ -252,24 +284,28 @@ pub(super) fn preview(
     workload: Workload,
     cancel: Option<&AtomicBool>,
 ) -> Result<Raster> {
-    let mut zip = Archive::open(reader)?;
+    let mut zip = Archive::open(reader, cancel)?;
     let (name, xml): (&[u8], &[u8]) = if kra {
         (b"preview.png", b"maindoc.xml")
     } else {
         (b"Thumbnails/thumbnail.png", b"stack.xml")
     };
     let e = zip.find(name, cancel)?;
-    let dims = png_dims(&zip.header(e)?, limits)?;
-    let _permit = GATE.acquire(dims, workload, cancel)?;
-    let bytes = zip.read(e, MAX_PNG, cancel)?;
+    let dims = png_dims(&zip.header(e, name)?, limits)?;
+    let _permit = GATE.acquire(dims, e.size, workload, cancel)?;
+    let bytes = zip.read(e, name, MAX_PNG, cancel)?;
     if png_dims(&bytes, limits)? != dims {
         return Err(Error::Corrupt);
     }
-    let original = zip
+    let original = match zip
         .find(xml, cancel)
-        .and_then(|e| zip.read(e, MAX_XML, cancel))
-        .ok()
-        .and_then(|xml| original_dims(&xml, kra));
+        .and_then(|e| zip.read(e, xml, MAX_XML, cancel))
+    {
+        Ok(xml) => original_dims(&xml, kra),
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        Err(_) => None,
+    };
+    checkpoint(cancel)?;
     Ok(Raster {
         image: png_admitted(&bytes, limits, cancel)?,
         preview: Some(EmbeddedPreview { original }),

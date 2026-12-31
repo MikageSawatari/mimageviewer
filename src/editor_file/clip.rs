@@ -10,7 +10,7 @@ const MAX_SQL_DEPTH: i32 = 64;
 const SQL_PROGRESS_INTERVAL: i32 = 1000;
 const SQL_PROGRESS_CALLS: u32 = 10_000;
 
-fn sql_chunk(r: &mut (impl Read + Seek)) -> Result<(u64, u64)> {
+fn sql_chunk(r: &mut (impl Read + Seek), cancel: Option<&AtomicBool>) -> Result<(u64, u64)> {
     let len = file_len(r)?;
     if read_array::<8>(r)? != *b"CSFCHUNK" {
         return Err(Error::NotFormat);
@@ -20,6 +20,7 @@ fn sql_chunk(r: &mut (impl Read + Seek)) -> Result<(u64, u64)> {
     }
     let mut pos = 24;
     while pos < len {
+        checkpoint(cancel)?;
         end_at(pos, 16, len)?;
         r.seek(SeekFrom::Start(pos))?;
         let tag = read_array::<8>(r)?;
@@ -72,6 +73,7 @@ fn owned_data(r: &mut impl Read, size: u64, cancel: Option<&AtomicBool>) -> Resu
             checkpoint(cancel)?;
             r.read_exact(chunk)?;
         }
+        checkpoint(cancel)?;
         if !bytes.starts_with(b"SQLite format 3\0") {
             return Err(Error::Corrupt);
         }
@@ -82,8 +84,12 @@ fn owned_data(r: &mut impl Read, size: u64, cancel: Option<&AtomicBool>) -> Resu
         Ok(owned)
     }
 }
-fn db(r: &mut (impl Read + Seek), cancel: Option<&AtomicBool>) -> Result<Connection> {
-    let (pos, size) = sql_chunk(r)?;
+fn db(
+    r: &mut (impl Read + Seek),
+    pos: u64,
+    size: u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Connection> {
     r.seek(SeekFrom::Start(pos))?;
     let mut db = Connection::open_in_memory()?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_SQL_VALUE);
@@ -222,9 +228,20 @@ fn with_preview<T>(db: &Connection, run: impl FnOnce(&[u8]) -> Result<T>) -> Res
     }
     Err(Error::NoComposite)
 }
-pub(super) fn plan(r: &mut (impl Read + Seek), limits: Limits) -> Result<[u32; 2]> {
-    let db = db(r, None)?;
-    with_preview(&db, |b| png_dims(b, limits))
+pub(super) fn plan(
+    r: &mut (impl Read + Seek),
+    limits: Limits,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+) -> Result<[u32; 2]> {
+    let (pos, size) = sql_chunk(r, cancel)?;
+    let mut _permit = acquire_input(size, workload, cancel)?;
+    let db = db(r, pos, size, cancel)?;
+    let dims = with_preview(&db, |b| png_dims(b, limits))?;
+    if _permit.is_none() {
+        _permit = GATE.acquire(dims, 0, workload, cancel)?;
+    }
+    Ok(dims)
 }
 pub(super) fn decode(
     r: &mut (impl Read + Seek),
@@ -232,10 +249,14 @@ pub(super) fn decode(
     workload: Workload,
     cancel: Option<&AtomicBool>,
 ) -> Result<Raster> {
-    let db = db(r, cancel)?;
+    let (pos, size) = sql_chunk(r, cancel)?;
+    let mut _permit = acquire_input(size, workload, cancel)?;
+    let db = db(r, pos, size, cancel)?;
     let dims = with_preview(&db, |b| png_dims(b, limits))?;
     let original = original(&db);
-    let _permit = GATE.acquire(dims, workload, cancel)?;
+    if _permit.is_none() {
+        _permit = GATE.acquire(dims, 0, workload, cancel)?;
+    }
     let image = with_preview(&db, |b| png_admitted(b, limits, cancel))?;
     let preview = original
         .filter(|[w, h]| *w > image.width() || *h > image.height())

@@ -1019,6 +1019,7 @@ pub fn decode_bytes(
     priority: bool,
     cancel: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<image::DynamicImage> {
+    validate_decode_bytes_request_len(filename_hint.len(), bytes.len())?;
     let pool = get_pool();
     if !pool.is_ready() {
         return Err(std::io::Error::new(
@@ -1598,8 +1599,31 @@ fn encode_decode_file_request(path: &Path) -> Vec<u8> {
     buf
 }
 
+// Includes the length prefix and payload header of crates/susie-worker/src/protocol.rs.
+const MAX_SUSIE_FRAME_BYTES: usize = 256 * 1024 * 1024;
+fn validate_decode_bytes_request_len(hint: usize, bytes: usize) -> std::io::Result<()> {
+    if hint > usize::from(u16::MAX)
+        || 11usize
+            .checked_add(hint)
+            .and_then(|n| n.checked_add(bytes))
+            .is_none_or(|n| n > MAX_SUSIE_FRAME_BYTES)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Susie decode request exceeds frame limit",
+        ));
+    }
+    Ok(())
+}
+#[test]
+fn editor_susie_frame_limit() {
+    assert!(validate_decode_bytes_request_len(7, MAX_SUSIE_FRAME_BYTES - 18).is_ok());
+    assert!(validate_decode_bytes_request_len(7, MAX_SUSIE_FRAME_BYTES - 17).is_err());
+    assert!(validate_decode_bytes_request_len(65536, 0).is_err());
+    assert!(validate_decode_bytes_request_len(1, usize::MAX).is_err());
+}
 fn encode_decode_bytes_request(hint: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(bytes.len() + 16);
+    let mut buf = Vec::with_capacity(bytes.len() + hint.len() + 7);
     buf.push(MSG_DECODE_BYTES);
     let hb = hint.as_bytes();
     buf.extend_from_slice(&(hb.len() as u16).to_le_bytes());

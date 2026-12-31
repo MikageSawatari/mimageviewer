@@ -7734,7 +7734,7 @@ pub(crate) fn load_one_cached(
             decoded_orientation = decoded.orientation;
             if decoded.orientation == crate::image_decode::Orientation::NeedsExif {
                 byte_orientation = file
-                    .bytes()
+                    .bytes(cancel.map(Arc::as_ref))
                     .ok()
                     .map(read_exif_orientation_from_bytes)
                     .unwrap_or(1);

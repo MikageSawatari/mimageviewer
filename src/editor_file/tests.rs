@@ -214,7 +214,13 @@ fn editor_psd_modes_alpha_and_no_composite() {
     );
     assert!(matches!(read(&no, "psd"), Err(Error::NoComposite)));
     assert!(matches!(
-        plan(&mut Cursor::new(no), "psd", Limits::new(None)),
+        plan(
+            &mut Cursor::new(no),
+            "psd",
+            Limits::new(None),
+            Workload::Display,
+            None
+        ),
         Err(Error::NoComposite)
     ));
 }
@@ -280,15 +286,22 @@ fn editor_clip_preview_mm_wal_and_schema_rejection() {
             original: Some([100, 200])
         })
     );
+    let hex = PNG.iter().map(|b| format!("{b:02x}")).collect::<String>();
     for sql in [
-        "CREATE VIEW CanvasPreview AS SELECT x'89504E47' AS ImageData",
-        "CREATE VIRTUAL TABLE CanvasPreview USING fts5(ImageData)",
-        "CREATE TABLE CanvasPreview(ImageData BLOB GENERATED ALWAYS AS (randomblob(10)) VIRTUAL, ordinary INTEGER)",
+        format!("CREATE VIEW CanvasPreview AS SELECT x'{hex}' AS ImageData"),
+        format!(
+            "CREATE VIRTUAL TABLE CanvasPreview USING fts5(ImageData UNINDEXED); INSERT INTO CanvasPreview VALUES(x'{hex}')"
+        ),
+        format!(
+            "CREATE TABLE CanvasPreview(ImageData BLOB GENERATED ALWAYS AS (x'{hex}') VIRTUAL, ordinary INTEGER); INSERT INTO CanvasPreview(ordinary) VALUES(1)"
+        ),
     ] {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        // Use a deterministic literal for the generated-column case.
-        db.execute_batch(&sql.replace("randomblob(10)", "x'89504E47'"))
+        db.execute_batch(&sql).unwrap();
+        let stored: Vec<u8> = db
+            .query_row("SELECT ImageData FROM CanvasPreview", [], |r| r.get(0))
             .unwrap();
+        assert_eq!(stored, PNG);
         assert!(read(&sql_file(&db, false), "clip").is_err());
     }
     let mut bad = data;
@@ -373,9 +386,15 @@ fn editor_zip_composite_and_preview() {
         let bytes = zip_fixture(&[(b"mergedimage.png", PNG)], descriptor);
         assert_eq!(pixels(&bytes, "kra"), [12, 34, 56, 255]);
         assert_eq!(
-            plan(&mut Cursor::new(&bytes), "ora", Limits::new(None))
-                .unwrap()
-                .dimensions,
+            plan(
+                &mut Cursor::new(&bytes),
+                "ora",
+                Limits::new(None),
+                Workload::Display,
+                None
+            )
+            .unwrap()
+            .dimensions,
             [1, 1]
         );
     }
@@ -478,15 +497,20 @@ fn editor_gate_display_cancel_and_error_release() {
     };
     let dims = [8000, 8000];
     let p1 = gate
-        .acquire(dims, Workload::Background, None)
+        .acquire(dims, 0, Workload::Background, None)
         .unwrap()
         .unwrap();
     let p2 = gate
-        .acquire(dims, Workload::Background, None)
+        .acquire(dims, 0, Workload::Background, None)
         .unwrap()
         .unwrap();
     assert!(
-        gate.acquire(dims, Workload::Display, None)
+        gate.acquire(dims, 0, Workload::Display, None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        gate.acquire(dims, 0, Workload::FullscreenPrefetch, None)
             .unwrap()
             .is_none()
     );
@@ -497,7 +521,7 @@ fn editor_gate_display_cancel_and_error_release() {
         let cancel_ref = &cancel;
         let handle = scope.spawn(move || {
             let result = gate_ref
-                .acquire(dims, Workload::Background, Some(cancel_ref))
+                .acquire(dims, 0, Workload::Background, Some(cancel_ref))
                 .map(|_| ());
             tx.send(()).unwrap();
             result
@@ -509,7 +533,7 @@ fn editor_gate_display_cancel_and_error_release() {
     drop(p1);
     drop(p2);
     let fail = || -> Result<()> {
-        let _permit = gate.acquire(dims, Workload::Background, None)?;
+        let _permit = gate.acquire(dims, 0, Workload::Background, None)?;
         Err(Error::Corrupt)
     };
     assert!(fail().is_err());
@@ -770,4 +794,243 @@ fn editor_psd_tagged_layer_info_starts_with_signed_count() {
             }
         }
     }
+}
+
+#[test]
+fn editor_clip_input_permit_before_copy_in_decode_and_plan() {
+    struct Threshold;
+    impl Drop for Threshold {
+        fn drop(&mut self) {
+            TEST_INPUT_THRESHOLD.with(|s| s.set(None));
+        }
+    }
+    TEST_INPUT_THRESHOLD.with(|s| s.set(Some(1)));
+    let _threshold = Threshold;
+    struct CheckedReader {
+        inner: Cursor<Vec<u8>>,
+        acquisitions: usize,
+    }
+    impl Read for CheckedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.inner.position() >= 40 {
+                TEST_ACQUISITIONS.with(|n| assert_eq!(n.get(), self.acquisitions + 1));
+            }
+            self.inner.read(buf)
+        }
+    }
+    impl Seek for CheckedReader {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+    let data = clip_fixture();
+    for probe in [true, false] {
+        let acquisitions = TEST_ACQUISITIONS.with(|n| n.get());
+        let mut reader = CheckedReader {
+            inner: Cursor::new(data.clone()),
+            acquisitions,
+        };
+        if probe {
+            assert_eq!(
+                plan(
+                    &mut reader,
+                    "clip",
+                    Limits::new(None),
+                    Workload::Background,
+                    None
+                )
+                .unwrap()
+                .dimensions,
+                [1, 1]
+            );
+        } else {
+            assert_eq!(
+                decode(
+                    &mut reader,
+                    "clip",
+                    Limits::new(None),
+                    Workload::Background,
+                    None
+                )
+                .unwrap()
+                .image
+                .into_rgba8()
+                .into_raw(),
+                [12, 34, 56, 255]
+            );
+        }
+        TEST_ACQUISITIONS.with(|n| assert_eq!(n.get(), acquisitions + 1));
+    }
+}
+#[test]
+fn editor_psd_tagged_block_two_or_four_byte_padding() {
+    for n in [1usize, 2] {
+        for alignment in [2, 4] {
+            let mut layer = vec![0; 8];
+            layer.extend(b"8BIMabcd");
+            u32be(&mut layer, n as u32);
+            layer.resize(layer.len() + n.div_ceil(alignment) * alignment, 0);
+            layer.extend(b"8BIMMt16");
+            u32be(&mut layer, 0);
+            let input = psd(
+                1,
+                [1, 1],
+                2,
+                16,
+                1,
+                &[],
+                &[],
+                &layer,
+                &[0, 0, 0x80, 0x80, 0x80, 0x80],
+            );
+            assert_eq!(pixels(&input, "psd"), [2, 2, 2, 128], "{n}/{alignment}");
+        }
+    }
+}
+#[test]
+fn editor_psd_linear_alpha_unmatting() {
+    let layer = [0, 0, 0, 2, 255, 255, 0, 0, 0, 0];
+    for (mode, channels) in [(1, 2), (3, 4)] {
+        let mut raw = vec![0, 0];
+        for _ in 0..channels {
+            raw.extend(0.5f32.to_be_bytes());
+        }
+        let p = pixels(
+            &psd(1, [1, 1], channels, 32, mode, &[], &[], &layer, &raw),
+            "psd",
+        );
+        assert!(p[..3].iter().all(|&c| c <= 2), "{p:?}");
+        assert_eq!(p[3], 128);
+    }
+}
+#[test]
+fn editor_psd_prediction_16_bit_carry_rows_and_channels() {
+    let layer = [0, 0, 0, 2, 255, 255, 0, 0, 0, 0];
+    // Each row is a separate predictor. 0x00ff + 0x0002 = 0x0101;
+    // 0x7fff + 0x0002 = 0x8001; the two alpha rows start independently.
+    let pred = [
+        0x00, 0xff, 0x00, 0x02, 0x7e, 0xff, 0x7f, 0xff, 0x00, 0x02, 0x7f, 0xfe, 0xff, 0xff, 0, 0,
+        0, 0, 0xff, 0xfe, 0, 1, 0, 0,
+    ];
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&pred).unwrap();
+    let mut compressed = vec![0, 3];
+    compressed.extend(z.finish().unwrap());
+    let input = psd(1, [3, 2], 2, 16, 1, &[], &[], &layer, &compressed);
+    assert_eq!(
+        pixels(&input, "psd"),
+        [
+            1, 1, 1, 255, 1, 1, 1, 255, 128, 128, 128, 255, 127, 127, 127, 255, 128, 128, 128, 255,
+            255, 255, 255, 255
+        ]
+    );
+}
+#[test]
+fn editor_psd_cmyk_ink_polarity() {
+    let mut ink = [0; 8];
+    psd::prepare_ink_row(&[255, 128, 0, 64, 0, 1, 254, 255], &mut ink);
+    assert_eq!(ink, [0, 127, 255, 191, 255, 254, 1, 0]);
+}
+#[test]
+fn editor_psd_admission_before_output_permit() {
+    let before = TEST_ACQUISITIONS.with(|n| n.get());
+    let mut complete_table = vec![0, 1];
+    for _ in 0..8000 {
+        complete_table.extend([0, 1]);
+    }
+    for payload in [
+        &[0, 4, 0][..],
+        &[0, 0, 1][..],
+        &[0, 1, 0, 1][..],
+        &complete_table,
+    ] {
+        let bytes = psd(1, [8000, 8000], 1, 8, 1, &[], &[], &[], payload);
+        assert!(
+            decode(
+                &mut Cursor::new(bytes),
+                "psd",
+                Limits::new(None),
+                Workload::Background,
+                None
+            )
+            .is_err()
+        );
+        TEST_ACQUISITIONS.with(|n| assert_eq!(n.get(), before));
+    }
+}
+#[test]
+fn editor_zip_local_header_must_match() {
+    let base = zip_fixture(&[(b"mergedimage.png", PNG)], false);
+    for (offset, value) in [(6, 1), (8, 8), (30, b'X')] {
+        let mut bad = base.clone();
+        bad[offset] = value;
+        assert!(matches!(read(&bad, "kra"), Err(Error::Corrupt)));
+    }
+}
+#[test]
+fn editor_zip_skips_invalid_eocd_candidates() {
+    let base = zip_fixture(&[(b"mergedimage.png", PNG)], false);
+    let eocd = base.len() - 22;
+    for (offset, value) in [(4, 1), (8, 2), (16, 0)] {
+        let mut bytes = base.clone();
+        let mut fake = base[eocd..].to_vec();
+        fake[offset] = value;
+        if offset == 16 {
+            fake[16..20].fill(0);
+        }
+        bytes[eocd + 20..eocd + 22].copy_from_slice(&22u16.to_le_bytes());
+        bytes.extend(fake);
+        assert_eq!(pixels(&bytes, "kra"), [12, 34, 56, 255]);
+    }
+}
+
+#[test]
+fn editor_zip_cancel_during_xml_payload() {
+    struct CancelReader<'a> {
+        inner: Cursor<Vec<u8>>,
+        xml_offset: u64,
+        reading_xml: bool,
+        cancel: &'a AtomicBool,
+    }
+    impl Read for CancelReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            if self.reading_xml && self.inner.position() > self.xml_offset + 32 {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(n)
+        }
+    }
+    impl Seek for CancelReader<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            let offset = self.inner.seek(pos)?;
+            // Only arm after seeking the wanted XML local header, not while scanning EOCD.
+            if offset == self.xml_offset {
+                self.reading_xml = true;
+            }
+            Ok(offset)
+        }
+    }
+    let xml = vec![b' '; 100_000];
+    let name = b"preview.png";
+    let xml_offset = (30 + name.len() + PNG.len()) as u64;
+    let data = zip_fixture(&[(name, PNG), (b"maindoc.xml", &xml)], false);
+    let cancel = AtomicBool::new(false);
+    let mut reader = CancelReader {
+        inner: Cursor::new(data),
+        xml_offset,
+        reading_xml: false,
+        cancel: &cancel,
+    };
+    assert!(matches!(
+        embedded_preview(
+            &mut reader,
+            "kra",
+            Limits::new(None),
+            Workload::Display,
+            Some(&cancel)
+        ),
+        Err(Error::Cancelled)
+    ));
+    assert!(cancel.load(Ordering::Relaxed));
 }

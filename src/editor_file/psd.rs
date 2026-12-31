@@ -37,7 +37,11 @@ fn length(r: &mut impl Read, version: u16) -> Result<u64> {
         be32(r).map(u64::from)
     }
 }
-fn header(r: &mut (impl Read + Seek), composite: bool) -> Result<Header> {
+fn header(
+    r: &mut (impl Read + Seek),
+    composite: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<Header> {
     let len = file_len(r)?;
     if read_array::<4>(r)? != *b"8BPS" {
         return Err(Error::NotFormat);
@@ -91,6 +95,7 @@ fn header(r: &mut (impl Read + Seek), composite: bool) -> Result<Header> {
         thumb: None,
     };
     while r.stream_position()? < res_end {
+        checkpoint(cancel)?;
         if end_at(r.stream_position()?, 7, res_end).is_err() {
             break;
         }
@@ -155,6 +160,7 @@ fn header(r: &mut (impl Read + Seek), composite: bool) -> Result<Header> {
             let global = u64::from(be32(r)?);
             if skip(r, global, layer_end).is_ok() {
                 while let Ok(pos) = r.stream_position() {
+                    checkpoint(cancel)?;
                     if end_at(pos, 12, layer_end).is_err() {
                         break;
                     }
@@ -207,15 +213,36 @@ fn header(r: &mut (impl Read + Seek), composite: bool) -> Result<Header> {
                             result.alpha |= (count as i16) < 0;
                         }
                     }
-                    if r.seek(SeekFrom::Start(end)).is_err() {
-                        break;
-                    }
+                    // Document-level blocks may use either two- or four-byte padding.
+                    // Prefer the next signature at the two-byte boundary.
+                    let next = if tagged_signature_at(r, end, layer_end)? {
+                        end
+                    } else {
+                        let Some(padded) = n.checked_add((4 - n % 4) % 4) else {
+                            break;
+                        };
+                        let Ok(four) = end_at(body, padded, layer_end) else {
+                            break;
+                        };
+                        if four == end || !tagged_signature_at(r, four, layer_end)? {
+                            break;
+                        }
+                        four
+                    };
+                    r.seek(SeekFrom::Start(next))?;
                 }
             }
         }
     }
     result.composite = layer_end;
     Ok(result)
+}
+fn tagged_signature_at(r: &mut (impl Read + Seek), pos: u64, end: u64) -> Result<bool> {
+    if end_at(pos, 4, end).is_err() {
+        return Ok(false);
+    }
+    r.seek(SeekFrom::Start(pos))?;
+    Ok(matches!(&read_array::<4>(r)?, b"8BIM" | b"8B64"))
 }
 impl Header {
     fn layout(&self, limits: Limits) -> Result<(usize, usize, usize)> {
@@ -247,8 +274,12 @@ impl Header {
         usize::try_from(bits.div_ceil(8)).map_err(|_| Error::TooLarge)
     }
 }
-pub(super) fn plan(r: &mut (impl Read + Seek), limits: Limits) -> Result<[u32; 2]> {
-    let h = header(r, true)?;
+pub(super) fn plan(
+    r: &mut (impl Read + Seek),
+    limits: Limits,
+    cancel: Option<&AtomicBool>,
+) -> Result<[u32; 2]> {
+    let h = header(r, true, cancel)?;
     h.layout(limits)?;
     r.seek(SeekFrom::Start(h.composite))?;
     if be16(r)? > 3 {
@@ -319,7 +350,14 @@ fn srgb(x: f64) -> f64 {
 fn quant(x: f64) -> u8 {
     (x.clamp(0., 1.) * 255.).round() as u8
 }
-fn sample(row: &[u8], x: usize, depth: u16, color: bool, predicted: bool) -> Result<u8> {
+fn sample(
+    row: &[u8],
+    x: usize,
+    depth: u16,
+    color: bool,
+    predicted: bool,
+    linear_matted: bool,
+) -> Result<u8> {
     Ok(match depth {
         1 => {
             let set = *row.get(x / 8).ok_or(Error::Corrupt)? & (128 >> (x % 8)) != 0;
@@ -346,7 +384,16 @@ fn sample(row: &[u8], x: usize, depth: u16, color: bool, predicted: bool) -> Res
                     .map_err(|_| Error::Corrupt)?
             };
             let v = f64::from(f32::from_bits(u32::from_be_bytes(b))).clamp(0., 1.);
-            quant(if color { srgb(v) } else { v })
+            // For merged alpha, store the linear complement. Dividing the
+            // complement by the alpha undoes mixing with white; both use
+            // the same quantization, so stored 0.5 / alpha 0.5 is black.
+            quant(if color && linear_matted {
+                1. - v
+            } else if color {
+                srgb(v)
+            } else {
+                v
+            })
         }
         _ => return Err(Error::UnsupportedMode),
     })
@@ -375,6 +422,11 @@ fn lab(p: &mut [u8]) {
     p[0] = quant(srgb(3.2404542 * x - 1.5371385 * y - 0.4985314 * z));
     p[1] = quant(srgb(-0.9692660 * x + 1.8760108 * y + 0.0415560 * z));
     p[2] = quant(srgb(0.0556434 * x - 0.2040259 * y + 1.0572252 * z));
+}
+pub(super) fn prepare_ink_row(stored: &[u8], ink: &mut [u8]) {
+    for (dst, src) in ink.iter_mut().zip(stored) {
+        *dst = 255 - *src;
+    }
 }
 fn convert_cmyk(
     output: &mut [u8],
@@ -412,9 +464,7 @@ fn convert_cmyk(
     for row in output.chunks_exact_mut(width * 4) {
         checkpoint(cancel)?;
         let ok = if let Some(transform) = transform.as_ref() {
-            for (d, s) in ink.iter_mut().zip(row.iter()) {
-                *d = 255 - *s;
-            }
+            prepare_ink_row(row, &mut ink);
             if !catch_unwind(AssertUnwindSafe(|| transform.transform(&ink, &mut rgb)))
                 .is_ok_and(|r| r.is_ok())
             {
@@ -471,7 +521,7 @@ impl Rows<'_> {
                         self.cancel,
                     )?;
                 } else {
-                    reader.read_exact(&mut row)?;
+                    read_chunks(reader, &mut row, self.cancel)?;
                 }
                 if compression == 3 {
                     prediction(&mut row, self.h.depth)?;
@@ -481,7 +531,14 @@ impl Rows<'_> {
                     .get_mut(y * w * 4..(y + 1) * w * 4)
                     .ok_or(Error::Corrupt)?;
                 for (x, p) in line.chunks_exact_mut(4).enumerate() {
-                    let value = sample(&row, x, self.h.depth, c < self.base, compression == 3)?;
+                    let value = sample(
+                        &row,
+                        x,
+                        self.h.depth,
+                        c < self.base,
+                        compression == 3,
+                        self.needed > self.base,
+                    )?;
                     if c == self.base {
                         p[3] = value;
                     } else if self.base == 1 {
@@ -526,8 +583,11 @@ pub(super) fn decode(
     workload: Workload,
     cancel: Option<&AtomicBool>,
 ) -> Result<Raster> {
-    match decode_with_icc(r, limits, workload, cancel, true) {
-        Err(Error::IccTransform) => decode_with_icc(r, limits, workload, cancel, false),
+    let mut permit = None;
+    match decode_with_icc(r, limits, workload, cancel, true, &mut permit) {
+        Err(Error::IccTransform) => {
+            decode_with_icc(r, limits, workload, cancel, false, &mut permit)
+        }
         result => result,
     }
 }
@@ -537,44 +597,20 @@ fn decode_with_icc(
     workload: Workload,
     cancel: Option<&AtomicBool>,
     use_icc: bool,
+    permit: &mut Option<Permit<'static>>,
 ) -> Result<Raster> {
     checkpoint(cancel)?;
-    let h = header(r, true)?;
+    let h = header(r, true, cancel)?;
     let (base, needed, size) = h.layout(limits)?;
-    let _permit = GATE.acquire(h.dims, workload, cancel)?;
-    let icc = if h.mode == 4 && use_icc {
-        if let Some(res) = h.icc {
-            r.seek(SeekFrom::Start(res.pos))?;
-            let mut b = buffer(res.len as usize)?;
-            r.read_exact(&mut b)?;
-            Some(b)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
     r.seek(SeekFrom::Start(h.composite))?;
     let compression = be16(r)?;
-    let mut output = buffer(size)?;
-    for p in output.chunks_exact_mut(4) {
-        p[3] = 255;
-    }
-    let mut rows = Rows {
-        h: &h,
-        base,
-        needed,
-        output: &mut output,
-        icc: icc.as_deref(),
-        cancel,
-    };
     let height = h.dims[1] as usize;
     let channels = usize::from(h.channels);
-    match compression {
+    let lengths = match compression {
         0 => {
             let planes = h.row_len()? as u64 * height as u64 * needed as u64;
             end_at(r.stream_position()?, planes, h.len)?;
-            rows.read(r, 0, None)?;
+            None
         }
         1 => {
             let table_count = channels * height;
@@ -589,7 +625,7 @@ fn decode_with_icc(
                 .map_err(|_| Error::TooLarge)?;
             let mut total = 0u64;
             for i in 0..table_count {
-                if i % height == 0 {
+                if i % 1024 == 0 {
                     checkpoint(cancel)?;
                 }
                 let n = if h.version == 1 {
@@ -603,14 +639,45 @@ fn decode_with_icc(
                 }
             }
             end_at(r.stream_position()?, total, h.len)?;
-            rows.read(r, 1, Some(&lengths))?;
+            Some(lengths)
         }
-        2 | 3 => {
-            let compressed = h.len - r.stream_position()?;
-            let mut reader = ZlibDecoder::new(r.take(compressed));
-            rows.read(&mut reader, compression, None)?;
-        }
+        2 | 3 => None,
         _ => return Err(Error::UnsupportedMode),
+    };
+    let data_start = r.stream_position()?;
+    if permit.is_none() {
+        *permit = GATE.acquire(h.dims, 0, workload, cancel)?;
+    }
+    let icc = if h.mode == 4 && use_icc {
+        if let Some(res) = h.icc {
+            r.seek(SeekFrom::Start(res.pos))?;
+            let mut b = buffer(res.len as usize)?;
+            read_chunks(r, &mut b, cancel)?;
+            Some(b)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    r.seek(SeekFrom::Start(data_start))?;
+    let mut output = buffer(size)?;
+    for p in output.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    let mut rows = Rows {
+        h: &h,
+        base,
+        needed,
+        output: &mut output,
+        icc: icc.as_deref(),
+        cancel,
+    };
+    if compression >= 2 {
+        let mut reader = ZlibDecoder::new(r.take(h.len - data_start));
+        rows.read(&mut reader, compression, None)?;
+    } else {
+        rows.read(r, compression, lengths.as_deref())?;
     }
     if needed > base && matches!(h.mode, 1 | 3 | 8) {
         for row in output.chunks_exact_mut(h.dims[0] as usize * 4) {
@@ -620,6 +687,8 @@ fn decode_with_icc(
                 for c in &mut p[..3] {
                     *c = if a == 0 {
                         0
+                    } else if h.depth == 32 {
+                        quant(srgb((1. - f64::from(*c) / f64::from(a)).clamp(0., 1.)))
                     } else {
                         ((i32::from(*c) * 255 - (255 - a) * 255 + a / 2) / a).clamp(0, 255) as u8
                     };
@@ -640,7 +709,7 @@ pub(super) fn preview(
     workload: Workload,
     cancel: Option<&AtomicBool>,
 ) -> Result<Raster> {
-    let h = header(r, false)?;
+    let h = header(r, false, cancel)?;
     let (res, bgr) = h.thumb.ok_or(Error::NoComposite)?;
     r.seek(SeekFrom::Start(res.pos))?;
     let format = be32(r)?;
@@ -659,13 +728,13 @@ pub(super) fn preview(
         return Err(Error::TooLarge);
     }
     let mut bytes = buffer(compressed as usize)?;
-    r.read_exact(&mut bytes)?;
+    read_chunks(r, &mut bytes, cancel)?;
     let mut image = catch_unwind(AssertUnwindSafe(|| -> Result<image::RgbaImage> {
         let decoder =
             image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).map_err(image_error)?;
         let (w, height) = decoder.dimensions();
         limits.size([w, height], JPEG_EDGE)?;
-        let _permit = GATE.acquire([w, height], workload, cancel)?;
+        let _permit = GATE.acquire([w, height], compressed, workload, cancel)?;
         Ok(DynamicImage::from_decoder(decoder)
             .map_err(image_error)?
             .into_rgba8())

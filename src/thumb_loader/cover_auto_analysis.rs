@@ -103,7 +103,7 @@ pub(crate) fn decode_cover_auto_analysis_image(
                 }
             }
             Source::Handle { file, .. } => file
-                .bytes()
+                .bytes(cancel.map(Arc::as_ref))
                 .ok()
                 .filter(|bytes| bytes.len() as u64 <= MAX_TURBOJPEG_INPUT_SIZE),
             Source::Bytes { .. } => None,
@@ -161,7 +161,7 @@ pub(crate) fn decode_cover_auto_analysis_image(
             if crate::editor_format::is_editor_ext(source.extension()) {
                 Default::default()
             } else {
-                file.bytes()
+                file.bytes(cancel.map(Arc::as_ref))
                     .ok()
                     .map(metadata::from_bytes)
                     .unwrap_or_default()
@@ -501,7 +501,7 @@ mod tests {
                     Source::Path(path) => read_exif_orientation(path),
                     Source::Bytes { bytes, .. } => read_exif_orientation_from_bytes(bytes),
                     Source::Handle { file, .. } => file
-                        .bytes()
+                        .bytes(None)
                         .ok()
                         .map(read_exif_orientation_from_bytes)
                         .unwrap_or(1),

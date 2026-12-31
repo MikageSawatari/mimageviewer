@@ -652,6 +652,7 @@ fn sample_folder_pages_typed(
                 let dimensions = crate::image_decode::builtin_dimensions(
                     crate::image_decode::Source::Path(path),
                     crate::avif_decoder::Workload::Background,
+                    cancel,
                 )
                 .and_then(|result| result.ok());
                 if dimensions.is_some() {

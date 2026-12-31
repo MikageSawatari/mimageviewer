@@ -92376,16 +92376,23 @@ impl App {
                                 .unwrap_or(""),
                         },
                         crate::avif_decoder::Workload::Display,
+                        Some(&cancel),
                     )
                     .and_then(|result| result.ok())
                     .map(|(w, h)| [w as usize, h as usize])
                 } else {
                     match verified_source_bytes.as_deref() {
-                        Some(bytes) => crate::fast_resize::probe_dims_from_bytes(
+                        Some(bytes) => crate::fast_resize::probe_dims_from_bytes_with_context(
                             bytes,
                             path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
+                            crate::avif_decoder::Workload::FullscreenPrefetch,
+                            Some(&cancel),
                         ),
-                        None => crate::fast_resize::probe_dims(&path),
+                        None => crate::fast_resize::probe_dims_with_context(
+                            &path,
+                            crate::avif_decoder::Workload::FullscreenPrefetch,
+                            Some(&cancel),
+                        ),
                     }
                 };
                 if let Some(dims) = dims {
@@ -92565,7 +92572,7 @@ impl App {
             .with_avif_workload(if matches!(purpose, FsLoadPurpose::Display) {
                 crate::avif_decoder::Workload::Display
             } else {
-                crate::avif_decoder::Workload::Background
+                crate::avif_decoder::Workload::FullscreenPrefetch
             });
             if matches!(purpose, FsLoadPurpose::Display) {
                 decode_options =
