@@ -290,11 +290,11 @@ fn show_delete_confirm_modal(
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.add(egui::Label::new(label).wrap());
+                        ui.add(delete_confirm_body_label(ui, label));
                     });
             });
         } else {
-            ui.add(egui::Label::new(label).wrap());
+            ui.add(delete_confirm_body_label(ui, label));
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -728,6 +728,36 @@ fn render_egui_menu_nodes(ui: &mut egui::Ui, nodes: &[MenuNode]) -> Option<MenuC
 
 const DELETE_FOLDER_OMITTED_FILES_WARNING: &str =
     "フォルダの中には一覧に表示していないファイルも含まれます";
+const DELETE_MAY_PERMANENT_WARNING: &str = "完全に削除される場合があります。";
+
+pub(crate) fn delete_confirm_body_label(ui: &egui::Ui, label: &str) -> egui::Label {
+    // Keep the ordinary Label's font, alignment and fallback text color (including
+    // override_text_color). Change only the format of the warning sentence.
+    let mut job = std::sync::Arc::unwrap_or_clone(egui::WidgetText::from(label).into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        ui.text_valign(),
+    ));
+    if let Some((start, warning)) = label
+        .match_indices(DELETE_MAY_PERMANENT_WARNING)
+        .find(|(start, _)| label[..*start].ends_with('\n'))
+    {
+        let end = start + warning.len();
+        let normal = job.sections[0].format.clone();
+        let mut error = normal.clone();
+        error.color = ui.visuals().error_fg_color;
+        job.sections[0].byte_range.end = start.into();
+        job.sections.push(egui::text::LayoutSection::new(
+            start.into()..end.into(),
+            error,
+        ));
+        job.sections.push(egui::text::LayoutSection::new(
+            end.into()..label.len().into(),
+            normal,
+        ));
+    }
+    egui::Label::new(job).wrap()
+}
 
 fn delete_confirm_label_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmContent {
     let kind = delete_confirm_kind_for_targets(targets);
@@ -804,11 +834,11 @@ fn build_delete_confirm_label(
         }
         (DeleteConfirmKind::MayPermanent, 1, Some(name)) => format!(
             "「{name}」はゴミ箱に移動できない場所にある可能性があります。\n\
-             完全に削除される場合があります。削除しますか？"
+             {DELETE_MAY_PERMANENT_WARNING}削除しますか？"
         ),
         (DeleteConfirmKind::MayPermanent, _, _) => format!(
             "{count} 件のうち、ゴミ箱に移動できない場所の項目があります。\n\
-             完全に削除される場合があります。削除しますか？"
+             {DELETE_MAY_PERMANENT_WARNING}削除しますか？"
         ),
     };
     if count > 1 && folder_count > 0 {
@@ -7806,6 +7836,241 @@ mod delete_confirm_tests {
         }
     }
 
+    fn assert_delete_confirm_warning_format(
+        ui: &mut egui::Ui,
+        label: &str,
+        kind: DeleteConfirmKind,
+    ) {
+        let plain = egui::WidgetText::from(label).into_layout_job(
+            ui.style(),
+            egui::FontSelection::Default,
+            ui.text_valign(),
+        );
+        let normal = plain.sections[0].format.clone();
+        let expected = match kind {
+            DeleteConfirmKind::RecycleBin => vec![(0..label.len(), normal)],
+            DeleteConfirmKind::MayPermanent => {
+                let start = label.find('\n').unwrap() + 1;
+                let end = start + DELETE_MAY_PERMANENT_WARNING.len();
+                assert_eq!(&label[start..end], DELETE_MAY_PERMANENT_WARNING);
+                let mut error = normal.clone();
+                error.color = ui.visuals().error_fg_color;
+                vec![
+                    (0..start, normal.clone()),
+                    (start..end, error),
+                    (end..label.len(), normal),
+                ]
+            }
+        };
+        let (_, galley, _) = delete_confirm_body_label(ui, label).layout_in_ui(ui);
+        assert_eq!(galley.text(), label);
+        let sections = galley
+            .job
+            .sections
+            .iter()
+            .map(|section| {
+                (
+                    section.byte_range.start.0..section.byte_range.end.0,
+                    section.format.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sections, expected);
+    }
+
+    #[test]
+    fn section1446_delete_confirm_colors_only_permanent_warning() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+
+        let file = delete_file_target("sample.jpg");
+        let folder =
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+        let targets = [
+            vec![file.clone()],
+            vec![folder.clone()],
+            vec![file.clone(), delete_file_target("other.jpg")],
+            vec![file, folder],
+        ];
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let targets = targets.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                    })
+                    .build_ui(move |ui| {
+                        for targets in &targets {
+                            for kind in [
+                                DeleteConfirmKind::RecycleBin,
+                                DeleteConfirmKind::MayPermanent,
+                            ] {
+                                let label = delete_confirm_content_for_kind(targets, kind).label;
+                                assert_delete_confirm_warning_format(ui, &label, kind);
+                                ui.scope(|ui| {
+                                    let weak = ui.visuals().weak_text_color();
+                                    ui.visuals_mut().override_text_color = Some(weak);
+                                    ui.disable();
+                                    assert_delete_confirm_warning_format(ui, &label, kind);
+                                });
+                            }
+                        }
+                    });
+                harness.run();
+            }
+        }
+    }
+
+    #[test]
+    fn section1446_delete_confirm_warning_inside_file_name_is_not_red() {
+        let file = delete_file_target(format!("{DELETE_MAY_PERMANENT_WARNING}sample.jpg"));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                for targets in [
+                    vec![file.clone()],
+                    vec![delete_file_target("other.jpg"), file.clone()],
+                ] {
+                    for kind in [
+                        DeleteConfirmKind::RecycleBin,
+                        DeleteConfirmKind::MayPermanent,
+                    ] {
+                        let label = delete_confirm_content_for_kind(&targets, kind).label;
+                        assert_eq!(
+                            label.matches(DELETE_MAY_PERMANENT_WARNING).count(),
+                            if kind == DeleteConfirmKind::MayPermanent {
+                                2
+                            } else {
+                                1
+                            }
+                        );
+                        assert_delete_confirm_warning_format(ui, &label, kind);
+                    }
+                }
+            });
+        harness.run();
+    }
+
+    #[test]
+    fn section1446_delete_confirm_colored_label_preserves_galley_layout() {
+        use crate::os_theme::ResolvedTheme::{Dark, Light};
+        use crate::settings::TextContrast::{Standard, Strong};
+
+        let long_name = format!("{}.jpg", "長い名前のファイル".repeat(8));
+        let targets = [
+            delete_file_target(long_name),
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap(),
+        ];
+        for theme in [Light, Dark] {
+            for contrast in [Standard, Strong] {
+                let targets = targets.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(720.0, 480.0))
+                    .with_theme(match theme {
+                        Light => egui::Theme::Light,
+                        Dark => egui::Theme::Dark,
+                    })
+                    .with_context_setup(move |ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::os_theme::apply_resolved_with_contrast(ctx, theme, contrast);
+                    })
+                    .build_ui(move |ui| {
+                        for targets in [&targets[..1], &targets[..]] {
+                            for kind in [
+                                DeleteConfirmKind::RecycleBin,
+                                DeleteConfirmKind::MayPermanent,
+                            ] {
+                                let label = delete_confirm_content_for_kind(targets, kind).label;
+                                for width in [180.0, 320.0, 420.0, 520.0] {
+                                    let plain = ui
+                                        .scope(|ui| {
+                                            ui.set_width(width);
+                                            egui::Label::new(&label).wrap().layout_in_ui(ui).1
+                                        })
+                                        .inner;
+                                    let colored = ui
+                                        .scope(|ui| {
+                                            ui.set_width(width);
+                                            delete_confirm_body_label(ui, &label).layout_in_ui(ui).1
+                                        })
+                                        .inner;
+                                    assert_eq!(plain.job.wrap.max_width, width);
+                                    assert_eq!(
+                                        plain.job.wrap.max_width,
+                                        colored.job.wrap.max_width
+                                    );
+                                    assert!(
+                                        plain.rows.len() > label.lines().count(),
+                                        "fixture must wrap"
+                                    );
+                                    assert_eq!(
+                                        plain.size(),
+                                        colored.size(),
+                                        "width={width} {kind:?}"
+                                    );
+                                    assert_eq!(plain.rows.len(), colored.rows.len());
+                                    for (before, after) in plain.rows.iter().zip(&colored.rows) {
+                                        assert_eq!(before.text(), after.text());
+                                    }
+                                }
+                            }
+                        }
+                    });
+                harness.run();
+            }
+        }
+    }
+
+    #[test]
+    fn section1446_delete_confirm_keeps_one_accessible_label() {
+        use egui_kittest::kittest::Queryable;
+
+        let folder =
+            DeleteTarget::from_grid_item(&GridItem::Folder(PathBuf::from("旅行"))).unwrap();
+        for kind in [
+            DeleteConfirmKind::RecycleBin,
+            DeleteConfirmKind::MayPermanent,
+        ] {
+            for book in [false, true] {
+                let targets = if book {
+                    vec![folder.clone()]
+                } else {
+                    vec![folder.clone(), delete_file_target("photo.jpg")]
+                };
+                let label = delete_confirm_content_for_kind(&targets, kind).label;
+                let displayed = label.clone();
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(720.0, 480.0))
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui(move |ui| {
+                        if book {
+                            steady_modal(
+                                ui.ctx(),
+                                egui::Id::unique("book_manager_delete_confirm_modal"),
+                            )
+                            .show(ui.ctx(), |ui| {
+                                crate::ui_main::draw_book_delete_confirm_contents(ui, &label, true)
+                            });
+                        } else {
+                            show_delete_confirm_modal(ui.ctx(), &label, kind.initial_selection());
+                        }
+                    });
+                harness.run();
+                assert_eq!(harness.get_all_by_label(&displayed).count(), 1);
+                assert!(
+                    harness
+                        .query_by_role_and_label(egui::accesskit::Role::Label, &displayed)
+                        .is_some()
+                );
+            }
+        }
+    }
+
     mod gpu_tests {
         use super::*;
 
@@ -7836,35 +8101,50 @@ mod delete_confirm_tests {
                         "dark",
                     ),
                 ] {
-                    let label = label.clone();
-                    let displayed = label.clone();
-                    let mut harness = crate::test_ui::builder()
-                        .with_size(egui::vec2(720.0, 480.0))
-                        .with_theme(egui_theme)
-                        .with_context_setup(move |ctx| {
-                            crate::ui_fonts::configure_fonts(ctx);
-                            crate::os_theme::apply_resolved(ctx, theme);
-                        })
-                        .build_ui(move |ui| {
-                            steady_modal(
-                                ui.ctx(),
-                                egui::Id::unique("book_manager_delete_confirm_modal"),
-                            )
-                            .show(ui.ctx(), |ui| {
-                                crate::ui_main::draw_book_delete_confirm_contents(ui, &label, true)
+                    for (book, prefix, controls) in [
+                        (true, "book", ["本を削除", "削除", "キャンセル"]),
+                        (false, "list", ["削除の確認", "削除[Y]", "キャンセル[N]"]),
+                    ] {
+                        let label = label.clone();
+                        let displayed = label.clone();
+                        let mut harness = crate::test_ui::builder()
+                            .with_size(egui::vec2(720.0, 480.0))
+                            .with_theme(egui_theme)
+                            .with_context_setup(move |ctx| {
+                                crate::ui_fonts::configure_fonts(ctx);
+                                crate::os_theme::apply_resolved(ctx, theme);
+                            })
+                            .build_ui(move |ui| {
+                                if book {
+                                    steady_modal(
+                                        ui.ctx(),
+                                        egui::Id::unique("book_manager_delete_confirm_modal"),
+                                    )
+                                    .show(ui.ctx(), |ui| {
+                                        crate::ui_main::draw_book_delete_confirm_contents(
+                                            ui, &label, true,
+                                        )
+                                    });
+                                } else {
+                                    show_delete_confirm_modal(
+                                        ui.ctx(),
+                                        &label,
+                                        kind.initial_selection(),
+                                    );
+                                }
                             });
-                        });
-                    harness.run();
-                    let viewport = harness.ctx.content_rect();
-                    for text in [displayed.as_str(), "本を削除", "削除", "キャンセル"] {
-                        let node = harness.get_by_label(text);
-                        assert!(viewport.contains_rect(node.rect()), "clipped {text}");
+                        harness.run();
+                        let viewport = harness.ctx.content_rect();
+                        for text in std::iter::once(displayed.as_str()).chain(controls) {
+                            let node = harness.get_by_label(text);
+                            assert!(viewport.contains_rect(node.rect()), "clipped {text}");
+                        }
+                        harness
+                            .render()
+                            .unwrap()
+                            .save(dir.join(format!("{prefix}_delete_{kind_name}_{theme_name}.png")))
+                            .unwrap();
                     }
-                    harness
-                        .render()
-                        .unwrap()
-                        .save(dir.join(format!("book_delete_{kind_name}_{theme_name}.png")))
-                        .unwrap();
                 }
             }
         }

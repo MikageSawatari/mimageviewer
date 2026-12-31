@@ -393,7 +393,9 @@ pub(crate) fn draw_book_delete_confirm_contents(
     ui.set_max_width(width);
     ui.heading("本を削除");
     ui.add_space(8.0);
-    ui.add(egui::Label::new(label).wrap());
+    ui.add(crate::ui_dialogs::context_menu::delete_confirm_body_label(
+        ui, label,
+    ));
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(4.0);
