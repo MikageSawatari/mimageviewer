@@ -485,6 +485,18 @@ pub fn scanline_fill_ellipse(
     h: usize,
     value: bool,
 ) {
+    scanline_fill_ellipse_region(mask, center, rx, ry, rotation_rad, (0, 0, w, h), value);
+}
+
+fn scanline_fill_ellipse_region(
+    mask: &mut [bool],
+    center: (f32, f32),
+    rx: f32,
+    ry: f32,
+    rotation_rad: f32,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    value: bool,
+) {
     if rx <= 0.0 || ry <= 0.0 {
         return;
     }
@@ -494,22 +506,22 @@ pub fn scanline_fill_ellipse(
     let (s, c) = rotation_rad.sin_cos();
     let hw = (rx * rx * c * c + ry * ry * s * s).sqrt();
     let hh = (rx * rx * s * s + ry * ry * c * c).sqrt();
-    let min_x = (center.0 - hw).floor().max(0.0) as usize;
-    let max_x = ((center.0 + hw).ceil()).min(w as f32) as usize;
-    let min_y = (center.1 - hh).floor().max(0.0) as usize;
-    let max_y = ((center.1 + hh).ceil()).min(h as f32) as usize;
+    let min_x = ((center.0 - hw).floor().max(0.0) as usize).max(x0);
+    let max_x = ((center.0 + hw).ceil()).min(x1 as f32) as usize;
+    let min_y = ((center.1 - hh).floor().max(0.0) as usize).max(y0);
+    let max_y = ((center.1 + hh).ceil()).min(y1 as f32) as usize;
     let inv_rx2 = 1.0 / (rx * rx);
     let inv_ry2 = 1.0 / (ry * ry);
     // 逆回転: (u, v) = R(-θ) (px, py) = (c·px + s·py, -s·px + c·py)
     for y in min_y..max_y {
         let py = (y as f32 + 0.5) - center.1;
-        let row = y * w;
+        let row = (y - y0) * (x1 - x0);
         for x in min_x..max_x {
             let px = (x as f32 + 0.5) - center.0;
             let u = c * px + s * py;
             let v = -s * px + c * py;
             if u * u * inv_rx2 + v * v * inv_ry2 <= 1.0 {
-                mask[row + x] = value;
+                mask[row + x - x0] = value;
             }
         }
     }
@@ -519,6 +531,15 @@ pub fn scanline_fill_ellipse(
 ///
 /// `value=true` でマスクを ON、`false` で OFF (消去) として塗る。
 pub fn rasterize_shape_into(mask: &mut [bool], shape: &Shape, w: usize, h: usize, value: bool) {
+    rasterize_shape_region(mask, shape, (0, 0, w, h), value);
+}
+
+fn rasterize_shape_region(
+    mask: &mut [bool],
+    shape: &Shape,
+    rect: (usize, usize, usize, usize),
+    value: bool,
+) {
     match shape {
         Shape::Line {
             p0, p1, thickness, ..
@@ -531,7 +552,7 @@ pub fn rasterize_shape_into(mask: &mut [bool], shape: &Shape, w: usize, h: usize
                 thickness: *thickness,
             };
             let pts = line.corners(0.0);
-            scanline_fill_polygon(mask, &pts, w, h, value);
+            scanline_fill_polygon_region(mask, &pts, rect, value);
         }
         Shape::Rect {
             center,
@@ -541,7 +562,7 @@ pub fn rasterize_shape_into(mask: &mut [bool], shape: &Shape, w: usize, h: usize
             ..
         } => {
             let pts = rect_corners(*center, *half_w, *half_h, *rotation_rad);
-            scanline_fill_polygon(mask, &pts, w, h, value);
+            scanline_fill_polygon_region(mask, &pts, rect, value);
         }
         Shape::Ellipse {
             center,
@@ -550,7 +571,7 @@ pub fn rasterize_shape_into(mask: &mut [bool], shape: &Shape, w: usize, h: usize
             rotation_rad,
             ..
         } => {
-            scanline_fill_ellipse(mask, *center, *rx, *ry, *rotation_rad, w, h, value);
+            scanline_fill_ellipse_region(mask, *center, *rx, *ry, *rotation_rad, rect, value);
         }
     }
 }
@@ -1258,6 +1279,40 @@ pub fn composite_mask_region(
     Some(out)
 }
 
+/// Conceal overlay uses the original coordinates so a partial raster matches a full raster.
+pub(crate) fn composite_conceal_region(
+    mask: &[bool],
+    shapes: &[Shape],
+    w: usize,
+    h: usize,
+    rect: (usize, usize, usize, usize),
+) -> Option<Vec<bool>> {
+    let (x0, y0, x1, y1) = rect;
+    if w == 0
+        || h == 0
+        || mask.len() < w.saturating_mul(h)
+        || x0 >= x1
+        || y0 >= y1
+        || x1 > w
+        || y1 > h
+    {
+        return None;
+    }
+    let rw = x1 - x0;
+    let rh = y1 - y0;
+    let mut out = vec![false; rw * rh];
+    for ry in 0..rh {
+        let src = (y0 + ry) * w + x0;
+        let dst = ry * rw;
+        out[dst..dst + rw].copy_from_slice(&mask[src..src + rw]);
+    }
+    for shape in shapes {
+        let value = matches!(shape.op(), ShapeOp::Add);
+        rasterize_shape_region(&mut out, shape, rect, value);
+    }
+    Some(out)
+}
+
 /// `Shape` 群を JSON 文字列にシリアライズする (空なら None)。
 /// 出力は常に新タグ付き形式。
 pub fn shapes_to_json(shapes: &[Shape]) -> Option<String> {
@@ -1354,6 +1409,48 @@ pub fn paint_brush_line_bitmap(
     changed
 }
 
+/// Conceal-only elliptical brush; the circular case keeps the shared brush's exact behavior.
+pub(crate) fn paint_brush_line_ellipse(
+    mask: &mut [bool],
+    w: usize,
+    h: usize,
+    from: (f32, f32),
+    to: (f32, f32),
+    [rx, ry]: [f32; 2],
+    value: bool,
+) -> bool {
+    if rx == ry {
+        return paint_brush_line_bitmap(mask, w, h, from, to, rx, value);
+    }
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let steps = (((dx / rx).powi(2) + (dy / ry).powi(2)).sqrt() * 2.0)
+        .ceil()
+        .max(1.0) as usize;
+    let mut changed = false;
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        let cx = from.0 + dx * t;
+        let cy = from.1 + dy * t;
+        let x0 = (cx - rx).floor().clamp(0.0, w as f32) as usize;
+        let x1 = (cx + rx).ceil().clamp(0.0, w as f32) as usize;
+        let y0 = (cy - ry).floor().clamp(0.0, h as f32) as usize;
+        let y1 = (cy + ry).ceil().clamp(0.0, h as f32) as usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if ((x as f32 + 0.5 - cx) / rx).powi(2) + ((y as f32 + 0.5 - cy) / ry).powi(2)
+                    <= 1.0
+                {
+                    let bit = &mut mask[y * w + x];
+                    changed |= *bit != value;
+                    *bit = value;
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// スキャンライン方式の多角形塗り。エラサーモードのビットマップ塗りと
 /// ベクタラスタライズで共用する。`value=true` で塗り、`false` で消去。
 pub fn scanline_fill_polygon(
@@ -1363,15 +1460,24 @@ pub fn scanline_fill_polygon(
     h: usize,
     value: bool,
 ) {
+    scanline_fill_polygon_region(mask, pts, (0, 0, w, h), value);
+}
+
+fn scanline_fill_polygon_region(
+    mask: &mut [bool],
+    pts: &[(f32, f32)],
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    value: bool,
+) {
     if pts.len() < 3 {
         return;
     }
-    let min_y = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as usize;
+    let min_y = (pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).max(0.0) as usize).max(y0);
     let max_y = pts
         .iter()
         .map(|p| p.1)
         .fold(f32::MIN, f32::max)
-        .min(h as f32) as usize;
+        .min(y1 as f32) as usize;
     let n = pts.len();
     let mut intersections = Vec::with_capacity(8);
     for y in min_y..max_y {
@@ -1388,10 +1494,10 @@ pub fn scanline_fill_polygon(
         intersections.sort_by(|a, b| a.partial_cmp(b).unwrap());
         for pair in intersections.chunks(2) {
             if pair.len() == 2 {
-                let px0 = (pair[0].max(0.0) as usize).min(w);
-                let px1 = (pair[1].max(0.0).ceil() as usize).min(w);
+                let px0 = (pair[0].max(0.0) as usize).clamp(x0, x1);
+                let px1 = (pair[1].max(0.0).ceil() as usize).clamp(x0, x1);
                 for px in px0..px1 {
-                    mask[y * w + px] = value;
+                    mask[(y - y0) * (x1 - x0) + px - x0] = value;
                 }
             }
         }

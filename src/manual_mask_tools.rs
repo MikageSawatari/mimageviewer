@@ -27,9 +27,17 @@ pub(crate) fn brush_radius_after_wheel(radius: f32, notches: f32, min: f32, max:
 }
 
 pub(crate) fn push_freehand_point(points: &mut Vec<(f32, f32)>, point: (f32, f32)) -> bool {
+    push_freehand_point_scaled(points, point, 1.0)
+}
+
+pub(crate) fn push_freehand_point_scaled(
+    points: &mut Vec<(f32, f32)>,
+    point: (f32, f32),
+    scale: f32,
+) -> bool {
     if points
         .last()
-        .map(|&last| distance_sq(last, point) > FREEHAND_MIN_DISTANCE_SQ)
+        .map(|&last| distance_sq(last, point) > FREEHAND_MIN_DISTANCE_SQ * scale * scale)
         .unwrap_or(true)
     {
         points.push(point);

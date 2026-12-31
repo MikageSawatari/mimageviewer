@@ -445,14 +445,179 @@ fn exit_edit_1449_unchanged_resized_conceal_keeps_original_row() {
         let before = mask_row(&env, true, &key).unwrap();
         assert!(materialize_conceal_and_poll(&mut env, &ctx));
         assert!(env.conceal_mode);
-        assert_eq!(env.conceal_mask_size, [4, 6]);
-        assert_eq!(env.conceal_mask.as_ref(), Some(&vec![false; 24]));
-        assert_eq!(
-            env.conceal_shapes,
-            if with_shapes { shapes() } else { Vec::new() }
-        );
+        assert_eq!(env.conceal_mask_size, [8, 12]);
+        assert_eq!(env.conceal_mask.as_ref(), Some(&bitmap));
+        assert_eq!(env.conceal_shapes, vectors);
         quit(&mut env);
         assert_eq!(mask_row(&env, true, &key), Some(before));
+    }
+}
+
+#[test]
+fn section1453_noop_entry_exit_and_resolution_change_keep_sidecar_bytes() {
+    let ctx = egui::Context::default();
+    let mut env = fixture(&ctx);
+    env.settings.sidecar_backup_enabled = true;
+    let key = env.page_path_key(0).unwrap();
+    let (folder, _) = env.sidecar_coords(0).unwrap();
+    let mut bitmap = vec![false; 63];
+    bitmap[62] = true;
+    env.save_conceal_with_sidecar(0, &bitmap, &[], 7, 9);
+    env.flush_all_sidecars();
+    crate::sidecar::wait_for_pending_writes();
+    let path = folder.join(crate::sidecar::SIDECAR_FILENAME);
+    let before = std::fs::read(&path).unwrap();
+    let row = mask_row(&env, true, &key);
+    assert!(materialize_conceal_and_poll(&mut env, &ctx));
+    assert_eq!(env.conceal_mask_size, [7, 9]);
+    for size in [[12, 17], [3, 4], [9, 13]] {
+        let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::WHITE));
+        if let Some(FsCacheEntry::Static {
+            pixels: current, ..
+        }) = env.fs_cache.get_mut(&0)
+        {
+            *current = pixels;
+        }
+        assert!(env.conceal_draft_matches_saved(0));
+    }
+    env.reset_conceal_mode();
+    env.flush_all_sidecars();
+    crate::sidecar::wait_for_pending_writes();
+    assert_eq!(mask_row(&env, true, &key), row);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    quit(&mut env);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+fn covering_subtract_shape(size: [usize; 2]) -> crate::mask_db::Shape {
+    let [w, h] = size.map(|value| value as f32);
+    crate::mask_db::Shape::Rect {
+        op: crate::mask_db::ShapeOp::Subtract,
+        center: (w / 2.0, h / 2.0),
+        half_w: w,
+        half_h: h,
+        rotation_rad: 0.0,
+    }
+}
+
+#[test]
+fn section1453_composite_empty_edit_deletes_record_sidecar_and_presence() {
+    for bitmap_painted in [true, false] {
+        let ctx = egui::Context::default();
+        let mut env = fixture(&ctx);
+        env.settings.sidecar_backup_enabled = true;
+        let key = env.page_path_key(0).unwrap();
+        let (folder, rel) = env.sidecar_coords(0).unwrap();
+        let (_, keep_rel) = env.sidecar_coords(1).unwrap();
+        env.save_conceal_with_sidecar(0, &[true; 24], &[], 4, 6);
+        env.save_conceal_with_sidecar(1, &[true; 24], &[], 4, 6);
+        env.flush_all_sidecars();
+        crate::sidecar::wait_for_pending_writes();
+        assert!(mask_row(&env, true, &key).is_some());
+        assert!(disk_sidecar_items(&folder)[&rel].conceal.is_some());
+        assert!(env.conceal_pages.contains(&0));
+        assert!(env.conceal_page_keys.contains(&key));
+
+        assert!(materialize_conceal_and_poll(&mut env, &ctx));
+        env.conceal_mask = Some(vec![bitmap_painted; 24]);
+        env.conceal_shapes = vec![covering_subtract_shape([4, 6])];
+        env.reset_conceal_mode();
+        env.flush_all_sidecars();
+        crate::sidecar::wait_for_pending_writes();
+        assert!(mask_row(&env, true, &key).is_none());
+        let items = disk_sidecar_items(&folder);
+        assert!(!items.contains_key(&rel));
+        assert!(items[&keep_rel].conceal.is_some());
+        assert!(!env.conceal_pages.contains(&0));
+        assert!(!env.conceal_page_keys.contains(&key));
+    }
+}
+
+#[test]
+fn section1453_empty_display_keeps_saved_record_presence() {
+    for in_memory in [false, true] {
+        for composite_empty in [false, true] {
+            let ctx = egui::Context::default();
+            let mut env = fixture(&ctx);
+            let key = env.page_path_key(0).unwrap();
+            let size = [8, 12];
+            let bitmap = vec![composite_empty; size[0] * size[1]];
+            let shapes = if composite_empty {
+                vec![covering_subtract_shape(size)]
+            } else {
+                Vec::new()
+            };
+            let mask_source = if in_memory {
+                env.conceal_mode = true;
+                env.conceal_preview_active = true;
+                env.conceal_mask_size = size;
+                env.conceal_mask = Some(bitmap.clone());
+                env.conceal_shapes = shapes.clone();
+                ConcealMaterializeMask::Memory {
+                    bitmap,
+                    shapes,
+                    size,
+                }
+            } else {
+                env.conceal_db
+                    .as_ref()
+                    .unwrap()
+                    .set_raw(
+                        &key,
+                        &crate::mask_db::compress_mask(&bitmap),
+                        crate::mask_db::shapes_to_json(&shapes).as_deref(),
+                        size[0],
+                        size[1],
+                    )
+                    .unwrap();
+                env.conceal_pages.insert(0);
+                env.conceal_page_keys.insert(key.clone());
+                ConcealMaterializeMask::Database {
+                    path: env.tmp.path().join("conceal.db"),
+                    page_key: key.clone(),
+                }
+            };
+            let request = EditMaterializeRequest {
+                items_generation: env.items_generation,
+                input_seq: env.input_seq,
+                kind: EditMaterializeKind::Conceal {
+                    key: env.current_edit_result_key(0),
+                    purpose: ConcealMaterializePurpose::Display,
+                },
+            };
+            let source = env.current_raw_source_pixels(0).unwrap();
+            let result = run_conceal_materialize(
+                request,
+                source.clone(),
+                "fs",
+                mask_source,
+                Some(crate::conceal::ConcealPreset::default()),
+                Arc::new(AtomicBool::new(false)),
+            );
+            match &result {
+                EditMaterializeResult::Ready {
+                    payload:
+                        EditMaterializePayload::ConcealDisplayReady {
+                            image,
+                            edit_error: None,
+                            ..
+                        },
+                    ..
+                } => assert_eq!(image, source.as_ref()),
+                _ => panic!("readable empty conceal must complete its display stage"),
+            }
+            assert!(env.apply_edit_materialize_result(&ctx, 0, result, request));
+            assert_eq!(env.conceal_pages.contains(&0), !in_memory);
+            assert_eq!(env.conceal_page_keys.contains(&key), !in_memory);
+            let cached = &env.conceal_cache[&0];
+            assert_eq!(cached.generation, env.conceal_generation);
+            assert_eq!(cached.pixels.as_ref(), source.as_ref());
+            assert!(env.ensure_conceal_texture(&ctx, 0).is_some());
+            assert!(!env.local_adjust_pending.contains_key(&0));
+            let assembled = env.assemble_edit_result_pixels(&ctx, 0).unwrap();
+            assert_eq!(assembled.as_ref(), source.as_ref());
+            assert!(!env.local_adjust_pending.contains_key(&0));
+        }
     }
 }
 
@@ -545,7 +710,6 @@ fn assert_same_key_conceal_switch_preserves_draft(
     rotation_rad: f32,
 ) {
     let [source_w, source_h] = source_size;
-    let [target_w, target_h] = target_size;
     for saved in [false, true] {
         let ctx = egui::Context::default();
         let mut env = fixture(&ctx);
@@ -592,7 +756,7 @@ fn assert_same_key_conceal_switch_preserves_draft(
         }
         assert!(materialize_conceal_and_poll(&mut env, &ctx));
         assert!(env.conceal_mode);
-        // For 26 -> 44, the boundary x=13 must map to x=22 exactly.
+        // The draft stays in the outgoing page's pixel space even for noninteger ratios.
         let edited_mask: Vec<bool> = (0..source_w * source_h)
             .map(|i| i % source_w >= source_w / 2)
             .collect();
@@ -612,6 +776,17 @@ fn assert_same_key_conceal_switch_preserves_draft(
             pair: (0, 1),
             navigation_anchor_idx: 0,
         });
+        for idx in [0, 1] {
+            let pixels = Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED));
+            let texture = ctx.load_texture(
+                format!("old-conceal-{idx}"),
+                (*pixels).clone(),
+                Default::default(),
+            );
+            let generation = env.conceal_generation;
+            env.conceal_cache
+                .insert(idx, ConcealCacheEntry::raster(pixels, texture, generation));
+        }
         let target_pixels = env.current_raw_source_pixels(1).unwrap();
         let switch = env
             .page_edit_target_switch_request(PageEditTargetSwitchTool::Conceal, 1)
@@ -639,6 +814,7 @@ fn assert_same_key_conceal_switch_preserves_draft(
         let EditMaterializeResult::Ready {
             payload:
                 EditMaterializePayload::ConcealEnter {
+                    size,
                     source,
                     source_kind,
                     mask,
@@ -649,36 +825,95 @@ fn assert_same_key_conceal_switch_preserves_draft(
         else {
             panic!("switch worker must return the saved mask")
         };
-        assert_eq!(mask, vec![saved; target_w * target_h]);
+        assert_eq!(mask, vec![saved; size[0] * size[1]]);
         assert!(stale_shapes.is_empty());
         assert!(env.complete_conceal_target_switch(
             switch,
             source,
             source_kind,
             mask,
-            stale_shapes
+            stale_shapes,
+            size,
         ));
+        assert!(!env.conceal_cache.contains_key(&0));
+        assert!(!env.conceal_cache.contains_key(&1));
         assert_eq!(env.fullscreen_idx, Some(1));
         assert!(env.conceal_mode);
-        assert_eq!(env.conceal_mask_size, target_size);
-        let expected: Vec<bool> = (0..target_w * target_h)
-            .map(|i| {
-                let source_x = (i % target_w) * source_w / target_w;
-                let source_y = (i / target_w) * source_h / target_h;
-                edited_mask[source_y * source_w + source_x]
-            })
-            .collect();
-        let mut expected_shapes = edited_shapes.clone();
-        for shape in &mut expected_shapes {
-            shape.scale_xy(
-                target_w as f32 / source_w as f32,
-                target_h as f32 / source_h as f32,
-            );
-        }
-        assert_eq!(env.conceal_mask.as_ref(), Some(&expected));
-        assert_eq!(env.conceal_shapes, expected_shapes);
+        assert_eq!(env.conceal_mask_size, source_size);
+        assert_eq!(env.conceal_entry_image_size, target_size);
+        assert_eq!(env.conceal_mask.as_ref(), Some(&edited_mask));
+        assert_eq!(env.conceal_shapes, edited_shapes);
         let before_exit = mask_row(&env, true, &key).unwrap();
         assert!(env.conceal_draft_matches_saved(1));
+        assert!(env.conceal_pages.contains(&0));
+        assert!(env.conceal_pages.contains(&1));
+        for target_idx in [0, 1] {
+            let pixels = env.current_raw_source_pixels(target_idx).unwrap();
+            let switch = env
+                .page_edit_target_switch_request(PageEditTargetSwitchTool::Conceal, target_idx)
+                .unwrap();
+            let saved = env
+                .conceal_db
+                .as_ref()
+                .unwrap()
+                .get_full_checked(&key)
+                .unwrap();
+            let (mask, shapes, size) =
+                crate::conceal_db::ConcealDb::working_mask(saved, pixels.resolution(), None)
+                    .unwrap();
+            assert!(env.complete_conceal_target_switch(switch, pixels, "fs", mask, shapes, size));
+            assert_eq!(env.conceal_mask_size, source_size);
+            assert_eq!(env.conceal_mask.as_ref(), Some(&edited_mask));
+            assert_eq!(mask_row(&env, true, &key), Some(before_exit.clone()));
+        }
+        env.reset_conceal_mode();
+        assert_eq!(mask_row(&env, true, &key), Some(before_exit.clone()));
+        let preset = crate::conceal::ConcealPreset {
+            conceal_type: crate::conceal::ConcealType::BlackFill,
+            fill_opacity_percent: 100,
+            ..Default::default()
+        };
+        for idx in [0, 1] {
+            let source = env.current_raw_source_pixels(idx).unwrap();
+            let request = EditMaterializeRequest {
+                items_generation: env.items_generation,
+                input_seq: env.input_seq,
+                kind: EditMaterializeKind::Conceal {
+                    key: env.current_edit_result_key(idx),
+                    purpose: ConcealMaterializePurpose::Display,
+                },
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let expected_mask = crate::conceal_db::composite_for_image(
+                &edited_mask,
+                &edited_shapes,
+                source_size,
+                source.resolution(),
+                cancel.as_ref(),
+            )
+            .unwrap();
+            let expected =
+                crate::conceal_compose::compose_with_preset(&source, &expected_mask, &preset);
+            let result = run_conceal_materialize(
+                request,
+                source,
+                "fs",
+                ConcealMaterializeMask::Database {
+                    path: env.tmp.path().join("conceal.db"),
+                    page_key: key.clone(),
+                },
+                Some(preset.clone()),
+                cancel,
+            );
+            let EditMaterializeResult::Ready {
+                payload: EditMaterializePayload::ConcealDisplayReady { image, .. },
+                ..
+            } = result
+            else {
+                panic!("saved draft must render on both pages")
+            };
+            assert_eq!(image, expected);
+        }
         quit(&mut env);
         assert_eq!(mask_row(&env, true, &key), Some(before_exit));
         let (bitmap, vectors, size) = env
@@ -692,6 +927,46 @@ fn assert_same_key_conceal_switch_preserves_draft(
         assert_eq!(vectors, edited_shapes);
         assert_eq!(size, source_size);
     }
+}
+
+#[test]
+fn section1453_same_key_explicit_delete_invalidates_peer_before_switch() {
+    let ctx = egui::Context::default();
+    let mut env = fixture(&ctx);
+    let zip_path = env.tmp.path().join("same-key-delete.zip");
+    env.items = vec![
+        GridItem::ZipImage {
+            zip_path: zip_path.clone(),
+            entry_name: "Page.png".into(),
+        },
+        GridItem::ZipImage {
+            zip_path,
+            entry_name: "page.png".into(),
+        },
+    ];
+    let key = env.page_path_key(0).unwrap();
+    assert_eq!(env.page_path_key(1).as_ref(), Some(&key));
+    env.conceal_mode = true;
+    env.fullscreen_idx = Some(0);
+    env.conceal_spread_ctx = Some(PageEditSpreadPivot {
+        saved_mode: crate::settings::SpreadMode::Ltr,
+        pair: (0, 1),
+        navigation_anchor_idx: 0,
+    });
+    env.conceal_mask_size = [4, 6];
+    env.conceal_mask = Some(vec![true; 24]);
+    env.save_conceal_with_sidecar(0, &[true; 24], &[], 4, 6);
+    assert!(env.conceal_pages.contains(&1));
+    let pixels = Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::BLACK));
+    let texture = ctx.load_texture("old-peer", (*pixels).clone(), Default::default());
+    let generation = env.conceal_generation;
+    env.conceal_cache
+        .insert(1, ConcealCacheEntry::raster(pixels, texture, generation));
+    env.delete_all_conceal_mask();
+    assert!(!env.conceal_pages.contains(&1));
+    assert!(!env.conceal_cache.contains_key(&1));
+    assert!(env.conceal_draft_matches_saved(0));
+    assert!(mask_row(&env, true, &key).is_none());
 }
 
 #[cfg(windows)]

@@ -90,6 +90,7 @@ fn retained_material_entry_initial_conceal_materializers_cancel_on_another_real_
                     }
                 } else {
                     EditMaterializePayload::ConcealEnter {
+                        size: source.resolution(),
                         source,
                         source_kind: "local_adjust",
                         mask: vec![false; 24],

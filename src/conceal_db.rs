@@ -77,10 +77,9 @@ impl ConcealDb {
         Ok(Self { conn })
     }
 
-    /// マスクとベクタ群をまとめて取得する。
-    ///
-    /// 画像サイズが保存時と異なる場合 (PDF 再レンダリング等) はビットマップを
-    /// 最近傍法でリスケールし、Shape 群も比率で `scale_xy(sx, sy)` する。
+    /// 指定寸法で取得する従来 API。製品の snapshot 読み取りでは保存寸法を渡す。
+    /// 異なる寸法の画像への合成には `composite_for_image`、編集のための展開には
+    /// `working_mask` を使う。従来 API の明示的な寸法変換は互換性のため残す。
     pub fn get_full(
         &self,
         key: &str,
@@ -184,20 +183,65 @@ impl ConcealDb {
         }))
     }
 
-    pub(crate) fn materialize_raw_for_display(
+    /// Restore the original bitmap and vector coordinates without resizing.
+    pub(crate) fn decode_raw(
         raw: ConcealRawEntry,
-        w: usize,
-        h: usize,
         cancel: Option<&AtomicBool>,
-    ) -> Result<((Vec<bool>, Vec<Shape>), Option<String>), String> {
+    ) -> Result<((Vec<bool>, Vec<Shape>, [usize; 2]), Option<String>), String> {
+        let size = [raw.bitmap_w, raw.bitmap_h];
         let edit_error = raw
             .shapes_json
             .as_deref()
             .and_then(|json| crate::mask_db::try_shapes_from_json(json).err())
             .map(|error| format!("conceal shapes JSON is invalid: {error}"));
-        Self::materialize_raw(raw, w, h, cancel)
-            .map(|mask| (mask, edit_error))
+        Self::materialize_raw(raw, size[0], size[1], cancel)
+            .map(|(bitmap, shapes)| ((bitmap, shapes, size), edit_error))
             .ok_or_else(|| "conceal mask decompression failed or cancelled".to_owned())
+    }
+
+    /// Pick the working dimensions once, using only a uniform integer expansion.
+    pub(crate) fn working_mask(
+        saved: Option<(Vec<bool>, Vec<Shape>, [usize; 2])>,
+        image: [usize; 2],
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Vec<bool>, Vec<Shape>, [usize; 2])> {
+        let Some((bitmap, shapes, size)) = saved else {
+            return Some((vec![false; image[0] * image[1]], Vec::new(), image));
+        };
+        let long = size[0].max(size[1]);
+        if size.contains(&0) {
+            return None;
+        }
+        let image_long = image[0].max(image[1]);
+        let k = ((image_long + long / 2) / long)
+            .max(1)
+            .min((8192 / long).max(1));
+        let target = [size[0] * k, size[1] * k];
+        let (bitmap, shapes) =
+            Self::resize_materialized_mask(bitmap, shapes, size, target, cancel)?;
+        Some((bitmap, shapes, target))
+    }
+
+    pub(crate) fn saved_matches_working(
+        saved: (Vec<bool>, Vec<Shape>, [usize; 2]),
+        bitmap: &[bool],
+        shapes: &[Shape],
+        size: [usize; 2],
+    ) -> bool {
+        let (saved_bitmap, saved_shapes, saved_size) = saved;
+        if saved_size.contains(&0)
+            || size[0] < saved_size[0]
+            || size[1] < saved_size[1]
+            || size[0] % saved_size[0] != 0
+            || size[1] % saved_size[1] != 0
+            || size[0] / saved_size[0] != size[1] / saved_size[1]
+        {
+            return false;
+        }
+        Self::resize_materialized_mask(saved_bitmap, saved_shapes, saved_size, size, None)
+            .is_some_and(|(saved_bitmap, saved_shapes)| {
+                saved_bitmap.as_slice() == bitmap && saved_shapes.as_slice() == shapes
+            })
     }
 
     /// raw entry の deflate / JSON 復元と期待解像度への追従を行う。
@@ -229,7 +273,8 @@ impl ConcealDb {
         )
     }
 
-    /// Match the saved mask's materialization when carrying a draft to another view.
+    /// Expand a decoded record for editing or comparison. Legacy get_full callers
+    /// also use this for explicit requested dimensions.
     pub(crate) fn resize_materialized_mask(
         mut mask: Vec<bool>,
         mut shapes: Vec<Shape>,
@@ -523,6 +568,111 @@ fn rescale_mask_cancel(
     Some(out)
 }
 
+/// Input pixel range having positive overlap with an output interval.
+pub(crate) fn overlap_range(
+    start: usize,
+    end: usize,
+    source: usize,
+    target: usize,
+) -> std::ops::Range<usize> {
+    (start * source / target)..(end * source).div_ceil(target)
+}
+
+/// Transfer a painted region by any overlap, or an erased region by full coverage.
+pub(crate) fn transfer_region(
+    bitmap: &[bool],
+    source: [usize; 2],
+    target: [usize; 2],
+    any: bool,
+    cancel: Option<&AtomicBool>,
+) -> Option<Vec<bool>> {
+    if source.contains(&0)
+        || target.contains(&0)
+        || bitmap.len() != source[0].checked_mul(source[1])?
+    {
+        return None;
+    }
+    if source == target {
+        return Some(bitmap.to_vec());
+    }
+    let mut result = vec![false; target[0] * target[1]];
+    for y in 0..target[1] {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let ys = overlap_range(y, y + 1, source[1], target[1]);
+        for x in 0..target[0] {
+            let xs = overlap_range(x, x + 1, source[0], target[0]);
+            let mut bits = ys.clone().flat_map(|sy| {
+                bitmap[sy * source[0] + xs.start..sy * source[0] + xs.end]
+                    .iter()
+                    .copied()
+            });
+            result[y * target[0] + x] = if any {
+                bits.any(|b| b)
+            } else {
+                bits.all(|b| b)
+            };
+        }
+    }
+    Some(result)
+}
+
+/// Compose concealment in its canonical pixel space before any shrinking or aspect change.
+pub(crate) fn composite_for_image(
+    bitmap: &[bool],
+    shapes: &[Shape],
+    size: [usize; 2],
+    target: [usize; 2],
+    cancel: &AtomicBool,
+) -> Option<Vec<bool>> {
+    if size.contains(&0) || target.contains(&0) || bitmap.len() != size[0].checked_mul(size[1])? {
+        return None;
+    }
+    let sx = target[0] as f64 / size[0] as f64;
+    let sy = target[1] as f64 / size[1] as f64;
+    if sx >= 1.0 && sy >= 1.0 && sx.max(sy) <= sx.min(sy) * 1.01 {
+        let mut out = transfer_region(bitmap, size, target, true, Some(cancel))?;
+        let mut shapes = shapes.to_vec();
+        if size != target {
+            for shape in &mut shapes {
+                shape.scale_xy(sx as f32, sy as f32);
+            }
+        }
+        crate::mask_db::rasterize_shapes_into_cancel(
+            &mut out, &shapes, target[0], target[1], cancel,
+        )
+        .then_some(out)
+    } else {
+        let mut composite = bitmap.to_vec();
+        if !crate::mask_db::rasterize_shapes_into_cancel(
+            &mut composite,
+            shapes,
+            size[0],
+            size[1],
+            cancel,
+        ) {
+            return None;
+        }
+        transfer_region(&composite, size, target, true, Some(cancel))
+    }
+}
+
+pub(crate) fn perf_mask(stage: &'static str, size: [usize; 2], start: std::time::Instant) {
+    crate::perf::event(
+        "mask",
+        stage,
+        None,
+        0,
+        &[
+            ("tool", "conceal".into()),
+            ("width", size[0].into()),
+            ("height", size[1].into()),
+            ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
+        ],
+    );
+}
+
 /// スロットキー (`__slot_1` / `__slot_2`) を生成する。
 pub fn slot_key(slot: usize) -> String {
     format!("__slot_{}", slot)
@@ -564,6 +714,123 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let db = ConcealDb::open_at(&temp.path().join("test.db")).expect("open");
         (temp, db)
+    }
+
+    #[test]
+    fn section1453_overlap_matches_positive_area_for_all_small_sizes() {
+        for sw in 1..=4 {
+            for sh in 1..=4 {
+                for tw in 1..=4 {
+                    for th in 1..=4 {
+                        for bit in 0..sw * sh {
+                            let mut mask = vec![false; sw * sh];
+                            mask[bit] = true;
+                            let actual =
+                                transfer_region(&mask, [sw, sh], [tw, th], true, None).unwrap();
+                            let inverse: Vec<_> = mask.iter().map(|b| !b).collect();
+                            let erased =
+                                transfer_region(&inverse, [sw, sh], [tw, th], false, None).unwrap();
+                            for y in 0..th {
+                                for x in 0..tw {
+                                    let sx = bit % sw;
+                                    let sy = bit / sw;
+                                    let overlaps = x * sw < (sx + 1) * tw
+                                        && sx * tw < (x + 1) * sw
+                                        && y * sh < (sy + 1) * th
+                                        && sy * th < (y + 1) * sh;
+                                    assert_eq!(actual[y * tw + x], overlaps);
+                                    assert_eq!(erased[y * tw + x], !overlaps);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1453_working_mask_preserves_aspect_and_integer_scale() {
+        let bitmap = vec![false, true, false, false, false, false];
+        let shape = Shape::Rect {
+            op: ShapeOp::Add,
+            center: (1.0, 2.0),
+            half_w: 0.5,
+            half_h: 1.0,
+            rotation_rad: 0.4,
+        };
+        let saved = (bitmap.clone(), vec![shape], [2, 3]);
+        for (image, expected) in [([1, 1], [2, 3]), ([5, 7], [4, 6]), ([4, 10], [6, 9])] {
+            let (mask, shapes, size) =
+                ConcealDb::working_mask(Some(saved.clone()), image, None).unwrap();
+            assert_eq!(size, expected);
+            assert!(ConcealDb::saved_matches_working(
+                saved.clone(),
+                &mask,
+                &shapes,
+                size
+            ));
+            assert_eq!(
+                mask,
+                crate::mask_db::rescale_mask(&bitmap, 2, 3, size[0], size[1])
+            );
+        }
+        let (mask, _, size) = ConcealDb::working_mask(
+            Some((vec![true; 5000], vec![], [5000, 1])),
+            [10000, 1],
+            None,
+        )
+        .unwrap();
+        assert_eq!(size, [5000, 1]);
+        assert!(mask.iter().all(|b| *b));
+        assert!(!ConcealDb::saved_matches_working(
+            saved,
+            &[false],
+            &[],
+            [1, 1]
+        ));
+    }
+
+    #[test]
+    fn section1453_shrink_composes_rotated_and_subtract_shapes_first() {
+        let size = [13, 9];
+        let target = [4, 7];
+        let mut bitmap = vec![false; 117];
+        bitmap[12] = true;
+        bitmap[116] = true;
+        let shapes = vec![
+            Shape::Rect {
+                op: ShapeOp::Add,
+                center: (6.1, 4.3),
+                half_w: 3.0,
+                half_h: 1.7,
+                rotation_rad: 0.4,
+            },
+            Shape::Ellipse {
+                op: ShapeOp::Subtract,
+                center: (6.0, 4.0),
+                rx: 1.0,
+                ry: 0.8,
+                rotation_rad: 0.7,
+            },
+        ];
+        let mut reference = bitmap.clone();
+        crate::mask_db::rasterize_shapes_into(&mut reference, &shapes, size[0], size[1]);
+        let expected = transfer_region(&reference, size, target, true, None).unwrap();
+        let actual =
+            composite_for_image(&bitmap, &shapes, size, target, &AtomicBool::new(false)).unwrap();
+        assert_eq!(actual, expected);
+        assert!(actual[3]);
+        assert!(actual[27]);
+        let region =
+            crate::mask_db::composite_conceal_region(&bitmap, &shapes, 13, 9, (3, 2, 11, 8))
+                .unwrap();
+        for y in 2..8 {
+            assert_eq!(
+                &region[(y - 2) * 8..(y - 1) * 8],
+                &reference[y * 13 + 3..y * 13 + 11]
+            );
+        }
     }
 
     #[test]

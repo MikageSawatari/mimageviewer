@@ -564,10 +564,15 @@ pub(crate) fn book_mask_has_covered_pixel(
     snapshot: &BookMaskSnapshot,
     target: [usize; 2],
 ) -> Result<bool, String> {
-    let mut mask = resize_book_mask(snapshot, target)?;
-    let [width, height] = target;
-    crate::mask_db::rasterize_shapes_into(&mut mask.bitmap, &mask.shapes, width, height);
-    Ok(mask.bitmap.into_iter().any(|covered| covered))
+    let mask = crate::conceal_db::composite_for_image(
+        &snapshot.bitmap,
+        &snapshot.shapes,
+        snapshot.size,
+        target,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .ok_or_else(|| "編集マスクの保存サイズが不正です".to_string())?;
+    Ok(mask.into_iter().any(|covered| covered))
 }
 
 pub struct BookEraseResult {
@@ -3659,19 +3664,23 @@ fn compose_book_page_with_cancel(
     }
 
     if let Some(conceal) = &edits.conceal {
-        let mut mask = resize_book_mask(&conceal.mask, image.resolution())?;
-        if !crate::mask_db::rasterize_shapes_into_cancel(
-            &mut mask.bitmap,
-            &mask.shapes,
-            image.resolution()[0],
-            image.resolution()[1],
+        let mask = crate::conceal_db::composite_for_image(
+            &conceal.mask.bitmap,
+            &conceal.mask.shapes,
+            conceal.mask.size,
+            image.resolution(),
             cancel.as_ref(),
-        ) {
-            return Err(materialization_cancelled_error());
-        }
+        )
+        .ok_or_else(|| {
+            if cancel.load(Ordering::Relaxed) {
+                materialization_cancelled_error()
+            } else {
+                "編集マスクの保存サイズが不正です".to_string()
+            }
+        })?;
         image = crate::conceal_compose::compose_with_preset_cancel(
             &image,
-            &mask.bitmap,
+            &mask,
             conceal_preset.unwrap_or(&conceal.preset),
             cancel.as_ref(),
         )
@@ -7409,6 +7418,33 @@ mod tests {
         assert!(middle[0] >= 126 && middle[0] <= 129);
         assert_eq!(middle[0], middle[1]);
         assert_eq!(middle[1], middle[2]);
+    }
+
+    #[test]
+    fn section1453_book_composite_conceal_shrink_retains_odd_edge() {
+        let base = egui::ColorImage::filled([3, 2], egui::Color32::WHITE);
+        let mut edits = empty_baked_edits();
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        edits.conceal = Some(BookConcealSnapshot {
+            mask: BookMaskSnapshot {
+                bitmap,
+                shapes: vec![],
+                size: [7, 5],
+            },
+            preset: crate::conceal::ConcealPreset {
+                conceal_type: crate::conceal::ConcealType::BlackFill,
+                fill_opacity_percent: 100,
+                ..Default::default()
+            },
+        });
+        let rendered = compose_book_page(base, &edits).unwrap().image;
+        assert_eq!(rendered.pixels[5], egui::Color32::BLACK);
+        assert!(
+            rendered.pixels[..5]
+                .iter()
+                .all(|p| *p == egui::Color32::WHITE)
+        );
     }
 
     #[test]

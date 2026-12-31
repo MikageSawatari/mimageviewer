@@ -6496,6 +6496,7 @@ pub(crate) enum EditMaterializePayload {
         source_kind: &'static str,
     },
     ConcealEnter {
+        size: [usize; 2],
         source: Arc<egui::ColorImage>,
         source_kind: &'static str,
         mask: Vec<bool>,
@@ -7005,34 +7006,17 @@ fn run_conceal_materialize(
         ConcealMaterializeMask::Database { page_key, .. } => Some(page_key.clone()),
         ConcealMaterializeMask::Memory { .. } => None,
     };
+    let start = std::time::Instant::now();
     if cancel.load(Ordering::Relaxed) {
         return EditMaterializeResult::Cancelled { request };
     }
     let mut edit_error = None;
     let loaded = match mask_source {
         ConcealMaterializeMask::Memory {
-            mut bitmap,
-            mut shapes,
-            size: [mw, mh],
-        } => {
-            if [mw, mh] != [w, h] {
-                let decode_t0 = std::time::Instant::now();
-                bitmap = crate::mask_db::rescale_mask(&bitmap, mw, mh, w, h);
-                let sx = w as f32 / mw.max(1) as f32;
-                let sy = h as f32 / mh.max(1) as f32;
-                for shape in &mut shapes {
-                    shape.scale_xy(sx, sy);
-                }
-                emit_edit_materialize_ms(
-                    "decode",
-                    "conceal_memory_rescale",
-                    None,
-                    request.input_seq,
-                    decode_t0,
-                );
-            }
-            Some((bitmap, shapes))
-        }
+            bitmap,
+            shapes,
+            size,
+        } => Some((bitmap, shapes, size)),
         ConcealMaterializeMask::Database { path, page_key } => {
             let db_t0 = std::time::Instant::now();
             let raw = crate::conceal_db::ConcealDb::open_readonly(&path)
@@ -7048,12 +7032,7 @@ fn run_conceal_materialize(
             let decoded = match raw {
                 Ok(Some(raw)) => {
                     let decode_t0 = std::time::Instant::now();
-                    let decoded = crate::conceal_db::ConcealDb::materialize_raw_for_display(
-                        raw,
-                        w,
-                        h,
-                        Some(&cancel),
-                    );
+                    let decoded = crate::conceal_db::ConcealDb::decode_raw(raw, Some(&cancel));
                     emit_edit_materialize_ms(
                         "decode",
                         "conceal_deflate_json",
@@ -7087,7 +7066,6 @@ fn run_conceal_materialize(
     if cancel.load(Ordering::Relaxed) {
         return EditMaterializeResult::Cancelled { request };
     }
-    let (bitmap, shapes) = loaded.unwrap_or_else(|| (vec![false; w * h], Vec::new()));
     if matches!(
         request.kind,
         EditMaterializeKind::Conceal {
@@ -7103,9 +7081,16 @@ fn run_conceal_materialize(
                 source,
             };
         }
+        let Some((bitmap, shapes, size)) =
+            crate::conceal_db::ConcealDb::working_mask(loaded, [w, h], Some(&cancel))
+        else {
+            return EditMaterializeResult::Cancelled { request };
+        };
+        crate::conceal_db::perf_mask("conceal_enter", size, start);
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealEnter {
+                size,
                 source,
                 source_kind,
                 mask: bitmap,
@@ -7113,7 +7098,7 @@ fn run_conceal_materialize(
             },
         };
     }
-    if !bitmap.iter().any(|&bit| bit) && shapes.is_empty() {
+    let Some((bitmap, shapes, size)) = loaded else {
         return EditMaterializeResult::Ready {
             request,
             payload: EditMaterializePayload::ConcealDisplayEmpty {
@@ -7122,44 +7107,54 @@ fn run_conceal_materialize(
                 source_kind,
             },
         };
-    }
-
-    let compose_t0 = std::time::Instant::now();
-    let image = crate::edit_source::materialize_conceal(
-        &source,
-        crate::edit_source::ConcealMaterialize {
-            mask: crate::edit_source::MaskSnapshot {
-                bitmap,
-                shapes: shapes.clone(),
-                size: [w, h],
+    };
+    let shape_count = shapes.len();
+    let image = if !bitmap.iter().any(|&bit| bit) && shapes.is_empty() {
+        Ok(Arc::clone(&source))
+    } else {
+        let compose_t0 = std::time::Instant::now();
+        let image = crate::edit_source::materialize_conceal(
+            &source,
+            crate::edit_source::ConcealMaterialize {
+                mask: crate::edit_source::MaskSnapshot {
+                    bitmap,
+                    shapes,
+                    size,
+                },
+                preset: preset.expect("display conceal request has preset"),
             },
-            preset: preset.expect("display conceal request has preset"),
-        },
-        &cancel,
-    );
-    emit_edit_materialize_ms(
-        "compose",
-        "conceal",
-        perf_key.as_deref(),
-        request.input_seq,
-        compose_t0,
-    );
+            &cancel,
+        );
+        emit_edit_materialize_ms(
+            "compose",
+            "conceal",
+            perf_key.as_deref(),
+            request.input_seq,
+            compose_t0,
+        );
+        image
+    };
     if cancel.load(Ordering::Relaxed) {
         return EditMaterializeResult::Cancelled { request };
     }
     EditMaterializeResult::Ready {
         request,
         payload: match image {
-            Ok(image) if !Arc::ptr_eq(&image, &source) => {
+            Ok(image) if edit_error.is_none() || !Arc::ptr_eq(&image, &source) => {
                 EditMaterializePayload::ConcealDisplayReady {
                     edit_error,
                     image: (*image).clone(),
                     source_kind,
-                    shape_count: shapes.len(),
+                    shape_count,
                 }
             }
-            _ => EditMaterializePayload::ConcealDisplayEmpty {
+            Ok(_) => EditMaterializePayload::ConcealDisplayEmpty {
                 edit_error,
+                source,
+                source_kind,
+            },
+            Err(error) => EditMaterializePayload::ConcealDisplayEmpty {
+                edit_error: edit_error.or_else(|| Some(error.to_string())),
                 source,
                 source_kind,
             },
@@ -11508,6 +11503,7 @@ impl MaskDirtyRect {
 /// `Shape` 統一版 (`mask_db::Shape` 経由なので Line / Rect / Ellipse を区別なく扱える)。
 #[derive(Debug, Clone)]
 pub(crate) struct ConcealSnapshot {
+    pub size: [usize; 2],
     pub mask: Vec<bool>,
     pub shapes: Vec<crate::mask_db::Shape>,
 }
@@ -21540,11 +21536,15 @@ pub struct App {
     pub(crate) conceal_bucket_gap_tolerance: f32,
     /// 現在ページのマスクビットマップ (1bit/pixel、`erase_mask` と同じ表現)。
     pub(crate) conceal_mask: Option<Vec<bool>>,
-    /// マスク対象の画像サイズ [width, height]。
+    /// 作業用マスクの寸法。画像の再描画では変えない。
     pub(crate) conceal_mask_size: [usize; 2],
+    /// 道具の画像画素単位を決める入場時の画像寸法。
+    pub(crate) conceal_entry_image_size: [usize; 2],
     /// マスクオーバーレイ用テクスチャ (Phase 2 で生成)。
     pub(crate) conceal_mask_texture: Option<egui::TextureHandle>,
-    /// マスクオーバーレイテクスチャの部分更新待ち領域。
+    /// 重ね表示を生成した時の編集元画像寸法。
+    pub(crate) conceal_overlay_image_size: [usize; 2],
+    /// マスク座標での重ね表示の部分更新待ち領域。
     pub(crate) conceal_mask_texture_dirty_rect: Option<MaskDirtyRect>,
     /// 現在ページの Shape ベクタ群 (Line / Rect / Ellipse、`mask_db::Shape`)。
     pub(crate) conceal_shapes: Vec<crate::mask_db::Shape>,
@@ -24386,7 +24386,9 @@ impl App {
             conceal_bucket_gap_tolerance: 10.0,
             conceal_mask: None,
             conceal_mask_size: [0, 0],
+            conceal_entry_image_size: [0, 0],
             conceal_mask_texture: None,
+            conceal_overlay_image_size: [0, 0],
             conceal_mask_texture_dirty_rect: None,
             conceal_shapes: Vec::new(),
             conceal_selected_shape: None,
@@ -97632,8 +97634,7 @@ impl App {
     // バッジ集合 (`conceal_pages`) の同期更新を 1 箇所に集約する。
 
     /// 隠蔽加工マスクを DB + サイドカーに保存する。`reset_conceal_mode` 終了時に呼ぶ。
-    /// ビットマップが全 false かつ shapes が空なら `delete_conceal_with_sidecar` に委譲する
-    /// (conceal_db.set の挙動と揃える)。
+    /// 作業用寸法でビットマップと図形を合成した結果が空なら `delete_conceal_with_sidecar` に委譲する。
     pub(crate) fn save_conceal_with_sidecar(
         &mut self,
         idx: usize,
@@ -97642,9 +97643,6 @@ impl App {
         w: usize,
         h: usize,
     ) {
-        // composite_is_empty: bitmap + shapes rasterize 結果が全 false なら削除する。
-        // subtract-only mask が badge 表示されたまま inpaint されないゴミ entry に
-        // ならないようにする (Phase 1-5 code-review CONFIRMED)。
         if Self::composite_is_empty(mask, shapes, w, h) {
             self.delete_conceal_with_sidecar(idx);
             return;
@@ -97653,6 +97651,29 @@ impl App {
         let compressed = crate::mask_db::compress_mask(mask);
         let shapes_json = crate::mask_db::shapes_to_json(shapes);
         self.save_conceal_raw_with_sidecar(idx, &compressed, shapes, shapes_json.as_deref(), w, h);
+    }
+
+    /// A spread may contain two page occurrences of one persisted edit key.
+    /// Publish saves and explicit deletions to both occurrences at the write boundary.
+    fn publish_conceal_same_key_spread_peer(&mut self, idx: usize, key: &str, present: bool) {
+        let Some(pivot) = self.conceal_spread_ctx else {
+            return;
+        };
+        let peer = match pivot.pair {
+            (left, right) if left == idx => right,
+            (left, right) if right == idx => left,
+            _ => return,
+        };
+        if self.page_path_key(peer).as_deref() != Some(key) {
+            return;
+        }
+        if present {
+            self.conceal_pages.insert(peer);
+        } else {
+            self.conceal_pages.remove(&peer);
+        }
+        self.sync_prepared_page_edit_key_for_idx(peer);
+        self.bump_conceal_mask_generation(peer);
     }
 
     /// 既に deflate 済みのビットマップ + JSON 済みベクタを DB + サイドカーに書き込む。
@@ -97684,6 +97705,7 @@ impl App {
         self.conceal_pages.insert(idx);
         self.sync_prepared_page_edit_key_for_idx(idx);
         self.bump_conceal_mask_generation(idx);
+        self.publish_conceal_same_key_spread_peer(idx, &key, true);
         if !self.edit_store_write_succeeded("隠蔽加工", written) {
             return;
         }
@@ -97715,6 +97737,7 @@ impl App {
         self.conceal_pages.remove(&idx);
         self.sync_prepared_page_edit_key_for_idx(idx);
         self.bump_conceal_mask_generation(idx);
+        self.publish_conceal_same_key_spread_peer(idx, &key, false);
         if !self.edit_store_write_succeeded("隠蔽加工の削除", written) {
             return;
         }
@@ -99358,6 +99381,7 @@ impl App {
                     true
                 }
                 EditMaterializePayload::ConcealEnter {
+                    size,
                     source,
                     source_kind,
                     mask,
@@ -99366,12 +99390,13 @@ impl App {
                     EditMaterializeKind::Conceal {
                         purpose: ConcealMaterializePurpose::EnterMode { requested_fs_idx },
                         ..
-                    } => self.complete_conceal_mode_entry(
+                    } => self.complete_conceal_mode_entry_sized(
                         requested_fs_idx,
                         source,
                         source_kind,
                         mask,
                         shapes,
+                        size,
                     ),
                     EditMaterializeKind::Conceal {
                         purpose: ConcealMaterializePurpose::Switch { request },
@@ -99382,6 +99407,7 @@ impl App {
                         source_kind,
                         mask,
                         shapes,
+                        size,
                     ),
                     _ => false,
                 },
@@ -99612,85 +99638,6 @@ impl App {
         self.conceal_cache.remove(&idx);
         self.comic_cache.remove(&idx);
         self.clear_edit_result_caches_for_idx(idx);
-    }
-
-    fn active_conceal_edit_in_progress(&self) -> bool {
-        self.conceal_last_paint_pos.is_some()
-            || self.conceal_line_start.is_some()
-            || self.conceal_shape_drag_start.is_some()
-            || self.conceal_drag.is_some()
-            || !self.conceal_lasso_points.is_empty()
-    }
-
-    fn conceal_rescale_exact_enough(shapes: &[crate::mask_db::Shape], sx: f32, sy: f32) -> bool {
-        (sx - sy).abs() < 1e-3
-            || shapes.iter().all(|shape| match shape {
-                crate::mask_db::Shape::Line { .. } => true,
-                crate::mask_db::Shape::Rect { rotation_rad, .. }
-                | crate::mask_db::Shape::Ellipse { rotation_rad, .. } => rotation_rad.abs() < 1e-3,
-            })
-    }
-
-    /// 隠蔽編集中に表示ソース解像度が変わった場合、in-memory の bitmap/Shape を
-    /// ソース解像度へ一度だけ追従させる。ドラッグ中は中間座標が旧解像度なので
-    /// 完了後の compose まで延期し、プレビュー側の一時リスケールに任せる。
-    ///
-    /// NOTE: AI 完了以外で表示ソース解像度が変わる新規経路を追加する場合は、
-    /// 該当 hook からこの関数を呼ぶ。呼び忘れても `compose_source_mismatch` で
-    /// 同期されるが、ドラッグ中は一時リスケールの保険パスになる。
-    pub(crate) fn rescale_active_conceal_edit_to_size(
-        &mut self,
-        idx: usize,
-        target_size: [usize; 2],
-        reason: &'static str,
-    ) -> bool {
-        if !self.conceal_mode
-            || self.fullscreen_idx != Some(idx)
-            || self.conceal_mask.is_none()
-            || self.active_conceal_edit_in_progress()
-        {
-            return false;
-        }
-
-        let [mw, mh] = self.conceal_mask_size;
-        let [tw, th] = target_size;
-        if [mw, mh] == [tw, th] || mw == 0 || mh == 0 || tw == 0 || th == 0 {
-            return false;
-        }
-
-        let sx = tw as f32 / mw as f32;
-        let sy = th as f32 / mh as f32;
-        debug_assert!(
-            Self::conceal_rescale_exact_enough(&self.conceal_shapes, sx, sy),
-            "non-isotropic conceal mask rescale with rotated shapes is approximate"
-        );
-        if !Self::conceal_rescale_exact_enough(&self.conceal_shapes, sx, sy) {
-            crate::logger::log(format!(
-                "conceal: non-isotropic active edit rescale is approximate idx={idx} reason={reason} {mw}x{mh}->{tw}x{th}"
-            ));
-        }
-
-        let t0 = std::time::Instant::now();
-        if let Some(mask) = self.conceal_mask.take() {
-            self.conceal_mask = Some(crate::mask_db::rescale_mask(&mask, mw, mh, tw, th));
-        }
-        for shape in &mut self.conceal_shapes {
-            shape.scale_xy(sx, sy);
-        }
-        self.conceal_mask_size = [tw, th];
-        self.conceal_mask_texture = None;
-        self.conceal_mask_texture_dirty_rect = None;
-        self.conceal_undo_stack.clear();
-        self.conceal_redo_stack.clear();
-        self.conceal_last_undo_at = None;
-        self.clear_conceal_caches(idx);
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
-            "conceal: active edit rescaled idx={idx} reason={reason} {mw}x{mh}->{tw}x{th} shapes={} {:.0}ms undo_cleared=true",
-            self.conceal_shapes.len(),
-            ms,
-        ));
-        true
     }
 
     fn cancel_erase_commit_pending_for_idx(&mut self, idx: usize) {

@@ -890,6 +890,69 @@ fn byte_accounting_is_checked_and_shared_unclamped_outputs_are_not_reserved_twic
 }
 
 #[test]
+fn section1453_prepared_worker_matches_display_db_and_memory_with_odd_pixel() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.conceal_pages.insert(1);
+    let mut input = app.prepared_edit_input(1).unwrap();
+    let path = app.tmp.path().join("conceal-large-input.db");
+    let db = crate::conceal_db::ConcealDb::open_at(&path).unwrap();
+    let [w, h] = input.source.resolution();
+    let size = [w * 2 + 1, h * 2 + 1];
+    let mut bitmap = vec![false; size[0] * size[1]];
+    *bitmap.last_mut().unwrap() = true;
+    db.set(&input.page_key, &bitmap, &[], size[0], size[1])
+        .unwrap();
+    drop(db);
+    let preset = crate::conceal::ConcealPreset {
+        conceal_type: crate::conceal::ConcealType::BlackFill,
+        fill_opacity_percent: 100,
+        ..Default::default()
+    };
+    input.conceal = Some((path.clone(), preset.clone()));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let output = execute(&input, &cancel).unwrap();
+    let prepared = output.conceal.unwrap();
+    let request = EditMaterializeRequest {
+        items_generation: app.items_generation,
+        input_seq: app.input_seq,
+        kind: EditMaterializeKind::Conceal {
+            key: app.current_edit_result_key(1),
+            purpose: ConcealMaterializePurpose::Display,
+        },
+    };
+    for mask_source in [
+        ConcealMaterializeMask::Database {
+            path,
+            page_key: input.page_key.clone(),
+        },
+        ConcealMaterializeMask::Memory {
+            bitmap,
+            shapes: vec![],
+            size,
+        },
+    ] {
+        let result = run_conceal_materialize(
+            request,
+            input.source.clone(),
+            "fs",
+            mask_source,
+            Some(preset.clone()),
+            cancel.clone(),
+        );
+        let EditMaterializeResult::Ready {
+            payload: EditMaterializePayload::ConcealDisplayReady { image, .. },
+            ..
+        } = result
+        else {
+            panic!("covered pixel must produce a display result")
+        };
+        assert_eq!(&image, prepared.as_ref());
+    }
+    assert_eq!(prepared.pixels.last(), Some(&egui::Color32::BLACK));
+}
+
+#[test]
 fn local_conceal_final_and_comic_use_the_same_cumulative_cpu_chain() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);

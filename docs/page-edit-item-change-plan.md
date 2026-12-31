@@ -31,7 +31,7 @@ v5.8.0 にも同じ経路がある。
    (`finish_fullscreen_edit_modes`、`reset_detached_pause_foreground_modes`) なら編集ツールは終わるが、
    この経路はどちらも通らない。
 4. 下書きが残った状態で、合成の `compose_source_mismatch` が「同じ画像の解像度が変わった」(AI 拡大など) 用の
-   `rescale_active_conceal_edit_to_size` を呼び、図形を新しい画像の大きさへ合わせ、退出時に新しい idx へ保存する。
+   当時の解像度追従処理を呼び、図形を新しい画像の大きさへ合わせ、退出時に新しい idx へ保存する。§1.1453 ではこの解像度追従処理を廃止する。
 
 detached リワークの分類では **BA-7** (状態の所有者がはっきりしない — context 固有であるべき編集の下書きが
 App にあり、その寿命を決める遷移 (表示中の画像の交代) が下書きの所有者を通らない) に当たる。
