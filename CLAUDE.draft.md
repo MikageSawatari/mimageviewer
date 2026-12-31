@@ -17,7 +17,7 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 2. **利用者のデータを変えない**: 通常の設定・DB を、試験の準備のために削除・名前変更・復元・初期化・複製しない。保存済みのデータを、失敗を理由に消したり作り直したりしない。
 3. **push と PR は、指示された時だけ。**
 4. **worktree の撤去は、必ず `scripts/safe-worktree-remove.ps1`。** `git worktree remove` を直接使わない。`vendor/`・`target/` を junction / symlink で共有しない (撤去の時に本体の実物が消える)。
-5. **ほかのセッションの変更を消さない**: 想定外の差分は、作業ツリーから消さず、自分のコミットから外す。`git add -A` / `git add .` を使わない。
+5. **ほかのセッションの変更を消さない**: 想定外の差分は、作業ツリーから消さず、自分のコミットから外す。作業ツリーをほかのセッションと共有する時は、`git add -A` / `git add .` を使わない。
 6. **detached viewer (F12 別ウィンドウ・複数ウィンドウ) に症状パッチを入れない**。「Detached viewer リワーク中のルール」を読む。
 7. **書かない名前がある**: 外部ダウンローダの名前・URL・使用例 (公開文書・コミットメッセージ・設計文書)。モザイク関連の UI・公開文書での、特定の画像投稿サイト名・基準名・適合の判定。「公開文書の必須規則」を読む。
 8. **持っていない観測を書かない**: 「再現しました」「確認しました」を、エージェントを主語にして書かない。「観測の出どころを落とさない」を読む。
@@ -48,7 +48,7 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 | 触る領域 | 読む文書 |
 | --- | --- |
 | サムネイル / フルスクリーン描画 / 回転 / 表示変換 | [display-pipeline.md](docs/display-pipeline.md) |
-| 動画 HUD・音量・seek bar・動画フルスクリーン UI | [video-architecture.md](docs/video-architecture.md) の native presenter の節。**`ui_fullscreen.rs` ではなく `src/video/native_presenter/`** |
+| 動画 HUD・音量・seek bar・動画フルスクリーン UI | [video-architecture.md](docs/video-architecture.md) (特に native presenter の節)。**`ui_fullscreen.rs` ではなく `src/video/native_presenter/`** |
 | ワーカー・キャッシュ・キャンセル | [async-architecture.md](docs/async-architecture.md) |
 | UI スレッドからの同期 I/O / GPU アップロード / read_dir | [ui-responsiveness.md](docs/ui-responsiveness.md) §4 のチェックリスト |
 | ZIP / PDF 対応が要る機能 | [virtual-folders.md](docs/virtual-folders.md) |
@@ -146,10 +146,10 @@ DB・設定・キャッシュ・ファイル形式や、保存する内容の意
 - **配色**: `os_theme` の helper を使う。文字色は `ui.visuals()` の値を使い、固定の gray を足さない。`ctx.set_theme` / `ctx.set_visuals` を直接呼ばない。
 - **ダイアログ**: `anchor()` でなく `default_pos()`。モーダル相当は `App::common_modal_dialog_open` に登録する。一覧は `.auto_shrink([false, ...])`、長文は scrollbar の幅を確保する。起動時の画面は 1093×614 で操作が全部見え、見出しと操作行は ScrollArea の外。
 - **固定パネル**: 親領域を `allocate_ui_with_layout` で確保し、ヘッダは ScrollArea の外。高さは spacing / padding / margin を含めて計算し、`tests/support/scroll_layout.rs` で検査する。
-- **IME**: 文字欄のあるダイアログの Enter / Escape は `self.dialog_enter_pressed(ctx)` / `self.dialog_escape_pressed(ctx)` を closure の前で取る。日本語を入力する 1 行の欄は `crate::ime_focus` の helper 経由 (raw TextEdit はテストで禁止)。新しい viewport の closure の先頭で `self.update_ime_state(ctx)`。
+- **IME**: 文字欄のあるダイアログの Enter / Escape は `self.dialog_enter_pressed(ctx)` / `self.dialog_escape_pressed(ctx)` を closure の前で取る。日本語を入力する 1 行の欄は `crate::ime_focus` の helper 経由 (raw TextEdit は allowlist テストで禁止)。新しい viewport の closure の先頭で `self.update_ime_state(ctx)`。
 - **並行処理**: `try_lock` + sleep で待たない。`Mutex + Condvar` の優先度キュー (`PdfWorkerPool` が手本)。
 - **UI スレッドで同期 I/O をしない**: ファイル全体の読み込み、`read_dir` + `is_dir()` (`entry.file_type()` を使う)、DB の cold open、DFS 走査は worker へ。GPU アップロードは 1 フレーム 1 枚 (`fs_upload_backlog`)、現在ページだけ即時。新機能は ui-responsiveness.md §4 を通し、`perf::event` を入れる。レビューでも呼び出し元まで追う。
-- **グリフ**: 固定文言に絵文字・環境依存の記号を使わない。UI 文字列を変えたら `python scripts/check_ui_glyphs.py`。
+- **グリフ**: 固定文言に絵文字・環境依存の記号を新しく使わない。UI 文字列を変えたら `python scripts/check_ui_glyphs.py`。
 - **perf-log の解析**: `%APPDATA%\mimageviewer\logs\` の最新 `perf_*.jsonl` を `python scripts/analyze_perf.py <path> {startup,nav,hitches}` へ。パスを毎回聞かない。
 - **文字コード**: 外部ツール (Codex GUI 等) へ渡す Markdown は `python scripts/write_utf8_bom.py <file>`。リポジトリの文書は BOM なし、`.ps1` は ASCII だけ。
 
@@ -157,7 +157,7 @@ DB・設定・キャッシュ・ファイル形式や、保存する内容の意
 
 全文は [docs/native-dependencies.md](docs/native-dependencies.md)。
 
-- `vendor/` は git 管理外。`bash scripts/bootstrap-vendor.sh` でそろえる。`vendor/models/` と `vendor/vst3-host/` は再取得できないので、変えたら `C:\home\mimageviewer_vendor_backup\` へ実ファイルで写す。
+- `vendor/` は git 管理外。`bash scripts/bootstrap-vendor.sh` でそろえる。`vendor/models/` と `vendor/vst3-host/` は再取得できないので、追加・再ビルドしたら `C:\home\mimageviewer_vendor_backup\` へ実ファイルで写す。
 - リリースビルドは `scripts/build-release.ps1` (core → remote → EPUB worker → MCP → editor → browser-host → launcher の順、出力は `target\release` 固定)。launcher だけなら `-p mimageviewer-launcher --bin mimageviewer`。配布物は必ず `scripts/build-dist.ps1`。
 - FFmpeg は **LGPL shared build だけ**。DLL 名を変えない。ビルドに `LIBCLANG_PATH` が要る。ONNX Runtime の DLL は `ort` の C API 版に合わせる。
 - VST3 host bridge は、古い別 worktree の exe を流用しない。C++ を変えたら CMake で再ビルドする。
@@ -180,13 +180,13 @@ DB・設定・キャッシュ・ファイル形式や、保存する内容の意
 
 ### 修正完了時の実機確認用バイナリ
 
-アプリの動きを変え、関連テストが通ったら、最後の報告の前に `.\scripts\build-dev.ps1` を実行し、次と確認の手順を渡す (文書・テスト・build script だけの変更、利用者が不要とした時は省く。作れなければ理由を書く)。
+利用者から指示されたアプリの機能・動きの修正が終わり、関連テストが通ったら、原則として、最後の報告の前に `.\scripts\build-dev.ps1` を実行し、次と確認の手順を渡す (文書・テスト・build script だけの変更、利用者が不要とした時は省く。作れなければ理由を書く)。
 
 ```powershell
 Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 ```
 
-- 実際に使っている `%APPDATA%\mimageviewer` を開き、**設定・キャッシュ・ログを更新し得る**ことを警告する。先にインストール版 / 常駐版を終了してもらう。隔離が要る時だけ `--data-dir .\target\dev-runtime\data`。
+- 実際に使っている `%APPDATA%\mimageviewer` を開き、**設定・キャッシュ・ログを更新し得る**ことを警告する。先にインストール版 / 常駐版を終了してもらう。隔離しての確認が明示的に必要な時だけ、同じバイナリへ `--data-dir .\target\dev-runtime\data`。
 - launcher・release だけの設定・埋め込み・変更した VST3 bridge・署名・配布の形を確かめる時は `build-release.ps1`。エージェントのツールから呼ぶ時は `*>&1` を付けない。
 
 ## 実機検証と設定データの保護
@@ -228,9 +228,9 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 
 全文は [docs/codex-cli-usage.md](docs/codex-cli-usage.md)。
 
-- 自分から呼ぶ時: 一塊の作業が動いた時 (完了報告の前)、デバッグの 3 周目の前、設計の選択に迷う時、重要な設計の実装前。定型の公開作業では要らない。
+- 自分から呼ぶ時: 一塊の作業が動いた時 (完了報告の前)、デバッグで仮説と検証を 2〜3 周しても詰まっている時 (3 周目に入る前に必ず)、設計の選択に迷う時、重要な設計の実装前。定型の公開作業では要らない。
 - モデル・effort・sandbox を毎回明示する。レビューは `--sandbox read-only`、実装は `--sandbox workspace-write`、どちらも `-c 'mcp_servers.mimageviewer.enabled=false'`。
-- **同じタスク・同じ段階**は `codex exec resume` で続ける。長さを理由に新しい会話へ替えない (`--sandbox` は無い。model と effort は付け直す)。結果は `-o <FILE>` で受け、`tail` で切らない。stdin は必ず制御する (`< /dev/null` か `-`)。指示書に「区切りで止めて報告してよい」と書かない。
+- **同じタスク・同じ段階**は `codex exec resume` で続ける。長さを理由に新しい会話へ替えない (`--sandbox` は無い。model と effort は付け直す)。結果は `-o <FILE>` で受け、`tail` で切らない。stdin は必ず制御する (`< /dev/null`、または `-` + ファイルからの入力)。指示書に「区切りで止めて報告してよい」と書かない。
 - 指摘はコードを読んで真偽を判断し、誤りは理由を添えて報告する。直したコミットに `Codex P<N> 対応` と書く。起動できなければ利用者に確認する。
 
 ## Git と整形の要点

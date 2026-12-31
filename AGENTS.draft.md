@@ -33,7 +33,10 @@ user instructions override these defaults.
   third opinion, run in parallel by the implementation owner; it never replaces
   the independent review (`docs/agy-cli-usage.md`). `gpt-6-astra` / `medium` is only for bounded second
   opinions on difficult structural designs, unresolved root causes, or material
-  design/review disagreements. Do not raise effort, switch models, or edit personal config on your own.
+  design/review disagreements. Use the prescribed
+  model/effort overrides where supported. Do not automatically raise Opus above
+  `high` or that Astra second opinion above `medium`, or substitute Fable; do not
+  silently change personal config or substitute a more expensive model.
 - Implementers: verify the key premises of the brief in code, decide routine
   matters within its scope, and report contradictions, scope changes, and
   blockers to the design lead. One writer owns each shared file.

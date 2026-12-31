@@ -131,10 +131,10 @@ releaseビルドの最後に、止めなかったAPPDATAのプロセスのPID・
     現行ソースから再コンパイルできることを確認する。
   - **文字列 grep で stale 判定しない** (消えたはずの UI 文字列が別箇所に正規に残っていて
     誤判定する。過去に実際に踏んだ)。
-  - launcher の mtime > core / remote / EPUB worker / MCP / editor の mtime はビルド順の参考にしかならず、内包物が現行ソース由来で
+  - launcher の mtime > core / remote / EPUB worker / MCP / editor / browser-host の mtime はビルド順の参考にしかならず、内包物が現行ソース由来で
     あることの証明には使わない。
   - **この診断ビルドは出荷しない**。原因解消後、最終成果物は必ず `build-dist.ps1` を先頭から
-    実行して clean → core → remote → EPUB worker → MCP → editor → launcher → installer → portable を作り直す。
+    実行して clean → core → remote → EPUB worker → MCP → editor → browser-host → launcher → installer → portable を作り直す。
 
 ### 2.2 stderr trap — ビルドスクリプトに `*>&1` を付けない
 
@@ -143,7 +143,7 @@ releaseビルドの最後に、止めなかったAPPDATAのプロセスのPID・
   stderr に書く最初の行が NativeCommandError として terminating 化し、**ビルドが即 exit 1
   で死ぬ**。
 - **回避**: (A) スクリプトを素で `& scripts\build-release.ps1` (パイプ/マージなし) で呼ぶ、
-  または (B) cargo 6 段を直接実行する。どちらも stderr をリダイレクトしない。
+  または (B) cargo 7 段を直接実行する。どちらも stderr をリダイレクトしない。
 
 ### 2.3 7 段ビルドの正しいコマンド (順序不変: core → remote → EPUB worker → MCP → editor → browser-host → launcher)
 
