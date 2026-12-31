@@ -41027,12 +41027,15 @@ impl App {
                 if (browser_pressed || ctx.input(|i| i.pointer.button_pressed(button)))
                     && self.mouse_button_allows_norm_off(slot)
                 {
-                    self.dispatch_mouse_button(
+                    let result = self.dispatch_mouse_button(
                         ctx,
                         slot,
                         crate::app::ActionSurface::Viewer,
                         "fullscreen-egui-mouse",
                     );
+                    // The music view runs an assigned action while drawing, from this request.
+                    action.mouse_nav = result.navigation;
+                    action.script_slot = result.script_slot;
                     return action;
                 }
             }

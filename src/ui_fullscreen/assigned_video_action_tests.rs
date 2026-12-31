@@ -1363,6 +1363,8 @@ fn prep_1406_music_modal_norm_does_not_steal_overlapping_keys() {
 fn prep_1406_music_modal_buttons_run_only_norm_off() {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    // One report of every combination, so that a single run shows which routes are wrong.
+    let mut wrong = Vec::new();
     for surface in [1, 2] {
         for route in 1..=5 {
             for (action, enabled_after) in [
@@ -1375,15 +1377,19 @@ fn prep_1406_music_modal_buttons_run_only_norm_off() {
                 prep_1406_install_egui_scan(&mut app, false);
                 let bypassed = app.audio_effects_bypassed();
                 let result = public_entry(&mut app, &ctx, route);
-                let label = format!("surface={surface} route={route} {action:?}");
-                assert_eq!(
-                    app.settings.audio_normalize_enabled, enabled_after,
-                    "{label}"
+                let actual = (
+                    app.settings.audio_normalize_enabled,
+                    app.playback_preparation.is_some(),
+                    app.audio_effects_bypassed(),
+                    result.mouse_nav.is_none(),
+                    app.fullscreen_idx,
                 );
-                assert_eq!(app.playback_preparation.is_some(), enabled_after, "{label}");
-                assert_eq!(app.audio_effects_bypassed(), bypassed, "{label}");
-                assert!(result.mouse_nav.is_none(), "{label}");
-                assert_eq!(app.fullscreen_idx, Some(1), "{label}");
+                let expected = (enabled_after, enabled_after, bypassed, true, Some(1));
+                if actual != expected {
+                    wrong.push(format!(
+                        "surface={surface} route={route} {action:?}: {actual:?} != {expected:?}"
+                    ));
+                }
                 crate::take_pending_mouse_nav();
             }
         }
@@ -1393,9 +1399,18 @@ fn prep_1406_music_modal_buttons_run_only_norm_off() {
         crate::take_pending_mouse_nav();
         crate::inject_browser_keydown_for_test(false, true);
         public_frame(&mut app, &ctx, vec![]);
-        assert!(app.settings.audio_normalize_enabled, "browser repeat");
+        if !app.settings.audio_normalize_enabled {
+            wrong.push(format!(
+                "surface={surface} browser repeat switched Norm off"
+            ));
+        }
         crate::take_pending_mouse_nav();
     }
+    assert!(
+        wrong.is_empty(),
+        "(norm, preparation, effects bypassed, no navigation, page)\n{}",
+        wrong.join("\n")
+    );
 }
 
 #[test]
