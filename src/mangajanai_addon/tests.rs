@@ -627,7 +627,7 @@ fn mangajanai_scan_requested_once_during_startup_settles_by_polling_only() {
 fn mangajanai_startup_removal_failure_preserves_marker_and_siblings() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("addons/mangajanai");
-    installed_fixture(&root);
+    let (index, _) = installed_fixture(&root);
     fs::write(root.join("active.json"), b"unreadable json").unwrap();
     assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
     let depth = temp.path().join("addons/depth");
@@ -635,15 +635,26 @@ fn mangajanai_startup_removal_failure_preserves_marker_and_siblings() {
     fs::write(depth.join("active.json"), b"sibling").unwrap();
     fs::write(temp.path().join("settings.db"), b"user data").unwrap();
     reserve_removal(&root).unwrap();
-    // Force deletion failure without links or OS-specific file locks.
-    fs::remove_file(root.join("active.json")).unwrap();
-    fs::create_dir(root.join("active.json")).unwrap();
+    // A directory named like an owned file is kept, not an error, so hold a
+    // listed file open without sharing to make its deletion fail.
+    let model = root.join("packs").join(MODEL_ID).join(&index.files[0].name);
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&model)
+            .unwrap()
+    };
     let (state, event) = run_task(Task::Startup, &root, &AtomicBool::new(false), &|_| {});
     assert_eq!(state, InstallationState::RemovalPending);
     assert!(matches!(event, AddonEvent::Error { .. }));
     assert!(root.join(REMOVE_PENDING).exists());
-    fs::remove_dir(root.join("active.json")).unwrap();
+    assert!(model.exists());
+    drop(held);
     assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
+    assert!(!model.exists());
+    assert!(!root.join(REMOVE_PENDING).exists());
     assert_eq!(fs::read(depth.join("active.json")).unwrap(), b"sibling");
     assert_eq!(
         fs::read(temp.path().join("settings.db")).unwrap(),
