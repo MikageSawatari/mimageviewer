@@ -163,6 +163,28 @@ macro_rules! debug_plain {
 }
 
 debug_plain!(Duration, std::thread::ThreadId);
+#[cfg(feature = "wgpu")]
+debug_plain!(wgpu::PresentMode, wgpu::TextureFormat);
+
+macro_rules! numeric_array {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl sealed::Sealed for $ty {}
+        impl Known for $ty {
+            fn render(&self, spec: Spec<'_>) -> SafeText {
+                let mut out = String::new();
+                let _ = known_debug(&mut out, self, spec);
+                rendered(out, spec, false)
+            }
+            fn value(&self) -> SafeValue {
+                SafeValue(Value::Array(self.iter().map(|v| v.value().0).collect()))
+            }
+        }
+    )+};
+}
+
+numeric_array!(
+    [f32; 2], [f32; 4], [f64; 2], [i32; 2], [i32; 4], [u32; 2], [usize; 2]
+);
 
 macro_rules! display_debug_plain {
     ($($ty:ty),+ $(,)?) => {$(
@@ -289,6 +311,29 @@ macro_rules! sensitive {
         }
     };
 }
+
+#[cfg(feature = "wgpu")]
+fn gpu_adapter(info: &wgpu::AdapterInfo) -> String {
+    fn bounded(text: &str) -> String {
+        text.chars()
+            .take(200)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    }
+    format!(
+        "name={} backend={:?} device_type={:?} vendor={} device={} driver={} driver_info={}",
+        bounded(&info.name),
+        info.backend,
+        info.device_type,
+        info.vendor,
+        info.device,
+        bounded(&info.driver),
+        bounded(&info.driver_info)
+    )
+}
+
+#[cfg(feature = "wgpu")]
+sensitive!(crate::GpuAdapterInfo<'_>, value => gpu_adapter(value.0));
 
 sensitive!(str, value => redact::word(value));
 sensitive!(String, value => redact::text(value));

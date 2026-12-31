@@ -330,6 +330,12 @@ mod tests {
     use std::{sync::mpsc, time::Duration};
 
     #[test]
+    fn capture_format_diagnostic_preserves_other_known_formats() {
+        assert_eq!(capture_format_name(wgpu::TextureFormat::R8Unorm).as_str(), "R8Unorm");
+        assert_eq!(capture_format_name(wgpu::TextureFormat::Depth32Float).as_str(), "Depth32Float");
+    }
+
+    #[test]
     fn capture_headless_callback_readback_preserves_rgba_and_unpads_bgra() {
         crate::test_gpu_group::assert_gpu_test_group();
         struct RestoreProbe(bool);

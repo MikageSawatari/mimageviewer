@@ -449,7 +449,18 @@ impl App {
                 options.mipmap_mode.is_some(),
             ))
         });
-        crate::perf_event!("fs", "final_prepare_registered", seq = self.input_seq, {
+        let filter_name = |filter| match filter {
+            egui::TextureFilter::Nearest => "Nearest",
+            egui::TextureFilter::Linear => "Linear",
+        };
+        let texture_value = texture.map(|texture| {
+            let (kind, id) = match texture.id() {
+                egui::TextureId::Managed(id) => ("Managed", id),
+                egui::TextureId::User(id) => ("User", id),
+            };
+            crate::perf_fields!("kind": kind, "id": id).into_safe_value()
+        });
+        let mut fields = crate::perf_fields!(
             "request_id": pending.gpu_diagnostics.request_id(),
             "context": self.projected_viewer_context_id().serial(),
             "idx": key.edit_key.idx,
@@ -459,7 +470,7 @@ impl App {
             "demand_position": self.final_prepare_key_position(key)
                 .map_or("unknown", crate::ui_fullscreen::FinalUnitPosition::as_str),
             "renderer": self.wgpu_render_state.as_ref().map(|state| state.renderer.read().diag_id()),
-            "texture": texture.map(|texture| format!("{:?}", texture.id())),
+
             "params_hash": key.params_hash,
             "items_generation": pending.items_generation,
             "source_generation": key.edit_key.source_gen,
@@ -469,13 +480,32 @@ impl App {
             "shared": shared,
             "bytes": bytes,
             "new_bytes": if shared { 0 } else { bytes },
-            "options": format!("{options:?}"),
+            "options": {
+                "magnification": filter_name(options.magnification),
+                "minification": filter_name(options.minification),
+                "wrap_mode": match options.wrap_mode {
+                    egui::TextureWrapMode::ClampToEdge => "ClampToEdge",
+                    egui::TextureWrapMode::Repeat => "Repeat",
+                    egui::TextureWrapMode::MirroredRepeat => "MirroredRepeat",
+                },
+                "mipmap_mode": options.mipmap_mode.map(filter_name),
+            },
             "outer_frame": self.speculative_gpu_frame.frame,
             "load_texture_ms": load_texture_ms,
             "worker_ms": worker_ms,
             "clamp_ms": clamp_ms,
             "published": false,
-        });
+        );
+        fields.insert(
+            "texture",
+            texture_value.unwrap_or_else(|| crate::perf_value!(None::<u64>)),
+        );
+        crate::perf_event!(
+            "fs",
+            "final_prepare_registered",
+            seq = self.input_seq,
+            fields
+        );
     }
     /// An editing request always revokes B's publication before handing control
     /// to the existing Enter/Switch/Resume owner. Never merge a continuation.

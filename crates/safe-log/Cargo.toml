@@ -11,6 +11,7 @@ windows = ["dep:windows"]
 rusqlite = ["dep:rusqlite"]
 egui = ["dep:emath"]
 uuid = ["dep:uuid"]
+wgpu = ["dep:wgpu"]
 test-script = []
 
 [dependencies]
@@ -24,4 +25,5 @@ windows = { version = "0.61", optional = true, features = ["Win32_Foundation"] }
 rusqlite = { version = "0.31", optional = true, features = ["bundled"] }
 emath = { version = "0.38.0", optional = true }
 uuid = { version = "1", optional = true }
+wgpu = { version = "30", default-features = false, features = ["std"], optional = true }
 windows-sys = { version = "0.61.2", features = ["Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_Globalization"] }

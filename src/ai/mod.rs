@@ -171,6 +171,30 @@ impl From<std::io::Error> for AiError {
 }
 
 impl AiError {
+    pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::Ort(detail) => crate::safe_format!("Ort detail={detail}"),
+            Self::OrtStatus { code, detail } => {
+                crate::safe_format!("OrtStatus code={code} detail={detail}")
+            }
+            Self::SessionDiscardedAfterDeviceLoss => {
+                crate::safe_format!("SessionDiscardedAfterDeviceLoss")
+            }
+            Self::ModelNotFound(model) => {
+                crate::safe_format!("ModelNotFound model={}", model.as_str())
+            }
+            Self::BuiltinTrtEngineMissing(model) => {
+                crate::safe_format!("BuiltinTrtEngineMissing model={}", model.as_str())
+            }
+            Self::InvalidTileOutput(error) => {
+                crate::safe_format!("InvalidTileOutput {}", error.log_detail())
+            }
+            Self::ImageProcessing(detail) => crate::safe_format!("ImageProcessing detail={detail}"),
+            Self::Io(error) => crate::safe_format!("Io {error}"),
+            Self::Cancelled => crate::safe_format!("Cancelled"),
+        }
+    }
+
     pub(crate) fn ort_status<R>(error: &ort::Error<R>, detail: String) -> Self {
         let code: ort::sys::OrtErrorCode = error.code().into();
         Self::OrtStatus {

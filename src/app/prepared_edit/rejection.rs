@@ -235,12 +235,26 @@ pub(crate) fn record_pending_disposition(
                 crate::safe_format!("ComicExcluded({word})")
             }
         };
+        let edit_key = crate::perf_fields!(
+            "item_id": key.edit_key.item_id.serial(),
+            "items_generation": key.edit_key.items_generation,
+            "idx": key.edit_key.idx,
+            "source_gen": key.edit_key.source_gen,
+            "erase_mask_gen": key.edit_key.erase_mask_gen,
+            "local_gen": key.edit_key.local_gen,
+            "conceal_mask_gen": key.edit_key.conceal_mask_gen,
+            "conceal_gen": key.edit_key.conceal_gen,
+        )
+        .into_safe_value();
+        let mut composite_key = crate::perf_fields!(
+            "params_hash": key.params_hash,
+            "bg": key.bg,
+        );
+        composite_key.insert("edit_key", edit_key.clone());
         let mut fields = crate::perf_fields!(
             "request_id": event.request_id,
             "context": event.context,
             "idx": key.edit_key.idx,
-            "edit_key": format!("{:?}", key.edit_key),
-            "composite_key": format!("{key:?}"),
             "params_hash": key.params_hash,
             "state": event.state,
             "frame": frame,
@@ -252,6 +266,8 @@ pub(crate) fn record_pending_disposition(
             },
             "reason": reason_text,
         );
+        fields.insert("edit_key", edit_key);
+        fields.insert("composite_key", composite_key.into_safe_value());
         fields.insert(
             "proof",
             proof.map_or_else(

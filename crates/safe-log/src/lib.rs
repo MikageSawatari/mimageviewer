@@ -123,6 +123,20 @@ impl fmt::Display for SafeText {
     }
 }
 
+/// GPU diagnostics accept only the adapter's typed description.
+/// ```compile_fail
+/// let _ = mimageviewer_safe_log::GpuAdapterInfo::new("arbitrary text");
+/// ```
+#[cfg(feature = "wgpu")]
+pub struct GpuAdapterInfo<'a>(&'a wgpu::AdapterInfo);
+
+#[cfg(feature = "wgpu")]
+impl<'a> GpuAdapterInfo<'a> {
+    pub fn new(info: &'a wgpu::AdapterInfo) -> Self {
+        Self(info)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SafeValue(Value);
 

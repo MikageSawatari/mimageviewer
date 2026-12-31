@@ -368,24 +368,8 @@ fn sound_service_lock_matrix_and_privacy_child() {
     }
     assert!(writer.shutdown());
     let text = fs::read_to_string(logs.path().join("mimageviewer.log")).unwrap();
-    assert!(
-        text.contains(
-            crate::safe_format!(
-                "action=unlock failed: {}",
-                String::from("印が今のロックと違います")
-            )
-            .as_str()
-        )
-    );
-    assert!(
-        text.contains(
-            crate::safe_format!(
-                "action=undo failed: {}",
-                String::from("ロックは解除されています")
-            )
-            .as_str()
-        )
-    );
+    assert!(text.contains("action=unlock failed kind=LockMismatch"));
+    assert!(text.contains("action=undo failed kind=Unlocked"));
     assert!(!text.contains(OTHER_LOCK));
 }
 

@@ -788,9 +788,12 @@ fn run_batch_export_with_decoder(
                 }));
                 if !kinds.is_empty() {
                     crate::log!(
-                        "batch export thumbnail metadata: {}: {:?}",
+                        "batch export thumbnail metadata: {}: exif_uninspectable={} xmp={} xmp_uninspectable={} maker_note={}",
                         path.display(),
-                        kinds
+                        kinds.exif_uninspectable,
+                        kinds.xmp,
+                        kinds.xmp_uninspectable,
+                        kinds.maker_note
                     );
                     let _ = tx.send(ExportEvent::ThumbnailNotice { label, path, kinds });
                 }

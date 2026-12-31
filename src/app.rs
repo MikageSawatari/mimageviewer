@@ -2318,6 +2318,13 @@ pub(crate) enum PersistScope {
 }
 
 impl PersistScope {
+    fn log_kind(self) -> &'static str {
+        match self {
+            Self::ProcessKeepsRunning => "ProcessKeepsRunning",
+            Self::ProcessIsStopping => "ProcessIsStopping",
+        }
+    }
+
     /// サイドカー writer が捌き終わるのを待つか。
     fn waits_for_sidecar_writer(self) -> bool {
         matches!(self, Self::ProcessIsStopping)
@@ -72388,9 +72395,10 @@ impl App {
         if self.last_window_maximized != window_state.maximized {
             let (_, native_zoomed, _) = self.native_window_state_for_log();
             crate::log!(
-                "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?}",
+                "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?} geometry={}",
                 self.last_window_maximized,
                 window_state.maximized,
+                self.startup_window_geometry.log_kind(),
             );
         }
         self.last_window_maximized = window_state.maximized;
@@ -97390,10 +97398,11 @@ impl App {
             .maximized_to_save(self.last_window_maximized);
         let (native_visible, native_zoomed, native_normal) = self.native_window_state_for_log();
         crate::log!(
-            "[window] save state: scope={scope:?} maximized={} tracked={} geometry={:?} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
+            "[window] save state: scope={} maximized={} tracked={} geometry={} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
+            scope.log_kind(),
             self.settings.window_maximized,
             self.last_window_maximized,
-            self.startup_window_geometry,
+            self.startup_window_geometry.log_kind(),
             self.settings.window_size,
             self.settings.window_pos,
         );
@@ -119715,7 +119724,11 @@ fn prepare_legacy_ai_model<T>(
     match prepare(kind) {
         Some(Ok(model)) => Ok(Some(model)),
         Some(Err(error)) => {
-            crate::log!("[AI] Model preparation failed {kind:?}: {error}");
+            crate::log!(
+                "[AI] Model preparation failed {}: {}",
+                kind.as_str(),
+                error.log_detail()
+            );
             if crate::ai::failed_due_to_device_loss(&error) {
                 Err(error)
             } else {
@@ -119728,7 +119741,7 @@ fn prepare_legacy_ai_model<T>(
 
 /// Keep the original failure in the legacy worker's log before ending its channel.
 fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upscale: bool) -> bool {
-    crate::log!("[AI] Denoise failed for idx={idx}: {error}");
+    crate::log!("[AI] Denoise failed for idx={idx}: {}", error.log_detail());
     !has_upscale || crate::ai::failed_due_to_device_loss(error)
 }
 
@@ -119763,8 +119776,12 @@ mod ai_1126_denoise_tests {
                 assert_eq!(
                     logs,
                     vec![
-                        crate::safe_format!("[AI] Model preparation failed {kind:?}: {returned}")
-                            .into_string()
+                        crate::safe_format!(
+                            "[AI] Model preparation failed {}: {}",
+                            kind.as_str(),
+                            returned.log_detail()
+                        )
+                        .into_string()
                     ]
                 );
             }
@@ -119914,7 +119931,10 @@ mod ai_1126_denoise_tests {
             assert_eq!(abort, expected_abort);
             assert_eq!(
                 logs,
-                vec![crate::safe_format!("[AI] Denoise failed for idx=7: {error}").into_string()]
+                vec![
+                    crate::safe_format!("[AI] Denoise failed for idx=7: {}", error.log_detail())
+                        .into_string()
+                ]
             );
         }
     }

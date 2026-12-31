@@ -207,7 +207,7 @@ src/effetune/mod.rs	13	0
 src/effetune/now_playing.rs	2	0
 src/effetune/now_playing/lyrics.rs	0	1
 src/effetune/now_playing/position.rs	1	2
-src/effetune/sound_service.rs	7	1
+src/effetune/sound_service.rs	5	1
 src/effetune/window.rs	1	0
 src/epub_cache.rs	8	0
 src/epub_convert.rs	7	1
@@ -247,7 +247,6 @@ src/global_search_ui/everything/metadata.rs	1	0
 src/gpu_info.rs	2	1
 src/gpu_info/diagnostic_sampler.rs	2	0
 src/gpu_lanczos.rs	0	1
-src/gpu_startup_diagnostics.rs	1	0
 src/grid_input_diagnostics.rs	0	2
 src/help_ask.rs	2	3
 src/hq_model_addon.rs	3	0
@@ -273,7 +272,7 @@ src/items_generation_cache.rs	1	0
 src/key_debug.rs	1	0
 src/key_input.rs	4	4
 src/keymap.rs	0	2
-src/lib.rs	31	3
+src/lib.rs	26	3
 src/light_v6_colorize_addon.rs	2	0
 src/local_adjust_db.rs	2	0
 src/local_adjust_write_worker.rs	2	1

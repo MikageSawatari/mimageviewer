@@ -85,6 +85,7 @@ features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell", "Win
 
 [dependencies.mimageviewer-safe-log]
 path = "../../crates/safe-log"
+features = ["wgpu"]
 
 [dependencies.ahash]
 version = "0.8.12"

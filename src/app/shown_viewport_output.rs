@@ -156,6 +156,20 @@ pub(crate) enum ShownViewportOutput {
 }
 
 impl ShownViewportOutput {
+    fn log_detail(self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::Standalone {
+                owner,
+                generation,
+                recreate_after_hide,
+            } => crate::safe_format!(
+                "Standalone(owner={}, generation={generation}, recreate_after_hide={recreate_after_hide})",
+                owner.serial()
+            ),
+            Self::Detached { window_id } => crate::safe_format!("Detached(window_id={window_id})"),
+        }
+    }
+
     pub(crate) fn presentation(self) -> ViewerPresentation {
         match self {
             Self::Standalone { .. } => ViewerPresentation::Fullscreen,
@@ -248,7 +262,9 @@ impl App {
                 static REPORTED: std::sync::Once = std::sync::Once::new();
                 REPORTED.call_once(|| {
                     crate::log!(
-                        "shown_output_claim_invariant retained={old:?} rejected={output:?}"
+                        "shown_output_claim_invariant retained={} rejected={}",
+                        old.log_detail(),
+                        output.log_detail()
                     );
                 });
                 debug_assert!(
@@ -293,7 +309,9 @@ impl App {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| {
                 crate::log!(
-                    "shown_output_owner_invariant output={output:?} active={active_owner:?}"
+                    "shown_output_owner_invariant output={} active={:?}",
+                    output.log_detail(),
+                    active_owner.map(ViewerContextId::serial)
                 );
             });
             debug_assert!(

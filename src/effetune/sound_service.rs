@@ -673,7 +673,7 @@ fn run_with_host(
                 .map_err(|e| e.to_string())
                 .and_then(|data| persist(&data).map_err(|e| e.to_string()));
             let warning = saved.err().map(|error| {
-                crate::logger::log(format!("[sound_chain] state persistence: {error}"));
+                crate::log!("[sound_chain] state persistence: {error}");
                 "状態を保存できませんでした".to_owned()
             });
             if let Some(mut notice) = execution.notice {
@@ -691,7 +691,7 @@ fn run_with_host(
             budget(&response)?;
             Ok(response)
         });
-    crate::logger::log(format!(
+    crate::log!(
         "[sound_chain] action={name} result={} elapsed_ms={}",
         if result.is_ok() {
             "completed"
@@ -699,9 +699,24 @@ fn run_with_host(
             "failed"
         },
         started.elapsed().as_millis()
-    ));
+    );
     if let Err(error) = &result {
-        crate::log!("[sound_chain] action={name} failed: {error}");
+        let kind = match error {
+            SoundError::Busy => "Busy",
+            SoundError::Unlocked => "Unlocked",
+            SoundError::LockMismatch => "LockMismatch",
+            SoundError::Changed => "Changed",
+            SoundError::NothingToUndo => "NothingToUndo",
+            SoundError::Aborted => "Aborted",
+            SoundError::Invalid(_) => "Invalid",
+            SoundError::Unavailable(_) => "Unavailable",
+        };
+        match error {
+            SoundError::Invalid(detail) | SoundError::Unavailable(detail) => {
+                crate::log!("[sound_chain] action={name} failed kind={kind} detail={detail}");
+            }
+            _ => crate::log!("[sound_chain] action={name} failed kind={kind}"),
+        }
         // Also surface failures that arrive after the caller's deadline.
         publish_change(
             &job.changes,

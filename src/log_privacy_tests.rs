@@ -78,7 +78,7 @@ fn legacy_call_inventory_is_exact() {
 fn registered_types_and_hidden_macro_boundary_are_fixed() {
     let source = include_str!("../crates/safe-log/src/arguments.rs");
     let registration = regex::Regex::new(
-        r"(?m)^(?:(?:integer|float|debug_plain|display_debug_plain|sensitive|tuple)!\([\s\S]*?\);|impl[^{};]*?(?:sealed::Sealed\s+for|Known\s+for|RegisteredWord\s+for)[^{};]*\{)"
+        r"(?m)^(?:(?:integer|float|debug_plain|display_debug_plain|sensitive|tuple|numeric_array)!\([\s\S]*?\);|impl[^{};]*?(?:sealed::Sealed\s+for|Known\s+for|RegisteredWord\s+for)[^{};]*\{)"
     ).unwrap();
     let actual = registration
         .find_iter(source)

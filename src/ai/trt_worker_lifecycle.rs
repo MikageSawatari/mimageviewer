@@ -1146,7 +1146,11 @@ impl TrtWorkerLifecycleOwner {
             // Cancellation wins over every lifecycle terminal, including a concurrently
             // attached pool or failed startup, just as it does for runtime initialization.
             if cancel.load(Ordering::Acquire) {
-                break (Err(AiError::Cancelled), "cancelled", "cancelled".to_owned());
+                break (
+                    Err(AiError::Cancelled),
+                    "cancelled",
+                    crate::safe_format!("cancelled"),
+                );
             }
             // Terminal states do not need pack metadata, even if the cache is empty.
             match &inner.state {
@@ -1156,7 +1160,31 @@ impl TrtWorkerLifecycleOwner {
                             inner.state.revision(),
                         )),
                         "direct_ml",
-                        format!("disabled: {reason:?}"),
+                        match reason {
+                            TrtDisabledReason::BackendNotRequested => {
+                                crate::safe_format!("disabled: BackendNotRequested")
+                            }
+                            TrtDisabledReason::PackUninstalling => {
+                                crate::safe_format!("disabled: PackUninstalling")
+                            }
+                            TrtDisabledReason::AppRetired => {
+                                crate::safe_format!("disabled: AppRetired")
+                            }
+                            TrtDisabledReason::PackUnavailable(status) => match status {
+                                PackStatus::Valid => {
+                                    crate::safe_format!("disabled: PackUnavailable(Valid)")
+                                }
+                                PackStatus::Missing => {
+                                    crate::safe_format!("disabled: PackUnavailable(Missing)")
+                                }
+                                PackStatus::Stale(version) => crate::safe_format!(
+                                    "disabled: PackUnavailable(Stale({version}))"
+                                ),
+                                PackStatus::Corrupt(detail) => crate::safe_format!(
+                                    "disabled: PackUnavailable(Corrupt({detail}))"
+                                ),
+                            },
+                        },
                     );
                 }
                 TrtWorkerState::Failed { failure, .. } => {
@@ -1165,7 +1193,25 @@ impl TrtWorkerLifecycleOwner {
                             inner.state.revision(),
                         )),
                         "direct_ml",
-                        format!("start failed: {}", failure.detail()),
+                        {
+                            let kind = match failure {
+                                TrtLifecycleFailure::Start(error) => match error.kind {
+                                    WorkerStartFailureKind::ProcessSpawn => "ProcessSpawn",
+                                    WorkerStartFailureKind::Transport => "Transport",
+                                    WorkerStartFailureKind::Timeout => "Timeout",
+                                    WorkerStartFailureKind::Protocol => "Protocol",
+                                    WorkerStartFailureKind::ParentSetup => "ParentSetup",
+                                    WorkerStartFailureKind::RuntimeInit => "RuntimeInit",
+                                    WorkerStartFailureKind::CommandRejected => "CommandRejected",
+                                },
+                                TrtLifecycleFailure::DiedDuringInfer { .. } => "DiedDuringInfer",
+                                TrtLifecycleFailure::Internal { .. } => "Internal",
+                            };
+                            crate::safe_format!(
+                                "start failed: kind={kind} detail={}",
+                                failure.detail()
+                            )
+                        },
                     );
                 }
                 _ => {}
@@ -1190,7 +1236,7 @@ impl TrtWorkerLifecycleOwner {
                         inner.state.revision(),
                     )),
                     "direct_ml",
-                    "model outside pack".to_owned(),
+                    crate::safe_format!("model outside pack"),
                 );
             }
             // Begin only for a worker route, before waiting for startup. Moving this
@@ -1213,7 +1259,7 @@ impl TrtWorkerLifecycleOwner {
                             ai_use.take().expect("worker route owns AI activity"),
                         )),
                         "trt",
-                        "attached".to_owned(),
+                        crate::safe_format!("attached"),
                     );
                 }
                 TrtWorkerState::Eligible {
@@ -3424,20 +3470,20 @@ mod tests {
                 .collect();
         assert_eq!(events.len(), 3);
         for ((event, normal), (outcome, reason)) in events.iter().zip(waits).zip([
-            ("trt", "attached"),
-            ("direct_ml", "start failed: fake RuntimeInit"),
-            ("cancelled", "cancelled"),
+            ("trt", crate::safe_format!("attached")),
+            (
+                "direct_ml",
+                crate::safe_format!(
+                    "start failed: kind=RuntimeInit detail={}",
+                    String::from("fake RuntimeInit")
+                ),
+            ),
+            ("cancelled", crate::safe_format!("cancelled")),
         ]) {
             assert_eq!(event["result"], outcome);
-            assert_eq!(
-                event["reason"],
-                crate::safe_format!("{}", reason.to_owned()).as_str()
-            );
+            assert_eq!(event["reason"], reason.as_str());
             assert!(event["wait_ms"].as_f64().unwrap() >= 0.0);
-            assert!(
-                normal
-                    .contains(crate::safe_format!("-> {outcome} ({})", reason.to_owned()).as_str())
-            );
+            assert!(normal.contains(crate::safe_format!("-> {outcome} ({reason})").as_str()));
         }
     }
 

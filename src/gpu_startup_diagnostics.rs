@@ -45,7 +45,7 @@ pub(crate) fn observe(event: &Event) {
     if let Some(lines) = lines {
         for (key, value, log_line) in lines {
             miv_startup::record_detail(key, &value);
-            crate::logger::log(log_line);
+            crate::logger::write(log_line);
         }
     }
 }
@@ -246,7 +246,10 @@ impl Diagnostics {
         }
         self.lines.push(short(line, 512));
     }
-    fn observe(&mut self, event: &Event) -> Vec<(&'static str, String, String)> {
+    fn observe(
+        &mut self,
+        event: &Event,
+    ) -> Vec<(&'static str, String, mimageviewer_safe_log::SafeText)> {
         if !self.active || std::thread::current().id() != self.thread {
             return Vec::new();
         }
@@ -284,8 +287,11 @@ impl Diagnostics {
                     Err(e) => format!("error stage=DeviceRequest error={e}"),
                 };
                 let (result_name, error) = match result {
-                    Ok(()) => ("ok", String::new()),
-                    Err(error) => ("error", format!(" error={error}")),
+                    Ok(()) => (crate::safe_format!("ok"), crate::safe_format!("")),
+                    Err(error) => (
+                        crate::safe_format!("error"),
+                        crate::safe_format!(" error={error}"),
+                    ),
                 };
                 // Root policy has at most one candidate for each of two APIs.
                 let (adapter_key, attempt_key) = if *attempt == 1 {
@@ -297,22 +303,17 @@ impl Diagnostics {
                     (
                         adapter_key,
                         detail.clone(),
-                        short(
-                            &format!("gpu adapter attempt={attempt} {detail}"),
-                            usize::MAX,
+                        crate::safe_format!(
+                            "gpu adapter attempt={attempt} {}",
+                            mimageviewer_safe_log::GpuAdapterInfo::new(info)
                         ),
                     ),
                     (
                         attempt_key,
                         outcome.clone(),
-                        short(
-                            &format!(
-                                "gpu attempt={attempt} backend={} adapter={} driver={} result={result_name} stage=DeviceRequest{error}",
-                                backend_name(info.backend),
-                                info.name,
-                                driver(info)
-                            ),
-                            usize::MAX,
+                        crate::safe_format!(
+                            "gpu attempt={attempt} adapter={} result={result_name} stage=DeviceRequest{error}",
+                            mimageviewer_safe_log::GpuAdapterInfo::new(info),
                         ),
                     ),
                 ];
@@ -325,10 +326,11 @@ impl Diagnostics {
                             backend_name(info.backend),
                             self.snapshot.request.as_str()
                         ),
-                        format!(
-                            "gpu selected backend={} request={}",
+                        crate::safe_format!(
+                            "gpu selected backend={} request={} attempt={attempt} adapter={}",
                             backend_name(info.backend),
-                            self.snapshot.request.as_str()
+                            self.snapshot.request.as_str(),
+                            mimageviewer_safe_log::GpuAdapterInfo::new(info),
                         ),
                     ));
                 }
@@ -457,7 +459,33 @@ mod tests {
             info: info(wgpu::Backend::Vulkan),
             result: Err("second".into()),
         });
-        assert!(records.iter().any(|(_, _, l)| l.contains("error=second")));
+        assert_eq!(records.len(), 2);
+        assert!(records[0].2.as_str().contains("gpu adapter attempt=2 name=Test GPU backend=Vulkan device_type=DiscreteGpu vendor=1 device=2"));
+        assert!(
+            records[1]
+                .2
+                .as_str()
+                .contains("result=error stage=DeviceRequest error=<s ")
+        );
+        assert!(!records[1].2.as_str().contains("second"));
+        assert_eq!(records[1].1, "error stage=DeviceRequest error=second");
+        let success = Diagnostics::new(GpuBackendRequest::Auto).observe(&Event::DeviceAttempt {
+            attempt: 1,
+            info: info(wgpu::Backend::Dx12),
+            result: Ok(()),
+        });
+        assert!(
+            success[1]
+                .2
+                .as_str()
+                .contains("result=ok stage=DeviceRequest")
+        );
+        assert!(
+            success[2]
+                .2
+                .as_str()
+                .contains("gpu selected backend=DX12 request=auto")
+        );
         assert_eq!(d.snapshot.attempts[0].lines[0], "second");
         assert_eq!(d.snapshot.attempts[1].lines, ["vulkan line"]);
     }

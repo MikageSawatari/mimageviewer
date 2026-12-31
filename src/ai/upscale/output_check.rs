@@ -304,13 +304,24 @@ impl OutputCheckSummary {
     }
 
     pub(super) fn suspect_line(&self, model: &str) -> Option<mimageviewer_safe_log::SafeText> {
-        self.device_removed_reason.as_ref().map(|reason| crate::safe_format!(
+        self.device_removed_reason.as_ref().map(|reason| {
+            let session = match self.first_suspect {
+                Some(FirstSuspectProvenance::TensorRt) => crate::safe_format!("trt"),
+                Some(FirstSuspectProvenance::Local { serial: Some(serial), run, .. }) => crate::safe_format!("#{serial} run={run}"),
+                Some(FirstSuspectProvenance::Local { serial: None, .. }) => crate::safe_format!("unknown"),
+                None => crate::safe_format!("{}", self.suspect_session.as_deref().unwrap_or("unknown")),
+            };
+            let reason = self.device_query.map_or_else(
+                || crate::safe_format!("{reason}"),
+                super::super::runtime::directml::device_query_log,
+            );
+            crate::safe_format!(
             "[AI] ai_output_suspect: model={}, route={}, tiles={}/{} clear={}/{} first_tile={}, max_cell_diff={:.1}, max_rough={:.1}/{:.1}, nan={}, session={}, suspect_session={}, device_removed_reason={}",
             model, self.route, self.suspect, self.tiles, self.clear_failure_tiles, self.tiles,
             self.first_tile.unwrap_or(0),
             self.max_cell_diff, self.max_out_rough, self.paired_in_rough, self.nan,
-            self.session(), self.suspect_session.as_deref().unwrap_or("unknown"), reason
-        ))
+            self.session(), session, reason
+        )})
     }
 }
 
@@ -516,6 +527,17 @@ mod tests {
             last_run: 52,
             suspect_session: Some("#3 run=41".into()),
             device_removed_reason: Some("0x887A0006 DXGI_ERROR_DEVICE_HUNG".into()),
+            first_suspect: Some(FirstSuspectProvenance::Local {
+                route: LocalInferenceRoute::DirectMl,
+                serial: Some(3),
+                run: 41,
+                target: RegistrationRoute::None,
+            }),
+            device_query: Some(
+                super::super::super::runtime::directml::DeviceQueryResult::Hresult(
+                    0x887A0006_u32 as i32,
+                ),
+            ),
             query_target: None,
             clear_failure_tiles: 12,
             ..Default::default()
@@ -526,7 +548,7 @@ mod tests {
         );
         assert_eq!(
             summary.suspect_line("MangaJaNai").unwrap().as_str(),
-            crate::safe_format!("[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 clear=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session={}, device_removed_reason={}", String::from("#3 run=41"), String::from("0x887A0006 DXGI_ERROR_DEVICE_HUNG")).as_str()
+            "[AI] ai_output_suspect: model=MangaJaNai, route=dml, tiles=12/12 clear=12/12 first_tile=0, max_cell_diff=87.3, max_rough=84.0/3.1, nan=0, session=#3 runs=41..52, suspect_session=#3 run=41, device_removed_reason=0x887A0006 DXGI_ERROR_DEVICE_HUNG"
         );
     }
 
@@ -537,25 +559,34 @@ mod tests {
             UpscaleModelRef::Builtin(crate::ai::ModelKind::UpscaleRealEsrganAnime6B),
             UpscaleModelRef::User(UserModelId([1; 16])),
         ] {
-            let model = kind.as_saved();
+            let model = kind.log_label();
             assert!(!model.chars().any(|c| c == ',' || c.is_whitespace()));
             let summary = OutputCheckSummary {
                 device_removed_reason: Some("not_queried(cpu)".into()),
                 ..Default::default()
             };
-            assert!(
-                summary
-                    .complete_line(2, &model)
-                    .as_str()
-                    .contains(crate::safe_format!("model={}", model.as_str()).as_str())
-            );
-            assert!(
-                summary
-                    .suspect_line(&model)
-                    .unwrap()
-                    .as_str()
-                    .contains(crate::safe_format!("model={},", model.as_str()).as_str())
-            );
+            let complete = summary.complete_line(2, &model);
+            let suspect = summary.suspect_line(&model).unwrap();
+            match kind {
+                UpscaleModelRef::Builtin(kind) => {
+                    assert!(
+                        complete
+                            .as_str()
+                            .contains(&format!("model={}", kind.as_str()))
+                    );
+                    assert!(
+                        suspect
+                            .as_str()
+                            .contains(&format!("model={},", kind.as_str()))
+                    );
+                }
+                UpscaleModelRef::User(_) => {
+                    for line in [complete, suspect] {
+                        assert!(line.as_str().contains("model=<s "));
+                        assert!(!line.as_str().contains(&*model));
+                    }
+                }
+            }
         }
     }
 

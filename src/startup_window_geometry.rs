@@ -161,6 +161,16 @@ pub(crate) enum StartupWindowGeometry {
 }
 
 impl StartupWindowGeometry {
+    pub(crate) fn log_kind(self) -> &'static str {
+        match self {
+            Self::Complete => "Complete",
+            Self::NormalSizePending { .. } => "NormalSizePending",
+            Self::AwaitingVisibleMaximize => "AwaitingVisibleMaximize",
+            Self::AwaitingForegroundMaximize => "AwaitingForegroundMaximize",
+            Self::MaximizeQueued { .. } => "MaximizeQueued",
+        }
+    }
+
     pub(crate) fn new(
         size: [f32; 2],
         startup_state: StartupWindowState,

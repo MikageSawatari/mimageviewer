@@ -859,10 +859,10 @@ fn configure_wgpu_presentation(wgpu_options: &mut egui_wgpu::WgpuConfiguration) 
         Ok(raw) => match parse_wgpu_present_mode(&raw) {
             Some(mode) => mode,
             None => {
-                logger::log(format!(
+                crate::log!(
                     "wgpu presentation: ignoring invalid MIV_WGPU_PRESENT_MODE={raw:?}; \
                      using AutoVsync"
-                ));
+                );
                 wgpu::PresentMode::AutoVsync
             }
         },
@@ -873,10 +873,10 @@ fn configure_wgpu_presentation(wgpu_options: &mut egui_wgpu::WgpuConfiguration) 
         Ok(raw) => match parse_wgpu_frame_latency(&raw) {
             Some(value) => value,
             None => {
-                logger::log(format!(
+                crate::log!(
                     "wgpu presentation: ignoring invalid MIV_WGPU_FRAME_LATENCY={raw:?}; \
                      using 1"
-                ));
+                );
                 Some(1)
             }
         },
@@ -885,10 +885,10 @@ fn configure_wgpu_presentation(wgpu_options: &mut egui_wgpu::WgpuConfiguration) 
 
     wgpu_options.surface.present_mode = present_mode;
     wgpu_options.surface.desired_maximum_frame_latency = desired_maximum_frame_latency;
-    logger::log(format!(
+    crate::log!(
         "wgpu presentation: present_mode={present_mode:?} \
          desired_maximum_frame_latency={desired_maximum_frame_latency:?}"
-    ));
+    );
 }
 
 /// egui のテクスチャ delta 台帳の出力先を mIV のファイルロガーに向ける。
@@ -1320,15 +1320,13 @@ pub(crate) fn install_mouse_nav_hook() {
     let tid = unsafe { GetCurrentThreadId() };
     match unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(mouse_nav_hook_proc), None, tid) } {
         Ok(_) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "mouse-nav: WH_GETMESSAGE hook installed on tid={tid} (capture WM_APPCOMMAND \
                  + VK_BROWSER_BACK/FORWARD for folder navigation)"
-            ));
+            );
         }
         Err(err) => {
-            crate::logger::log(format!(
-                "mouse-nav: WH_GETMESSAGE hook install failed: {err:?}"
-            ));
+            crate::log!("mouse-nav: WH_GETMESSAGE hook install failed: {err:?}");
         }
     }
 }

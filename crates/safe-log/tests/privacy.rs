@@ -691,3 +691,58 @@ fn nested_safe_fields_can_be_inserted_without_unwrapping() {
     );
     assert!(!fields.json_line().as_str().contains("private-marker.jpg"));
 }
+
+#[test]
+fn only_registered_numeric_arrays_are_readable() {
+    use serde_json::json;
+    assert_eq!(safe_format!("{:?}", [1.0_f32, 2.0]).as_str(), "[1.0, 2.0]");
+    assert_eq!(safe_format!("{}", [1.0_f64, 2.0]).as_str(), "[1.0, 2.0]");
+    assert_eq!(
+        perf_value!([1.0_f32, 2.0, 3.0, 4.0]).into_value(),
+        json!([1.0, 2.0, 3.0, 4.0])
+    );
+    assert_eq!(perf_value!([1_i32, 2]).into_value(), json!([1, 2]));
+    assert_eq!(
+        perf_value!([1_i32, 2, 3, 4]).into_value(),
+        json!([1, 2, 3, 4])
+    );
+    assert_eq!(perf_value!([1_u32, 2]).into_value(), json!([1, 2]));
+    assert_eq!(perf_value!([1_usize, 2]).into_value(), json!([1, 2]));
+    let bytes = [65_u8, 66];
+    let slice: &[u32] = &[65, 66];
+    let vector = vec![1.0_f32, 2.0];
+    for value in [perf_value!(bytes), perf_value!(slice), perf_value!(vector)] {
+        assert!(value.as_value().as_str().unwrap().starts_with("<v n"));
+    }
+    assert!(safe_format!("{bytes:?}").as_str().starts_with("<v n"));
+    assert!(safe_format!("{slice:?}").as_str().starts_with("<v n"));
+    assert!(safe_format!("{vector:?}").as_str().starts_with("<v n"));
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn adapter_info_is_bounded_and_single_line() {
+    let mut info = wgpu::AdapterInfo::new(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Dx12);
+    info.name = "GPU\n".to_owned() + &"?".repeat(250);
+    info.driver = "driver\tname".into();
+    info.driver_info = "1.2.3.4".into();
+    info.vendor = 10;
+    info.device = 20;
+    let safe = safe_format!("{}", mimageviewer_safe_log::GpuAdapterInfo::new(&info));
+    assert_eq!(
+        safe.as_str(),
+        format!(
+            "name=GPU {} backend=Dx12 device_type=DiscreteGpu vendor=10 device=20 driver=driver name driver_info=1.2.3.4",
+            "?".repeat(196)
+        )
+    );
+    assert!(safe_format!("{}", info.name).as_str().starts_with("<s "));
+    assert_eq!(
+        safe_format!("{:?}", wgpu::PresentMode::AutoVsync).as_str(),
+        "AutoVsync"
+    );
+    assert_eq!(
+        safe_format!("{:?}", wgpu::TextureFormat::R8Unorm).as_str(),
+        "R8Unorm"
+    );
+}

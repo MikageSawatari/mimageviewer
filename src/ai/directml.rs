@@ -514,8 +514,8 @@ fn ai_1128_query_failures_include_api_hresult_and_stay_single_line() {
     );
 }
 
-fn format_device_removed_reason(code: i32) -> String {
-    let name = match code as u32 {
+fn device_removed_reason_name(code: i32) -> &'static str {
+    match code as u32 {
         0 => "S_OK",
         0x887A0005 => "DXGI_ERROR_DEVICE_REMOVED",
         0x887A0006 => "DXGI_ERROR_DEVICE_HUNG",
@@ -523,8 +523,38 @@ fn format_device_removed_reason(code: i32) -> String {
         0x887A0020 => "DXGI_ERROR_DRIVER_INTERNAL_ERROR",
         0x887A0001 => "DXGI_ERROR_INVALID_CALL",
         _ => "UNKNOWN",
+    }
+}
+
+fn format_device_removed_reason(code: i32) -> String {
+    format!("0x{:08X} {}", code as u32, device_removed_reason_name(code))
+}
+
+pub(crate) fn device_query_log(result: DeviceQueryResult) -> mimageviewer_safe_log::SafeText {
+    let code_text = |code: i32| {
+        crate::safe_format!("0x{:08X} {}", code as u32, device_removed_reason_name(code))
     };
-    format!("0x{:08X} {name}", code as u32)
+    match result {
+        DeviceQueryResult::Hresult(code) => code_text(code),
+        DeviceQueryResult::QueryFailed {
+            api: Some(api),
+            hresult: Some(code),
+        } => crate::safe_format!("query_failed({} {})", api.name(), code_text(code)),
+        DeviceQueryResult::QueryFailed { api, hresult } => crate::safe_format!(
+            "query_failed(api={:?} hresult={:?})",
+            api.map(DeviceQueryApi::name),
+            hresult
+        ),
+        DeviceQueryResult::NotQueried(DeviceQuerySkip::TensorRt) => {
+            crate::safe_format!("not_queried(trt)")
+        }
+        DeviceQueryResult::NotQueried(DeviceQuerySkip::Cpu) => {
+            crate::safe_format!("not_queried(cpu)")
+        }
+        DeviceQueryResult::NotQueried(DeviceQuerySkip::NoDirectMlTarget) => {
+            crate::safe_format!("not_queried(no_directml_target)")
+        }
+    }
 }
 
 #[cfg(test)]

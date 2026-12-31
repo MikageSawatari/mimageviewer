@@ -1798,7 +1798,8 @@ fn batch_export_normal_log_sink_child() {
         "batch export failure did not reach normal log:\n{text}"
     );
     assert!(
-        text.lines().any(|line| line.contains(&warning_line)),
+        text.lines()
+            .any(|line| line.contains(&warning_line) && line.contains("xmp=true")),
         "batch export thumbnail warning did not reach normal log:\n{text}"
     );
 }

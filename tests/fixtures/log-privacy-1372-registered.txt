@@ -3,6 +3,8 @@ float!(f32, f64);
 impl sealed::Sealed for bool {
 impl Known for bool {
 debug_plain!(Duration, std::thread::ThreadId);
+debug_plain!(wgpu::PresentMode, wgpu::TextureFormat);
+numeric_array!( [f32; 2], [f32; 4], [f64; 2], [i32; 2], [i32; 4], [u32; 2], [usize; 2] );
 display_debug_plain!(std::io::ErrorKind);
 display_debug_plain!(emath::Pos2, emath::Vec2, emath::Rect);
 debug_plain!(emath::Vec2b, emath::Rangef);
@@ -25,6 +27,7 @@ tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9,K:10);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8,J:9,K:10,L:11);
+sensitive!(crate::GpuAdapterInfo<'_>, value => gpu_adapter(value.0));
 sensitive!(str, value => redact::word(value));
 sensitive!(String, value => redact::text(value));
 sensitive!(Cow<'_, str>, value => redact::text(value));

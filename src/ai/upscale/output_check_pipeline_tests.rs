@@ -309,12 +309,7 @@ fn ai_1128_pipeline_in_process_trt_has_no_directml_target() {
     );
     assert!(logs.iter().any(|line| {
         line.contains(
-            crate::safe_format!(
-                "suspect_session={}, device_removed_reason={}",
-                String::from("#7 run=12"),
-                String::from("not_queried(no_directml_target)")
-            )
-            .as_str(),
+            "suspect_session=#7 run=12, device_removed_reason=not_queried(no_directml_target)",
         )
     }));
 }
@@ -386,14 +381,7 @@ fn ai_1128_pipeline_only_trt_corrupt_before_dml_does_not_query() {
     assert!(queries.is_empty());
     assert_eq!(suspect_lines(&logs), 1);
     assert!(logs.iter().any(|line| {
-        line.contains(
-            crate::safe_format!(
-                "suspect_session={}, device_removed_reason={}",
-                String::from("trt"),
-                String::from("not_queried(trt)")
-            )
-            .as_str(),
-        )
+        line.contains("suspect_session=trt, device_removed_reason=not_queried(trt)")
     }));
 }
 
@@ -432,9 +420,7 @@ fn ai_1128_pipeline_mixed_local_targets_query_first_suspect_session() {
             .iter()
             .find(|line| line.contains("[AI] ai_output_suspect:"))
             .unwrap();
-        assert!(suspect_line.contains(
-            crate::safe_format!("suspect_session={},", String::from("#7 run=41")).as_str()
-        ));
+        assert!(suspect_line.contains("suspect_session=#7 run=41,"));
         assert!(logs.iter().any(|line| {
             line.contains("[AI] Upscale complete:") && line.contains("session=#8 runs=1..1,")
         }));

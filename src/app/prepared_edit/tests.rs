@@ -1745,6 +1745,23 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
         .filter(|row| row["kind"] == "final_prepare_registered" && row["request_id"] == b_id)
         .collect();
     assert_eq!(registrations.len(), 2);
+    for row in &registrations {
+        assert!(matches!(
+            row["texture"]["kind"].as_str(),
+            Some("Managed" | "User")
+        ));
+        assert!(row["texture"]["id"].is_u64());
+        assert!(matches!(
+            row["options"]["magnification"].as_str(),
+            Some("Linear" | "Nearest")
+        ));
+        assert!(matches!(
+            row["options"]["minification"].as_str(),
+            Some("Linear" | "Nearest")
+        ));
+        assert_eq!(row["options"]["wrap_mode"], "ClampToEdge");
+        assert!(row["options"].get("mipmap_mode").is_some());
+    }
     assert!(
         registrations
             .iter()
@@ -1787,7 +1804,11 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
     assert_eq!(disposition["state"], "computing");
     assert_eq!(
         disposition["composite_key"],
-        crate::perf_value!(format!("{cancelled_key:?}")).into_value()
+        serde_json::json!({
+            "edit_key": disposition["edit_key"],
+            "params_hash": cancelled_key.params_hash,
+            "bg": cancelled_key.bg
+        })
     );
     let started = events
         .iter()
@@ -1800,7 +1821,16 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
     );
     assert_eq!(
         disposition["edit_key"],
-        crate::perf_value!(format!("{:?}", cancelled_key.edit_key)).into_value()
+        serde_json::json!({
+            "item_id": cancelled_key.edit_key.item_id.serial(),
+            "items_generation": cancelled_key.edit_key.items_generation,
+            "idx": cancelled_key.edit_key.idx,
+            "source_gen": cancelled_key.edit_key.source_gen,
+            "erase_mask_gen": cancelled_key.edit_key.erase_mask_gen,
+            "local_gen": cancelled_key.edit_key.local_gen,
+            "conceal_mask_gen": cancelled_key.edit_key.conceal_mask_gen,
+            "conceal_gen": cancelled_key.edit_key.conceal_gen
+        })
     );
     assert!(
         disposition["entry"]

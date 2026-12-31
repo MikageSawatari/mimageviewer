@@ -4309,6 +4309,7 @@ dependencies = [
  "sha2",
  "unicode-normalization",
  "uuid",
+ "wgpu",
  "windows 0.61.3",
  "windows-sys 0.61.2",
 ]

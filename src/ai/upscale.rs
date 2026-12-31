@@ -1195,8 +1195,9 @@ fn run_tiled_pipeline(
         output_check.device_removed_reason = Some(log);
         output_check.device_query = Some(result);
     }
-    crate::logger::write(output_check.complete_line(scale, &model_kind.as_saved()));
-    if let Some(line) = output_check.suspect_line(&model_kind.as_saved()) {
+    let model_label = model_kind.log_label();
+    crate::logger::write(output_check.complete_line(scale, &model_label));
+    if let Some(line) = output_check.suspect_line(&model_label) {
         crate::logger::write(line);
     }
     if perf_enabled {

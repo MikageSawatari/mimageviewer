@@ -45,6 +45,10 @@ pub(crate) struct ItemId(u64);
 impl ItemId {
     pub(crate) const NONE: Self = Self(0);
 
+    pub(crate) const fn serial(self) -> u64 {
+        self.0
+    }
+
     pub(crate) const fn is_none(self) -> bool {
         self.0 == 0
     }
