@@ -253,7 +253,7 @@ fn dialog_stability_1277_review_images() {
         f.save(&dir, &prefix, "delete_confirm_single");
         f.harness.env.show_delete_confirm = false;
         f.harness.env.delete_targets.clear();
-        f.harness.env.delete_confirm_label = None;
+        f.harness.env.delete_confirm_stage = None;
         f.steps(2);
         f.case = cases()
             .into_iter()

@@ -1646,6 +1646,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | サムネイル (通常) | `std::thread` + mpsc | `parallelism - 重I/O` | Image / ZipImage / PdfPage の軽いデコード + PdfFile のフォルダ代表画 (PDFium pool への IPC 待ちなのでメインプロセス内 CPU は消費しない。起動時に設定された PDFium pool の並列度を活かすためここに置く) |
 | サムネイル (重 I/O) | `std::thread` + mpsc | 1〜2 (総数 ≤4 なら 1) | Folder / ZipFile の全体走査 (本物の同期 I/O。`fs::read_dir` 再帰探索 / ZIP セントラルディレクトリ読み込みなどメインプロセス内ブロッキング) |
 | 製本並べ替えサムネイル | `std::thread` + mpsc | 最大 4 in-flight | 本の並べ替え専用ビューの焼き込み済みページを小サムネとして先行 decode。通常グリッドのキャッシュ/drag-out 経路とは分離し、UI 側は結果 backlog から `load_texture` を 1 フレーム 1 枚だけ実行する |
+| 削除確認の容量計測 | `std::thread` (`delete-measure`) + mpsc + `AtomicBool` | 確認段階ごとに 1 本。取り消し済み worker は停止まで残り得る | `DeleteConfirmStage::Measuring` が受信と取り消しを所有し、複数対象にフォルダを含む通常確認か 101 件以上の通常確認の承認後（確認省略設定では 101 件以上なら最初から）に全対象を順に普通の親か判定し、実物の大きさをドライブの根ごとに集計する。親の判定は worker だけで行い、親フォルダごとにキャッシュする。リンク・recall/offline・読めない物は数えられない。走査は削除 worker と共通で、項目数の打ち切りは区切り側だけに使う。取り消しは結果より優先し、キャンセルボタンは押した時点で中止し、閉じる時に token を立てる。容量内か 100 件以下で数えられなかった場合は削除を始め、超過か 101 件以上で数えられなかった場合は同じ画面で改めて承認を求める。警告の初回描画では承認キーを消費し、削除ボタンを無効にする。詳細は [削除設計 §1.1451](book-delete-recycle-1446-plan.md)。 |
 | 本の構造操作 | 既存の短命製本 worker + mpsc、App の `BookStructuralOp` | process 内の構造操作は受理から採用まで最大 1 | FS 前に受理済み producer の完了を UI frame で静止させる。FS 確定後の STORES 移行・preview ファイル配置・削除 purge まで同じ worker が所有し、完了採用は記憶内の失効と既存 service FIFO への移行要求を行う。専用 retry/journal/常駐 worker は追加しない。詳細・検証結果・保留事項は [本のキー移行計画](book-key-migration-plan.md) §8 |
 | フルスクリーンロード | `std::thread` (使い捨て) | 1 枚ごとに spawn | フルサイズ画像デコード + アニメ展開 |
 | RAW 現像 | App 共有 `RawDevelopExecutor` | 設定 1〜10、既定 3 | High / Normal / Background の優先度付き LibRaw Full / half 現像。RAW fullscreen worker は ZIP/verified bytes を fs scheduler permit 内で解決し、permit を返してから Full の結果 channel を待つ。fs ticket の cancel flag は permit 解放後も executor job と共有し、executor ticket は context-owned `fs_pending` が保持して prefetch → displayed の High 昇格と cancel を行う。UI drop は queued job を取消し、実行中 native call は join しない |
@@ -3034,8 +3035,10 @@ bump + idx ベース状態の破棄を忘れずに行う。忘れると、進行
   呼ぶ。`remove_items_batch` は降順 idx 配列を受け取り、items/thumbnails/image_metas の
   物理 shift + `items_generation` bump + `adjustment_page_params` / `mask_pages` /
   `search_filter` の O(K log K) idx shift + `invalidate_idx_state_and_queues` を行う。
-  ゴミ箱移動は `delete_worker` が Windows Shell `IFileOperation` へ最大 100 件ずつ
-  `DeleteItem` を予約し、チャンクごとに `PerformOperations` を 1 回だけ呼ぶ。チャンク完了の
+  ゴミ箱移動は `delete_worker` が Windows Shell `IFileOperation` へ最大 100 件の
+  `DeleteItem` を予約する。通常確認と `CapacityUnknown` は件数だけ (`ByCount`)、
+  `OverCapacity`・`MayPermanent` は既知の容量上限の半分でも区切る (`BySize`)。後者では大きな対象・数えられない対象を単独で渡す。
+  チャンクごとに `PerformOperations` を 1 回だけ呼ぶ。チャンク完了の
   `DeleteMsg::Batch` は recycle 進捗として即時通知する一方、Shell 成功 path と PDF candidate は
   worker 内へ蓄積し、全チャンク完了後 (途中 cancel なら recycle 済み成功分まで) に
   `rename_key_migration::STORES` の全 path-keyed SQLite 行を **1 回だけ** hard purge する。

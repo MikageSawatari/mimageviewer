@@ -57893,7 +57893,11 @@ mod favorite_adjustment_defaults_tests {
         app.show_delete_confirm = true;
         app.delete_targets =
             vec![DeleteTarget::from_grid_item(&GridItem::Image("C:/pics/old.jpg".into())).unwrap()];
-        app.delete_confirm_label = Some("old label".to_owned());
+        app.delete_confirm_stage = Some(
+            crate::ui_dialogs::context_menu::DeleteConfirmStage::ask_with_label_for_test(
+                "old label".to_owned(),
+            ),
+        );
 
         app.request_delete_confirm(vec![
             DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap(),
@@ -57905,7 +57909,7 @@ mod favorite_adjustment_defaults_tests {
             vec![DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap()]
         );
         assert!(
-            app.delete_confirm_label.is_none(),
+            app.delete_confirm_stage.is_none(),
             "new delete targets must force the warning label to be recomputed"
         );
     }
