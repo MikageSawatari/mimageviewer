@@ -68,22 +68,22 @@ fn gpu_engine_sums_physical_engines_and_excludes_process_descendants() {
             13.0,
         ),
     ]
-    .map(|(name, value)| (name.to_owned(), Some(value)));
-    rows[1].1 = None; // An invalid sample from our own descendant is irrelevant.
-    assert_eq!(utilization_rows(&rows, &excluded), Some((14.0, false)));
-    rows[3].1 = None;
-    assert_eq!(utilization_rows(&rows, &excluded), Some((13.0, false)));
+    .map(|(name, value)| (name.to_owned(), Ok(value)));
+    rows[1].1 = Err(0xC0000002); // An invalid sample from our own descendant is irrelevant.
+    assert_eq!(utilization_rows(&rows, &excluded), Ok((14.0, false)));
+    rows[3].1 = Err(0xC0000003);
+    assert_eq!(utilization_rows(&rows, &excluded), Ok((13.0, false)));
     let memory = [
         ("luid_0x00000000_0x00000001_phys_0", 200),
         ("luid_0x00000000_0x00000001_phys_1", 300),
         ("luid_0x00000000_0x00000002_phys_0", 900),
     ]
-    .map(|(name, value)| (name.to_owned(), Some(value)));
-    assert_eq!(memory_rows(&memory, (1, 0), 1000, Kind::AutoTag), Ok(500));
+    .map(|(name, value)| (name.to_owned(), Ok(value)));
+    assert_eq!(memory_rows(&memory, (1, 0), 1000), Ok(500));
     assert_eq!(
-        memory_rows(&memory, (3, 0), 1000, Kind::AutoTag),
+        memory_rows(&memory, (3, 0), 1000),
         Err(CounterFailure {
-            site: FailureSite::MemoryRowsMissing(Kind::AutoTag),
+            site: FailureSite::MemoryRowsMissing,
             code: 0,
         })
     );
@@ -93,45 +93,56 @@ fn gpu_engine_sums_physical_engines_and_excludes_process_descendants() {
 fn gpu_engine_ignores_invalid_values_and_names_but_requires_a_valid_row() {
     let excluded = HashSet::from([10]);
     let invalid = [
-        ("pid_50_luid_0x0_0x1_phys_0_eng_0", None),
-        ("unrecognized instance", Some(99.0)),
-        ("pid_51_luid_0x0_0x1_phys_0_eng_0", Some(-1.0)),
-        ("pid_52_luid_0x0_0x1_phys_0_eng_0", Some(f64::INFINITY)),
-        ("pid_53_luid_0x0_0x1_phys_0_eng_0", Some(f64::NAN)),
+        ("pid_10_luid_0x0_0x1_phys_0_eng_0", Err(0xC0000002)),
+        ("unrecognized instance", Err(0xC0000003)),
+        ("another unrecognized instance", Ok(99.0)),
+        ("pid_50_luid_0x0_0x1_phys_0_eng_0", Err(0xC0000004)),
+        ("pid_55_luid_0x0_0x1_phys_0_eng_0", Err(0xC0000005)),
+        ("pid_51_luid_0x0_0x1_phys_0_eng_0", Ok(-1.0)),
+        ("pid_52_luid_0x0_0x1_phys_0_eng_0", Ok(f64::INFINITY)),
+        ("pid_53_luid_0x0_0x1_phys_0_eng_0", Ok(f64::NAN)),
     ]
     .map(|(name, value)| (name.to_owned(), value));
-    assert_eq!(utilization_rows(&invalid, &excluded), None);
-    assert_eq!(utilization_rows(&[], &excluded), Some((0.0, false)));
+    assert_eq!(utilization_rows(&invalid, &excluded), Err(0xC0000004));
+    assert_eq!(utilization_rows(&invalid[5..], &excluded), Err(0));
+    assert_eq!(utilization_rows(&invalid[1..3], &excluded), Err(0));
+    assert_eq!(
+        utilization_rows(&[invalid[5].clone(), invalid[3].clone()], &excluded),
+        Err(0)
+    );
+    assert_eq!(utilization_rows(&[], &excluded), Ok((0.0, false)));
     let mut mixed = invalid.to_vec();
-    mixed.push(("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), Some(99.0)));
-    assert_eq!(utilization_rows(&mixed, &excluded), None);
-    mixed.push(("pid_54_luid_0x0_0x1_phys_0_eng_0".into(), Some(7.0)));
-    assert_eq!(utilization_rows(&mixed, &excluded), Some((7.0, false)));
+    mixed.push(("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), Ok(99.0)));
+    assert_eq!(utilization_rows(&mixed, &excluded), Err(0xC0000004));
+    mixed.push(("pid_54_luid_0x0_0x1_phys_0_eng_0".into(), Ok(7.0)));
+    assert_eq!(utilization_rows(&mixed, &excluded), Ok((7.0, false)));
     assert_eq!(
         utilization_rows(
-            &[("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), Some(99.0))],
+            &[("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), Ok(99.0))],
             &excluded
         ),
-        Some((0.0, false))
+        Ok((0.0, false))
     );
     assert_eq!(
         utilization_rows(
-            &[("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), None)],
+            &[("pid_10_luid_0x0_0x1_phys_0_eng_0".into(), Err(0xC0000002))],
             &excluded
         ),
-        Some((0.0, false))
+        Ok((0.0, false))
     );
 
     // Invalid data for the selected GPU must still block the memory check.
     let memory = [
-        ("luid_0x0_0x1_phys_0".into(), Some(200)),
-        ("luid_0x0_0x1_phys_1".into(), None),
+        ("luid_0x0_0x2_phys_0".into(), Err(0xC0000002)),
+        ("luid_0x0_0x1_phys_0".into(), Ok(200)),
+        ("luid_0x0_0x1_phys_1".into(), Err(0xC0000004)),
+        ("luid_0x0_0x1_phys_2".into(), Err(0xC0000005)),
     ];
     assert_eq!(
-        memory_rows(&memory, (1, 0), 1000, Kind::Caption),
+        memory_rows(&memory, (1, 0), 1000),
         Err(CounterFailure {
-            site: FailureSite::MemoryValueInvalid(Kind::Caption),
-            code: 0,
+            site: FailureSite::MemoryValueInvalid,
+            code: 0xC0000004,
         })
     );
 }
@@ -418,6 +429,52 @@ fn fictional_gpu(luid: &str) -> crate::ai::vlm_worker::Adapter {
 }
 
 #[test]
+fn gpu_busy_takes_priority_over_memory_read_failures() {
+    let now = Instant::now();
+    let gpu = fictional_gpu("00000000:00000001");
+    let ai = KindSet::one(Kind::AutoTag).union(KindSet::one(Kind::Caption));
+    let failure = CounterFailure {
+        site: FailureSite::MemoryValueInvalid,
+        code: 0xC0000004,
+    };
+    for failed in [ai, KindSet::one(Kind::AutoTag), KindSet::one(Kind::Caption)] {
+        let mut memory = MemoryByKind::new();
+        for kind in ai.iter() {
+            memory.record(
+                kind,
+                if failed.contains(kind) {
+                    Err(failure)
+                } else {
+                    Ok(u64::MAX)
+                },
+            );
+        }
+        let sample = Sample::Valid {
+            utilization: 50.0,
+            video_decode_busy: false,
+            memory,
+        };
+        let (mut gate, reads) = gate([sample]);
+        let waits = gate.check_for(now, None, false, ai, Some(&gpu));
+        for kind in ai.iter() {
+            assert_eq!(
+                waits.for_kind(kind),
+                Some((WaitReason::GpuBusy, now + CONDITION_INTERVAL))
+            );
+            assert_eq!(
+                gate.failures[kind as usize - 1].count,
+                if failed.contains(kind) { 1 } else { 0 }
+            );
+        }
+        let cached = gate.check_for(now + SAMPLE_INTERVAL, None, false, ai, Some(&gpu));
+        for kind in ai.iter() {
+            assert_eq!(cached.for_kind(kind), waits.for_kind(kind));
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
 fn gpu_caption_memory_failures_only_wait_for_caption_and_spare_retained_caption() {
     let now = Instant::now();
     let gpu = fictional_gpu("00000000:00000001");
@@ -425,7 +482,7 @@ fn gpu_caption_memory_failures_only_wait_for_caption_and_spare_retained_caption(
     memory.record(
         Kind::Caption,
         Err(CounterFailure {
-            site: FailureSite::MemoryRowsMissing(Kind::Caption),
+            site: FailureSite::MemoryRowsMissing,
             code: 0,
         }),
     );
@@ -509,57 +566,96 @@ fn gpu_caption_luid_change_resets_only_caption_failures() {
 }
 
 #[test]
-fn gpu_failure_log_transitions_are_bounded_and_contain_only_site_and_code() {
+fn gpu_caption_adapter_absence_and_return_reset_only_caption_failures() {
+    let now = Instant::now();
+    let gpu = fictional_gpu("00000000:00000001");
+    let (mut gate, reads) = gate([UNAVAILABLE, Sample::Warming, UNAVAILABLE, Sample::Warming]);
+    for (i, caption, tag_count, caption_count) in [
+        (0, Some(&gpu), 1, 1),
+        (1, None, 1, 0),
+        (2, None, 2, 1),
+        (3, Some(&gpu), 2, 0),
+    ] {
+        let active = if caption.is_some() {
+            KindSet::all()
+        } else {
+            KindSet::one(Kind::AutoTag)
+        };
+        gate.check_for(now + SAMPLE_INTERVAL * i, None, false, active, caption);
+        assert_eq!(gate.failures[Kind::AutoTag as usize - 1].count, tag_count);
+        assert_eq!(
+            gate.failures[Kind::Caption as usize - 1].count,
+            caption_count
+        );
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn gpu_failure_log_transitions_are_bounded_and_identify_the_kind() {
     let mut streak = FailureStreak::default();
-    assert_eq!(streak.recovered(), None);
+    let kind = Kind::AutoTag;
+    assert_eq!(streak.recovered(kind), None);
     assert_eq!(
-        streak.failed(FAILURE).as_deref(),
-        Some("idle_prepare: GPU counters failed at Collect 0xC0000001 (1 in a row)")
+        streak.failed(kind, FAILURE).as_deref(),
+        Some("idle_prepare: GPU counters failed for AutoTag at Collect 0xC0000001 (1 in a row)")
     );
-    assert_eq!(streak.failed(FAILURE), None);
+    assert_eq!(streak.failed(kind, FAILURE), None);
     let changed = CounterFailure { code: 7, ..FAILURE };
     assert_eq!(
-        streak.failed(changed).as_deref(),
-        Some("idle_prepare: GPU counters failed at Collect 0x00000007 (3 in a row)")
+        streak.failed(kind, changed).as_deref(),
+        Some("idle_prepare: GPU counters failed for AutoTag at Collect 0x00000007 (3 in a row)")
     );
-    assert_eq!(streak.failed(changed), None);
+    assert_eq!(streak.failed(kind, changed), None);
     let changed_site = CounterFailure {
         site: FailureSite::EngineData,
         ..changed
     };
     assert_eq!(
-        streak.failed(changed_site).as_deref(),
-        Some("idle_prepare: GPU counters failed at EngineData 0x00000007 (5 in a row)")
+        streak.failed(kind, changed_site).as_deref(),
+        Some("idle_prepare: GPU counters failed for AutoTag at EngineData 0x00000007 (5 in a row)")
     );
     let changed_code = CounterFailure {
         code: 8,
         ..changed_site
     };
     assert_eq!(
-        streak.failed(changed_code).as_deref(),
-        Some("idle_prepare: GPU counters failed at EngineData 0x00000008 (6 in a row)")
+        streak.failed(kind, changed_code).as_deref(),
+        Some("idle_prepare: GPU counters failed for AutoTag at EngineData 0x00000008 (6 in a row)")
     );
     assert_eq!(
-        streak.recovered().as_deref(),
-        Some("idle_prepare: GPU counters recovered after 6")
+        streak.recovered(kind).as_deref(),
+        Some("idle_prepare: GPU counters recovered for AutoTag after 6")
     );
-    assert_eq!(streak.recovered(), None);
+    assert_eq!(streak.recovered(kind), None);
 
     // An unchanged failure still logs on the third sample.
-    assert!(streak.failed(FAILURE).is_some());
-    assert_eq!(streak.failed(FAILURE), None);
-    assert!(streak.failed(FAILURE).unwrap().ends_with("(3 in a row)"));
-    assert_eq!(streak.failed(FAILURE), None);
+    let kind = Kind::Caption;
+    assert_eq!(
+        streak.failed(kind, FAILURE).as_deref(),
+        Some("idle_prepare: GPU counters failed for Caption at Collect 0xC0000001 (1 in a row)")
+    );
+    assert_eq!(streak.failed(kind, FAILURE), None);
+    assert!(
+        streak
+            .failed(kind, FAILURE)
+            .unwrap()
+            .ends_with("(3 in a row)")
+    );
+    assert_eq!(streak.failed(kind, FAILURE), None);
 
     let instance = "fictional_instance_name";
-    let failure =
-        memory_rows(&[(instance.into(), Some(42))], (1, 0), 1000, Kind::Caption).unwrap_err();
-    let message = streak.failed(failure).unwrap();
+    let failure = memory_rows(&[(instance.into(), Ok(42))], (1, 0), 1000).unwrap_err();
+    let message = streak.failed(kind, failure).unwrap();
     assert_eq!(
         message,
-        "idle_prepare: GPU counters failed at MemoryValueInvalid(Caption) 0x00000000 (5 in a row)"
+        "idle_prepare: GPU counters failed for Caption at MemoryValueInvalid 0x00000000 (5 in a row)"
     );
     assert!(!message.contains(instance));
+    assert_eq!(
+        streak.recovered(kind).as_deref(),
+        Some("idle_prepare: GPU counters recovered for Caption after 5")
+    );
 }
 
 #[test]
@@ -569,7 +665,7 @@ fn gpu_video_decode_blocks_start_and_running_at_half_percent() {
     let build = |pid, kind: &str, value| {
         (
             format!("pid_{pid}_luid_0x0_0x1_phys_0_eng_0_engtype_{kind}"),
-            Some(value),
+            Ok(value),
         )
     };
     for (name, busy) in [
@@ -581,12 +677,12 @@ fn gpu_video_decode_blocks_start_and_running_at_half_percent() {
     ] {
         assert_eq!(
             utilization_rows(&[build(12, name, 2.0)], &own),
-            Some((2.0, busy))
+            Ok((2.0, busy))
         );
     }
     assert_eq!(
         utilization_rows(&[build(12, "VideoDecode", 0.4)], &own),
-        Some((0.4, false))
+        Ok((0.4, false))
     );
     assert_eq!(
         utilization_rows(
@@ -597,7 +693,7 @@ fn gpu_video_decode_blocks_start_and_running_at_half_percent() {
             ],
             &own
         ),
-        Some((5.0, false))
+        Ok((5.0, false))
     );
     assert_eq!(
         utilization_rows(
@@ -607,7 +703,7 @@ fn gpu_video_decode_blocks_start_and_running_at_half_percent() {
             ],
             &own
         ),
-        Some((0.5, true))
+        Ok((0.5, true))
     );
     let sample = |utilization, video_decode_busy| Sample::Valid {
         utilization,

@@ -31,8 +31,8 @@ pub(super) enum FailureSite {
     MemoryData,
     Processes,
     NoUsableEngineRows,
-    MemoryRowsMissing(Kind),
-    MemoryValueInvalid(Kind),
+    MemoryRowsMissing,
+    MemoryValueInvalid,
     AutoTagAdapter,
 }
 
@@ -48,22 +48,23 @@ struct FailureStreak {
     last: Option<CounterFailure>,
 }
 impl FailureStreak {
-    fn failed(&mut self, failure: CounterFailure) -> Option<String> {
+    fn failed(&mut self, kind: Kind, failure: CounterFailure) -> Option<String> {
         let previous = self.count;
         self.count = self.count.saturating_add(1);
         let changed = self.last.replace(failure) != Some(failure);
         let threshold = u64::from(UNAVAILABLE_AFTER);
         (changed || previous < threshold && self.count == threshold).then(|| {
             format!(
-                "idle_prepare: GPU counters failed at {:?} 0x{:08X} ({} in a row)",
+                "idle_prepare: GPU counters failed for {kind:?} at {:?} 0x{:08X} ({} in a row)",
                 failure.site, failure.code, self.count
             )
         })
     }
 
-    fn recovered(&mut self) -> Option<String> {
+    fn recovered(&mut self, kind: Kind) -> Option<String> {
         let count = std::mem::take(self).count;
-        (count != 0).then(|| format!("idle_prepare: GPU counters recovered after {count}"))
+        (count != 0)
+            .then(|| format!("idle_prepare: GPU counters recovered for {kind:?} after {count}"))
     }
 
     fn reason(self) -> WaitReason {
@@ -163,31 +164,26 @@ impl GpuGate {
         self.low = 0;
     }
     fn record_sample(&mut self, sample: Sample) {
-        let mut previous_log = None;
         for kind in [Kind::AutoTag, Kind::Caption] {
             let index = kind as usize - 1;
             let streak = &mut self.failures[index];
             let message = match sample {
                 Sample::Unavailable(failure) | Sample::UnavailableExceptAutoTag(failure) => {
-                    streak.failed(failure)
+                    streak.failed(kind, failure)
                 }
                 Sample::Valid { memory, .. } => {
                     if let Some(failure) = memory.unavailable[index] {
-                        streak.failed(failure)
+                        streak.failed(kind, failure)
                     } else if memory.free[index].is_some() {
-                        streak.recovered()
+                        streak.recovered(kind)
                     } else {
                         None
                     }
                 }
                 _ => None,
             };
-            // A global failure or recovery can produce the same message for both kinds.
-            if let Some(message) = message
-                && previous_log.as_ref() != Some(&message)
-            {
+            if let Some(message) = message {
                 crate::logger::log(&message);
-                previous_log = Some(message);
             }
         }
     }
@@ -230,14 +226,6 @@ impl GpuGate {
                 memory,
             } => {
                 result.bypass = result.bypass.union(memory.bypass);
-                for kind in [Kind::AutoTag, Kind::Caption] {
-                    let index = kind as usize - 1;
-                    if memory.unavailable[index].is_some() && Some(kind) != retained {
-                        let reason = self.failures[index].reason();
-                        let until = at + sample_interval(&reason);
-                        result.wait_for_kind(kind, reason, until);
-                    }
-                }
                 if video_decode_busy
                     || utilization
                         >= if retained.is_some() {
@@ -248,6 +236,14 @@ impl GpuGate {
                 {
                     Some(WaitReason::GpuBusy)
                 } else {
+                    for kind in [Kind::AutoTag, Kind::Caption] {
+                        let index = kind as usize - 1;
+                        if memory.unavailable[index].is_some() && Some(kind) != retained {
+                            let reason = self.failures[index].reason();
+                            let until = at + sample_interval(&reason);
+                            result.wait_for_kind(kind, reason, until);
+                        }
+                    }
                     for kind in memory
                         .insufficient()
                         .iter()
@@ -439,13 +435,14 @@ fn video_decode_engine(parts: &[&str]) -> bool {
 }
 
 fn utilization_rows(
-    rows: &[(String, Option<f64>)],
+    rows: &[(String, Result<f64, u32>)],
     excluded: &HashSet<u32>,
-) -> Option<(f64, bool)> {
+) -> Result<(f64, bool), u32> {
     let mut engines = HashMap::<Engine, f64>::new();
     let mut decode_engines = HashMap::<Engine, f64>::new();
     let mut saw_external = false;
     let mut valid = false;
+    let mut first_invalid = None;
     for (name, value) in rows {
         let parts: Vec<_> = name.split('_').collect();
         let pid = field(&parts, "pid").and_then(|pid| pid.parse::<u32>().ok());
@@ -465,12 +462,17 @@ fn utilization_rows(
         let Some(eng) = field(&parts, "eng").and_then(|eng| eng.parse::<u32>().ok()) else {
             continue;
         };
-        let Some(value) = *value else {
-            continue;
+        let value = match *value {
+            Ok(value) if value.is_finite() && value >= 0.0 => value,
+            Err(code) => {
+                first_invalid.get_or_insert(code);
+                continue;
+            }
+            Ok(_) => {
+                first_invalid.get_or_insert(0);
+                continue;
+            }
         };
-        if !value.is_finite() || value < 0.0 {
-            continue;
-        }
         valid = true;
         let engine = (luid, phys, eng);
         *engines.entry(engine).or_default() += value;
@@ -478,23 +480,24 @@ fn utilization_rows(
             *decode_engines.entry(engine).or_default() += value;
         }
     }
-    (valid || !saw_external).then(|| {
-        (
+    if valid || !saw_external {
+        Ok((
             engines.values().copied().fold(0.0, f64::max),
             decode_engines
                 .values()
                 .any(|value| *value >= VIDEO_DECODE_BUSY),
-        )
-    })
+        ))
+    } else {
+        Err(first_invalid.unwrap_or(0))
+    }
 }
 fn memory_rows(
-    rows: &[(String, Option<u64>)],
+    rows: &[(String, Result<u64, u32>)],
     selected: Luid,
     total: u64,
-    kind: Kind,
 ) -> Result<u64, CounterFailure> {
     let invalid = CounterFailure {
-        site: FailureSite::MemoryValueInvalid(kind),
+        site: FailureSite::MemoryValueInvalid,
         code: 0,
     };
     let mut used = 0u64;
@@ -502,7 +505,8 @@ fn memory_rows(
     for (name, value) in rows {
         let parts: Vec<_> = name.split('_').collect();
         if adapter(&parts).ok_or(invalid)? == selected {
-            used = used.saturating_add(value.ok_or(invalid)?);
+            used =
+                used.saturating_add((*value).map_err(|code| CounterFailure { code, ..invalid })?);
             found = true;
         }
     }
@@ -510,7 +514,7 @@ fn memory_rows(
         Ok(total.saturating_sub(used))
     } else {
         Err(CounterFailure {
-            site: FailureSite::MemoryRowsMissing(kind),
+            site: FailureSite::MemoryRowsMissing,
             code: 0,
         })
     }
@@ -559,18 +563,20 @@ impl Counters for NativeCounters {
                 Err(failure) => return unavailable(failure),
             };
             let excluded = descendants(std::process::id(), &processes);
-            let Some((utilization, video_decode_busy)) = utilization_rows(&util, &excluded) else {
-                return unavailable(CounterFailure {
-                    site: FailureSite::NoUsableEngineRows,
-                    code: 0,
-                });
+            let (utilization, video_decode_busy) = match utilization_rows(&util, &excluded) {
+                Ok(value) => value,
+                Err(code) => {
+                    return unavailable(CounterFailure {
+                        site: FailureSite::NoUsableEngineRows,
+                        code,
+                    });
+                }
             };
             let mut memory = MemoryByKind::new();
             match tag_adapter {
-                Ok(Some((selected, total))) => memory.record(
-                    Kind::AutoTag,
-                    memory_rows(&mem, selected, total, Kind::AutoTag),
-                ),
+                Ok(Some((selected, total))) => {
+                    memory.record(Kind::AutoTag, memory_rows(&mem, selected, total))
+                }
                 Ok(None) => {}
                 Err(()) => memory.record(
                     Kind::AutoTag,
@@ -591,12 +597,10 @@ impl Counters for NativeCounters {
                     Kind::Caption,
                     selected
                         .ok_or(CounterFailure {
-                            site: FailureSite::MemoryValueInvalid(Kind::Caption),
+                            site: FailureSite::MemoryValueInvalid,
                             code: 0,
                         })
-                        .and_then(|selected| {
-                            memory_rows(&mem, selected, gpu.dedicated_bytes, Kind::Caption)
-                        }),
+                        .and_then(|selected| memory_rows(&mem, selected, gpu.dedicated_bytes)),
                 );
             }
             if matches!(tag_adapter, Ok(None)) {
@@ -688,8 +692,8 @@ mod native {
             &mut self,
         ) -> Result<
             (
-                Option<Vec<(String, Option<f64>)>>,
-                Vec<(String, Option<u64>)>,
+                Option<Vec<(String, Result<f64, u32>)>>,
+                Vec<(String, Result<u64, u32>)>,
             ),
             CounterFailure,
         > {
@@ -709,14 +713,14 @@ mod native {
                     PDH_FMT_DOUBLE,
                     FailureSite::EngineSize,
                     FailureSite::EngineData,
-                    |item| Some(item.FmtValue.Anonymous.doubleValue),
+                    |item| Ok(item.FmtValue.Anonymous.doubleValue),
                 )?;
                 let memory = read(
                     self.memory,
                     PDH_FMT_LARGE,
                     FailureSite::MemorySize,
                     FailureSite::MemoryData,
-                    |item| u64::try_from(item.FmtValue.Anonymous.largeValue).ok(),
+                    |item| u64::try_from(item.FmtValue.Anonymous.largeValue).map_err(|_| 0),
                 )?;
                 Ok((Some(engine), memory))
             }
@@ -727,8 +731,8 @@ mod native {
         format: PDH_FMT,
         size_site: FailureSite,
         data_site: FailureSite,
-        value: impl Fn(&PDH_FMT_COUNTERVALUE_ITEM_W) -> Option<T>,
-    ) -> Result<Vec<(String, Option<T>)>, CounterFailure> {
+        value: impl Fn(&PDH_FMT_COUNTERVALUE_ITEM_W) -> Result<T, u32>,
+    ) -> Result<Vec<(String, Result<T, u32>)>, CounterFailure> {
         unsafe {
             let mut bytes = 0;
             let mut count = 0;
@@ -768,7 +772,11 @@ mod native {
                         site: data_site,
                         code: 0,
                     })?,
-                    if valid { value(item) } else { None },
+                    if valid {
+                        value(item)
+                    } else {
+                        Err(item.FmtValue.CStatus)
+                    },
                 ));
             }
             Ok(result)
