@@ -143,7 +143,9 @@ fn draw_contents(
 ) -> Option<Destination> {
     let mut selected = None;
     let mut button = |ui: &mut egui::Ui, destination: Destination| {
-        let response = fixed_scope(ui, destination, |ui| ui.button(destination.label()));
+        let response = fixed_scope(ui, destination, |ui| {
+            ui.button(crate::i18n::tr(destination.label()))
+        });
         observe(destination, &response);
         if response.clicked() {
             selected = Some(destination);
@@ -151,7 +153,7 @@ fn draw_contents(
     };
     if checking {
         fixed_scope(ui, "checking", |ui| {
-            ui.weak("AI アプリの登録を確認中…");
+            ui.weak(crate::i18n::tr("AI アプリの登録を確認中…"));
         });
     }
     for (enabled, destination) in registered
@@ -181,7 +183,9 @@ fn draw_contents(
         });
         button(ui, Destination::Guide);
         fixed_scope(ui, "description", |ui| {
-            ui.weak("AI アプリに mIV を登録すると、この版のマニュアルを引いて答えます");
+            ui.weak(crate::i18n::tr(
+                "AI アプリに mIV を登録すると、この版のマニュアルを引いて答えます",
+            ));
         });
     }
     selected

@@ -8938,9 +8938,8 @@ fn selection_info_parent_location_label(item: &GridItem) -> Option<String> {
         | GridItem::ZipFile(path)
         | GridItem::PdfFile(path)
         | GridItem::SearchContainer { path, .. }
-        | GridItem::ConvertibleArchive { path, .. } => {
-            short_path_name(path.parent()?).map(|name| format!("親フォルダ名 {name}"))
-        }
+        | GridItem::ConvertibleArchive { path, .. } => short_path_name(path.parent()?)
+            .map(|name| format!("{} {name}", crate::i18n::tr("親フォルダ名"))),
         GridItem::ZipImage {
             zip_path,
             entry_name,
@@ -8950,7 +8949,7 @@ fn selection_info_parent_location_label(item: &GridItem) -> Option<String> {
                 label.push_str(" > ");
                 label.push_str(parent);
             }
-            Some(format!("親フォルダ名 {label}"))
+            Some(format!("{} {label}", crate::i18n::tr("親フォルダ名")))
         }
         GridItem::ZipDir {
             zip_path,
@@ -8962,15 +8961,13 @@ fn selection_info_parent_location_label(item: &GridItem) -> Option<String> {
                 label.push_str(" > ");
                 label.push_str(parent);
             }
-            Some(format!("親フォルダ名 {label}"))
+            Some(format!("{} {label}", crate::i18n::tr("親フォルダ名")))
         }
-        GridItem::PdfPage { pdf_path, .. } => {
-            short_path_name(pdf_path).map(|name| format!("親フォルダ名 {name}"))
-        }
+        GridItem::PdfPage { pdf_path, .. } => short_path_name(pdf_path)
+            .map(|name| format!("{} {name}", crate::i18n::tr("親フォルダ名"))),
         // ファイル名スタック: 代表画像の親フォルダ名を出す。
-        GridItem::Stack { representative, .. } => {
-            short_path_name(representative.parent()?).map(|name| format!("親フォルダ名 {name}"))
-        }
+        GridItem::Stack { representative, .. } => short_path_name(representative.parent()?)
+            .map(|name| format!("{} {name}", crate::i18n::tr("親フォルダ名"))),
         GridItem::CollectionPlaceholder { .. } => None,
     }
 }
@@ -23783,10 +23780,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             && let Some(last_read) =
                 reading_history_last_read_text(entry, self.settings.details_timestamp_show_seconds)
         {
-            lines.push(format!("最終閲覧 {last_read}"));
+            lines.push(format!("{} {last_read}", crate::i18n::tr("最終閲覧")));
         }
         if show_progress && let Some(progress) = reading_history_progress_text(entry) {
-            lines.push(format!("閲覧位置 {progress}"));
+            lines.push(format!("{} {progress}", crate::i18n::tr("閲覧位置")));
         }
         (!lines.is_empty()).then_some(lines)
     }
@@ -23809,7 +23806,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         };
         // 閲覧履歴は複数フォルダ / ドライブの項目が混在するため、場所 (フルパス) を
         // 先頭に出して同名の項目を判別できるようにする。
-        let mut lines = vec![format!("場所 {}", entry.path.display())];
+        let mut lines = vec![format!(
+            "{} {}",
+            crate::i18n::tr("場所"),
+            entry.path.display()
+        )];
         if let Some(extra) = self.reading_history_tooltip_lines(idx) {
             lines.extend(extra);
         }
@@ -26410,7 +26411,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         checked_indices.retain(|&index| self.smart_folder_rule_qualifies_index(index));
         checked_indices.sort_unstable();
         if checked_indices.len() > 1 {
-            let mut lines = vec![format!("{} 個選択", checked_indices.len())];
+            let mut lines = vec![format!(
+                "{} {}",
+                checked_indices.len(),
+                crate::i18n::tr("個選択")
+            )];
             if self.settings.thumb_tooltip_show_file_size {
                 let includes_folder = checked_indices
                     .iter()
@@ -26427,13 +26432,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 });
                 if let Some(total_size) = total_size.filter(|_| has_files) {
                     lines.push(format!(
-                        "合計サイズ {}{}",
+                        "{} {}{}",
+                        crate::i18n::tr("合計サイズ"),
                         crate::ui_helpers::format_details_size(
                             total_size,
                             self.settings.details_size_display_mode,
                         ),
                         if includes_folder {
-                            " (フォルダを除く)"
+                            crate::i18n::tr(" (フォルダを除く)")
                         } else {
                             ""
                         }
@@ -26463,8 +26469,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         if let Some(row) = bookmark_row {
             lines.push(format!(
-                "位置 {}   登録日時 {}",
+                "{} {}   {} {}",
+                crate::i18n::tr("位置"),
                 row.position_label(),
+                crate::i18n::tr("登録日時"),
                 format_details_mtime(
                     row.created_at_ms.div_euclid(1000),
                     self.settings.details_timestamp_show_seconds,
@@ -26473,7 +26481,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         if let Some(rated_at_ms) = self.rating_view_row(idx).and_then(|row| row.rated_at_ms) {
             lines.push(format!(
-                "★設定時刻 {}",
+                "{} {}",
+                crate::i18n::tr("★設定時刻"),
                 format_details_mtime(
                     rated_at_ms.div_euclid(1000),
                     self.settings.details_timestamp_show_seconds,
@@ -26484,7 +26493,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             && let Some(applied_at_ms) = self.tag_view_applied_at_ms(idx)
         {
             lines.push(format!(
-                "タグ付与時刻 {}",
+                "{} {}",
+                crate::i18n::tr("タグ付与時刻"),
                 format_details_mtime(
                     applied_at_ms.div_euclid(1000),
                     self.settings.details_timestamp_show_seconds,
@@ -26496,7 +26506,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let mut full_location_line = None;
         if self.settings.thumb_tooltip_show_kind {
             fields.push(format!(
-                "種類 {}",
+                "{} {}",
+                crate::i18n::tr("種類"),
                 details_kind_label(
                     item,
                     self.archive_source_override.as_deref(),
@@ -26512,7 +26523,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 page_count.as_str()
             };
-            fields.push(format!("ページ数 {display}"));
+            fields.push(format!("{} {display}", crate::i18n::tr("ページ数")));
         }
         if self.settings.thumb_tooltip_show_file_size {
             let size = self
@@ -26530,7 +26541,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 "-".to_string()
             };
-            fields.push(format!("サイズ {text}"));
+            fields.push(format!("{} {text}", crate::i18n::tr("サイズ")));
         }
         if self.settings.thumb_tooltip_show_modified {
             let text = self
@@ -26543,7 +26554,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 })
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| "-".to_string());
-            fields.push(format!("更新 {text}"));
+            fields.push(format!("{} {text}", crate::i18n::tr("更新")));
         }
         if self.settings.thumb_tooltip_show_image_dimensions
             && matches!(
@@ -26565,7 +26576,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                 }
             };
-            fields.push(format!("画像 {text}"));
+            fields.push(format!("{} {text}", crate::i18n::tr("画像")));
         }
         if self.settings.thumb_tooltip_show_video_duration
             && matches!(item, GridItem::Video(_) | GridItem::Audio(_))
@@ -26576,7 +26587,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 duration_text.as_str()
             };
-            fields.push(format!("長さ {display}"));
+            fields.push(format!("{} {display}", crate::i18n::tr("長さ")));
         }
         if self.settings.thumb_tooltip_show_video_dimensions && matches!(item, GridItem::Video(_)) {
             let text = self.details_video_dims_text(idx);
@@ -26585,7 +26596,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 text.replace('x', " × ")
             };
-            fields.push(format!("動画 {text}"));
+            fields.push(format!("{} {text}", crate::i18n::tr("動画")));
         }
         if self.settings.thumb_tooltip_show_video_codec
             && matches!(item, GridItem::Video(_) | GridItem::Audio(_))
@@ -26596,7 +26607,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 codec_text.as_str()
             };
-            fields.push(format!("コーデック {display}"));
+            fields.push(format!("{} {display}", crate::i18n::tr("コーデック")));
         }
         if self.settings.thumb_tooltip_show_created {
             let created_text = self.details_created_text(idx);
@@ -26605,7 +26616,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 created_text.as_str()
             };
-            fields.push(format!("作成 {display}"));
+            fields.push(format!("{} {display}", crate::i18n::tr("作成")));
         }
         if self.settings.thumb_tooltip_show_location {
             if let Some(location) = selection_info_parent_location_label(item) {
@@ -26614,11 +26625,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         if self.settings.thumb_tooltip_show_full_location {
             if let Some(row) = bookmark_row {
-                full_location_line = Some(format!("場所 {}", row.source_path().display()));
+                full_location_line = Some(format!(
+                    "{} {}",
+                    crate::i18n::tr("場所"),
+                    row.source_path().display()
+                ));
             } else if let Some(path) = self.facet_place_path_for_item(item) {
                 let location = self.facet_place_label_for_path(&path);
                 if !location.is_empty() {
-                    full_location_line = Some(format!("場所 {location}"));
+                    full_location_line = Some(format!("{} {location}", crate::i18n::tr("場所")));
                 }
             }
         }
