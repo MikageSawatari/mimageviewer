@@ -1047,9 +1047,9 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
   アプリ終了後、使い捨てフォルダのログを確認する (上書き URL の根拠は上の HTTP アクセスログ、使用経路の根拠は worker / perf ログを使う)。
 
   ```powershell
-  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\mimageviewer.log -Encoding UTF8 -Tail 200
-  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\trt-worker.log -Encoding UTF8 -Tail 200
-  Select-String -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\perf_events.jsonl -Encoding UTF8 -Pattern '"route":"trt"|trt_fallback_dml'
+  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\v2\mimageviewer.log -Encoding UTF8 -Tail 200
+  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\v2\trt-worker.log -Encoding UTF8 -Tail 200
+  Select-String -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\v2\perf_events.jsonl -Encoding UTF8 -Pattern '"route":"trt"|trt_fallback_dml'
   ```
 
   使用 EP・失敗の有無は worker ログと [設計 §7.3](mangajanai-trt-948-plan.md) の bench 証拠を突き合わせ、ログが無いことだけで成功としない。
