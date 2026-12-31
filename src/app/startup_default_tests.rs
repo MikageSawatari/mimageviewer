@@ -1093,7 +1093,7 @@ fn tray_start_1417_registration_failure_during_quit_keeps_hidden() {
 }
 
 #[test]
-fn tray_start_1417b_tray_off_restores_before_controller_drop_unless_quitting() {
+fn tray_start_1417b_tray_off_restores_before_hiding_icon_unless_quitting() {
     for quitting in [false, true] {
         let mut app = fixture();
         let ctx = egui::Context::default();
@@ -1109,7 +1109,7 @@ fn tray_start_1417b_tray_off_restores_before_controller_drop_unless_quitting() {
             app.sync_tray_with_settings(ctx)
         });
         assert_eq!(app.window_visible, !quitting);
-        assert!(app.tray_controller.is_none());
+        assert!(!app.tray_controller.as_ref().unwrap().wants_icon());
         assert!(!app.tray_residency_available());
         assert_eq!(
             output.viewport_output[&egui::ViewportId::ROOT]
