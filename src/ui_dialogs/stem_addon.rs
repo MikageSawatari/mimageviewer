@@ -450,7 +450,7 @@ fn draw_dialog(
     let screen = ctx.content_rect();
     let margin = 16.0;
     egui::Window::new(title(kind))
-        .id(egui::Id::new(("stem_model_dialog", kind.directory())))
+        .id(egui::Id::unique(("stem_model_dialog", kind.directory())))
         .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)

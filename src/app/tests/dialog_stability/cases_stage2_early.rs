@@ -472,21 +472,21 @@ pub(super) fn cases() -> Vec<Case> {
     out.push(case(
         "stem_1406_cache_manager",
         "stem_cache_manager",
-        || egui::Id::new("stem_cache_manager"),
+        || egui::Id::unique("stem_cache_manager"),
         "分けた音のキャッシュ管理",
         |app, _| app.stem_cache_ui.dialog_stability_prepare(false),
     ));
     out.push(case(
         "stem_1406_cache_confirm",
         "stem_cache_manager",
-        || egui::Id::new("stem_cache_delete_confirm"),
+        || egui::Id::unique("stem_cache_delete_confirm"),
         "分けた音のキャッシュをすべて削除しますか？",
         |app, _| app.stem_cache_ui.dialog_stability_prepare(true),
     ));
     out.push(case(
         "stem_1406_model_confirm",
         "stem_model_setup",
-        || egui::Id::new(("stem_model_dialog", "stem-vocal")),
+        || egui::Id::unique(("stem_model_dialog", "stem-vocal")),
         "歌だけの追加モデル",
         |app, _| app.stem_setup.dialog_stability_confirm(),
     ));

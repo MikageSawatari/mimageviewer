@@ -401,7 +401,7 @@ fn draw_manager(ctx: &egui::Context, state: &mut Manager, limit: u64, escape: bo
     let confirming = matches!(state, Manager::Confirm(_, _));
 
     egui::Window::new("分けた音のキャッシュ管理")
-        .id(egui::Id::new("stem_cache_manager"))
+        .id(egui::Id::unique("stem_cache_manager"))
         .order(egui::Order::Foreground)
         .open(&mut open)
         .close_button_enabled(!confirming)
@@ -443,7 +443,7 @@ fn draw_manager(ctx: &egui::Context, state: &mut Manager, limit: u64, escape: bo
             }
         });
     if let Manager::Confirm(_, deletion) = state {
-        super::steady_modal::steady_modal(ctx, egui::Id::new("stem_cache_delete_confirm")).show(ctx, |ui| {
+        super::steady_modal::steady_modal(ctx, egui::Id::unique("stem_cache_delete_confirm")).show(ctx, |ui| {
                 ui.heading("キャッシュを削除");
                 match deletion {
                     Deletion::Missing(ids) => {
@@ -624,7 +624,7 @@ mod tests {
     use super::*;
     use crate::os_theme::ResolvedTheme;
     use crate::stem::store::{SaveOutcome, StemKey};
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     use std::path::PathBuf;
 
     fn receive<T>(rx: Receiver<T>) -> T {
