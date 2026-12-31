@@ -48,6 +48,7 @@ fn options(cache_dir: &Path, policy: CachePolicy) -> AudioThumbnailOptions {
             cache_book_cover_only: false,
         },
         raw_executor: None,
+        cancel: None,
     }
 }
 
@@ -632,6 +633,7 @@ fn avif_corrupt_sidecar_falls_back_to_valid_mp3_apic() {
             &sidecar,
             32,
             options.raw_executor.as_ref().unwrap(),
+            None,
         )
         .unwrap_err();
         assert!(
@@ -649,4 +651,19 @@ fn avif_corrupt_sidecar_falls_back_to_valid_mp3_apic() {
         assert_eq!(pixels.source_dims, (3, 2));
     }
     assert!(!catalog_path(&path, &options).exists());
+}
+
+#[test]
+fn editor_sidecar_cancelled_before_decode() {
+    let executor = crate::raw::RawDevelopExecutor::new(1).unwrap();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert!(matches!(
+        crate::thumb_loader::decode_image_for_thumb_with_dims(
+            Path::new("missing.psd"),
+            32,
+            &executor,
+            Some(&cancel)
+        ),
+        Err(crate::raw::RawError::Cancelled)
+    ));
 }

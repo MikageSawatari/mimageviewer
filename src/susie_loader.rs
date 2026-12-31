@@ -1600,14 +1600,14 @@ fn encode_decode_file_request(path: &Path) -> Vec<u8> {
     buf
 }
 
-// Includes the length prefix and payload header of crates/susie-worker/src/protocol.rs.
-const MAX_SUSIE_FRAME_BYTES: usize = 256 * 1024 * 1024;
+// Includes the payload header, excluding the four-byte length prefix of crates/susie-worker/src/protocol.rs.
+const MAX_SUSIE_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
 fn validate_decode_bytes_request_len(hint: usize, bytes: usize) -> std::io::Result<()> {
     if hint > usize::from(u16::MAX)
-        || 11usize
+        || 7usize
             .checked_add(hint)
             .and_then(|n| n.checked_add(bytes))
-            .is_none_or(|n| n > MAX_SUSIE_FRAME_BYTES)
+            .is_none_or(|n| n > MAX_SUSIE_PAYLOAD_BYTES)
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1618,8 +1618,8 @@ fn validate_decode_bytes_request_len(hint: usize, bytes: usize) -> std::io::Resu
 }
 #[test]
 fn editor_susie_frame_limit() {
-    assert!(validate_decode_bytes_request_len(7, MAX_SUSIE_FRAME_BYTES - 18).is_ok());
-    assert!(validate_decode_bytes_request_len(7, MAX_SUSIE_FRAME_BYTES - 17).is_err());
+    assert!(validate_decode_bytes_request_len(7, MAX_SUSIE_PAYLOAD_BYTES - 14).is_ok());
+    assert!(validate_decode_bytes_request_len(7, MAX_SUSIE_PAYLOAD_BYTES - 13).is_err());
     assert!(validate_decode_bytes_request_len(65536, 0).is_err());
     assert!(validate_decode_bytes_request_len(1, usize::MAX).is_err());
 }

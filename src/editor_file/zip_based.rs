@@ -261,13 +261,13 @@ pub(super) fn plan(
 pub(super) fn decode(
     reader: &mut (impl Read + Seek),
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<Raster> {
+    let cancel = ticket.cancel;
     let mut zip = Archive::open(reader, cancel)?;
     let e = zip.find(b"mergedimage.png", cancel)?;
     let dims = png_dims(&zip.header(e, b"mergedimage.png")?, limits)?;
-    let _permit = GATE.acquire(dims, e.size, workload, cancel)?;
+    ticket.ensure(dims, e.size)?;
     let bytes = zip.read(e, b"mergedimage.png", MAX_PNG, cancel)?;
     if png_dims(&bytes, limits)? != dims {
         return Err(Error::Corrupt);
@@ -281,9 +281,9 @@ pub(super) fn preview(
     reader: &mut (impl Read + Seek),
     kra: bool,
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<Raster> {
+    let cancel = ticket.cancel;
     let mut zip = Archive::open(reader, cancel)?;
     let (name, xml): (&[u8], &[u8]) = if kra {
         (b"preview.png", b"maindoc.xml")
@@ -292,7 +292,7 @@ pub(super) fn preview(
     };
     let e = zip.find(name, cancel)?;
     let dims = png_dims(&zip.header(e, name)?, limits)?;
-    let _permit = GATE.acquire(dims, e.size, workload, cancel)?;
+    ticket.ensure(dims, e.size)?;
     let bytes = zip.read(e, name, MAX_PNG, cancel)?;
     if png_dims(&bytes, limits)? != dims {
         return Err(Error::Corrupt);

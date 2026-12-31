@@ -1,5 +1,6 @@
-//! Shared primary -> WIC boundary. AVIF selection lives here, including fakes.
-//! Susie admission/priority remains with each existing caller.
+//! One owner for the decode order: builtin -> WIC -> Susie -> embedded picture.
+//! `chain` alone checks cancellation between steps and holds the memory permit of
+//! an editor picture. Callers only choose whether Susie runs and pass their flags.
 use crate::avif_decoder::Workload;
 pub use crate::editor_file::EmbeddedPreview;
 use crate::editor_file::{self, Error as EditorError};
@@ -8,17 +9,14 @@ use std::io::{self, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 /// A read-only handle whose identity is already established by the caller.
-/// Fallback decoders share one byte snapshot of the verified handle.
+/// The chain owns the fallback byte snapshot.
 pub struct OpenedFile {
     file: std::fs::File,
-    bytes: std::cell::OnceCell<io::Result<Vec<u8>>>,
+    input_cap: u64,
 }
 impl OpenedFile {
-    pub fn new(file: std::fs::File) -> Self {
-        Self {
-            file,
-            bytes: std::cell::OnceCell::new(),
-        }
+    pub fn new(file: std::fs::File, input_cap: u64) -> Self {
+        Self { file, input_cap }
     }
     pub(crate) fn metadata_bytes(&self, cancel: Option<&AtomicBool>) -> io::Result<Vec<u8>> {
         const METADATA_PREFIX_BYTES: u64 = 1024 * 1024;
@@ -30,18 +28,23 @@ impl OpenedFile {
             cancel,
         )
     }
-    pub(crate) fn bytes(&self, cancel: Option<&AtomicBool>) -> io::Result<&[u8]> {
+    pub(crate) fn bytes(&self, cancel: Option<&AtomicBool>) -> io::Result<Vec<u8>> {
         if cancelled(cancel) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        self.bytes
-            .get_or_init(|| {
-                let mut file = &self.file;
-                file.rewind()?;
-                read_bytes(&mut file, None, cancel)
-            })
-            .as_deref()
-            .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+        let mut file = &self.file;
+        if file.metadata()?.len() > self.input_cap {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "encoded source exceeds input cap",
+            ));
+        }
+        file.rewind()?;
+        read_bytes(
+            &mut file,
+            Some(usize::try_from(self.input_cap).unwrap_or(usize::MAX)),
+            cancel,
+        )
     }
 }
 fn read_bytes(
@@ -104,17 +107,11 @@ impl Source<'_> {
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
     }
 
-    fn input_copy_len(&self, copy_path: bool) -> u64 {
+    fn input_len(&self) -> u64 {
         match self {
             Self::Bytes { bytes, .. } => bytes.len() as u64,
-            Self::Handle { file, .. } => match file.bytes.get() {
-                Some(Ok(bytes)) => bytes.len() as u64,
-                _ => file.file.metadata().map(|m| m.len()).unwrap_or(u64::MAX),
-            },
-            Self::Path(path) if copy_path => {
-                std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX)
-            }
-            Self::Path(_) => 0,
+            Self::Handle { file, .. } => file.file.metadata().map(|m| m.len()).unwrap_or(0),
+            Self::Path(path) => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
         }
     }
     fn is_editor(&self) -> bool {
@@ -183,7 +180,10 @@ pub fn builtin_dimensions(
         }
         Source::Bytes { bytes, .. } => bytes,
         Source::Handle { file, .. } => match file.bytes(cancel) {
-            Ok(bytes) => bytes,
+            Ok(bytes) => {
+                owned = bytes;
+                &owned
+            }
             Err(e) => return Some(Err(e.into())),
         },
     };
@@ -224,9 +224,9 @@ impl Decoded {
             Source::Bytes { bytes, .. } => {
                 crate::thumb_loader::apply_exif_orientation_from_bytes(self.image, bytes)
             }
-            Source::Handle { file, .. } => match file.bytes(None) {
+            Source::Handle { file, .. } => match file.metadata_bytes(None) {
                 Ok(bytes) => {
-                    crate::thumb_loader::apply_exif_orientation_from_bytes(self.image, bytes)
+                    crate::thumb_loader::apply_exif_orientation_from_bytes(self.image, &bytes)
                 }
                 Err(_) => self.image,
             },
@@ -238,9 +238,8 @@ pub(crate) trait Backend {
     fn editor(
         &self,
         source: Source<'_>,
-        workload: Workload,
         budget: Option<u64>,
-        cancel: Option<&AtomicBool>,
+        ticket: &mut editor_file::Ticket<'_>,
     ) -> Result<editor_file::Raster, EditorError>;
     fn avif(
         &self,
@@ -253,18 +252,36 @@ pub(crate) trait Backend {
         source: Source<'_>,
         budget: Option<u64>,
         cancel: Option<&AtomicBool>,
-    ) -> Option<image::DynamicImage>;
+    ) -> io::Result<Option<image::DynamicImage>>;
+    fn susie(&self, source: Source<'_>, step: &SusieStep) -> io::Result<image::DynamicImage> {
+        match source {
+            Source::Path(path) => {
+                crate::susie_loader::decode_file(path, step.priority, step.cancel.clone())
+            }
+            Source::Bytes { bytes, hint } => {
+                crate::susie_loader::decode_bytes(hint, bytes, step.priority, step.cancel.clone())
+            }
+            Source::Handle { .. } => unreachable!("chain materializes verified handle"),
+        }
+    }
+    fn preview(
+        &self,
+        source: Source<'_>,
+        budget: Option<u64>,
+        ticket: &mut editor_file::Ticket<'_>,
+    ) -> Result<editor_file::Raster, EditorError> {
+        editor_decode(source, budget, ticket, true)
+    }
 }
 pub(crate) struct System;
 impl Backend for System {
     fn editor(
         &self,
         source: Source<'_>,
-        workload: Workload,
         budget: Option<u64>,
-        cancel: Option<&AtomicBool>,
+        ticket: &mut editor_file::Ticket<'_>,
     ) -> Result<editor_file::Raster, EditorError> {
-        editor_decode(source, workload, budget, cancel, false)
+        editor_decode(source, budget, ticket, false)
     }
 
     fn avif(
@@ -278,7 +295,7 @@ impl Backend for System {
                 crate::avif_decoder::decode_path_bounded(path, workload, budget.unwrap_or(u64::MAX))
             }
             Source::Handle { file, .. } => crate::avif_decoder::decode_bytes_bounded(
-                file.bytes(None).map_err(|e| {
+                &file.bytes(None).map_err(|e| {
                     crate::avif_decoder::Error::local(
                         crate::avif_decoder::Stage::Read,
                         e.to_string(),
@@ -299,28 +316,15 @@ impl Backend for System {
         source: Source<'_>,
         budget: Option<u64>,
         cancel: Option<&AtomicBool>,
-    ) -> Option<image::DynamicImage> {
-        match (source, budget) {
-            (Source::Handle { file, .. }, Some(budget)) => {
-                crate::wic_decoder::decode_to_dynamic_image_from_bytes_bounded(
-                    file.bytes(cancel).ok()?,
-                    source.extension(),
-                    budget,
-                )
-            }
-            (Source::Handle { file, .. }, None) => {
-                crate::wic_decoder::decode_to_dynamic_image_from_bytes(
-                    file.bytes(cancel).ok()?,
-                    source.extension(),
-                )
-            }
+    ) -> io::Result<Option<image::DynamicImage>> {
+        Ok(match (source, budget) {
+            (Source::Handle { .. }, _) => unreachable!("chain materializes verified handle"),
             (Source::Path(path), Some(budget)) if source.is_editor() => {
                 let bytes = read_bytes(
-                    &mut std::fs::File::open(path).ok()?,
+                    &mut std::fs::File::open(path)?,
                     Some(512 * 1024 * 1024),
                     cancel,
-                )
-                .ok()?;
+                )?;
                 crate::wic_decoder::decode_to_dynamic_image_from_bytes_bounded(
                     &bytes,
                     source.extension(),
@@ -345,7 +349,7 @@ impl Backend for System {
                     budget,
                 )
             }),
-        }
+        })
     }
 }
 
@@ -364,18 +368,17 @@ fn editor_image_error(error: EditorError) -> image::ImageError {
 }
 fn editor_decode(
     source: Source<'_>,
-    workload: Workload,
     budget: Option<u64>,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut editor_file::Ticket<'_>,
     preview: bool,
 ) -> Result<editor_file::Raster, EditorError> {
     let start = std::time::Instant::now();
     let limits = editor_file::Limits::new(budget);
     let result = source.with_reader(|mut reader| {
         if preview {
-            editor_file::embedded_preview(&mut reader, source.extension(), limits, workload, cancel)
+            editor_file::embedded_preview(&mut reader, source.extension(), limits, ticket)
         } else {
-            editor_file::decode(&mut reader, source.extension(), limits, workload, cancel)
+            editor_file::decode(&mut reader, source.extension(), limits, ticket)
         }
     });
     if crate::perf::is_enabled() {
@@ -413,43 +416,6 @@ fn editor_raster(raster: editor_file::Raster) -> Decoded {
         decoder: DecodeSource::Native,
     }
 }
-/// For callers that intentionally never run Susie. Every editor fallback has the same output budget.
-pub(crate) fn preview_after_failure(
-    source: Source<'_>,
-    workload: Workload,
-    budget: Option<u64>,
-    cancel: Option<&AtomicBool>,
-    error: image::ImageError,
-) -> image::ImageResult<Decoded> {
-    preview_after_failure_with(source, cancel, error, || {
-        editor_decode(source, workload, budget, cancel, true)
-    })
-}
-fn preview_after_failure_with(
-    source: Source<'_>,
-    cancel: Option<&AtomicBool>,
-    error: image::ImageError,
-    preview: impl FnOnce() -> Result<editor_file::Raster, EditorError>,
-) -> image::ImageResult<Decoded> {
-    if cancelled(cancel) {
-        return Err(cancel_error());
-    }
-    if !source.is_editor()
-        || matches!(&error,image::ImageError::IoError(e) if e.kind()==io::ErrorKind::Interrupted)
-    {
-        return Err(error);
-    }
-    let result = preview();
-    if cancelled(cancel) {
-        return Err(cancel_error());
-    }
-    result.map(editor_raster).map_err(|e| match e {
-        EditorError::Cancelled => cancel_error(),
-        EditorError::TooLarge => editor_image_error(e),
-        _ => error,
-    })
-}
-
 // Preserve the existing sidecar contract: corruption/limits allow embedded art,
 // while a source read failure remains a fatal I/O error. Fallbacks still run.
 fn avif_image_error(error: crate::avif_decoder::Error) -> image::ImageError {
@@ -474,19 +440,65 @@ fn cancel_error() -> image::ImageError {
         "decode cancelled",
     ))
 }
-pub(crate) fn primary_with_backend(
+pub struct SusieStep {
+    pub priority: bool,
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+#[derive(Debug)]
+pub(crate) enum ChainError {
+    Cancelled,
+    Failed {
+        primary: image::ImageError,
+        susie: Option<io::Error>,
+    },
+}
+impl ChainError {
+    pub(crate) fn into_image_error(self) -> image::ImageError {
+        match self {
+            Self::Cancelled => cancel_error(),
+            Self::Failed { primary, .. } => primary,
+        }
+    }
+}
+pub(crate) struct ChainOutput {
+    pub decoded: Decoded,
+    pub primary_failure: Option<image::ImageError>,
+}
+fn interrupted(e: &image::ImageError) -> bool {
+    matches!(e,image::ImageError::IoError(e) if e.kind()==io::ErrorKind::Interrupted)
+}
+pub(crate) fn chain(
     source: Source<'_>,
     workload: Workload,
     budget: Option<u64>,
     cancel: Option<&AtomicBool>,
-    primary: impl FnOnce() -> image::ImageResult<image::DynamicImage>,
+    susie: Option<SusieStep>,
+    native: impl FnOnce() -> image::ImageResult<image::DynamicImage>,
     backend: &impl Backend,
-) -> image::ImageResult<Decoded> {
-    if cancelled(cancel) {
-        return Err(cancel_error());
-    }
+) -> Result<ChainOutput, ChainError> {
+    let editor = source.is_editor();
     let avif = source.is_avif();
-    let primary = if avif {
+    let check = || {
+        if cancelled(cancel) {
+            Err(ChainError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    let success = |decoded| {
+        Ok(ChainOutput {
+            decoded,
+            primary_failure: None,
+        })
+    };
+    check()?;
+    let mut ticket = editor_file::Ticket::new(workload, cancel);
+    let primary = if editor {
+        backend
+            .editor(source, budget, &mut ticket)
+            .map(editor_raster)
+            .map_err(editor_image_error)
+    } else if avif {
         backend
             .avif(source, workload, budget)
             .map(|image| Decoded {
@@ -496,167 +508,163 @@ pub(crate) fn primary_with_backend(
                 preview: None,
             })
             .map_err(avif_image_error)
-    } else if source.is_editor() {
-        backend
-            .editor(source, workload, budget, cancel)
-            .map(editor_raster)
-            .map_err(editor_image_error)
     } else {
-        primary().map(|image| Decoded::legacy(image, DecodeSource::Native))
+        native().map(|image| Decoded::legacy(image, DecodeSource::Native))
     };
-    if cancelled(cancel) {
-        return Err(cancel_error());
-    }
-    let error = match primary {
-        Ok(image) => return Ok(image),
+    check()?;
+    let mut primary = match primary {
+        Ok(decoded) => return success(decoded),
         Err(e) => e,
     };
-    // Bounded primary raster admission is terminal. Corrupt pixel errors were
-    // terminal in now-playing too; only unsupported decoders can delegate.
-    if source.is_editor()
-        && matches!(&error,image::ImageError::IoError(e) if e.kind()==io::ErrorKind::Interrupted)
-    {
-        return Err(error);
+    if editor && interrupted(&primary) {
+        return Err(ChainError::Cancelled);
     }
     if budget.is_some()
         && !avif
-        && !source.is_editor()
+        && !editor
         && !matches!(
-            &error,
+            &primary,
             image::ImageError::Unsupported(_) | image::ImageError::IoError(_)
         )
     {
-        return Err(error);
+        return Err(ChainError::Failed {
+            primary,
+            susie: None,
+        });
     }
-    let started = std::time::Instant::now();
-    let wic = {
-        let _permit = if source.is_editor() {
-            editor_file::acquire_input(source.input_copy_len(budget.is_some()), workload, cancel)
-                .map_err(editor_image_error)?
-        } else {
-            None
+    let mut susie_error = None;
+    let input_len = if editor { source.input_len() } else { 0 };
+    let over_cap = matches!(source,Source::Handle{file,..} if input_len>file.input_cap);
+    if editor && !over_cap {
+        ticket
+            .ensure([0, 0], input_len)
+            .map_err(|_| ChainError::Cancelled)?;
+    }
+    check()?;
+    // Both fallback codecs borrow the same snapshot. Its lifetime ends before preview.
+    {
+        let snapshot = match source {
+            Source::Handle { .. } if over_cap => None,
+            Source::Handle { file, .. } => match file.bytes(cancel) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    return Err(ChainError::Cancelled);
+                }
+                Err(_) => None,
+            },
+            _ => None,
         };
-        backend.wic(source, budget, cancel)
-    };
-    record_backend("WIC", started, wic.is_some());
-    if cancelled(cancel) {
-        return Err(cancel_error());
+        let fallback_source = match source {
+            Source::Handle { hint, .. } => snapshot
+                .as_deref()
+                .map(|bytes| Source::Bytes { bytes, hint }),
+            _ => Some(source),
+        };
+        if let Some(fallback_source) = fallback_source {
+            check()?;
+            let started = std::time::Instant::now();
+            let wic = backend.wic(fallback_source, budget, cancel);
+            record_backend("WIC", started, wic.as_ref().is_ok_and(Option::is_some));
+            check()?;
+            if matches!(&wic,Err(e) if editor && e.kind()==io::ErrorKind::Interrupted) {
+                return Err(ChainError::Cancelled);
+            }
+            if let Ok(Some(image)) = wic {
+                return success(Decoded {
+                    image,
+                    decoder: DecodeSource::Wic,
+                    preview: None,
+                    orientation: if budget.is_some() {
+                        Orientation::Applied
+                    } else {
+                        Orientation::NeedsExif
+                    },
+                });
+            }
+            if let Some(step) = susie.as_ref() {
+                // Other formats keep their rule: only the outer flag discards a result.
+                if editor && cancelled(step.cancel.as_deref()) {
+                    return Err(ChainError::Cancelled);
+                }
+                let started = std::time::Instant::now();
+                let result = backend.susie(fallback_source, step);
+                record_backend("Susie", started, result.is_ok());
+                check()?;
+                if editor && cancelled(step.cancel.as_deref()) {
+                    return Err(ChainError::Cancelled);
+                }
+                match result {
+                    Ok(image) => {
+                        return Ok(ChainOutput {
+                            decoded: Decoded::legacy(image, DecodeSource::Susie),
+                            primary_failure: Some(primary),
+                        });
+                    }
+                    Err(e) if editor && e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(ChainError::Cancelled);
+                    }
+                    Err(e) => susie_error = Some(e),
+                }
+            }
+        }
     }
-    wic.map(|image| Decoded {
-        image,
-        decoder: DecodeSource::Wic,
-        preview: None,
-        orientation: if budget.is_some() {
-            Orientation::Applied
-        } else {
-            Orientation::NeedsExif
-        },
+    check()?;
+    if editor {
+        if susie
+            .as_ref()
+            .is_some_and(|step| cancelled(step.cancel.as_deref()))
+        {
+            return Err(ChainError::Cancelled);
+        }
+        ticket.cancel = cancel.or(susie.as_ref().and_then(|step| step.cancel.as_deref()));
+        let preview = backend.preview(source, budget, &mut ticket);
+        check()?;
+        if susie
+            .as_ref()
+            .is_some_and(|step| cancelled(step.cancel.as_deref()))
+        {
+            return Err(ChainError::Cancelled);
+        }
+        match preview.map_err(editor_image_error) {
+            Ok(raster) => {
+                return Ok(ChainOutput {
+                    decoded: editor_raster(raster),
+                    primary_failure: susie.as_ref().map(|_| primary),
+                });
+            }
+            Err(e) if interrupted(&e) => return Err(ChainError::Cancelled),
+            Err(e @ image::ImageError::Limits(_)) if susie.is_none() => primary = e,
+            Err(_) => {}
+        }
+    }
+    Err(ChainError::Failed {
+        primary,
+        susie: susie_error,
     })
-    .ok_or(error)
 }
-
-pub fn primary(
+/// The public custom-native entry point also executes the entire chain.
+pub fn decode_with_native(
     source: Source<'_>,
     workload: Workload,
     budget: Option<u64>,
     cancel: Option<&AtomicBool>,
-    primary: impl FnOnce() -> image::ImageResult<image::DynamicImage>,
+    susie: Option<SusieStep>,
+    native: impl FnOnce() -> image::ImageResult<image::DynamicImage>,
 ) -> image::ImageResult<Decoded> {
-    primary_with_backend(source, workload, budget, cancel, primary, &System)
+    chain(source, workload, budget, cancel, susie, native, &System)
+        .map(|out| out.decoded)
+        .map_err(ChainError::into_image_error)
 }
+/// Susie-only extension fast path.
 pub fn susie(
     source: Source<'_>,
     priority: bool,
     cancel: Option<Arc<AtomicBool>>,
-) -> std::io::Result<Decoded> {
-    susie_with_context(
-        source,
-        priority,
-        cancel.clone(),
-        cancel.as_deref(),
-        Workload::Background,
-    )
-}
-pub(crate) fn susie_with_context(
-    source: Source<'_>,
-    priority: bool,
-    cancel: Option<Arc<AtomicBool>>,
-    outer_cancel: Option<&AtomicBool>,
-    workload: Workload,
 ) -> io::Result<Decoded> {
-    let cancel_flag = || cancelled(outer_cancel) || cancelled(cancel.as_deref());
-    susie_then_preview(
-        cancel_flag,
-        || {
-            let started = std::time::Instant::now();
-            let flag = outer_cancel.or(cancel.as_deref());
-            let _permit = if source.is_editor() {
-                editor_file::acquire_input(source.input_copy_len(false), workload, flag)
-                    .map_err(|_| io::Error::from(io::ErrorKind::Interrupted))?
-            } else {
-                None
-            };
-            let result = match source {
-                Source::Path(path) => {
-                    crate::susie_loader::decode_file(path, priority, cancel.clone())
-                }
-                Source::Handle { file, hint } => file.bytes(flag).and_then(|bytes| {
-                    crate::susie_loader::decode_bytes(hint, bytes, priority, cancel.clone())
-                }),
-                Source::Bytes { bytes, hint } => {
-                    crate::susie_loader::decode_bytes(hint, bytes, priority, cancel.clone())
-                }
-            };
-            record_backend("Susie", started, result.is_ok());
-            result
-        },
-        |error| {
-            if !source.is_editor() {
-                return Err(error);
-            }
-            editor_decode(
-                source,
-                workload,
-                None,
-                outer_cancel.or(cancel.as_deref()),
-                true,
-            )
-            .map(editor_raster)
-            .map_err(|e| {
-                if matches!(e, EditorError::Cancelled) {
-                    io::Error::from(io::ErrorKind::Interrupted)
-                } else {
-                    error
-                }
-            })
-        },
-    )
-}
-fn susie_then_preview(
-    cancelled: impl Fn() -> bool,
-    susie: impl FnOnce() -> io::Result<image::DynamicImage>,
-    preview: impl FnOnce(io::Error) -> io::Result<Decoded>,
-) -> io::Result<Decoded> {
-    if cancelled() {
-        return Err(io::Error::from(io::ErrorKind::Interrupted));
-    }
-    let decoded = susie();
-    if cancelled() {
-        return Err(io::Error::from(io::ErrorKind::Interrupted));
-    }
-    let result = decoded
-        .map(|image| Decoded::legacy(image, DecodeSource::Susie))
-        .or_else(|e| {
-            if e.kind() == io::ErrorKind::Interrupted {
-                Err(e)
-            } else {
-                preview(e)
-            }
-        });
-    if cancelled() {
-        return Err(io::Error::from(io::ErrorKind::Interrupted));
-    }
-    result
+    let started = std::time::Instant::now();
+    let result = System.susie(source, &SusieStep { priority, cancel });
+    record_backend("Susie", started, result.is_ok());
+    result.map(|image| Decoded::legacy(image, DecodeSource::Susie))
 }
 pub(crate) fn record_backend(decoder: &str, started: std::time::Instant, success: bool) {
     if crate::perf::is_enabled() {
@@ -694,42 +702,23 @@ pub fn decode_with_susie_cancel(
     cancel: Option<&Arc<AtomicBool>>,
     susie_cancel: Option<Arc<AtomicBool>>,
 ) -> image::ImageResult<Decoded> {
-    let result = primary(
+    decode_with_native(
         source,
         workload,
         None,
         cancel.map(Arc::as_ref),
+        Some(SusieStep {
+            priority,
+            cancel: susie_cancel,
+        }),
         || match source {
             Source::Path(path) => image::open(path),
             Source::Bytes { bytes, .. } => image::load_from_memory(bytes),
             Source::Handle { file, .. } => {
-                image::load_from_memory(file.bytes(cancel.map(Arc::as_ref))?)
+                image::load_from_memory(&file.bytes(cancel.map(Arc::as_ref))?)
             }
         },
-    );
-    after_primary(result, cancel.map(Arc::as_ref), || {
-        susie_with_context(
-            source,
-            priority,
-            susie_cancel,
-            cancel.map(Arc::as_ref),
-            workload,
-        )
-    })
-}
-fn after_primary(
-    primary: image::ImageResult<Decoded>,
-    cancel: Option<&AtomicBool>,
-    susie: impl FnOnce() -> io::Result<Decoded>,
-) -> image::ImageResult<Decoded> {
-    primary.or_else(|primary|{
-        if cancelled(cancel)||matches!(&primary,image::ImageError::IoError(e) if e.kind()==io::ErrorKind::Interrupted){return Err(cancel_error());}
-        let result=susie().map_err(|_|primary);
-        if cancelled(cancel) {
-            return Err(cancel_error());
-        }
-        result
-    })
+    )
 }
 
 #[cfg(test)]
@@ -745,9 +734,8 @@ mod tests {
         fn editor(
             &self,
             _: Source<'_>,
-            _: Workload,
             _: Option<u64>,
-            _: Option<&AtomicBool>,
+            _: &mut editor_file::Ticket<'_>,
         ) -> Result<editor_file::Raster, EditorError> {
             panic!("AVIF must not enter editor decoder")
         }
@@ -767,9 +755,9 @@ mod tests {
             _: Source<'_>,
             _: Option<u64>,
             _: Option<&AtomicBool>,
-        ) -> Option<image::DynamicImage> {
+        ) -> io::Result<Option<image::DynamicImage>> {
             self.wic_calls.fetch_add(1, Ordering::Relaxed);
-            None
+            Ok(None)
         }
     }
     #[test]
@@ -781,7 +769,7 @@ mod tests {
                 avif_calls: AtomicUsize::new(0),
                 wic_calls: AtomicUsize::new(0),
             };
-            let result = primary_with_backend(
+            let result = chain(
                 Source::Bytes {
                     bytes: b"",
                     hint: "page.avif",
@@ -789,12 +777,11 @@ mod tests {
                 Workload::Background,
                 None,
                 Some(&cancel),
+                None,
                 || panic!("image crate must not handle AVIF"),
                 &backend,
             );
-            assert!(
-                matches!(result, Err(image::ImageError::IoError(error)) if error.kind() == std::io::ErrorKind::Interrupted)
-            );
+            assert!(matches!(result, Err(ChainError::Cancelled)));
             assert_eq!(
                 backend.avif_calls.load(Ordering::Relaxed),
                 usize::from(!initially_cancelled)
@@ -817,7 +804,7 @@ mod avif_regression_tests {
             bytes: &bytes,
             hint: "",
         };
-        let decoded = primary(source, Workload::Background, None, None, || {
+        let decoded = decode_with_native(source, Workload::Background, None, None, None, || {
             panic!("image primary must not run")
         })
         .unwrap();
@@ -852,12 +839,29 @@ mod editor_tests {
     use super::*;
     use std::cell::RefCell;
     struct EditorBackend<'a> {
-        calls: &'a RefCell<Vec<&'static str>>,
-        editor_ok: bool,
-        wic_ok: bool,
+        calls: RefCell<Vec<&'static str>>,
         cancel: &'a AtomicBool,
         cancel_at: Option<&'static str>,
+        success_at: Option<&'static str>,
+        large: bool,
         limit: bool,
+        observed: RefCell<Vec<Vec<u8>>>,
+        replace_path: Option<&'a Path>,
+    }
+    impl EditorBackend<'_> {
+        fn step(&self, name: &'static str) -> bool {
+            self.calls.borrow_mut().push(name);
+            if self.cancel_at == Some(name) {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            self.success_at == Some(name)
+        }
+        fn raster() -> editor_file::Raster {
+            editor_file::Raster {
+                image: image::DynamicImage::new_rgba8(1, 1),
+                preview: Some(EmbeddedPreview { original: None }),
+            }
+        }
     }
     impl Backend for EditorBackend<'_> {
         fn avif(
@@ -871,188 +875,287 @@ mod editor_tests {
         fn editor(
             &self,
             _: Source<'_>,
-            _: Workload,
             _: Option<u64>,
-            _: Option<&AtomicBool>,
+            ticket: &mut editor_file::Ticket<'_>,
         ) -> Result<editor_file::Raster, EditorError> {
-            self.calls.borrow_mut().push("editor");
-            if self.cancel_at == Some("editor") {
-                self.cancel.store(true, Ordering::Relaxed);
+            if self.large {
+                ticket.ensure([8000, 8000], 0)?;
             }
-            if self.limit {
-                return Err(EditorError::TooLarge);
-            }
-            if self.editor_ok {
-                Ok(editor_file::Raster {
-                    image: image::DynamicImage::new_rgba8(1, 1),
-                    preview: None,
-                })
+            if self.step("editor") {
+                Ok(Self::raster())
+            } else if self.limit {
+                Err(EditorError::TooLarge)
             } else {
                 Err(EditorError::NoComposite)
             }
         }
         fn wic(
             &self,
-            _: Source<'_>,
+            source: Source<'_>,
             _: Option<u64>,
             _: Option<&AtomicBool>,
-        ) -> Option<image::DynamicImage> {
-            self.calls.borrow_mut().push("wic");
-            if self.cancel_at == Some("wic") {
-                self.cancel.store(true, Ordering::Relaxed);
+        ) -> io::Result<Option<image::DynamicImage>> {
+            if let Source::Bytes { bytes, .. } = source {
+                self.observed.borrow_mut().push(bytes.to_vec());
             }
-            self.wic_ok.then(|| image::DynamicImage::new_rgba8(1, 1))
+            if let Some(path) = self.replace_path {
+                std::fs::write(path, b"changed").unwrap();
+            }
+            let hit = self.step("wic");
+            if self.cancel_at == Some("wic-interrupted") {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(hit.then(|| Self::raster().image))
+        }
+        fn susie(&self, source: Source<'_>, _: &SusieStep) -> io::Result<image::DynamicImage> {
+            if let Source::Bytes { bytes, .. } = source {
+                self.observed.borrow_mut().push(bytes.to_vec());
+            }
+            if self.step("susie") {
+                Ok(Self::raster().image)
+            } else if self.cancel_at == Some("interrupted") {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Err(io::Error::other("miss"))
+            }
+        }
+        fn preview(
+            &self,
+            _: Source<'_>,
+            _: Option<u64>,
+            ticket: &mut editor_file::Ticket<'_>,
+        ) -> Result<editor_file::Raster, EditorError> {
+            if self.large {
+                ticket.ensure([8000, 8000], 0)?;
+            }
+            if self.step("preview") {
+                Ok(Self::raster())
+            } else {
+                Err(EditorError::NoComposite)
+            }
+        }
+    }
+    fn fake(cancel: &AtomicBool) -> EditorBackend<'_> {
+        EditorBackend {
+            calls: RefCell::new(Vec::new()),
+            cancel,
+            cancel_at: None,
+            success_at: None,
+            large: false,
+            limit: false,
+            observed: RefCell::new(Vec::new()),
+            replace_path: None,
+        }
+    }
+    fn run(
+        source: Source<'_>,
+        workload: Workload,
+        budget: Option<u64>,
+        susie: bool,
+        backend: &EditorBackend<'_>,
+    ) -> Result<ChainOutput, ChainError> {
+        chain(
+            source,
+            workload,
+            budget,
+            Some(backend.cancel),
+            susie.then_some(SusieStep {
+                priority: false,
+                cancel: None,
+            }),
+            || panic!("editor dispatch"),
+            backend,
+        )
+    }
+    const TINY: Source<'static> = Source::Bytes {
+        bytes: b"x",
+        hint: "page.psd",
+    };
+    #[test]
+    fn editor_chain_order_and_cancellation() {
+        for budget in [None, Some(4)] {
+            for susie in [false, true] {
+                let steps = if susie {
+                    vec!["editor", "wic", "susie", "preview"]
+                } else {
+                    vec!["editor", "wic", "preview"]
+                };
+                for (i, &step) in steps.iter().enumerate() {
+                    for cancel_in_step in [false, true] {
+                        let cancel = AtomicBool::new(false);
+                        let mut backend = fake(&cancel);
+                        backend.limit = budget.is_some();
+                        if cancel_in_step {
+                            backend.cancel_at = Some(step);
+                        } else {
+                            backend.success_at = Some(step);
+                        }
+                        let result = run(TINY, Workload::Background, budget, susie, &backend);
+                        if cancel_in_step {
+                            assert!(matches!(result, Err(ChainError::Cancelled)));
+                        } else {
+                            assert!(result.is_ok());
+                        }
+                        assert_eq!(&*backend.calls.borrow(), &steps[..=i]);
+                    }
+                }
+                let cancel = AtomicBool::new(false);
+                let mut backend = fake(&cancel);
+                backend.limit = true;
+                assert!(matches!(
+                    run(TINY, Workload::Background, budget, susie, &backend),
+                    Err(ChainError::Failed {
+                        primary: image::ImageError::Limits(_),
+                        ..
+                    })
+                ));
+                assert_eq!(*backend.calls.borrow(), steps);
+            }
         }
     }
     #[test]
-    fn editor_fallback_order_and_cancellation() {
-        for (editor_ok, wic_ok, susie_ok, cancel_at, limit, expected) in [
-            (true, false, false, None, false, vec!["editor"]),
-            (false, true, false, None, false, vec!["editor", "wic"]),
-            (
-                false,
-                false,
-                true,
-                None,
-                false,
-                vec!["editor", "wic", "susie"],
-            ),
-            (
-                false,
-                false,
-                false,
-                None,
-                false,
-                vec!["editor", "wic", "susie", "preview"],
-            ),
-            (false, false, false, Some("editor"), false, vec!["editor"]),
-            (
-                false,
-                false,
-                false,
-                Some("wic"),
-                false,
-                vec!["editor", "wic"],
-            ),
-            (
-                false,
-                false,
-                false,
-                Some("susie"),
-                false,
-                vec!["editor", "wic", "susie"],
-            ),
-            (false, true, false, None, true, vec!["editor", "wic"]),
-            (
-                false,
-                false,
-                false,
-                None,
-                true,
-                vec!["editor", "wic", "preview"],
-            ),
+    fn editor_chain_interrupted_susie_skips_preview() {
+        let cancel = AtomicBool::new(false);
+        let mut backend = fake(&cancel);
+        backend.cancel_at = Some("interrupted");
+        assert!(matches!(
+            run(TINY, Workload::Background, None, true, &backend),
+            Err(ChainError::Cancelled)
+        ));
+        assert_eq!(*backend.calls.borrow(), ["editor", "wic", "susie"]);
+        assert!(!cancel.load(Ordering::Relaxed));
+        let mut backend = fake(&cancel);
+        backend.cancel_at = Some("wic-interrupted");
+        assert!(matches!(
+            run(TINY, Workload::Background, None, true, &backend),
+            Err(ChainError::Cancelled)
+        ));
+        assert_eq!(*backend.calls.borrow(), ["editor", "wic"]);
+    }
+    #[test]
+    fn editor_chain_single_permit_released() {
+        for workload in [
+            Workload::Background,
+            Workload::FullscreenPrefetch,
+            Workload::Display,
         ] {
-            let calls = RefCell::new(Vec::new());
-            let cancel = AtomicBool::new(false);
-            let backend = EditorBackend {
-                calls: &calls,
-                editor_ok,
-                wic_ok,
-                cancel: &cancel,
-                cancel_at,
-                limit,
-            };
-            let source = Source::Bytes {
-                bytes: b"",
-                hint: "page.psd",
-            };
-            let result = primary_with_backend(
+            for (success_at, cancel_at) in [
+                (Some("preview"), None),
+                (None, None),
+                (None, Some("preview")),
+            ] {
+                let cancel = AtomicBool::new(false);
+                let mut backend = fake(&cancel);
+                backend.large = true;
+                backend.success_at = success_at;
+                backend.cancel_at = cancel_at;
+                let before = editor_file::test_acquisitions();
+                let held = editor_file::test_held();
+                let result = run(TINY, workload, None, true, &backend);
+                assert_eq!(result.is_ok(), success_at.is_some());
+                assert_eq!(
+                    *backend.calls.borrow(),
+                    ["editor", "wic", "susie", "preview"]
+                );
+                assert_eq!(
+                    editor_file::test_acquisitions() - before,
+                    usize::from(matches!(workload, Workload::Background))
+                );
+                assert_eq!(editor_file::test_held(), held);
+            }
+        }
+    }
+    #[test]
+    fn editor_chain_preserves_non_editor_budget_and_order() {
+        let cancel = AtomicBool::new(false);
+        let source = Source::Bytes {
+            bytes: b"x",
+            hint: "page.png",
+        };
+        for budget in [None, Some(4)] {
+            let mut backend = fake(&cancel);
+            backend.success_at = Some("susie");
+            let result = chain(
                 source,
                 Workload::Background,
-                limit.then_some(4),
+                budget,
                 Some(&cancel),
-                || panic!("image crate must not run"),
+                Some(SusieStep {
+                    priority: false,
+                    cancel: None,
+                }),
+                || Err(editor_image_error(EditorError::TooLarge)),
                 &backend,
             );
-            let result = if limit {
-                result.or_else(|error| {
-                    preview_after_failure_with(source, Some(&cancel), error, || {
-                        calls.borrow_mut().push("preview");
-                        Err(EditorError::NoComposite)
+            if budget.is_some() {
+                assert!(matches!(
+                    result,
+                    Err(ChainError::Failed {
+                        primary: image::ImageError::Limits(_),
+                        susie: None
                     })
-                })
+                ));
+                assert!(backend.calls.borrow().is_empty());
             } else {
-                after_primary(result, Some(&cancel), || {
-                    susie_then_preview(
-                        || cancelled(Some(&cancel)),
-                        || {
-                            calls.borrow_mut().push("susie");
-                            if cancel_at == Some("susie") {
-                                cancel.store(true, Ordering::Relaxed);
-                            }
-                            if susie_ok {
-                                Ok(image::DynamicImage::new_rgba8(1, 1))
-                            } else {
-                                Err(io::Error::other("failed"))
-                            }
-                        },
-                        |_| {
-                            calls.borrow_mut().push("preview");
-                            Ok(editor_raster(editor_file::Raster {
-                                image: image::DynamicImage::new_rgba8(1, 1),
-                                preview: Some(EmbeddedPreview { original: None }),
-                            }))
-                        },
-                    )
-                })
-            };
-            if limit && !wic_ok {
-                assert!(matches!(result, Err(image::ImageError::Limits(_))));
+                assert!(result.is_ok());
+                assert_eq!(*backend.calls.borrow(), ["wic", "susie"]);
             }
-            assert_eq!(*calls.borrow(), expected);
         }
     }
     #[test]
-    fn editor_budget_preview_after_limits() {
-        let calls = RefCell::new(Vec::new());
+    fn editor_chain_keeps_non_editor_interrupt_and_susie_flag_rules() {
+        // An interrupted builtin read still reaches Susie, and a raised Susie flag
+        // alone does not discard a finished picture. Both predate editor files.
         let cancel = AtomicBool::new(false);
-        let backend = EditorBackend {
-            calls: &calls,
-            editor_ok: false,
-            wic_ok: false,
-            cancel: &cancel,
-            cancel_at: None,
-            limit: true,
-        };
-        let source = Source::Bytes {
-            bytes: b"",
-            hint: "page.psd",
-        };
-        let result = primary_with_backend(
-            source,
+        let mut backend = fake(&cancel);
+        backend.success_at = Some("susie");
+        let result = chain(
+            Source::Bytes {
+                bytes: b"x",
+                hint: "page.png",
+            },
             Workload::Background,
-            Some(4),
+            None,
             Some(&cancel),
-            || panic!("editor dispatch"),
+            Some(SusieStep {
+                priority: false,
+                cancel: Some(Arc::new(AtomicBool::new(true))),
+            }),
+            || Err(cancel_error()),
             &backend,
         );
-        let decoded = result
-            .or_else(|error| {
-                preview_after_failure_with(source, Some(&cancel), error, || {
-                    calls.borrow_mut().push("preview");
-                    Ok(editor_file::Raster {
-                        image: image::DynamicImage::new_rgba8(1, 1),
-                        preview: Some(EmbeddedPreview { original: None }),
-                    })
-                })
-            })
-            .unwrap();
-        assert!(decoded.preview.is_some());
-        assert_eq!(*calls.borrow(), ["editor", "wic", "preview"]);
-        cancel.store(true, Ordering::Relaxed);
-        assert!(
-            matches!(preview_after_failure_with(source,Some(&cancel),editor_image_error(EditorError::TooLarge),||panic!("cancelled")),Err(image::ImageError::IoError(e)) if e.kind()==io::ErrorKind::Interrupted)
+        assert!(result.is_ok());
+        assert_eq!(*backend.calls.borrow(), ["wic", "susie"]);
+    }
+    #[test]
+    fn editor_chain_handle_snapshot_and_cap() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let path = dir.path().join("page.psd");
+        std::fs::write(&path, b"first").unwrap();
+        let file = OpenedFile::new(std::fs::File::open(&path).unwrap(), 5);
+        let source = Source::Handle {
+            file: &file,
+            hint: "page.psd",
+        };
+        let cancel = AtomicBool::new(false);
+        let mut backend = fake(&cancel);
+        backend.replace_path = Some(&path);
+        backend.success_at = Some("preview");
+        assert!(run(source, Workload::Background, None, true, &backend).is_ok());
+        assert_eq!(
+            *backend.observed.borrow(),
+            [b"first".to_vec(), b"first".to_vec()]
         );
+        assert_eq!(
+            *backend.calls.borrow(),
+            ["editor", "wic", "susie", "preview"]
+        );
+        assert!(file.bytes(None).is_err());
+        assert!(read_bytes(&mut Cursor::new(b"changed"), Some(5), None).is_err());
+        let backend = fake(&cancel);
+        assert!(run(source, Workload::Background, None, true, &backend).is_err());
+        assert_eq!(*backend.calls.borrow(), ["editor", "preview"]);
+        assert!(backend.observed.borrow().is_empty());
     }
     #[test]
     fn editor_verified_handle_metadata_prefix_and_cancel() {
@@ -1060,9 +1163,8 @@ mod editor_tests {
         let path = dir.path().join("metadata.psd");
         let data = vec![7; 1024 * 1024 + 1];
         std::fs::write(&path, &data).unwrap();
-        let file = OpenedFile::new(std::fs::File::open(&path).unwrap());
+        let file = OpenedFile::new(std::fs::File::open(&path).unwrap(), u64::from(u32::MAX));
         assert_eq!(file.metadata_bytes(None).unwrap(), data[..1024 * 1024]);
-        assert!(file.bytes.get().is_none());
         let cancel = AtomicBool::new(true);
         assert_eq!(
             file.bytes(Some(&cancel)).unwrap_err().kind(),
@@ -1081,9 +1183,14 @@ mod editor_tests {
             let path = dir.path().join(format!("fixture.{ext}"));
             std::fs::write(&path, &bytes).unwrap();
             let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-            let out = primary(Source::Path(&path), Workload::Display, None, None, || {
-                panic!("editor dispatch")
-            })
+            let out = decode_with_native(
+                Source::Path(&path),
+                Workload::Display,
+                None,
+                None,
+                None,
+                || panic!("editor dispatch"),
+            )
             .unwrap();
             assert_eq!(out.image.into_rgba8().into_raw(), [12, 34, 56, 255]);
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -1096,9 +1203,14 @@ mod editor_tests {
         let bytes = crate::editor_file::tests::psd_fixture();
         std::fs::write(&path, &bytes).unwrap();
         let original_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
-        let decoded = primary(Source::Path(&path), Workload::Display, None, None, || {
-            panic!("editor dispatch")
-        })
+        let decoded = decode_with_native(
+            Source::Path(&path),
+            Workload::Display,
+            None,
+            None,
+            None,
+            || panic!("editor dispatch"),
+        )
         .unwrap();
         assert_eq!(decoded.orientation, Orientation::Applied);
         assert_eq!(decoded.image.into_rgba8().into_raw(), [12, 34, 56, 255]);
@@ -1107,7 +1219,7 @@ mod editor_tests {
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             original_mtime
         );
-        let file = OpenedFile::new(std::fs::File::open(&path).unwrap());
+        let file = OpenedFile::new(std::fs::File::open(&path).unwrap(), u64::from(u32::MAX));
         let unrelated = dir.path().join("unrelated.psd");
         std::fs::write(&unrelated, b"not the verified file").unwrap();
         let source = Source::Handle {
@@ -1120,7 +1232,7 @@ mod editor_tests {
                 .unwrap(),
             (1, 1)
         );
-        let decoded = primary(source, Workload::Display, None, None, || {
+        let decoded = decode_with_native(source, Workload::Display, None, None, None, || {
             panic!("editor dispatch")
         })
         .unwrap();

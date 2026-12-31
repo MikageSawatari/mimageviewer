@@ -133,6 +133,7 @@ fn audio_idle_upgrade_cache_revisit_keeps_embedded_art_and_source_policy() {
         cache_dir: cache_dir.clone(),
         cache_decision: decision,
         raw_executor: None,
+        cancel: None,
     };
     crate::audio_thumbnail::generate_with_options(
         &path,

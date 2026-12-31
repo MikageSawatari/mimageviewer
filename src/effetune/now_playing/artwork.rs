@@ -398,11 +398,12 @@ fn normalize(bytes: &[u8], extension: &str, cancel: &AtomicBool) -> Result<Encod
         bytes: input,
         hint: &hint,
     };
-    let decoded = crate::image_decode::primary(
+    let decoded = crate::image_decode::decode_with_native(
         source,
         crate::avif_decoder::Workload::Background,
         Some(metadata::DECODE_BUDGET),
         Some(cancel),
+        None,
         || {
             let Some(format) = format else {
                 return Err(image::ImageError::IoError(std::io::Error::other(
@@ -437,15 +438,6 @@ fn normalize(bytes: &[u8], extension: &str, cancel: &AtomicBool) -> Result<Encod
             })
         },
     )
-    .or_else(|e| {
-        crate::image_decode::preview_after_failure(
-            source,
-            crate::avif_decoder::Workload::Background,
-            Some(metadata::DECODE_BUDGET),
-            Some(cancel),
-            e,
-        )
-    })
     .map_err(|e| match e {
         image::ImageError::Limits(_) => "raster exceeds decode budget".to_owned(),
         error => error.to_string(),

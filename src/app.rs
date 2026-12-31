@@ -64655,21 +64655,33 @@ impl App {
                             img_path.display()
                         ));
                     }
-                    (
-                        crate::thumb_loader::decode_image_for_thumb(
-                            img_path,
-                            display_px,
-                            &raw_executor,
-                        )
-                        .unwrap_or_else(|error| {
+                    let ci = match crate::thumb_loader::decode_image_for_thumb(
+                        img_path,
+                        display_px,
+                        &raw_executor,
+                        Some(&cancel),
+                    ) {
+                        Ok(image) => image,
+                        Err(crate::raw::RawError::Cancelled) => {
+                            remaining.push(PendingVideo {
+                                idx,
+                                request_id,
+                                path,
+                                file_size,
+                                retries,
+                                next_attempt: now,
+                            });
+                            break;
+                        }
+                        Err(error) => {
                             crate::logger::log(format!(
                                 "video thumb override RAW decode failed {}: {error}",
                                 img_path.display()
                             ));
                             None
-                        }),
-                        "override",
-                    )
+                        }
+                    };
+                    (ci, "override")
                 } else {
                     let (img, diag) = crate::video_thumb::get_video_thumbnail(&path, thumb_size);
                     // 失敗ケースだけ Shell の生データをログする (毎回出すと動画多数の

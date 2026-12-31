@@ -102,10 +102,11 @@ pub(crate) fn decode_cover_auto_analysis_image(
                     None
                 }
             }
-            Source::Handle { file, .. } => file
-                .bytes(cancel.map(Arc::as_ref))
-                .ok()
-                .filter(|bytes| bytes.len() as u64 <= MAX_TURBOJPEG_INPUT_SIZE),
+            Source::Handle { file, .. } => {
+                owned = file.bytes(cancel.map(Arc::as_ref)).unwrap_or_default();
+                (!owned.is_empty() && owned.len() as u64 <= MAX_TURBOJPEG_INPUT_SIZE)
+                    .then_some(owned.as_slice())
+            }
             Source::Bytes { .. } => None,
         };
         if let Some(bytes) = bytes {
@@ -161,9 +162,9 @@ pub(crate) fn decode_cover_auto_analysis_image(
             if crate::editor_format::is_editor_ext(source.extension()) {
                 Default::default()
             } else {
-                file.bytes(cancel.map(Arc::as_ref))
+                file.metadata_bytes(cancel.map(Arc::as_ref))
                     .ok()
-                    .map(metadata::from_bytes)
+                    .map(|bytes| metadata::from_bytes(&bytes))
                     .unwrap_or_default()
             }
         }
@@ -209,11 +210,15 @@ fn decode_native_metadata_path(
 ) -> Result<CoverAutoAnalysis, CoverAutoAnalysisError> {
     let source = Source::Path(path);
     let mut metadata = None;
-    let decoded = crate::image_decode::primary(
+    let decoded = crate::image_decode::decode_with_native(
         source,
         crate::avif_decoder::Workload::Background,
         None,
         cancel.map(Arc::as_ref),
+        Some(crate::image_decode::SusieStep {
+            priority: false,
+            cancel: cancel.cloned(),
+        }),
         || {
             let mut decoder = image::ImageReader::open(path)
                 .map_err(crate::cover_auto_sample::source_read_error)?
@@ -223,12 +228,6 @@ fn decode_native_metadata_path(
             image::DynamicImage::from_decoder(decoder)
         },
     )
-    .or_else(|primary| {
-        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-            return Err(primary);
-        }
-        crate::image_decode::susie(source, false, cancel.cloned()).map_err(|_| primary)
-    })
     .map_err(|error| CoverAutoAnalysisError::from_image(error, cancel))?;
     check_cancel(cancel)?;
     let mut metadata = metadata.unwrap_or_default();
@@ -501,9 +500,9 @@ mod tests {
                     Source::Path(path) => read_exif_orientation(path),
                     Source::Bytes { bytes, .. } => read_exif_orientation_from_bytes(bytes),
                     Source::Handle { file, .. } => file
-                        .bytes(None)
+                        .metadata_bytes(None)
                         .ok()
-                        .map(read_exif_orientation_from_bytes)
+                        .map(|bytes| read_exif_orientation_from_bytes(&bytes))
                         .unwrap_or(1),
                 };
                 let expected = crate::image_decode::decode(

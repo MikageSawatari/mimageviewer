@@ -807,6 +807,7 @@ impl ThumbnailEngine {
                             &sidecar.logical,
                             target_px,
                             raw_executor,
+                            Some(&cancellation.flag()),
                         )
                         .map(|image| image.is_some())
                     };
@@ -864,6 +865,7 @@ impl ThumbnailEngine {
             admission,
             target_px,
             &|| cancellation.is_cancelled(),
+            Some(cancellation.flag()),
         )
         .map_err(|error| match error {
             crate::audio_thumbnail::AudioThumbnailError::Canceled => error_response(

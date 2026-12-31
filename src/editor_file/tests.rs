@@ -1,4 +1,23 @@
 use super::*;
+fn decode(
+    r: &mut (impl Read + Seek),
+    ext: &str,
+    limits: Limits,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+) -> Result<Raster> {
+    super::decode(r, ext, limits, &mut Ticket::new(workload, cancel))
+}
+fn embedded_preview(
+    r: &mut (impl Read + Seek),
+    ext: &str,
+    limits: Limits,
+    workload: Workload,
+    cancel: Option<&AtomicBool>,
+) -> Result<Raster> {
+    super::embedded_preview(r, ext, limits, &mut Ticket::new(workload, cancel))
+}
+
 use std::io::Write;
 
 pub(crate) const PNG: &[u8] = &[
@@ -902,6 +921,60 @@ fn editor_psd_linear_alpha_unmatting() {
         assert!(p[..3].iter().all(|&c| c <= 2), "{p:?}");
         assert_eq!(p[3], 128);
     }
+}
+#[test]
+fn editor_psd_linear_alpha_precision_and_budget() {
+    let layer = [0, 0, 0, 2, 255, 255, 0, 0, 0, 0];
+    let make = |colors: &[f32], alpha: Option<f32>| {
+        let mut raw = vec![0, 0];
+        for &color in colors {
+            raw.extend(color.to_be_bytes());
+        }
+        if let Some(a) = alpha {
+            raw.extend(a.to_be_bytes());
+        }
+        psd(
+            1,
+            [1, 1],
+            (colors.len() + usize::from(alpha.is_some())) as u16,
+            32,
+            if colors.len() == 1 { 1 } else { 3 },
+            &[],
+            &[],
+            if alpha.is_some() { &layer } else { &[] },
+            &raw,
+        )
+    };
+    for colors in [&[1. / 512.][..], &[1. / 512., 0.25, 1.][..]] {
+        assert_eq!(
+            pixels(&make(colors, Some(1.)), "psd"),
+            pixels(&make(colors, None), "psd")
+        );
+    }
+    let colored = make(&[0.625, 0.75, 1.], Some(0.5));
+    let pixel = pixels(&colored, "psd");
+    assert_eq!(pixel, [137, 188, 255, 128]);
+    assert_eq!(pixels(&make(&[1., 1., 1.], Some(0.)), "psd"), [0, 0, 0, 0]);
+    assert!(matches!(
+        decode(
+            &mut Cursor::new(&colored),
+            "psd",
+            Limits::new(Some(9)),
+            Workload::Display,
+            None
+        ),
+        Err(Error::TooLarge)
+    ));
+    assert!(
+        decode(
+            &mut Cursor::new(&colored),
+            "psd",
+            Limits::new(Some(10)),
+            Workload::Display,
+            None
+        )
+        .is_ok()
+    );
 }
 #[test]
 fn editor_psd_prediction_16_bit_carry_rows_and_channels() {

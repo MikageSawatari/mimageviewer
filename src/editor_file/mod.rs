@@ -120,46 +120,40 @@ pub fn plan(
     reader.rewind()?;
     let dimensions = match ext.to_ascii_lowercase().as_str() {
         "psd" | "psb" => psd::plan(reader, limits, cancel)?,
-        "clip" => clip::plan(reader, limits, workload, cancel)?,
+        "clip" => clip::plan(reader, limits, &mut Ticket::new(workload, cancel))?,
         "kra" | "ora" => zip_based::plan(reader, limits, cancel)?,
         _ => return Err(Error::NotFormat),
     };
     Ok(Plan { dimensions })
 }
-pub fn decode(
+pub(crate) fn decode(
     reader: &mut (impl Read + Seek),
     ext: &str,
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<Raster> {
-    checkpoint(cancel)?;
+    checkpoint(ticket.cancel)?;
     reader.rewind()?;
     match ext.to_ascii_lowercase().as_str() {
-        "psd" | "psb" => psd::decode(reader, limits, workload, cancel),
-        "clip" => clip::decode(reader, limits, workload, cancel),
-        "kra" | "ora" => zip_based::decode(reader, limits, workload, cancel),
+        "psd" | "psb" => psd::decode(reader, limits, ticket),
+        "clip" => clip::decode(reader, limits, ticket),
+        "kra" | "ora" => zip_based::decode(reader, limits, ticket),
         _ => Err(Error::NotFormat),
     }
 }
-pub fn embedded_preview(
+pub(crate) fn embedded_preview(
     reader: &mut (impl Read + Seek),
     ext: &str,
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<Raster> {
-    checkpoint(cancel)?;
+    checkpoint(ticket.cancel)?;
     reader.rewind()?;
     match ext.to_ascii_lowercase().as_str() {
-        "psd" | "psb" => psd::preview(reader, limits, workload, cancel),
-        "kra" | "ora" => zip_based::preview(
-            reader,
-            ext.eq_ignore_ascii_case("kra"),
-            limits,
-            workload,
-            cancel,
-        ),
+        "psd" | "psb" => psd::preview(reader, limits, ticket),
+        "kra" | "ora" => {
+            zip_based::preview(reader, ext.eq_ignore_ascii_case("kra"), limits, ticket)
+        }
         _ => Err(Error::NoComposite),
     }
 }
@@ -183,6 +177,8 @@ impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut count = self.0.count.lock().unwrap_or_else(|e| e.into_inner());
         *count -= 1;
+        #[cfg(test)]
+        TEST_HELD.with(|n| n.set(n.get() - 1));
         self.0.ready.notify_one();
     }
 }
@@ -209,7 +205,10 @@ impl Gate {
             if *count < BACKGROUND_PERMITS {
                 *count += 1;
                 #[cfg(test)]
-                TEST_ACQUISITIONS.with(|count| count.set(count.get() + 1));
+                {
+                    TEST_ACQUISITIONS.with(|count| count.set(count.get() + 1));
+                    TEST_HELD.with(|n| n.set(n.get() + 1));
+                }
                 return Ok(Some(Permit(self)));
             }
             count = self
@@ -222,15 +221,37 @@ impl Gate {
 }
 #[cfg(test)]
 thread_local! {
+    static TEST_HELD:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};
     static TEST_INPUT_THRESHOLD:std::cell::Cell<Option<u64>>=const{std::cell::Cell::new(None)};
     static TEST_ACQUISITIONS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};
 }
-pub(crate) fn acquire_input(
-    input_bytes: u64,
+pub(crate) struct Ticket<'a> {
     workload: Workload,
-    cancel: Option<&AtomicBool>,
-) -> Result<Option<Permit<'static>>> {
-    GATE.acquire([0, 0], input_bytes, workload, cancel)
+    pub(crate) cancel: Option<&'a AtomicBool>,
+    held: Option<Permit<'static>>,
+}
+impl<'a> Ticket<'a> {
+    pub(crate) fn new(workload: Workload, cancel: Option<&'a AtomicBool>) -> Self {
+        Self {
+            workload,
+            cancel,
+            held: None,
+        }
+    }
+    pub(crate) fn ensure(&mut self, dims: [u32; 2], input_bytes: u64) -> Result<()> {
+        if self.held.is_none() {
+            self.held = GATE.acquire(dims, input_bytes, self.workload, self.cancel)?;
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+pub(crate) fn test_acquisitions() -> usize {
+    TEST_ACQUISITIONS.with(|n| n.get())
+}
+#[cfg(test)]
+pub(crate) fn test_held() -> usize {
+    TEST_HELD.with(|n| n.get())
 }
 fn read_chunks(r: &mut impl Read, bytes: &mut [u8], cancel: Option<&AtomicBool>) -> Result<()> {
     for chunk in bytes.chunks_mut(64 * 1024) {

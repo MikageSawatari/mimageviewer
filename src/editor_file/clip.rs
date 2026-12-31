@@ -231,32 +231,28 @@ fn with_preview<T>(db: &Connection, run: impl FnOnce(&[u8]) -> Result<T>) -> Res
 pub(super) fn plan(
     r: &mut (impl Read + Seek),
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<[u32; 2]> {
+    let cancel = ticket.cancel;
     let (pos, size) = sql_chunk(r, cancel)?;
-    let mut _permit = acquire_input(size, workload, cancel)?;
+    ticket.ensure([0, 0], size)?;
     let db = db(r, pos, size, cancel)?;
     let dims = with_preview(&db, |b| png_dims(b, limits))?;
-    if _permit.is_none() {
-        _permit = GATE.acquire(dims, 0, workload, cancel)?;
-    }
+    ticket.ensure(dims, 0)?;
     Ok(dims)
 }
 pub(super) fn decode(
     r: &mut (impl Read + Seek),
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<Raster> {
+    let cancel = ticket.cancel;
     let (pos, size) = sql_chunk(r, cancel)?;
-    let mut _permit = acquire_input(size, workload, cancel)?;
+    ticket.ensure([0, 0], size)?;
     let db = db(r, pos, size, cancel)?;
     let dims = with_preview(&db, |b| png_dims(b, limits))?;
     let original = original(&db);
-    if _permit.is_none() {
-        _permit = GATE.acquire(dims, 0, workload, cancel)?;
-    }
+    ticket.ensure(dims, 0)?;
     let image = with_preview(&db, |b| png_admitted(b, limits, cancel))?;
     let preview = original
         .filter(|[w, h]| *w > image.width() || *h > image.height())

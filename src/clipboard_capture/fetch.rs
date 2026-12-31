@@ -920,9 +920,8 @@ fn decode_fetched(path: &Path) -> Result<(image::DynamicImage, String), String> 
                 fn editor(
                     &self,
                     _: crate::image_decode::Source<'_>,
-                    _: crate::avif_decoder::Workload,
                     _: Option<u64>,
-                    _: Option<&std::sync::atomic::AtomicBool>,
+                    _: &mut crate::editor_file::Ticket<'_>,
                 ) -> Result<crate::editor_file::Raster, crate::editor_file::Error> {
                     Err(crate::editor_file::Error::NotFormat)
                 }
@@ -944,14 +943,15 @@ fn decode_fetched(path: &Path) -> Result<(image::DynamicImage, String), String> 
                     _: crate::image_decode::Source<'_>,
                     _: Option<u64>,
                     _: Option<&std::sync::atomic::AtomicBool>,
-                ) -> Option<image::DynamicImage> {
-                    decode_wic_bounded(self.0).ok()
+                ) -> std::io::Result<Option<image::DynamicImage>> {
+                    Ok(decode_wic_bounded(self.0).ok())
                 }
             }
-            let decoded = crate::image_decode::primary_with_backend(
+            let decoded = crate::image_decode::chain(
                 source,
                 crate::avif_decoder::Workload::Background,
                 Some(1024 * 1024 * 1024),
+                None,
                 None,
                 || {
                     Err(image::ImageError::Unsupported(
@@ -963,7 +963,8 @@ fn decode_fetched(path: &Path) -> Result<(image::DynamicImage, String), String> 
                 },
                 &FetchBackend(path),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.into_image_error().to_string())?
+            .decoded;
             return Ok((
                 decoded.image,
                 CaptureImageKind::Avif.format().extension().into(),

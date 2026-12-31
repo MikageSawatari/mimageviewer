@@ -2624,8 +2624,9 @@ pub fn decode_image_for_thumb(
     path: &std::path::Path,
     display_px: u32,
     raw_executor: &crate::raw::RawDevelopExecutor,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Option<egui::ColorImage>, crate::raw::RawError> {
-    decode_image_for_thumb_with_dims(path, display_px, raw_executor)
+    decode_image_for_thumb_with_dims(path, display_px, raw_executor, cancel)
         .map(|result| result.map(|(image, _)| image))
 }
 
@@ -2634,13 +2635,21 @@ pub(crate) fn decode_image_for_thumb_with_dims(
     path: &Path,
     display_px: u32,
     raw_executor: &crate::raw::RawDevelopExecutor,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Option<(egui::ColorImage, (u32, u32))>, crate::raw::RawError> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(crate::raw::RawError::Cancelled);
+    }
     if crate::raw_format::is_raw_path(path) {
-        let raster = decode_raw_thumbnail_on_worker(
+        let raster = decode_raw_thumbnail_on_cancellable_worker(
             crate::raw::RawOwnedSource::Path(path.to_owned()),
             display_px,
             raw_executor,
+            cancel,
         )?;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(crate::raw::RawError::Cancelled);
+        }
         return Ok(Some((
             resize_to_display_color_image(&raster.image, display_px, Some(raster.developed_dims)),
             raster.developed_dims,
@@ -2658,6 +2667,9 @@ pub(crate) fn decode_image_for_thumb_with_dims(
                     crate::logger::log(format!(
                         "decode_image_for_thumb: DCT terminal rejection {path:?}: {msg}"
                     ));
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return Err(crate::raw::RawError::Cancelled);
+                    }
                     return Ok(None);
                 }
                 Err(DctDecodeError::Fallback(_)) => (None, None),
@@ -2673,9 +2685,14 @@ pub(crate) fn decode_image_for_thumb_with_dims(
             source,
             crate::avif_decoder::Workload::Background,
             false,
-            None,
+            cancel,
         ) {
             Ok(decoded) => Some(decoded.image),
+            Err(image::ImageError::IoError(error))
+                if error.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                return Err(crate::raw::RawError::Cancelled);
+            }
             Err(image::ImageError::IoError(error))
                 if matches!(
                     error.kind(),
@@ -2694,6 +2711,9 @@ pub(crate) fn decode_image_for_thumb_with_dims(
             Err(_) => None,
         }
     };
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(crate::raw::RawError::Cancelled);
+    }
     Ok(img.map(|img| {
         let dims = source_dims.unwrap_or((img.width(), img.height()));
         (
@@ -4081,6 +4101,7 @@ fn process_load_request_with_provider(
             cache_dir: audio.cache_dir.clone(),
             cache_decision,
             raw_executor,
+            cancel: cancel.cloned(),
         };
         let payload = match crate::audio_thumbnail::generate_with_options(
             &req.path,
@@ -7718,25 +7739,20 @@ pub(crate) fn load_one_cached(
                 .and_then(|name| name.to_str())
                 .unwrap_or(""),
         };
-        let result = if is_susie_only_ext(&ext_lower(path)) {
-            crate::image_decode::susie(source, priority, cancel.cloned())
-                .map_err(image::ImageError::IoError)
-        } else {
-            crate::image_decode::decode(
-                source,
-                crate::avif_decoder::Workload::Background,
-                priority,
-                cancel,
-            )
-        };
+        let result = crate::image_decode::decode(
+            source,
+            crate::avif_decoder::Workload::Background,
+            priority,
+            cancel,
+        );
         result.map(|decoded| {
             decode_source = decoded.decoder;
             decoded_orientation = decoded.orientation;
             if decoded.orientation == crate::image_decode::Orientation::NeedsExif {
                 byte_orientation = file
-                    .bytes(cancel.map(Arc::as_ref))
+                    .metadata_bytes(cancel.map(Arc::as_ref))
                     .ok()
-                    .map(read_exif_orientation_from_bytes)
+                    .map(|bytes| read_exif_orientation_from_bytes(&bytes))
                     .unwrap_or(1);
             }
             decoded.image
@@ -7908,11 +7924,15 @@ pub(crate) fn load_one_cached(
             result
         } else {
             let source = crate::image_decode::Source::Path(path);
-            crate::image_decode::primary(
+            crate::image_decode::decode_with_native(
                 source,
                 crate::avif_decoder::Workload::Background,
                 None,
                 cancel.map(Arc::as_ref),
+                Some(crate::image_decode::SusieStep {
+                    priority,
+                    cancel: cancel.cloned(),
+                }),
                 || {
                     image::open(path).or_else(|_| {
                         use std::io::BufReader;
@@ -7924,12 +7944,6 @@ pub(crate) fn load_one_cached(
                     })
                 },
             )
-            .or_else(|error| {
-                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                    return Err(error);
-                }
-                crate::image_decode::susie(source, priority, cancel.cloned()).map_err(|_| error)
-            })
             .map(|decoded| {
                 decode_source = decoded.decoder;
                 decoded_orientation = decoded.orientation;
@@ -10596,7 +10610,7 @@ mod tests {
         let executor = crate::raw::RawDevelopExecutor::new(1).unwrap();
         let cr2_info = crate::raw::raw_decoder::info(crate::raw::RawSource::Path(&cr2)).unwrap();
         let expected_dims = (cr2_info.developed_dims[0], cr2_info.developed_dims[1]);
-        let sidecar = decode_image_for_thumb(&cr2, 2048, &executor)
+        let sidecar = decode_image_for_thumb(&cr2, 2048, &executor, None)
             .unwrap()
             .unwrap();
         assert!(sidecar.resolution()[0].max(sidecar.resolution()[1]) <= 2048);
@@ -10610,7 +10624,7 @@ mod tests {
         image::DynamicImage::ImageRgba8(image::RgbaImage::new(2, 2))
             .save_with_format(&misleading, image::ImageFormat::Png)
             .unwrap();
-        assert!(decode_image_for_thumb(&misleading, 512, &executor).is_err());
+        assert!(decode_image_for_thumb(&misleading, 512, &executor, None).is_err());
         let catalog = crate::catalog::CatalogDb::open(temp.path(), temp.path()).unwrap();
         assert!(build_and_save_one(&cr2, &catalog, 11, 12, 2048, 75, &executor, None).is_some());
         assert_eq!(
@@ -16107,11 +16121,15 @@ pub(crate) fn decode_cache_thumbnail(
     let source = crate::image_decode::Source::Path(path);
     let decoded = match turbo_img {
         Some(img) => crate::image_decode::Decoded::legacy(img, crate::stats::DecodeSource::Native),
-        None => crate::image_decode::primary(
+        None => crate::image_decode::decode_with_native(
             source,
             crate::avif_decoder::Workload::Background,
             None,
             None,
+            Some(crate::image_decode::SusieStep {
+                priority: false,
+                cancel: None,
+            }),
             || {
                 image::open(path).or_else(|_| {
                     use std::io::BufReader;
@@ -16123,7 +16141,6 @@ pub(crate) fn decode_cache_thumbnail(
                 })
             },
         )
-        .or_else(|error| crate::image_decode::susie(source, false, None).map_err(|_| error))
         .ok()?,
     };
     let orientation = if decoded.orientation == crate::image_decode::Orientation::Applied {

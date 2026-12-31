@@ -350,14 +350,30 @@ fn srgb(x: f64) -> f64 {
 fn quant(x: f64) -> u8 {
     (x.clamp(0., 1.) * 255.).round() as u8
 }
-fn sample(
-    row: &[u8],
-    x: usize,
-    depth: u16,
-    color: bool,
-    predicted: bool,
-    linear_matted: bool,
-) -> Result<u8> {
+fn linear_sample(row: &[u8], x: usize, predicted: bool) -> Result<f64> {
+    let b = if predicted {
+        let w = row.len() / 4;
+        [
+            *row.get(x).ok_or(Error::Corrupt)?,
+            *row.get(x + w).ok_or(Error::Corrupt)?,
+            *row.get(x + w * 2).ok_or(Error::Corrupt)?,
+            *row.get(x + w * 3).ok_or(Error::Corrupt)?,
+        ]
+    } else {
+        row.get(x * 4..x * 4 + 4)
+            .ok_or(Error::Corrupt)?
+            .try_into()
+            .map_err(|_| Error::Corrupt)?
+    };
+    Ok(f64::from(f32::from_bits(u32::from_be_bytes(b))).clamp(0., 1.))
+}
+fn linear16(v: f64) -> u16 {
+    (v * 65535.).round() as u16
+}
+fn display_linear(v: u16) -> u8 {
+    quant(srgb(f64::from(v) / 65535.))
+}
+fn sample(row: &[u8], x: usize, depth: u16, color: bool, predicted: bool) -> Result<u8> {
     Ok(match depth {
         1 => {
             let set = *row.get(x / 8).ok_or(Error::Corrupt)? & (128 >> (x % 8)) != 0;
@@ -369,31 +385,12 @@ fn sample(
             ((u32::from(u16::from_be_bytes([b[0], b[1]])) * 255 + 32767) / 65535) as u8
         }
         32 => {
-            let b = if predicted {
-                let w = row.len() / 4;
-                [
-                    *row.get(x).ok_or(Error::Corrupt)?,
-                    *row.get(x + w).ok_or(Error::Corrupt)?,
-                    *row.get(x + w * 2).ok_or(Error::Corrupt)?,
-                    *row.get(x + w * 3).ok_or(Error::Corrupt)?,
-                ]
+            let v = linear_sample(row, x, predicted)?;
+            if color {
+                display_linear(linear16(v))
             } else {
-                row.get(x * 4..x * 4 + 4)
-                    .ok_or(Error::Corrupt)?
-                    .try_into()
-                    .map_err(|_| Error::Corrupt)?
-            };
-            let v = f64::from(f32::from_bits(u32::from_be_bytes(b))).clamp(0., 1.);
-            // For merged alpha, store the linear complement. Dividing the
-            // complement by the alpha undoes mixing with white; both use
-            // the same quantization, so stored 0.5 / alpha 0.5 is black.
-            quant(if color && linear_matted {
-                1. - v
-            } else if color {
-                srgb(v)
-            } else {
-                v
-            })
+                quant(v)
+            }
         }
         _ => return Err(Error::UnsupportedMode),
     })
@@ -493,6 +490,7 @@ struct Rows<'a> {
     base: usize,
     needed: usize,
     output: &'a mut [u8],
+    linear: &'a mut [u16],
     icc: Option<&'a [u8]>,
     cancel: Option<&'a AtomicBool>,
 }
@@ -531,14 +529,29 @@ impl Rows<'_> {
                     .get_mut(y * w * 4..(y + 1) * w * 4)
                     .ok_or(Error::Corrupt)?;
                 for (x, p) in line.chunks_exact_mut(4).enumerate() {
-                    let value = sample(
-                        &row,
-                        x,
-                        self.h.depth,
-                        c < self.base,
-                        compression == 3,
-                        self.needed > self.base,
-                    )?;
+                    if !self.linear.is_empty() {
+                        let i = (y * w + x) * self.base;
+                        let v = linear_sample(&row, x, compression == 3)?;
+                        if c < self.base {
+                            self.linear[i + c] = linear16(v);
+                        } else {
+                            p[3] = quant(v);
+                            for (j, out) in p[..3].iter_mut().enumerate() {
+                                let stored = self.linear[i + if self.base == 1 { 0 } else { j }];
+                                *out = if v == 0. {
+                                    0
+                                } else if v == 1. {
+                                    display_linear(stored)
+                                } else {
+                                    quant(srgb(
+                                        ((f64::from(stored) / 65535. - (1. - v)) / v).clamp(0., 1.),
+                                    ))
+                                };
+                            }
+                        }
+                        continue;
+                    }
+                    let value = sample(&row, x, self.h.depth, c < self.base, compression == 3)?;
                     if c == self.base {
                         p[3] = value;
                     } else if self.base == 1 {
@@ -580,28 +593,33 @@ impl Rows<'_> {
 pub(super) fn decode(
     r: &mut (impl Read + Seek),
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<Raster> {
-    let mut permit = None;
-    match decode_with_icc(r, limits, workload, cancel, true, &mut permit) {
-        Err(Error::IccTransform) => {
-            decode_with_icc(r, limits, workload, cancel, false, &mut permit)
-        }
+    match decode_with_icc(r, limits, ticket, true) {
+        Err(Error::IccTransform) => decode_with_icc(r, limits, ticket, false),
         result => result,
     }
 }
 fn decode_with_icc(
     r: &mut (impl Read + Seek),
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
     use_icc: bool,
-    permit: &mut Option<Permit<'static>>,
 ) -> Result<Raster> {
+    let cancel = ticket.cancel;
     checkpoint(cancel)?;
     let h = header(r, true, cancel)?;
     let (base, needed, size) = h.layout(limits)?;
+    let linear_len = if h.depth == 32 && needed > base && matches!(h.mode, 1 | 3 | 8) {
+        (size / 4).checked_mul(base).ok_or(Error::TooLarge)?
+    } else {
+        0
+    };
+    let linear_bytes = linear_len.checked_mul(2).ok_or(Error::TooLarge)?;
+    let total = size.checked_add(linear_bytes).ok_or(Error::TooLarge)?;
+    if total as u64 > limits.output_bytes {
+        return Err(Error::TooLarge);
+    }
     r.seek(SeekFrom::Start(h.composite))?;
     let compression = be16(r)?;
     let height = h.dims[1] as usize;
@@ -645,9 +663,13 @@ fn decode_with_icc(
         _ => return Err(Error::UnsupportedMode),
     };
     let data_start = r.stream_position()?;
-    if permit.is_none() {
-        *permit = GATE.acquire(h.dims, 0, workload, cancel)?;
-    }
+    ticket.ensure(
+        [
+            u32::try_from(total.div_ceil(4)).map_err(|_| Error::TooLarge)?,
+            1,
+        ],
+        linear_bytes as u64,
+    )?;
     let icc = if h.mode == 4 && use_icc {
         if let Some(res) = h.icc {
             r.seek(SeekFrom::Start(res.pos))?;
@@ -661,6 +683,11 @@ fn decode_with_icc(
         None
     };
     r.seek(SeekFrom::Start(data_start))?;
+    let mut linear = Vec::new();
+    linear
+        .try_reserve_exact(linear_len)
+        .map_err(|_| Error::TooLarge)?;
+    linear.resize(linear_len, 0u16);
     let mut output = buffer(size)?;
     for p in output.chunks_exact_mut(4) {
         p[3] = 255;
@@ -670,6 +697,7 @@ fn decode_with_icc(
         base,
         needed,
         output: &mut output,
+        linear: &mut linear,
         icc: icc.as_deref(),
         cancel,
     };
@@ -679,7 +707,7 @@ fn decode_with_icc(
     } else {
         rows.read(r, compression, lengths.as_deref())?;
     }
-    if needed > base && matches!(h.mode, 1 | 3 | 8) {
+    if needed > base && h.depth != 32 && matches!(h.mode, 1 | 3 | 8) {
         for row in output.chunks_exact_mut(h.dims[0] as usize * 4) {
             checkpoint(cancel)?;
             for p in row.chunks_exact_mut(4) {
@@ -687,8 +715,6 @@ fn decode_with_icc(
                 for c in &mut p[..3] {
                     *c = if a == 0 {
                         0
-                    } else if h.depth == 32 {
-                        quant(srgb((1. - f64::from(*c) / f64::from(a)).clamp(0., 1.)))
                     } else {
                         ((i32::from(*c) * 255 - (255 - a) * 255 + a / 2) / a).clamp(0, 255) as u8
                     };
@@ -706,9 +732,9 @@ fn decode_with_icc(
 pub(super) fn preview(
     r: &mut (impl Read + Seek),
     limits: Limits,
-    workload: Workload,
-    cancel: Option<&AtomicBool>,
+    ticket: &mut Ticket<'_>,
 ) -> Result<Raster> {
+    let cancel = ticket.cancel;
     let h = header(r, false, cancel)?;
     let (res, bgr) = h.thumb.ok_or(Error::NoComposite)?;
     r.seek(SeekFrom::Start(res.pos))?;
@@ -734,7 +760,7 @@ pub(super) fn preview(
             image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).map_err(image_error)?;
         let (w, height) = decoder.dimensions();
         limits.size([w, height], JPEG_EDGE)?;
-        let _permit = GATE.acquire([w, height], compressed, workload, cancel)?;
+        ticket.ensure([w, height], compressed)?;
         Ok(DynamicImage::from_decoder(decoder)
             .map_err(image_error)?
             .into_rgba8())

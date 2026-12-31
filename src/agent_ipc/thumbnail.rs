@@ -438,7 +438,7 @@ fn read_thumbnail(
             _ => {}
         }
         pixels = if crate::editor_format::is_editor_path(path) {
-            let file = crate::image_decode::OpenedFile::new(file);
+            let file = crate::image_decode::OpenedFile::new(file, MAX_FILE_BYTES);
             decode_editor_source(
                 crate::image_decode::Source::Handle {
                     file: &file,
@@ -487,11 +487,8 @@ fn decode_editor_source(
 ) -> Result<image::DynamicImage, ThumbnailStatus> {
     let workload = crate::avif_decoder::Workload::Background;
     let budget = Some(MAX_DECODED_BYTES);
-    crate::image_decode::primary(source, workload, budget, Some(cancel), || {
+    crate::image_decode::decode_with_native(source, workload, budget, Some(cancel), None, || {
         unreachable!("editor dispatch")
-    })
-    .or_else(|e| {
-        crate::image_decode::preview_after_failure(source, workload, budget, Some(cancel), e)
     })
     .map(|decoded| decoded.oriented(source))
     .map_err(|e| {
@@ -558,11 +555,12 @@ fn decode_bytes(
         return Err(ThumbnailStatus::Unavailable);
     }
     let source = crate::image_decode::Source::Bytes { bytes, hint };
-    crate::image_decode::primary(
+    crate::image_decode::decode_with_native(
         source,
         crate::avif_decoder::Workload::Background,
         Some(MAX_DECODED_BYTES),
         Some(cancel),
+        None,
         || {
             let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
             let mut limits = image::Limits::default();
