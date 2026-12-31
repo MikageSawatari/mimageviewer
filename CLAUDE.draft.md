@@ -2,11 +2,11 @@
 
 mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・本 (ZIP/PDF/EPUB) ビューワ。
 この文書は、**いつも守る決まりと、作業ごとに読む文書への案内**だけを置く。詳しい決まり・理由・経緯は案内先にある。
-**該当する作業を始めるときは、案内先を読む。ここの要約だけで判断しない。**
+**該当する作業を始める前に、案内先の文書を全文読む。ここの要約だけで判断しない。**
 
 ## 応答言語
 
-- **利用者への文は常に日本語で書く** (レビュー結果・調査報告・完了報告・質問・短い状況報告のすべて)。コード識別子・コマンド・ログの抜粋は原文のまま。
+- **利用者への文は常に日本語で書く** (レビュー結果・調査報告・完了報告・質問・短い状況報告のすべて)。技術用語・コード識別子・コマンド・ログの抜粋など、そのまま示すべき固有の部分は原文でよい。コミットメッセージとコード内コメントは、それぞれの今の方針に従う。
 - 5ch などの利用者報告は [docs/forum-reply-policy.md](docs/forum-reply-policy.md) に従う。スレは開かず、利用者が貼った書き込みだけを使う。頼む前に、経緯・コード・ログ・手元の検証を済ませる。「とりあえず試してもらう」を繰り返さない。
 
 ## 絶対に守ること (安全)
@@ -19,7 +19,7 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 4. **worktree の撤去は、必ず `scripts/safe-worktree-remove.ps1`。** `git worktree remove` を直接使わない。`vendor/`・`target/` を junction / symlink で共有しない (撤去の時に本体の実物が消える)。
 5. **ほかのセッションの変更を消さない**: 想定外の差分は、作業ツリーから消さず、自分のコミットから外す。`git add -A` / `git add .` を使わない。
 6. **detached viewer (F12 別ウィンドウ・複数ウィンドウ) に症状パッチを入れない**。「Detached viewer リワーク中のルール」を読む。
-7. **公開文書・コミットメッセージに書かない名前がある**: 外部ダウンローダ、特定の画像投稿サイトと基準。「公開文書の必須規則」を読む。
+7. **書かない名前がある**: 外部ダウンローダの名前・URL・使用例 (公開文書・コミットメッセージ・設計文書)。モザイク関連の UI・公開文書での、特定の画像投稿サイト名・基準名・適合の判定。「公開文書の必須規則」を読む。
 8. **持っていない観測を書かない**: 「再現しました」「確認しました」を、エージェントを主語にして書かない。「観測の出どころを落とさない」を読む。
 9. **FFmpeg の GPL build を使わない。**
 
@@ -33,12 +33,12 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 | 実装・テスト | Codex `gpt-6.2-sol` / high |
 | 独立レビュー (重要な変更) | 実装とは別の `gpt-6.3-astra` / high。再確認は原則 1 回。範囲は [codex-cli-usage.md](docs/codex-cli-usage.md)「Astra のレビューを絞る」 |
 | 独立レビュー (それ以外) | 別の会話の `gpt-6.1-sol` / xhigh と agy |
-| Codex の実装の 1 回目のレビューに付ける第 3 の意見 | agy ([agy-cli-usage.md](docs/agy-cli-usage.md)) |
-| 難しい設計・原因不明・見解の相違だけの追加確認 | `gpt-6-astra` / medium |
+| Codex の実装の、最初の独立実装レビューに毎回付ける第 3 の意見 | agy (読み取り専用、[agy-cli-usage.md](docs/agy-cli-usage.md))。実装の担当が並行で頼む。独立レビューの代わりにしない |
+| 難しい構造設計、原因未解明の不具合、設計担当とレビュー担当の重要な見解の相違に限る追加確認 | `gpt-6-astra` / medium |
 
 - Opus の確認だけで独立レビューを代えない。指摘の下調べは agy、手順どおりの作業は Sonnet に回す。
-- **所有境界・非同期・複数ウィンドウの設計は、実装の前にも**独立レビューを受ける。実装者は指示の前提をコードで確かめ、矛盾は設計担当へ返す。
-- Opus の high 超、Astra の medium 超 (追加確認)、Fable へ、自動で上げない。Fable の横断レビューは、使用量 2 倍の期間中で枠に余裕がある時だけ、大きな取り込みの前に 1 回まで。それ以外は利用者に聞く。
+- **重要な所有境界・非同期・複数ウィンドウの設計は、実装の前にも**独立レビューを受ける。実装者は指示の前提をコードで確かめ、矛盾は設計担当へ返す。
+- Opus の high 超、Astra の medium 超 (追加確認)、Fable へ、自動で上げない。Fable の横断レビューは、**Claude の使用量が 2 倍のキャンペーン中で、週の枠に余裕がある時だけ**、大きな変更の取り込み前に 1 回まで。それ以外は、その都度利用者に聞く。
 - 担当の変更は安全な区切りで行い、差分・根拠・未解決の指摘・有効な検証結果を渡す。
 
 ## 作業開始時に必読
@@ -80,7 +80,7 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 | マニュアル・製品ページ・公開文書、機能追加に伴う文書更新 | [public-wording-policies.md](docs/public-wording-policies.md) |
 | タグ / レーティングの保存、XMP | [tag-storage-and-xmp.md](docs/tag-storage-and-xmp.md) |
 | mIV Remote の不具合調査 | [remote-debugging.md](docs/remote-debugging.md) |
-| 技術スタック・ファイル構成・対応形式 | [project-reference.md](docs/project-reference.md) |
+| 技術スタック・ファイル構成・対応形式・スクリーンショット素材 | [project-reference.md](docs/project-reference.md) |
 | ツール呼び出しが生テキストで漏れた / 「CLAUDE.md の〜節」が見つからない | [claude-code-notes.md](docs/claude-code-notes.md) |
 
 ## Detached viewer リワーク中のルール
@@ -97,9 +97,9 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 
 - 直す前に、観測された失敗・守るべき不変条件・それを破ったコード経路を、ログ・テスト・コードで特定する。guard・delay・retry・追加 repaint・一括 reset・silent fallback で症状を隠さない。
 - 共有状態・複数の入口・非同期完了・複数 viewer context をまたぐ時は、再現した経路だけで終えない。producer / consumer と open / switch / close / cancel / error を列挙し、同型の経路も確かめる。
-- 排他的な状態を複数の bool / `Option` / pending で表さず、1 つの型付きの所有者へまとめる。範囲を超えるなら、症状パッチを入れずに報告する。
-- context 固有の resource (cache・texture・queue・generation・cancel token・worker など) の操作は、所有する context だけに効かせる。読み取り専用の open / close で、別 context を再ロードさせない。
-- 状態の不具合には状態遷移テスト、入力の振り分けには handler-level test、非同期・複数ウィンドウには request 相関と sibling context 不変のテストを足す。
+- 排他的な状態が複数の bool / `Option` / pending や field の有無に分かれている時は、新しい分岐を足さず、1 つの型付きの所有者へまとめることを検討する。範囲を超えるなら、症状パッチを入れずに報告する。
+- context 固有の resource (cache・texture・queue・generation・cancel token・worker など) の操作は、所有する context だけに効かせる。読み取り専用の open / close で、変更時用の失効通知や、別 context の再ロードを起こさない。
+- 状態の不具合には状態遷移テスト、入力の振り分けには handler-level test、非同期・複数ウィンドウには request 相関と sibling context 不変を確かめるテストまたはログ検査を足す。
 - キー操作の追加・変更は、言われなくても keymap 対応を検討する。通常のショートカットは `KeyAction` に足す。固定にするなら理由を `docs/keymap-spec.md` に書く。
 
 ## 設計の簡素化: 状態の組み合わせを減らす
@@ -107,7 +107,7 @@ mIV (mImageViewer) は Rust + egui の Windows 11 用画像・動画・音楽・
 全文と経緯は [dev-policy.md](docs/dev-policy.md) (2026-09-28 利用者指示)。
 
 - 割り込みや状態の組み合わせを全部扱う前に、**組み合わせそのものを減らせないか**を検討し、結果 (採った / 採らなかった理由) を設計書に書く。
-- 長い処理は**モーダル**にして割り込みを消す。設定変更では、表示中の窓を**閉じて、既存の経路で作り直す**。専用の作り直しや巻き戻しは、できない理由がある時だけ。
+- **先に検討する形**: 長い処理は**モーダル**にして割り込みを消せないか。設定変更では、表示中の窓を**閉じて、既存の経路で作り直せないか**。1 つの所有者・1 つの確定時点にまとめられないか。巻き戻しや専用の作り直しの仕組みは、これらで済まない理由がある時だけ。
 
 ### まれな失敗は既定で割り切る
 
@@ -143,10 +143,10 @@ DB・設定・キャッシュ・ファイル形式や、保存する内容の意
 全文は [docs/coding-conventions.md](docs/coding-conventions.md)。UI・入力・並行処理を触る前に読む。
 
 - **スクロール**: 一覧のオフセットは App が持ち、`cell_size` の整数倍。タッチの端数を混ぜない。popup 内の `ScrollArea` は、開いている frame で wheel を消費する。`App::process_scroll` はファセットバーの後、グリッド描画の直前。
-- **配色**: `os_theme` の helper と `ui.visuals()` の色を使う。固定の gray、`ctx.set_theme` / `ctx.set_visuals` の直接呼び出しは禁止。
+- **配色**: `os_theme` の helper を使う。文字色は `ui.visuals()` の値を使い、固定の gray を足さない。`ctx.set_theme` / `ctx.set_visuals` を直接呼ばない。
 - **ダイアログ**: `anchor()` でなく `default_pos()`。モーダル相当は `App::common_modal_dialog_open` に登録する。一覧は `.auto_shrink([false, ...])`、長文は scrollbar の幅を確保する。起動時の画面は 1093×614 で操作が全部見え、見出しと操作行は ScrollArea の外。
 - **固定パネル**: 親領域を `allocate_ui_with_layout` で確保し、ヘッダは ScrollArea の外。高さは spacing / padding / margin を含めて計算し、`tests/support/scroll_layout.rs` で検査する。
-- **IME**: 文字欄のあるダイアログの Enter / Escape は `self.dialog_enter_pressed(ctx)` / `self.dialog_escape_pressed(ctx)` を closure の前で取る。1 行の欄は `crate::ime_focus` の helper。新しい viewport の先頭で `self.update_ime_state(ctx)`。
+- **IME**: 文字欄のあるダイアログの Enter / Escape は `self.dialog_enter_pressed(ctx)` / `self.dialog_escape_pressed(ctx)` を closure の前で取る。日本語を入力する 1 行の欄は `crate::ime_focus` の helper 経由 (raw TextEdit はテストで禁止)。新しい viewport の closure の先頭で `self.update_ime_state(ctx)`。
 - **並行処理**: `try_lock` + sleep で待たない。`Mutex + Condvar` の優先度キュー (`PdfWorkerPool` が手本)。
 - **UI スレッドで同期 I/O をしない**: ファイル全体の読み込み、`read_dir` + `is_dir()` (`entry.file_type()` を使う)、DB の cold open、DFS 走査は worker へ。GPU アップロードは 1 フレーム 1 枚 (`fs_upload_backlog`)、現在ページだけ即時。新機能は ui-responsiveness.md §4 を通し、`perf::event` を入れる。レビューでも呼び出し元まで追う。
 - **グリフ**: 固定文言に絵文字・環境依存の記号を使わない。UI 文字列を変えたら `python scripts/check_ui_glyphs.py`。
@@ -171,7 +171,7 @@ DB・設定・キャッシュ・ファイル形式や、保存する内容の意
 全文は [docs/development-build-and-test.md](docs/development-build-and-test.md)。mIV は Windows 専用 (ubuntu の `cargo check` を復活させない)。
 
 - **ブランチでは、変えたモジュール・足したテスト・指示書の関連テストだけ**: `cargo check -p mimageviewer --bin mimageviewer-core`、`.\scripts\test-focused.ps1`、`cargo nextest run -p mimageviewer --lib -E 'test(/<filter>/)'`、`cargo test -p mimageviewer --test integration <file>::`。`test-focused.ps1` の exit 2 だけで全件へ広げない。
-- 本体 lib の全件は、統括が master への取り込みの後に 1 回。必ず `.\scripts\test-lib-full.ps1` で (`cargo test -p mimageviewer --lib` を filter なしで打たない)。同じ状態の成功記録があれば流し直さない。共有の土台 (App の状態・非同期・複数ウィンドウ・vendor の egui 等・テストの共通基盤) を変えるブランチだけは、全件を流す。
+- 本体 lib の全件は、統括が master への取り込みの後に 1 回、`.\scripts\test-lib-full.ps1 -ExcludeReleaseOnly` で流す (重いテストは外す)。リリース前は、`test-full.ps1` と `test-script` 版の lib 全件。全件は必ずこのスクリプトを通す (`cargo test -p mimageviewer --lib` を filter なしで打たない)。同じ状態の成功記録があれば流し直さない。共有の土台 (App の状態・非同期・複数ウィンドウ・vendor の egui 等・テストの共通基盤) を変えるブランチだけは、全件を流す。
 - `.\scripts\test-full.ps1` は、土台を横断する変更の最終確認・リリース前・明示の依頼だけ。先に `target\release` の 6 本 (core・remote・epub-pdf・mcp・musicvideo・browser-host) が要る (`.\scripts\build-release.ps1`)。
 
 ### UI スナップショットテスト
@@ -186,7 +186,7 @@ DB・設定・キャッシュ・ファイル形式や、保存する内容の意
 Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 ```
 
-- 実際に使っている `%APPDATA%\mimageviewer` を開くことと、先にインストール版 / 常駐版を終了することを、必ず書く。隔離が要る時だけ `--data-dir .\target\dev-runtime\data`。
+- 実際に使っている `%APPDATA%\mimageviewer` を開き、**設定・キャッシュ・ログを更新し得る**ことを警告する。先にインストール版 / 常駐版を終了してもらう。隔離が要る時だけ `--data-dir .\target\dev-runtime\data`。
 - launcher・release だけの設定・埋め込み・変更した VST3 bridge・署名・配布の形を確かめる時は `build-release.ps1`。エージェントのツールから呼ぶ時は `*>&1` を付けない。
 
 ## 実機検証と設定データの保護
@@ -196,9 +196,10 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 - 画面を操作する試験は、`.\scripts\prepare-portable-smoke.ps1` の使い捨て `target\portable-smoke\mimageviewer.exe` (データは `target\portable-smoke\data`) だけ。始める前に [interactive-release-verification.md](docs/interactive-release-verification.md) に従い、その回の了承を得る。
 - ユニットテストで再現できない Windows の挙動を変えたら、確認を頼む前にバイナリを用意する。
 - **例外 (利用者決定。メイン PC には広げない)**:
-  - 2026-11-08: サブ PC の Windows Sandbox の中での夜間の組み合わせ試験。Sandbox の外には広げない。
-  - 2026-11-15 / 11-22: サブ PC とノート PC (サブ PC2) では、製品のインストーラの使用と、入っている mIV の更新・削除をしてよい。データは試験用の場所へ。アンインストールの「保存したデータをすべて削除しますか」は「いいえ」。
-  - 2026-11-22: 必要なら、その 2 台の `%APPDATA%\mimageviewer` を使ってよい。それ以外は使い捨ての `--data-dir`。
+  - 2026-11-08: サブ PC の Windows Sandbox の中で、夜間の組み合わせ試験の runner が、試験用 portable ビルドを使い捨ての path で起動する場合だけ、毎回の承認なしでよい。Sandbox の外には広げない。
+  - 2026-11-15: サブ PC では、確認のために、製品のインストーラを使い、入っている mIV を更新・アンインストールしてよい。データは試験用の場所 (`--data-dir` 等) へ。アンインストールの「保存したデータをすべて削除しますか」(v6.9 までは「設定とキャッシュを削除しますか」) は「いいえ」。
+  - 2026-11-22: ノート PC (サブ PC2) も、上の 2 つと同じ範囲・同じ条件で使ってよい。
+  - 2026-11-22: この 2 台の `%APPDATA%\mimageviewer` は、**そこでしか確かめられない確認に限って**使ってよい。それ以外は使い捨ての `--data-dir`。
 
 ## 公開文書の必須規則
 
@@ -210,7 +211,7 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 - マニュアル・製品ページに、版ごとの説明と実装用語を書かない。版番号はダウンロード欄のバッジだけ。
 - **外部ダウンローダの名前・URL・使用例**を、公開文書・コミットメッセージ・設計文書に書かない。
 - **モザイク関連**の UI・公開文書に、特定の画像投稿サイト名・基準名・適合の判定を書かない。モードは評価語でなく処理内容で説明する。
-- 画像の生成ツール (Stable Diffusion・ComfyUI など) の名前は書いてよい (2026-12-02 利用者決定)。
+- 画像の生成ツール (Stable Diffusion・ComfyUI など) の名前は、**対応の説明として**公開文書・UI に書いてよい (2026-12-02 利用者決定)。ほかのサービスのコンテンツを、規約に反しうる方法で取得・加工する使い方を連想させる記載はしない。
 
 ## タグとリモート調査の要点
 
@@ -229,7 +230,7 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 
 - 自分から呼ぶ時: 一塊の作業が動いた時 (完了報告の前)、デバッグの 3 周目の前、設計の選択に迷う時、重要な設計の実装前。定型の公開作業では要らない。
 - モデル・effort・sandbox を毎回明示する。レビューは `--sandbox read-only`、実装は `--sandbox workspace-write`、どちらも `-c 'mcp_servers.mimageviewer.enabled=false'`。
-- 同じタスクは `codex exec resume` で続ける (`--sandbox` は無い。model と effort は付け直す)。結果は `-o <FILE>` で受け、`tail` で切らない。stdin は必ず制御する (`< /dev/null` か `-`)。指示書に「区切りで止めて報告してよい」と書かない。
+- **同じタスク・同じ段階**は `codex exec resume` で続ける。長さを理由に新しい会話へ替えない (`--sandbox` は無い。model と effort は付け直す)。結果は `-o <FILE>` で受け、`tail` で切らない。stdin は必ず制御する (`< /dev/null` か `-`)。指示書に「区切りで止めて報告してよい」と書かない。
 - 指摘はコードを読んで真偽を判断し、誤りは理由を添えて報告する。直したコミットに `Codex P<N> 対応` と書く。起動できなければ利用者に確認する。
 
 ## Git と整形の要点
@@ -244,7 +245,7 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe
 
 ## ツール呼び出しの生テキスト漏れ
 
-`call` や `<invoke name="...">` のような生テキストが出たら、その呼び出しは**実行されていない**。やり直しは 1〜2 回まで。直らなければ、利用者に新しいセッション (`/clear`) を頼む (`/compact` では直らない)。予防と原因は [docs/claude-code-notes.md](docs/claude-code-notes.md)。編集の後は、Read か git diff で変わったことを確かめる。
+`call` や `<invoke name="...">` のような生テキストが出たら、その呼び出しは**実行されていない**。やり直しは 1〜2 回まで。直らなければ、利用者に新しいセッション (`/clear`) を頼む (`/compact` では直らない)。予防: 呼び出しはメッセージの先頭・単独で、1 メッセージに 1 つ。引数は短く、大きな Write より小さな Edit。会話を長く引きずらない。大きな skill は冒頭で読む。MCP と裏の Bash を増やしすぎない。原因と詳細は [docs/claude-code-notes.md](docs/claude-code-notes.md)。編集の後は、Read か git diff で変わったことを確かめる。
 
 ## User: Background
 

@@ -220,7 +220,7 @@ UPDATE_SNAPSHOTS=1 cargo test -p mimageviewer --test integration ui_snapshot::  
 
 ## Codex の使い方の要点 (詳細: [docs/codex-cli-usage.md](codex-cli-usage.md))
 
-担当と粒度は [AGENTS.md](../AGENTS.md#model-roles-and-coordination) が正本。
+担当と粒度は [model-roles.md](model-roles.md) が正本。
 
 - **自分から呼ぶとき**: 一塊の作業が動いた時点 (完了報告の前) のレビュー、デバッグで仮説と検証を 2〜3 周しても
   詰まっているとき (3 周目の前に必ず)、設計の選択肢で迷うとき。重要な所有境界・非同期・複数ウィンドウの設計は

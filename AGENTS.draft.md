@@ -29,9 +29,11 @@ user instructions override these defaults.
   Important changes are reviewed by a separate `gpt-6.3-astra` / `high`
   (normally one re-review), other changes by a separate `gpt-6.1-sol` / `xhigh`
   plus agy; scope: `docs/codex-cli-usage.md` (Astra のレビューを絞る). Every first
-  implementation review of Codex work also gets a read-only agy third opinion
-  (`docs/agy-cli-usage.md`). `gpt-6-astra` / `medium` is only for bounded second
-  opinions. Do not raise effort, switch models, or edit personal config on your own.
+  independent implementation review of Codex work also gets a read-only agy
+  third opinion, run in parallel by the implementation owner; it never replaces
+  the independent review (`docs/agy-cli-usage.md`). `gpt-6-astra` / `medium` is only for bounded second
+  opinions on difficult structural designs, unresolved root causes, or material
+  design/review disagreements. Do not raise effort, switch models, or edit personal config on your own.
 - Implementers: verify the key premises of the brief in code, decide routine
   matters within its scope, and report contradictions, scope changes, and
   blockers to the design lead. One writer owns each shared file.
@@ -146,9 +148,10 @@ user instructions override these defaults.
 
 ## Reports And Observations
 
-- Never write that you reproduced or confirmed runtime behavior you did not run.
-  Every statement about runtime behavior names its observer (user, reporter, log)
+- Never write, with yourself as the subject, that you reproduced or confirmed
+  runtime behavior, whether or not you ran something. Every statement about runtime behavior names its observer (user, reporter, log)
   or says it is unverified. Open questions stay questions in drafts.
+  After writing, trace the source of each factual sentence once.
   Full text: `docs/dev-policy.md` (観測の出どころを落とさない).
 
 ## Bug Fix Policy
@@ -294,9 +297,9 @@ Details: `docs/development-build-and-test-native.md`.
   or release work, consult `docs/native-dependencies.md` and the release
   documents before editing or building.
 - Never write names, URLs, or examples of external downloaders in public
-  documents, commit messages, or design documents, and never write image-posting
-  site names, their standards, or compliance verdicts in mosaic-related UI or
-  public documents (`docs/public-wording-policies.md`).
+  documents, commit messages, or design documents. In UI text and public
+  documents about mosaic features, never write image-posting site names, their
+  standards, or compliance verdicts (`docs/public-wording-policies.md`).
 - Commands handed to the user are PowerShell (`.\scripts\foo.ps1`), and new
   `.ps1` files are ASCII only.
 - For release tasks, follow `docs/release-checklist.md` rather than memory.

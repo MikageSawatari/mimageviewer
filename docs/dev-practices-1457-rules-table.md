@@ -73,7 +73,7 @@
 | 37 | 145-147 | 組み合わせを減らす検討を必ず行い、結果を設計書に書く (2026-09-28 利用者指示) | 毎 | 要約を残す | dev-policy.md (新) |
 | 38 | 149-152 | 長い処理はモーダルに | 毎 | 要約を残す | dev-policy.md (新) |
 | 39 | 153-155 | 設定変更では閉じて作り直す | 毎 | 要約を残す | dev-policy.md (新) |
-| 40 | 156-157 | ほかの減らし方 (所有者・確定の時点・既存機能と同じ経路) | 種 | 外す | dev-policy.md (新) |
+| 40 | 156-157 | ほかの減らし方 (所有者・確定の時点・既存機能と同じ経路) | 種 | 要約を残す | dev-policy.md (新) |
 | 41 | 158-162 | 経緯 (EPUB 変換と履歴) | 経緯 | 外す | dev-policy.md (新) |
 | 42 | 166-171 | まれな失敗は相談せず割り切る (2026-10-02 / 10-10 利用者指示) | 毎 | 要約を残す | dev-policy.md (新) |
 | 43 | 173-176 | 黙って壊れたままにしない。保存済みデータを勝手に消さない | 毎 | 要約を残す | dev-policy.md (新) |
@@ -154,10 +154,10 @@
 | 83 | 356-365 | lib 全件は test-lib-full.ps1。成功記録を再利用。exit 2 で広げない | 毎・別 | 要約を残す | development-build-and-test.md (足す) |
 | 84 | 367-371 | test-full.ps1 を流す時 | 種・別 | 要約を残す | development-build-and-test.md (足す) |
 | 85 | 373-389 | test-full の前に release の 6 本が要る | 種・別 | 要約を残す | development-build-and-test.md (足す) |
-| 86 | 393-409 | 直した後に build-dev.ps1、起動コマンドと手順、警告、常駐版の終了 | 毎・別 | 要約を残す | development-build-and-test.md (足す) |
-| 87 | 410-411 | 隔離は --data-dir | 種・別 | 要約を残す | development-build-and-test.md (足す) |
-| 88 | 413-415 | 省いてよい場合。作れない時は理由を書く | 毎 | 要約を残す | development-build-and-test.md (足す) |
-| 89 | 417-423 | release 構成に依存する確認は build-release.ps1 | 種・別 | 要約を残す | development-build-and-test.md (足す) |
+| 86 | 393-411 | 直した後に build-dev.ps1、起動コマンドと手順、警告、常駐版の終了 | 毎・別 | 要約を残す | development-build-and-test.md (足す) |
+| 87 | 412-413 | 隔離は --data-dir | 種・別 | 要約を残す | development-build-and-test.md (足す) |
+| 88 | 415-417 | 省いてよい場合。作れない時は理由を書く | 毎 | 要約を残す | development-build-and-test.md (足す) |
+| 89 | 419-423 | release 構成に依存する確認は build-release.ps1 | 種・別 | 要約を残す | development-build-and-test.md (足す) |
 
 **実機検証と設定データの保護 (安全なので本体に残す)**
 
@@ -227,7 +227,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 122 | 552-554 | 利用者の背景 | 毎 | 残す | CLAUDE.md 本体 |
 | 123 | 558-566 | 漏れの症状と原因 | 種 | 要約を残す | claude-code-notes.md (新) |
-| 124 | 570-579 | 予防 (1 メッセージ 1 呼び出しなど 6 つ) | 古の疑い (決めてほしいこと 4) | 外す | claude-code-notes.md (新) |
+| 124 | 570-579 | 予防 (1 メッセージ 1 呼び出しなど 7 つ) | 毎・古の疑い (決めてほしいこと 4) | 要約を残す | claude-code-notes.md (新) |
 | 125 | 583-592 | 起きた時: 1〜2 回まで、/clear を頼む、/compact は不可 | 毎 | 要約を残す | claude-code-notes.md (新) |
 | 126 | 594-596 | 編集の後は Read か git diff で確かめる | 毎 | 要約を残す | claude-code-notes.md (新) |
 | 127 | 598-635 | 移した節の行き先の表 (34 行) | 種 | 要約を残す | claude-code-notes.md (新) |

@@ -2,14 +2,14 @@
 
 モデルの分担・引き継ぎ・レビューの粒度の正本。
 
-> 下の各節は、CLAUDE.md と AGENTS.md の節を 2027-01 (段階 2 の日付に直す) に**原文のまま**移したもの (§1.1457)。要約だけが CLAUDE.md と AGENTS.md に残る。決まりを変える時は、この文書を直してから、要約を合わせる。
+> 下の各節は、CLAUDE.md と AGENTS.md の節を 2027-01 (段階 2 の日付に直す) に**原文のまま**移したもの (変えたのは、相対リンクと、正本の指し先だけ) (§1.1457)。要約だけが CLAUDE.md と AGENTS.md に残る。決まりを変える時は、この文書を直してから、要約を合わせる。
 > 本文の「下の〜」「本書」は、移す前の CLAUDE.md と AGENTS.md の中の位置を指す。
 
 # 1. ClaudeCode 向け (CLAUDE.md から)
 
 ## 開発・公開担当とレビューの既定
 
-モデル分担と調整の正本は [AGENTS.md の Model Roles And Coordination](../AGENTS.md#model-roles-and-coordination)。
+モデル分担と調整の正本は、この文書 (移す前は AGENTS.md の Model Roles And Coordination)。
 新規の開発タスク、途中の担当変更、独立レビューではこの節を読む。
 旧ClaudeCode/Codex担当名は同節の役割へ読み替え、過去の合意・検証記録は保持する。
 **2026-09-23決定 (Codex の実装のモデルは 2026-12-29、ClaudeCode のモデルは 2026-12-23 更新): 管理・設計・作業指示・検収は ClaudeCode Opus 5.6 / high、
