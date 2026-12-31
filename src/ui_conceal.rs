@@ -97,15 +97,21 @@ impl App {
     ) {
         self.push_conceal_undo();
         let size = self.conceal_mask_size;
-        if let Some(mask) = self.conceal_mask.as_mut() {
-            let mut region = vec![false; image_size[0] * image_size[1]];
-            Self::apply_detect_mask_patches(patches, image_size, |index| region[index] = true);
-            if let Some(mapped) =
-                crate::conceal_db::transfer_region(&region, image_size, size, true, None)
-            {
-                for (bit, covered) in mask.iter_mut().zip(mapped) {
-                    *bit |= covered;
-                }
+        if !patches.is_empty()
+            && let Some(mask) = self.conceal_mask.as_mut()
+        {
+            if size == image_size {
+                Self::apply_detect_mask_patches(patches, image_size, |index| mask[index] = true);
+            } else {
+                Self::apply_detect_mask_patches(patches, image_size, |index| {
+                    let x = index % image_size[0];
+                    let y = index / image_size[0];
+                    let xs = crate::conceal_db::overlap_range(x, x + 1, size[0], image_size[0]);
+                    let ys = crate::conceal_db::overlap_range(y, y + 1, size[1], image_size[1]);
+                    for my in ys {
+                        mask[my * size[0] + xs.start..my * size[0] + xs.end].fill(true);
+                    }
+                });
             }
         }
         for shape in &mut shapes {
@@ -369,7 +375,7 @@ impl App {
     /// 隠蔽加工モードを終了する (Esc / Ctrl+M 再押下)。
     ///
     /// 変更があれば作業用寸法のまま DB・サイドカーへ保存する。
-    /// 合成して空になるマスクは記録と印を削除する。未変更なら保存を省く。
+    /// 合成して空で足す図形の無いマスクは記録と印を削除する。未変更なら保存を省く。
     /// 編集用の状態と合成キャッシュを片付け、見開きから入った場合は元の表示に戻す。
     pub(crate) fn reset_conceal_mode(&mut self) {
         self.cancel_mask_detect_for_tool(crate::app::MaskDetectTool::Conceal);
@@ -1182,10 +1188,22 @@ impl App {
             Some(idx) if idx < self.conceal_shapes.len() => idx..idx + 1,
             _ => 0..self.conceal_shapes.len(),
         };
+        let mut dirty: Option<MaskDirtyRect> = None;
+        let mut changed = false;
         for idx in range {
-            let mut shape = self.conceal_shapes[idx];
+            let old = self.conceal_shapes[idx];
+            let mut shape = old;
             shape.translate(dx, dy);
-            self.update_conceal_shape(idx, shape);
+            if old != shape {
+                changed = true;
+                if let Some(rect) = self.conceal_shape_change_bounds(old, shape) {
+                    dirty = Some(dirty.map_or(rect, |previous| previous.union(rect)));
+                }
+                self.conceal_shapes[idx] = shape;
+            }
+        }
+        if changed {
+            self.publish_conceal_shape_change(dirty);
         }
     }
 
@@ -1210,6 +1228,30 @@ impl App {
     fn conceal_tool_mean_ratio(&self) -> f32 {
         let [x, y] = self.conceal_tool_ratio();
         (x + y) * 0.5
+    }
+
+    /// Convert image-pixel width along the line normal to mask-pixel width.
+    fn conceal_new_line_thickness(&self, p0: (f32, f32), p1: (f32, f32), paint: bool) -> f32 {
+        let [rx, ry] = self.conceal_tool_ratio();
+        let width = self.settings.conceal_line_width.max(1.0);
+        let dx = (p1.0 - p0.0) / rx;
+        let dy = (p1.1 - p0.1) / ry;
+        let len = dx.hypot(dy);
+        let thickness = if rx == ry {
+            width * rx
+        } else if len == 0.0 {
+            width * self.conceal_tool_mean_ratio()
+        } else {
+            let nx = -dy / len;
+            let ny = dx / len;
+            width / (nx / rx).hypot(ny / ry)
+        };
+        if paint && [rx, ry] != [1.0, 1.0] {
+            // A subpixel horizontal Add line can be lost by the polygon scanline rounding.
+            thickness.max(1.5)
+        } else {
+            thickness
+        }
     }
 
     fn conceal_brush_radii(&self) -> [f32; 2] {
@@ -1509,14 +1551,22 @@ impl App {
         if old == new_shape {
             return;
         }
-        let dirty = match (
+        let dirty = self.conceal_shape_change_bounds(old, new_shape);
+        self.conceal_shapes[idx] = new_shape;
+        self.publish_conceal_shape_change(dirty);
+    }
+
+    fn conceal_shape_change_bounds(&self, old: Shape, new_shape: Shape) -> Option<MaskDirtyRect> {
+        match (
             self.conceal_shape_bounds(old),
             self.conceal_shape_bounds(new_shape),
         ) {
             (Some(a), Some(b)) => Some(a.union(b)),
             (a, b) => a.or(b),
-        };
-        self.conceal_shapes[idx] = new_shape;
+        }
+    }
+
+    fn publish_conceal_shape_change(&mut self, dirty: Option<MaskDirtyRect>) {
         if let Some(rect) = dirty {
             self.mark_conceal_mask_texture_dirty(Some(rect));
         }
@@ -1601,6 +1651,18 @@ impl App {
         Some(egui::ColorImage::from_rgba_unmultiplied([rw, rh], &rgba))
     }
 
+    fn conceal_mask_partial_update(
+        &self,
+        dirty: MaskDirtyRect,
+    ) -> Option<(MaskDirtyRect, egui::ColorImage)> {
+        let [w, h] = self.conceal_overlay_size();
+        let [mw, mh] = self.conceal_mask_size;
+        let xs = crate::conceal_db::overlap_range(dirty.x0, dirty.x1, w, mw);
+        let ys = crate::conceal_db::overlap_range(dirty.y0, dirty.y1, h, mh);
+        let rect = MaskDirtyRect::new(xs.start, ys.start, xs.end, ys.end)?;
+        Some((rect, self.conceal_mask_region_image(rect)?))
+    }
+
     fn ensure_conceal_mask_texture(&mut self, ctx: &egui::Context) {
         let source_size = self.conceal_overlay_source_size();
         if source_size != self.conceal_overlay_image_size {
@@ -1619,11 +1681,7 @@ impl App {
             self.mark_conceal_mask_texture_dirty(None);
         }
         if let Some(rect) = self.conceal_mask_texture_dirty_rect.take() {
-            let [mw, mh] = self.conceal_mask_size;
-            let xs = crate::conceal_db::overlap_range(rect.x0, rect.x1, w, mw);
-            let ys = crate::conceal_db::overlap_range(rect.y0, rect.y1, h, mh);
-            if let Some(rect) = MaskDirtyRect::new(xs.start, ys.start, xs.end, ys.end)
-                && let Some(ci) = self.conceal_mask_region_image(rect)
+            if let Some((rect, ci)) = self.conceal_mask_partial_update(rect)
                 && let Some(tex) = self.conceal_mask_texture.as_mut()
             {
                 tex.set_partial([rect.x0, rect.y0], ci, egui::TextureOptions::NEAREST);
@@ -2290,8 +2348,6 @@ impl App {
         if primary_released {
             if let (Some(start), Some(end)) = (self.conceal_line_start, self.conceal_line_end) {
                 let [w, h] = self.conceal_mask_size;
-                let thickness =
-                    self.settings.conceal_line_width.max(1.0) * self.conceal_tool_mean_ratio();
                 self.push_conceal_undo();
                 let shape = match self.conceal_tool {
                     ConcealTool::Line => Shape::Line {
@@ -2299,13 +2355,17 @@ impl App {
                         kind: LineKind::Diagonal,
                         p0: start,
                         p1: end,
-                        thickness,
+                        thickness: self.conceal_new_line_thickness(start, end, paint),
                     },
                     ConcealTool::VertLine => {
                         let lx = start.0.min(end.0);
                         let rx = start.0.max(end.0);
                         let cx = (lx + rx) * 0.5;
-                        let thick = (rx - lx).max(thickness);
+                        let thick = (rx - lx).max(self.conceal_new_line_thickness(
+                            (cx, 0.0),
+                            (cx, h as f32),
+                            paint,
+                        ));
                         Shape::Line {
                             op: ShapeOp::Add,
                             kind: LineKind::Vertical,
@@ -2318,7 +2378,11 @@ impl App {
                         let ty = start.1.min(end.1);
                         let by = start.1.max(end.1);
                         let cy = (ty + by) * 0.5;
-                        let thick = (by - ty).max(thickness);
+                        let thick = (by - ty).max(self.conceal_new_line_thickness(
+                            (0.0, cy),
+                            (w as f32, cy),
+                            paint,
+                        ));
                         Shape::Line {
                             op: ShapeOp::Add,
                             kind: LineKind::Horizontal,
@@ -3692,6 +3756,7 @@ mod tests {
         app.paint_brush_line_conceal((4.0, 4.0), (4.0, 4.0), true);
         assert!(app.conceal_mask.as_ref().unwrap()[191]);
         let painted = app.conceal_mask.clone();
+        assert!(painted.as_ref().unwrap().iter().filter(|&&bit| bit).count() > 1);
         app.push_conceal_undo();
         app.paint_brush_line_conceal((4.0, 4.0), (4.0, 4.0), false);
         assert_eq!(app.conceal_mask.as_ref(), Some(&bitmap));
@@ -3702,27 +3767,19 @@ mod tests {
         assert_eq!(app.conceal_mask_size, [16, 12]);
     }
 
-    #[test]
-    fn section1453_screen_line_width_and_handle_minimum_follow_entry_scale() {
+    fn conceal_test_line_transform(edge: f32) -> DisplayedImageTransform {
         use crate::displayed_image_transform::{
             DisplayedImageTransformInput, FullscreenFitScaleLimits, RectPixelFit,
             ResolvedDisplayPlacement,
         };
-        let mut app = crate::app::setup_app_for_test();
-        app.conceal_mask_size = [40, 40];
-        app.conceal_entry_image_size = [20, 20];
-        app.conceal_mask = Some(vec![false; 1600]);
-        app.settings.conceal_line_width = 3.0;
-        app.settings.conceal_brush_radius = 3.0;
-        app.conceal_tool = ConcealTool::Line;
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(20.0, 20.0));
-        let transform = DisplayedImageTransform::from_resolved_rect(
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(edge, edge));
+        DisplayedImageTransform::from_resolved_rect(
             DisplayedImageTransformInput {
                 mirror_x: false,
                 page_idx: 0,
                 viewport_rect: rect,
-                source_size: egui::vec2(20.0, 20.0),
-                texture_size: egui::vec2(20.0, 20.0),
+                source_size: egui::vec2(edge, edge),
+                texture_size: egui::vec2(edge, edge),
                 rotation: crate::rotation_db::Rotation::None,
                 free_rotation_rad: 0.0,
                 content_bbox: None,
@@ -3736,7 +3793,19 @@ mod tests {
             },
             rect,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn section1453_screen_line_width_and_handle_minimum_follow_entry_scale() {
+        let mut app = crate::app::setup_app_for_test();
+        app.conceal_mask_size = [40, 40];
+        app.conceal_entry_image_size = [20, 20];
+        app.conceal_mask = Some(vec![false; 1600]);
+        app.settings.conceal_line_width = 3.0;
+        app.settings.conceal_brush_radius = 3.0;
+        app.conceal_tool = ConcealTool::Line;
+        let transform = conceal_test_line_transform(20.0);
         let scale = app.conceal_image_layout(&transform).unwrap().0;
         assert_eq!(app.conceal_brush_radii()[0] * scale, 3.0);
         app.conceal_line_start = Some((8.0, 20.0));
@@ -3766,6 +3835,109 @@ mod tests {
             panic!("expected line")
         };
         assert_eq!(thickness * scale, 1.0);
+    }
+
+    #[test]
+    fn section1453_thin_new_horizontal_add_line_survives_save_and_all_sizes() {
+        let mut env = crate::app::setup_app_for_test();
+        let page = env.tmp.path().join("thin-line.png");
+        image::RgbaImage::from_pixel(20, 20, image::Rgba([255; 4]))
+            .save(&page)
+            .unwrap();
+        let app = &mut env.app;
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        app.fullscreen_idx = Some(0);
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        let key = app.page_path_key(0).unwrap();
+        let ctx = egui::Context::default();
+        let pixels = Arc::new(egui::ColorImage::filled([20, 20], egui::Color32::WHITE));
+        app.fs_cache.insert(
+            0,
+            crate::fs_animation::FsCacheEntry::Static {
+                pdf_metadata: None,
+                pdf_rerender_failures: Vec::new(),
+                tex: ctx.load_texture("thin-line", (*pixels).clone(), Default::default()),
+                pixels: pixels.clone(),
+                source_dims: Some([20, 20]),
+                load_seq: 0,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        let transform = conceal_test_line_transform(20.0);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let size = [16, 16]; // 1000 -> 1250 keeps k=1 and gives a ratio of 0.8.
+        for y in [3.0, 3.2, 3.5, 3.8, 9.0, 9.7] {
+            app.conceal_db
+                .as_ref()
+                .unwrap()
+                .set_raw(
+                    &key,
+                    &crate::mask_db::compress_mask(&[false; 256]),
+                    None,
+                    16,
+                    16,
+                )
+                .unwrap();
+            let saved = app
+                .conceal_db
+                .as_ref()
+                .unwrap()
+                .get_full_checked(&key)
+                .unwrap();
+            let (mask, shapes, working_size) =
+                crate::conceal_db::ConcealDb::working_mask(saved, [20, 20], None).unwrap();
+            assert_eq!(working_size, size);
+            assert!(app.complete_conceal_mode_entry_sized(
+                0,
+                pixels.clone(),
+                "test",
+                mask,
+                shapes,
+                working_size
+            ));
+            app.conceal_tool = ConcealTool::HorizLine;
+            app.settings.conceal_line_width = 1.0;
+            app.conceal_line_start = Some((2.0, y));
+            app.conceal_line_end = Some((12.0, y));
+            app.handle_line_tool(false, true, None, true, &transform);
+            let Shape::Line { thickness, .. } = app.conceal_shapes[0] else {
+                panic!("expected horizontal line")
+            };
+            assert_eq!(thickness, 1.5);
+            app.reset_conceal_mode();
+            let saved = app
+                .conceal_db
+                .as_ref()
+                .unwrap()
+                .get_full_checked(&key)
+                .unwrap()
+                .expect("new Add line must survive save");
+            let (mask, shapes, working_size) =
+                crate::conceal_db::ConcealDb::working_mask(Some(saved), [20, 20], None).unwrap();
+            assert!(app.complete_conceal_mode_entry_sized(
+                0,
+                pixels.clone(),
+                "test",
+                mask,
+                shapes,
+                working_size
+            ));
+            for target in [[16, 16], [8, 8], [20, 20], [32, 32]] {
+                let composed = crate::conceal_db::composite_for_image(
+                    app.conceal_mask.as_ref().unwrap(),
+                    &app.conceal_shapes,
+                    app.conceal_mask_size,
+                    target,
+                    &cancel,
+                )
+                .unwrap();
+                assert!(
+                    composed.iter().any(|&bit| bit),
+                    "line y={y}, target={target:?}"
+                );
+            }
+            app.reset_conceal_mode();
+        }
     }
 
     #[test]
@@ -3810,23 +3982,16 @@ mod tests {
     }
 
     #[test]
-    fn section1453_overlay_partial_matches_full_after_rotated_shape_move() {
+    fn section1453_overlay_partial_matches_full_for_brush_and_shape_changes() {
         let mut env = crate::app::setup_app_for_test();
         let page = env.tmp.path().join("overlay-mask.png");
         let app = &mut env.app;
         app.items = vec![crate::grid_item::GridItem::Image(page)];
         app.fullscreen_idx = Some(0);
-        app.conceal_mask_size = [17, 13];
-        app.conceal_entry_image_size = [7, 5];
-        app.conceal_mask = Some(vec![true; 17 * 13]);
-        app.conceal_shapes = vec![Shape::Rect {
-            op: ShapeOp::Subtract,
-            center: (5.3, 4.7),
-            half_w: 4.3,
-            half_h: 3.8,
-            rotation_rad: 0.48,
-        }];
-        let pixels = egui::ColorImage::filled([7, 5], egui::Color32::WHITE);
+        app.conceal_mask_size = [160, 120];
+        app.conceal_entry_image_size = [64, 48];
+        app.settings.conceal_brush_radius = 2.0;
+        let pixels = egui::ColorImage::filled([64, 48], egui::Color32::WHITE);
         let ctx = egui::Context::default();
         app.fs_cache.insert(
             0,
@@ -3835,30 +4000,164 @@ mod tests {
                 pdf_rerender_failures: Vec::new(),
                 tex: ctx.load_texture("overlay", pixels.clone(), Default::default()),
                 pixels: Arc::new(pixels),
-                source_dims: Some([7, 5]),
+                source_dims: Some([64, 48]),
                 load_seq: 0,
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
         );
-        let full_rect = MaskDirtyRect::new(0, 0, 7, 5).unwrap();
+        let rectangle = |op, center| Shape::Rect {
+            op,
+            center,
+            half_w: 9.0,
+            half_h: 7.0,
+            rotation_rad: 0.0,
+        };
+        let cases = [
+            (None, (0.0, 0.0)),
+            (Some(rectangle(ShapeOp::Add, (65.0, 50.0))), (12.0, 7.0)),
+            (
+                Some(rectangle(ShapeOp::Subtract, (65.0, 50.0))),
+                (12.0, 7.0),
+            ),
+            (
+                Some(Shape::Ellipse {
+                    op: ShapeOp::Add,
+                    center: (65.0, 50.0),
+                    rx: 9.0,
+                    ry: 7.0,
+                    rotation_rad: 0.48,
+                }),
+                (12.0, 7.0),
+            ),
+            (Some(rectangle(ShapeOp::Add, (137.0, 65.0))), (22.0, 4.0)),
+        ];
+        let full_rect = MaskDirtyRect::new(0, 0, 64, 48).unwrap();
+        for (shape, (dx, dy)) in cases {
+            app.conceal_mask = Some(vec![
+                shape.is_some_and(|s| s.op() == ShapeOp::Subtract);
+                160 * 120
+            ]);
+            app.conceal_shapes = shape.into_iter().collect();
+            app.mark_conceal_mask_texture_dirty(None);
+            let before = app.conceal_mask_region_image(full_rect).unwrap();
+            app.ensure_conceal_mask_texture(&ctx);
+            if let Some(mut moved) = shape {
+                moved.translate(dx, dy);
+                app.update_conceal_shape(0, moved);
+            } else {
+                app.paint_brush_line_conceal((65.0, 50.0), (74.0, 57.0), true);
+            }
+            let dirty = app.conceal_mask_texture_dirty_rect.unwrap();
+            let (rect, partial) = app.conceal_mask_partial_update(dirty).unwrap();
+            let [rw, rh] = rect.size();
+            assert!(rect.x0 > 0 && rect.y0 > 0);
+            assert!(rw < 64 && rh < 48);
+            let mut patched = before.clone();
+            for y in 0..rh {
+                let offset = (rect.y0 + y) * 64 + rect.x0;
+                patched.pixels[offset..offset + rw]
+                    .copy_from_slice(&partial.pixels[y * rw..(y + 1) * rw]);
+            }
+            let full = app.conceal_mask_region_image(full_rect).unwrap();
+            assert_ne!(before.pixels, full.pixels);
+            assert_eq!(patched.pixels, full.pixels);
+            app.ensure_conceal_mask_texture(&ctx);
+            assert!(app.conceal_mask_texture_dirty_rect.is_none());
+        }
+        app.conceal_mask = Some(vec![false; 160 * 120]);
+        app.conceal_shapes = vec![
+            rectangle(ShapeOp::Add, (45.0, 40.0)),
+            rectangle(ShapeOp::Add, (85.0, 60.0)),
+        ];
+        app.conceal_selected_shape = None;
+        app.mark_conceal_mask_texture_dirty(None);
         let mut patched = app.conceal_mask_region_image(full_rect).unwrap();
         app.ensure_conceal_mask_texture(&ctx);
-        let mut moved = app.conceal_shapes[0];
-        moved.translate(3.2, 2.1);
-        app.update_conceal_shape(0, moved);
-        let dirty = app.conceal_mask_texture_dirty_rect.unwrap();
-        let xs = crate::conceal_db::overlap_range(dirty.x0, dirty.x1, 7, 17);
-        let ys = crate::conceal_db::overlap_range(dirty.y0, dirty.y1, 5, 13);
-        let rect = MaskDirtyRect::new(xs.start, ys.start, xs.end, ys.end).unwrap();
-        let partial = app.conceal_mask_region_image(rect).unwrap();
-        for y in ys.clone() {
-            for x in xs.clone() {
-                patched.pixels[y * 7 + x] =
-                    partial.pixels[(y - ys.start) * xs.len() + x - xs.start];
-            }
+        app.nudge_conceal(2.0, 3.0);
+        assert_eq!(app.conceal_shapes[0].center(), (50.0, 47.5));
+        assert_eq!(app.conceal_shapes[1].center(), (90.0, 67.5));
+        let (rect, partial) = app
+            .conceal_mask_partial_update(app.conceal_mask_texture_dirty_rect.unwrap())
+            .unwrap();
+        let [rw, rh] = rect.size();
+        assert!(rect.x0 > 0 && rect.y0 > 0 && rw < 64 && rh < 48);
+        for y in 0..rh {
+            let offset = (rect.y0 + y) * 64 + rect.x0;
+            patched.pixels[offset..offset + rw]
+                .copy_from_slice(&partial.pixels[y * rw..(y + 1) * rw]);
         }
-        let full = app.conceal_mask_region_image(full_rect).unwrap();
-        assert_eq!(patched.pixels, full.pixels);
+        assert_eq!(
+            patched.pixels,
+            app.conceal_mask_region_image(full_rect).unwrap().pixels
+        );
+    }
+
+    #[test]
+    fn section1453_detect_patches_match_overlap_transfer() {
+        let mut app = crate::app::setup_app_for_test();
+        let image_size = [5, 7];
+        let patches = [
+            crate::ai::detect::MaskPatch {
+                x: 1,
+                y: 2,
+                w: 3,
+                h: 2,
+                bits: vec![true, false, true, false, true, true],
+            },
+            crate::ai::detect::MaskPatch {
+                x: 4,
+                y: 6,
+                w: 1,
+                h: 1,
+                bits: vec![true],
+            },
+        ];
+        let mut image_mask = vec![false; image_size[0] * image_size[1]];
+        App::apply_detect_mask_patches(&patches, image_size, |idx| image_mask[idx] = true);
+        for size in [[5, 7], [10, 14], [3, 4], [8, 11], [8, 3]] {
+            app.conceal_mask_size = size;
+            let mut initial = vec![false; size[0] * size[1]];
+            initial[0] = true;
+            app.conceal_mask = Some(initial.clone());
+            app.apply_mask_detect_to_conceal(vec![], &patches, image_size);
+            let expected: Vec<_> =
+                crate::conceal_db::transfer_region(&image_mask, image_size, size, true, None)
+                    .unwrap()
+                    .into_iter()
+                    .zip(initial)
+                    .map(|(a, b)| a || b)
+                    .collect();
+            assert_eq!(app.conceal_mask.as_ref(), Some(&expected));
+            app.apply_mask_detect_to_conceal(vec![], &[], image_size);
+            assert_eq!(app.conceal_mask.as_ref(), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn section1453_anisotropic_new_line_width_is_measured_along_image_normal() {
+        let mut app = crate::app::setup_app_for_test();
+        app.conceal_mask_size = [40, 10];
+        app.conceal_entry_image_size = [20, 20];
+        app.settings.conceal_line_width = 4.0;
+        let p0 = (10.0, 2.0);
+        for p1 in [(30.0, 2.0), (10.0, 8.0), (30.0, 7.0)] {
+            let thickness = app.conceal_new_line_thickness(p0, p1, true);
+            let line = crate::mask_db::LineObject {
+                kind: crate::mask_db::LineKind::Diagonal,
+                p0,
+                p1,
+                thickness,
+            };
+            let corners = line.corners(0.0).map(|(x, y)| (x / 2.0, y / 0.5));
+            let along = (corners[1].0 - corners[0].0, corners[1].1 - corners[0].1);
+            let across = (corners[3].0 - corners[0].0, corners[3].1 - corners[0].1);
+            let width = (along.0 * across.1 - along.1 * across.0).abs() / along.0.hypot(along.1);
+            assert!((width - 4.0).abs() < 1e-5, "image width {width}");
+        }
+        app.settings.conceal_line_width = 1.0;
+        assert_eq!(app.conceal_new_line_thickness(p0, (30.0, 2.0), true), 1.5);
+        assert_eq!(app.conceal_new_line_thickness(p0, (30.0, 2.0), false), 0.5);
+        assert_eq!(app.conceal_new_line_thickness(p0, p0, false), 1.25);
     }
 
     #[test]

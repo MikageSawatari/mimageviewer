@@ -455,38 +455,48 @@ fn exit_edit_1449_unchanged_resized_conceal_keeps_original_row() {
 
 #[test]
 fn section1453_noop_entry_exit_and_resolution_change_keep_sidecar_bytes() {
-    let ctx = egui::Context::default();
-    let mut env = fixture(&ctx);
-    env.settings.sidecar_backup_enabled = true;
-    let key = env.page_path_key(0).unwrap();
-    let (folder, _) = env.sidecar_coords(0).unwrap();
-    let mut bitmap = vec![false; 63];
-    bitmap[62] = true;
-    env.save_conceal_with_sidecar(0, &bitmap, &[], 7, 9);
-    env.flush_all_sidecars();
-    crate::sidecar::wait_for_pending_writes();
-    let path = folder.join(crate::sidecar::SIDECAR_FILENAME);
-    let before = std::fs::read(&path).unwrap();
-    let row = mask_row(&env, true, &key);
-    assert!(materialize_conceal_and_poll(&mut env, &ctx));
-    assert_eq!(env.conceal_mask_size, [7, 9]);
-    for size in [[12, 17], [3, 4], [9, 13]] {
-        let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::WHITE));
-        if let Some(FsCacheEntry::Static {
-            pixels: current, ..
-        }) = env.fs_cache.get_mut(&0)
-        {
+    for exit_while_editing in [false, true] {
+        let ctx = egui::Context::default();
+        let mut env = fixture(&ctx);
+        env.settings.sidecar_backup_enabled = true;
+        let key = env.page_path_key(0).unwrap();
+        let (folder, _) = env.sidecar_coords(0).unwrap();
+        let mut bitmap = vec![false; 63];
+        bitmap[62] = true;
+        env.save_conceal_with_sidecar(0, &bitmap, &[], 7, 9);
+        env.flush_all_sidecars();
+        crate::sidecar::wait_for_pending_writes();
+        let path = folder.join(crate::sidecar::SIDECAR_FILENAME);
+        let before = std::fs::read(&path).unwrap();
+        let row = mask_row(&env, true, &key);
+        assert!(materialize_conceal_and_poll(&mut env, &ctx));
+        assert_eq!(env.conceal_mask_size, [7, 9]);
+        for size in [[12, 17], [3, 4], [9, 13]] {
+            let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::WHITE));
+            let Some(FsCacheEntry::Static {
+                pixels: current, ..
+            }) = env.fs_cache.get_mut(&0)
+            else {
+                panic!("fixture must have a source to replace");
+            };
             *current = pixels;
+            assert_eq!(env.current_raw_source_pixels(0).unwrap().resolution(), size);
+            assert!(env.conceal_draft_matches_saved(0));
         }
-        assert!(env.conceal_draft_matches_saved(0));
+        if exit_while_editing {
+            assert!(env.conceal_mode);
+            quit(&mut env);
+        } else {
+            env.reset_conceal_mode();
+            env.flush_all_sidecars();
+            crate::sidecar::wait_for_pending_writes();
+            assert_eq!(mask_row(&env, true, &key), row);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            quit(&mut env);
+        }
+        assert_eq!(mask_row(&env, true, &key), row);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
-    env.reset_conceal_mode();
-    env.flush_all_sidecars();
-    crate::sidecar::wait_for_pending_writes();
-    assert_eq!(mask_row(&env, true, &key), row);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    quit(&mut env);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 fn covering_subtract_shape(size: [usize; 2]) -> crate::mask_db::Shape {
@@ -531,6 +541,151 @@ fn section1453_composite_empty_edit_deletes_record_sidecar_and_presence() {
         assert!(!env.conceal_pages.contains(&0));
         assert!(!env.conceal_page_keys.contains(&key));
     }
+}
+
+#[test]
+fn section1453_existing_subpixel_add_shape_is_saved_even_if_native_raster_empty() {
+    let ctx = egui::Context::default();
+    let mut env = fixture(&ctx);
+    let key = env.page_path_key(0).unwrap();
+    assert!(materialize_conceal_and_poll(&mut env, &ctx));
+    let line = crate::mask_db::Shape::Line {
+        op: crate::mask_db::ShapeOp::Add,
+        kind: crate::mask_db::LineKind::Horizontal,
+        p0: (0.0, 2.0),
+        p1: (4.0, 2.0),
+        thickness: 0.4,
+    };
+    env.conceal_shapes = vec![line];
+    assert!(App::composite_is_empty(
+        env.conceal_mask.as_ref().unwrap(),
+        &[line],
+        4,
+        6
+    ));
+    env.reset_conceal_mode();
+    assert!(mask_row(&env, true, &key).is_some());
+    assert!(materialize_conceal_and_poll(&mut env, &ctx));
+    assert_eq!(env.conceal_shapes, vec![line]);
+}
+
+#[test]
+fn section1453_clicking_thin_shape_handles_preserves_geometry_and_row_bytes() {
+    use crate::mask_db::{LineKind, Shape, ShapeOp};
+    use crate::vector_edit::{
+        HoverTarget, apply_drag_with_minimum, begin_drag, compute_handle_layout,
+    };
+    let ctx = egui::Context::default();
+    let mut env = fixture(&ctx);
+    let key = env.page_path_key(0).unwrap();
+    let mut shapes = Vec::new();
+    for op in [ShapeOp::Add, ShapeOp::Subtract] {
+        shapes.push(Shape::Line {
+            op,
+            kind: LineKind::Horizontal,
+            p0: (2.0, 5.0),
+            p1: (14.0, 5.0),
+            thickness: 1.0,
+        });
+        shapes.push(Shape::Rect {
+            op,
+            center: (7.0, 10.0),
+            half_w: 0.7,
+            half_h: 1.5,
+            rotation_rad: 0.47,
+        });
+        shapes.push(Shape::Ellipse {
+            op,
+            center: (7.0, 15.0),
+            rx: 0.8,
+            ry: 1.2,
+            rotation_rad: 0.7,
+        });
+    }
+    env.save_conceal_with_sidecar(0, &[false; 16 * 24], &shapes, 16, 24);
+    let row = mask_row(&env, true, &key).unwrap();
+    assert!(materialize_conceal_and_poll(&mut env, &ctx));
+    assert_eq!(env.conceal_mask_size, [16, 24]);
+    assert_eq!(env.conceal_entry_image_size, [4, 6]);
+    for (idx, base) in shapes.iter().copied().enumerate() {
+        let layout = compute_handle_layout(&base, 0.25);
+        let mut handles = Vec::new();
+        if let Some([p0, p1]) = layout.endpoints {
+            handles.push((HoverTarget::Endpoint { which_p1: false }, p0));
+            handles.push((HoverTarget::Endpoint { which_p1: true }, p1));
+        }
+        if let Some(p) = layout.line_thickness_handle {
+            handles.push((HoverTarget::LineThickness, p));
+        }
+        if let Some(points) = layout.corners {
+            for (i, p) in points.into_iter().enumerate() {
+                handles.push((HoverTarget::Corner { idx: i as u8 }, p));
+            }
+        }
+        if let Some(points) = layout.edge_midpoints {
+            for (i, p) in points.into_iter().enumerate() {
+                handles.push((HoverTarget::EdgeMidpoint { idx: i as u8 }, p));
+            }
+        }
+        if let Some(p) = layout.rotate_handle {
+            handles.push((HoverTarget::RotateHandle, p));
+        }
+        for (handle, p) in handles {
+            // A hit can be slightly off the center of the handle.
+            let origin = (p.0 + 0.05, p.1 - 0.05);
+            let drag = begin_drag(handle, idx, base, origin);
+            let result = apply_drag_with_minimum(&drag, origin, &egui::Modifiers::NONE, 4.0);
+            assert_eq!(result, base, "click changed {handle:?}");
+            env.conceal_shapes[idx] = result;
+            match drag {
+                crate::vector_edit::DragState::Resize { anchor, .. }
+                    if matches!(handle, HoverTarget::Corner { .. }) =>
+                {
+                    let resized = apply_drag_with_minimum(
+                        &drag,
+                        (anchor.0 + 0.01, anchor.1 + 0.01),
+                        &egui::Modifiers::NONE,
+                        4.0,
+                    );
+                    match (base, resized) {
+                        (
+                            Shape::Rect {
+                                half_w: a,
+                                half_h: b,
+                                ..
+                            },
+                            Shape::Rect {
+                                half_w: c,
+                                half_h: d,
+                                ..
+                            },
+                        ) => assert_eq!((a, b), (c, d)),
+                        (
+                            Shape::Ellipse { rx: a, ry: b, .. },
+                            Shape::Ellipse { rx: c, ry: d, .. },
+                        ) => assert_eq!((a, b), (c, d)),
+                        _ => panic!("resize must keep shape kind"),
+                    }
+                }
+                crate::vector_edit::DragState::LineThickness { .. } => {
+                    let resized = apply_drag_with_minimum(
+                        &drag,
+                        (origin.0, 5.0),
+                        &egui::Modifiers::NONE,
+                        4.0,
+                    );
+                    let Shape::Line { thickness, .. } = resized else {
+                        panic!("expected line")
+                    };
+                    assert_eq!(thickness, 1.0);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(env.conceal_shapes, shapes);
+    env.reset_conceal_mode();
+    assert_eq!(mask_row(&env, true, &key), Some(row));
 }
 
 #[test]
@@ -967,6 +1122,99 @@ fn section1453_same_key_explicit_delete_invalidates_peer_before_switch() {
     assert!(!env.conceal_cache.contains_key(&1));
     assert!(env.conceal_draft_matches_saved(0));
     assert!(mask_row(&env, true, &key).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn section1453_same_key_spread_writes_do_not_touch_independent_window() {
+    let ctx = egui::Context::default();
+    let mut env = fixture(&ctx);
+    let sibling_items = env.items.clone();
+    let sibling = env.push_window_context_for_test(&ctx, 1453, |app| {
+        app.items = sibling_items;
+        app.thumbnails = vec![ThumbnailState::Pending; 2];
+        app.image_metas = vec![None; 2];
+        app.visible_indices = vec![0, 1];
+        app.fullscreen_idx = Some(0);
+        app.detached_viewer_independent_active = true;
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.conceal_pages = [0, 1].into_iter().collect();
+        app.conceal_mask_generation.insert(0, 111);
+        app.conceal_mask_generation.insert(1, 222);
+        for idx in [0, 1] {
+            let pixels = Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED));
+            let tex = ctx.load_texture(
+                format!("sibling-mask-{idx}"),
+                (*pixels).clone(),
+                Default::default(),
+            );
+            app.conceal_cache.insert(
+                idx,
+                ConcealCacheEntry::raster(pixels, tex, app.conceal_generation),
+            );
+        }
+    });
+    let snapshot = |app: &mut App| {
+        let entries: Vec<_> = [0, 1]
+            .into_iter()
+            .map(|idx| {
+                let entry = &app.conceal_cache[&idx];
+                (
+                    entry.generation,
+                    entry.texture.as_ref().unwrap().id(),
+                    entry.pixels.clone(),
+                )
+            })
+            .collect();
+        (
+            app.conceal_pages.clone(),
+            app.conceal_mask_generation.clone(),
+            app.conceal_generation,
+            entries,
+        )
+    };
+    let before = env.with_viewer_context_state(sibling, snapshot).unwrap();
+    let zip_path = env.tmp.path().join("same-key-foreground.zip");
+    env.items = vec![
+        GridItem::ZipImage {
+            zip_path: zip_path.clone(),
+            entry_name: "Page.png".into(),
+        },
+        GridItem::ZipImage {
+            zip_path,
+            entry_name: "page.png".into(),
+        },
+    ];
+    let key = env.page_path_key(0).unwrap();
+    assert_eq!(env.page_path_key(1).as_ref(), Some(&key));
+    env.conceal_mode = true;
+    env.fullscreen_idx = Some(0);
+    env.conceal_spread_ctx = Some(PageEditSpreadPivot {
+        saved_mode: crate::settings::SpreadMode::Ltr,
+        pair: (0, 1),
+        navigation_anchor_idx: 0,
+    });
+    env.conceal_mask_size = [4, 6];
+    env.conceal_mask = Some(vec![true; 24]);
+    for save in [true, false] {
+        if save {
+            env.save_conceal_with_sidecar(0, &[true; 24], &[], 4, 6);
+        } else {
+            env.delete_all_conceal_mask();
+        }
+        assert_eq!(env.conceal_pages.contains(&0), save);
+        assert_eq!(env.conceal_pages.contains(&1), save);
+        assert_eq!(mask_row(&env, true, &key).is_some(), save);
+        let after = env.with_viewer_context_state(sibling, snapshot).unwrap();
+        assert_eq!(after.0, before.0);
+        assert_eq!(after.1, before.1);
+        assert_eq!(after.2, before.2);
+        for (a, b) in after.3.iter().zip(&before.3) {
+            assert_eq!(a.0, b.0);
+            assert_eq!(a.1, b.1);
+            assert!(Arc::ptr_eq(&a.2, &b.2));
+        }
+    }
 }
 
 #[cfg(windows)]

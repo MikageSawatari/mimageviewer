@@ -97634,7 +97634,8 @@ impl App {
     // バッジ集合 (`conceal_pages`) の同期更新を 1 箇所に集約する。
 
     /// 隠蔽加工マスクを DB + サイドカーに保存する。`reset_conceal_mode` 終了時に呼ぶ。
-    /// 作業用寸法でビットマップと図形を合成した結果が空なら `delete_conceal_with_sidecar` に委譲する。
+    /// 足す図形が無く、作業用寸法で合成した結果が空なら `delete_conceal_with_sidecar` に委譲する。
+    /// 足す図形は別の解像度で見えることがあるため、現在の合成が空でも保存する。
     pub(crate) fn save_conceal_with_sidecar(
         &mut self,
         idx: usize,
@@ -97643,7 +97644,11 @@ impl App {
         w: usize,
         h: usize,
     ) {
-        if Self::composite_is_empty(mask, shapes, w, h) {
+        if !shapes
+            .iter()
+            .any(|shape| shape.op() == crate::mask_db::ShapeOp::Add)
+            && Self::composite_is_empty(mask, shapes, w, h)
+        {
             self.delete_conceal_with_sidecar(idx);
             return;
         }
