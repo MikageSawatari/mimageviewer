@@ -996,14 +996,21 @@ fn recycle_flags() -> windows::Win32::UI::Shell::FILEOPERATION_FLAGS {
 /// 複数パス (ファイルまたはフォルダ) を 1 回の `IFileOperation` で削除する。
 #[cfg(windows)]
 fn recycle_chunk(hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
+    // If any test breaks a deletion-refusal boundary, the production recycler
+    // must still refuse Shell operations. Only explicit ignored probes bypass it.
+    if cfg!(test) {
+        return DeleteChunkOutcome::all_failed(paths, "Shell recycle is disabled in tests".into());
+    }
+    recycle_chunk_with_policy(hwnd, paths, false)
+}
+
+#[cfg(all(test, windows))]
+fn recycle_chunk_real_for_ignored_test(hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
     recycle_chunk_with_policy(hwnd, paths, false)
 }
 
 /// Production recycler for book deletion, which may use the Shell's permanent deletion warning.
 pub(crate) fn recycle_book_tree(hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
-    if cfg!(test) {
-        return DeleteChunkOutcome::all_failed(paths, "Shell recycle is disabled in tests".into());
-    }
     recycle_chunk(hwnd, paths)
 }
 
@@ -1030,8 +1037,6 @@ pub(crate) fn recycle_tree_for_test(_hwnd: isize, paths: &[PathBuf]) -> DeleteCh
 /// Append Undo must have an actual recycle item for each exact source. It never
 /// infers success from disappearance and never retries or falls back to deletion.
 pub(crate) fn recycle_required(hwnd: Option<isize>, paths: &[PathBuf]) -> DeleteChunkOutcome {
-    // Several tests check that append Undo is refused. If a refusal breaks, their
-    // worker must fail here instead of recycling files through the real Shell.
     if cfg!(test) {
         return DeleteChunkOutcome::all_failed(paths, "Shell recycle is disabled in tests".into());
     }
@@ -2500,6 +2505,18 @@ mod tests {
         assert_ne!(super::recycle_flags().0 & FOF_WANTNUKEWARNING.0, 0);
     }
 
+    #[test]
+    fn section1451_production_recycler_is_disabled_in_tests() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.jpg");
+        assert!(!missing.exists());
+        let outcome = super::recycle_chunk(0, std::slice::from_ref(&missing));
+        assert!(outcome.succeeded.is_empty());
+        assert_eq!(outcome.failed.len(), 1);
+        assert_eq!(outcome.failed[0].0, missing);
+        assert!(outcome.failed[0].1.contains("disabled in tests"));
+    }
+
     /// Real Shell regression: the process-shared ZIP directory cache prevents
     /// recycling its parent without a fence, and production recycle releases it.
     #[test]
@@ -2529,7 +2546,7 @@ mod tests {
         crate::zip_loader::fence_858b_cache_zip(&green_zip);
 
         let red = crate::mutation_fence::without_fence_for_test(|| {
-            super::recycle_chunk(0, std::slice::from_ref(&red_folder))
+            super::recycle_chunk_real_for_ignored_test(0, std::slice::from_ref(&red_folder))
         });
         eprintln!(
             "858b recycle RED: succeeded={:?} failed={:?} aborted={} path_is_gone={}",
@@ -2547,7 +2564,8 @@ mod tests {
         assert_eq!(red.failed.len(), 1);
         assert!(red_folder.exists());
 
-        let green = super::recycle_chunk(0, std::slice::from_ref(&green_folder));
+        let green =
+            super::recycle_chunk_real_for_ignored_test(0, std::slice::from_ref(&green_folder));
         eprintln!(
             "858b recycle GREEN: succeeded={:?} failed={:?} aborted={} path_is_gone={}",
             green.succeeded,
@@ -2664,7 +2682,7 @@ mod tests {
         report(
             "recycle file held by Rust File",
             &a,
-            super::recycle_chunk(0, &[a.clone()]),
+            super::recycle_chunk_real_for_ignored_test(0, &[a.clone()]),
         );
         drop(held);
         let b = root.path().join("held2.zip");
@@ -2691,7 +2709,7 @@ mod tests {
         report(
             "recycle PDF held by PDFium",
             &c,
-            super::recycle_chunk(0, &[c.clone()]),
+            super::recycle_chunk_real_for_ignored_test(0, &[c.clone()]),
         );
         drop(document);
         let d = root.path().join("held2.pdf");
@@ -2712,7 +2730,7 @@ mod tests {
         report(
             "recycle folder containing a held file",
             &e,
-            super::recycle_chunk(0, &[e.clone()]),
+            super::recycle_chunk_real_for_ignored_test(0, &[e.clone()]),
         );
         drop(held);
         unsafe { CoUninitialize() };
