@@ -183,7 +183,7 @@ fn stem_1406_music_volume_popup_right_click_only_opens_menu() {
                             let kind = if part { PlaybackChildKind::Part } else { PlaybackChildKind::Norm };
                             assert_eq!(app.music_playback_popup, PlaybackPopup::child(kind, place));
                             let popup_id = id.with("popup");
-                            let level = if part { popup_id.with(("level", 0usize)) } else { popup_id.with("level") };
+                            let level = if part { popup_id.with(("level", crate::stem::StemMode::Vocals.index(), 0usize)) } else { popup_id.with("level") };
                             pos = ctx.read_response(level).unwrap().rect.center();
                         }
                         let mut menu_edges = Vec::new();

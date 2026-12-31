@@ -63,6 +63,20 @@ impl StemWorker {
             Ok(Box::new(super::test_support::FakeModel(mode)))
         }));
     }
+    #[cfg(test)]
+    pub(crate) fn block_model_load_for_test(
+        &mut self,
+    ) -> (mpsc::Receiver<StemMode>, mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        self.test_loader = Some(Box::new(move |_, mode| {
+            let _ = entered_tx.send(mode);
+            let _ = release_rx.recv();
+            Err(StemError::Model)
+        }));
+        (entered_rx, release_tx)
+    }
+
     pub fn start(&mut self, request: StemWorkRequest) -> Result<StemWork, StemError> {
         if self.mailbox.is_none() {
             let load: ModelLoader =

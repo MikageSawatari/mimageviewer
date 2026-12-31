@@ -22014,7 +22014,7 @@ mod chrome_suppression_interaction_tests {
                 (1400, NativeControlPlace::Bar),
                 (543, NativeControlPlace::Panel),
             ] {
-                for reason in ["source", "modal", "move"] {
+                for reason in ["source", "modal", "move", "mode"] {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut state = narrow();
                         state.resize_dimensions(width, 720);
@@ -22039,7 +22039,12 @@ mod chrome_suppression_interaction_tests {
                         for _ in 0..4 {
                             frame(&mut state);
                         }
-                        let old_id = native_part_popup_id(place).with(("level", 0usize));
+                        let part_index = usize::from(reason == "mode");
+                        let old_id = native_part_popup_id(place).with((
+                            "level",
+                            crate::stem::StemMode::Vocals.index(),
+                            part_index,
+                        ));
                         let slider = state.egui_ctx.read_response(old_id).unwrap().rect;
                         let pos = slider.center();
                         pointer(&mut state, pos);
@@ -22049,9 +22054,45 @@ mod chrome_suppression_interaction_tests {
                         pointer(&mut state, pos + egui::vec2(20.0, 0.0));
                         assert!(frame(&mut state).commands.iter().any(|c| matches!(
                             c,
-                            NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(0, _))
+                            NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(crate::stem::StemMode::Vocals, part, _)) if *part == part_index
                         )));
                         assert_eq!(state.egui_ctx.dragged_id(), Some(old_id));
+                        if reason == "mode" {
+                            use crate::stem::StemMode;
+                            state.set_normalize_state(NormalizeOverlayState {
+                                part: PartPopupState {
+                                    mode: StemMode::Four,
+                                    ..part
+                                },
+                                ..Default::default()
+                            });
+                            for _ in 0..4 {
+                                frame(&mut state);
+                            }
+                            let new_id = native_part_popup_id(place).with((
+                                "level",
+                                StemMode::Four.index(),
+                                part_index,
+                            ));
+                            let new_pos =
+                                state.egui_ctx.read_response(new_id).unwrap().rect.center();
+                            pointer(&mut state, new_pos - egui::vec2(20.0, 0.0));
+                            assert!(frame(&mut state).commands.iter().all(|command| !matches!(
+                                command,
+                                NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(..))
+                            )));
+                            button(&mut state, new_pos, false);
+                            assert!(frame(&mut state).commands.iter().all(|command| !matches!(
+                                command,
+                                NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(..))
+                            )));
+                            button(&mut state, new_pos, true);
+                            let pressed = frame(&mut state);
+                            button(&mut state, new_pos, false);
+                            let released = frame(&mut state);
+                            assert!(pressed.commands.iter().chain(&released.commands).any(|command| matches!(command, NativeOverlayCommand::PartPopup(PartPopupAction::SetLevel(StemMode::Four, part, _)) if *part == part_index)));
+                            return;
+                        }
                         match reason {
                             "source" => state.set_metadata(None),
                             "modal" => state.set_normalize_state(NormalizeOverlayState {
@@ -23220,7 +23261,11 @@ mod chrome_suppression_interaction_tests {
                     frame(state);
                 }
                 let id = if part {
-                    native_part_popup_id(place).with(("level", 0usize))
+                    native_part_popup_id(place).with((
+                        "level",
+                        crate::stem::StemMode::Vocals.index(),
+                        0usize,
+                    ))
                 } else {
                     native_norm_popup_id(place).with("level")
                 };

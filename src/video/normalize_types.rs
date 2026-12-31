@@ -187,12 +187,12 @@ pub enum PartPopupAction {
     Open,
     Enable,
     Disable,
-    SetLevel(usize, u32),
-    ToggleMute(usize),
-    ToggleSolo(usize),
+    SetLevel(crate::stem::StemMode, usize, u32),
+    ToggleMute(crate::stem::StemMode, usize),
+    ToggleSolo(crate::stem::StemMode, usize),
     SelectMode(crate::stem::StemMode),
     Download(crate::stem::StemMode),
-    Reset,
+    Reset(crate::stem::StemMode),
     Prepare,
 }
 

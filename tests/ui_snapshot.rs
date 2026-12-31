@@ -7728,7 +7728,7 @@ fn stem_1406_part_popup_states_dark() {
     snapshot_with_theme_at_size(
         "stem_1406_part_popup_states_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
-        egui::vec2(720.0, 1660.0),
+        egui::vec2(720.0, 1824.0),
         None,
         mimageviewer::video::native_presenter::draw_part_popup_states_snapshot_fixture,
     );
@@ -7740,7 +7740,7 @@ fn stem_1406_part_states_light() {
     snapshot_with_theme_at_size(
         "stem_1406_part_states_light",
         mimageviewer::os_theme::ResolvedTheme::Light,
-        egui::vec2(720.0, 1660.0),
+        egui::vec2(720.0, 1824.0),
         None,
         mimageviewer::video::native_presenter::draw_part_popup_states_snapshot_fixture,
     );

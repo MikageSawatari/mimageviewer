@@ -8714,23 +8714,16 @@ impl App {
         {
             return false;
         }
+        let mode = self.stem_control.configuration.mode;
         let reason = if enabled {
-            match self
-                .stem_setup
-                .availability(self.stem_control.configuration.mode)
-            {
+            match self.stem_setup.availability(mode) {
                 PartAvailability::Available => None,
-                PartAvailability::Missing => {
-                    Some("パート別の音量: 追加モデルがありません".to_owned())
-                }
-                PartAvailability::Checking => {
-                    Some("パート別の音量: 追加モデルを確認中です".to_owned())
-                }
-                PartAvailability::Busy => {
-                    Some("パート別の音量: 追加モデルを取得・削除中です".to_owned())
-                }
+                PartAvailability::Missing => Some("追加モデルがありません".to_owned()),
+                PartAvailability::Checking => Some("追加モデルを確認中です".to_owned()),
+                PartAvailability::Busy => Some("追加モデルを取得・削除中です".to_owned()),
                 PartAvailability::Gpu(gpu) => gpu.reason(),
             }
+            .map(|reason| format!("パート別の音量 ({}): {reason}", mode.label()))
         } else {
             None
         };

@@ -333,6 +333,24 @@ impl StemSetup {
         shown
     }
 
+    fn can_open_download(&self) -> bool {
+        matches!(
+            self.dialog,
+            None | Some((_, Phase::Done | Phase::Cancelled | Phase::Error(_)))
+        )
+    }
+
+    pub(crate) fn popup_availability(&self, mode: StemMode) -> PartAvailability {
+        let availability = self.availability(mode);
+        if availability == PartAvailability::Missing
+            && matches!(self.dialog, Some((_, Phase::Running(_))))
+        {
+            PartAvailability::Busy
+        } else {
+            availability
+        }
+    }
+
     fn view(&self, kind: StemModelKind, gpu: StemGpuAvailability) -> StemPreferencesView {
         let owner = &self.model(kind).owner;
         let idle = owner.has_scanned()
@@ -355,7 +373,7 @@ impl StemSetup {
             path: owner.root().to_owned(),
             gpu,
             can_download: part_availability(owner, gpu) == PartAvailability::Missing
-                && self.dialog.is_none(),
+                && self.can_open_download(),
             can_remove: idle
                 && !matches!(owner.status(), AddonStatus::Missing)
                 && self.dialog.is_none(),
@@ -371,7 +389,8 @@ impl StemSetup {
         gpu: StemGpuAvailability,
         ctx: &egui::Context,
     ) {
-        if self.dialog.is_some()
+        if (self.dialog.is_some()
+            && !(matches!(action, PreferenceAction::Download) && self.can_open_download()))
             || !crate::app::stem_preparation::offered_stem_modes()
                 .iter()
                 .any(|&mode| StemModelKind::from_mode(mode) == kind)
@@ -485,7 +504,7 @@ impl App {
         mode: StemMode,
     ) -> bool {
         if !crate::app::stem_preparation::offered_stem_modes().contains(&mode)
-            || self.stem_setup.dialog.is_some()
+            || !self.stem_setup.can_open_download()
             || self.stem_setup.availability(mode) != PartAvailability::Missing
         {
             return false;
@@ -548,26 +567,34 @@ impl App {
                 self.stem_setup.request_part_check(mode, ctx);
             }
         }
-        for kind in StemModelKind::ALL {
-            let installed = self.stem_setup.poll_model(kind, ctx);
-            #[cfg(windows)]
-            if let Some(origin) = installed {
-                let mode = kind.mode();
-                let selected = self.stem_control.configuration.mode;
-                let select = match origin {
-                    Some(DownloadOrigin::PartPopup) => true,
-                    Some(DownloadOrigin::Preferences) => {
-                        self.stem_setup.availability(selected) == PartAvailability::Missing
+        let installed = StemModelKind::ALL.map(|kind| self.stem_setup.poll_model(kind, ctx));
+        #[cfg(windows)]
+        {
+            // Resolve both model owners before changing configuration or restarting playback.
+            let selected = self.stem_control.configuration.mode;
+            let requested = StemModelKind::ALL.into_iter().zip(installed).find_map(
+                |(kind, result)| match result.flatten() {
+                    Some(DownloadOrigin::PartPopup) => Some(kind.mode()),
+                    Some(DownloadOrigin::Preferences)
+                        if self.stem_setup.availability(selected) == PartAvailability::Missing =>
+                    {
+                        Some(kind.mode())
                     }
-                    None => false,
-                };
-                if !select || !self.select_stem_mode(mode) {
-                    self.stem_model_installed(mode);
-                }
+                    _ => None,
+                },
+            );
+            let changed = requested.is_some_and(|mode| self.select_stem_mode(ctx, mode));
+            if !changed
+                && StemModelKind::ALL
+                    .into_iter()
+                    .zip(installed)
+                    .any(|(kind, result)| kind.mode() == selected && result.is_some())
+            {
+                self.stem_model_installed(selected);
             }
-            #[cfg(not(windows))]
-            let _ = installed;
         }
+        #[cfg(not(windows))]
+        let _ = installed;
         self.stem_setup.poll_folder(ctx);
     }
 
@@ -798,6 +825,66 @@ mod tests {
             assert_eq!(setup.view(kind, gpu).can_remove, installed);
         }
         setup
+    }
+
+    #[test]
+    fn stem_1406_four_download_dialog_popup_availability() {
+        let mut failures = Vec::new();
+        let ctx = egui::Context::default();
+        for popup in [false, true] {
+            for phase in ["install", "remove", "done", "cancelled", "error", "folder"] {
+                let mut app = crate::app::setup_app_for_test();
+                app.stem_setup.part_model_for_test(false);
+                let (_tx, rx) = mpsc::channel();
+                let active = match phase {
+                    "install" => Phase::Running(Some(DownloadOrigin::Preferences)),
+                    "remove" => Phase::Running(None),
+                    "done" => Phase::Done,
+                    "cancelled" => Phase::Cancelled,
+                    "error" => Phase::Error("fixture".into()),
+                    _ => Phase::OpeningFolder(rx),
+                };
+                app.stem_setup.dialog = Some((StemModelKind::Vocal, active));
+                let allowed = matches!(phase, "done" | "cancelled" | "error");
+                let expected = if matches!(phase, "install" | "remove") {
+                    PartAvailability::Busy
+                } else {
+                    PartAvailability::Missing
+                };
+                let actual = app.stem_setup.popup_availability(StemMode::Four);
+                let raw = app.stem_setup.availability(StemMode::Four);
+                let view = app
+                    .stem_setup
+                    .view(StemModelKind::Four, StemGpuAvailability::Available);
+                let opened = if popup {
+                    app.request_stem_download_confirmation(&ctx, StemMode::Four)
+                } else {
+                    app.stem_setup.request(
+                        StemModelKind::Four,
+                        PreferenceAction::Download,
+                        DownloadOrigin::Preferences,
+                        StemGpuAvailability::Available,
+                        &ctx,
+                    );
+                    matches!(
+                        app.stem_setup.dialog,
+                        Some((
+                            StemModelKind::Four,
+                            Phase::Confirm(DownloadOrigin::Preferences)
+                        ))
+                    )
+                };
+                if (actual, raw, view.can_download, opened)
+                    != (expected, PartAvailability::Missing, allowed, allowed)
+                {
+                    failures.push(format!(
+                        "{phase} popup={popup}: {actual:?} raw={raw:?} view={} opened={opened}",
+                        view.can_download
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

@@ -8844,34 +8844,57 @@ pub(crate) fn part_button_color(
     }
 }
 
+fn part_mode_control_ids(
+    id: egui::Id,
+    mode: crate::stem::StemMode,
+) -> impl Iterator<Item = egui::Id> {
+    (0..mode.part_names().len())
+        .flat_map(move |part| {
+            [
+                id.with(("level", mode.index(), part)),
+                id.with(("ms", mode.index(), part, 0usize)),
+                id.with(("ms", mode.index(), part, 1usize)),
+            ]
+        })
+        .chain([part_bottom_action_id(id, Some(mode))])
+}
+
 pub(crate) fn part_popup_control_ids(id: egui::Id) -> impl Iterator<Item = egui::Id> {
-    (0..crate::stem::StemMode::Four.part_names().len())
-        .map(move |part| id.with(("level", part)))
-        .chain([true, false].map(|reset| part_bottom_action_id(id, reset)))
+    [crate::stem::StemMode::Vocals, crate::stem::StemMode::Four]
+        .into_iter()
+        .flat_map(move |mode| part_mode_control_ids(id, mode))
+        .chain([part_bottom_action_id(id, None)])
 }
 
 pub(crate) fn finish_part_popup_controls(ctx: &egui::Context, id: egui::Id) {
-    finish_part_bottom_actions_except(ctx, id, None);
+    if let Some(owner) =
+        crate::video::playback_controls::record_pressed_control(ctx, part_popup_control_ids(id))
+    {
+        crate::video::playback_controls::queue_control_finish(ctx, owner);
+    }
     for control in part_popup_control_ids(id) {
         crate::video::playback_controls::finish_moved_control(ctx, control);
     }
 }
 
-fn part_bottom_action_id(id: egui::Id, reset: bool) -> egui::Id {
-    id.with(if reset {
-        "reset_levels"
-    } else {
-        "prepare_stems"
-    })
+fn part_bottom_action_id(id: egui::Id, reset: Option<crate::stem::StemMode>) -> egui::Id {
+    match reset {
+        Some(mode) => id.with(("reset_levels", mode.index())),
+        None => id.with("prepare_stems"),
+    }
 }
 
-fn finish_part_bottom_actions_except(ctx: &egui::Context, id: egui::Id, active: Option<bool>) {
+fn finish_part_bottom_actions_except(ctx: &egui::Context, id: egui::Id, active: Option<egui::Id>) {
     // A held click must end when its action disappears, even if that same
     // action is displayed again before the physical release.
-    let retired = [true, false]
-        .into_iter()
-        .filter(|reset| Some(*reset) != active)
-        .map(|reset| part_bottom_action_id(id, reset));
+    let retired = [
+        Some(crate::stem::StemMode::Vocals),
+        Some(crate::stem::StemMode::Four),
+        None,
+    ]
+    .into_iter()
+    .map(|reset| part_bottom_action_id(id, reset))
+    .filter(|control| Some(*control) != active);
     if let Some(owner) = crate::video::playback_controls::record_pressed_control(ctx, retired) {
         crate::video::playback_controls::queue_control_finish(ctx, owner);
     }
@@ -8890,7 +8913,7 @@ fn part_popup_line(
 ) {
     use crate::video::normalize_types::{PartPopupAction as Action, PartTrackState as Track};
     let noun = if video { "動画" } else { "曲" };
-    let reset = Some(("100% に戻す", Action::Reset, true));
+    let reset = Some(("100% に戻す", Action::Reset(state.mode), true));
     let prepare = Some(("準備する", Action::Prepare, state.can_prepare));
     match state.track {
         Track::Off => ("オフ: もとの音のまま".into(), None),
@@ -8946,6 +8969,10 @@ fn part_unavailable_heading(
         A::Busy => "追加モデルを取得・削除中です".into(),
         A::Missing if state.offered_modes.len() == 1 => "使うには、追加モデルが必要です".into(),
         A::Missing => "追加モデルが必要です".into(),
+        A::Gpu(crate::stem_addon::StemGpuAvailability::Insufficient(bytes)) => format!(
+            "GPU メモリ ({:.1} GB) が足りません",
+            bytes as f64 / (1u64 << 30) as f64
+        ),
         A::Gpu(gpu) => gpu.reason().unwrap_or_default(),
         A::Available => unreachable!(),
     };
@@ -8953,6 +8980,27 @@ fn part_unavailable_heading(
         format!("{}: {message}", state.mode.label())
     } else {
         message
+    }
+}
+
+fn part_mode_detail(
+    state: crate::video::normalize_types::PartPopupState,
+    mode: crate::stem::StemMode,
+) -> String {
+    use crate::stem_addon::{PartAvailability as Availability, StemModelKind};
+    let kind = StemModelKind::from_mode(mode);
+    let availability = state.availability_for(mode);
+    let other_mode = mode != state.mode;
+    match availability {
+        Availability::Gpu(gpu) if other_mode => gpu.reason().unwrap_or_default(),
+        Availability::Checking if other_mode => "確認中です".into(),
+        Availability::Busy if other_mode => "取得・削除中です".into(),
+        Availability::Available => "導入済みです".into(),
+        _ => format!(
+            "約 {} MB・GPU メモリ {} GB 以上の製品",
+            kind.model_bytes().div_ceil(1_000_000),
+            kind.product_gb()
+        ),
     }
 }
 
@@ -8974,7 +9022,6 @@ pub(crate) fn draw_part_popup(
     let mut action = None;
     let available = state.available();
     let parts = state.mode.part_names();
-    use crate::stem_addon::StemModelKind;
     use crate::video::stem_source::StemPartState;
     let music_hint = music_visuals && state.enabled;
     let hint_height = if music_hint { 18.0 } else { 0.0 };
@@ -8986,6 +9033,14 @@ pub(crate) fn draw_part_popup(
     let height = content_height + hint_height;
     if !available || !state.enabled {
         finish_part_popup_controls(ctx, id);
+    } else {
+        let retired = [crate::stem::StemMode::Vocals, crate::stem::StemMode::Four]
+            .into_iter()
+            .filter(|&mode| mode != state.mode)
+            .flat_map(|mode| part_mode_control_ids(id, mode));
+        if let Some(owner) = crate::video::playback_controls::record_pressed_control(ctx, retired) {
+            crate::video::playback_controls::queue_control_finish(ctx, owner);
+        }
     }
     let (rect, _) = draw_child_popup(
         ctx,
@@ -9174,7 +9229,6 @@ pub(crate) fn draw_part_popup(
                     w,
                 );
                 for (i, &mode) in state.offered_modes.iter().enumerate() {
-                    let kind = StemModelKind::from_mode(mode);
                     let availability = state.availability_for(mode);
                     let top = y + 56.0 + i as f32 * 42.0;
                     let button_w = 52.0_f32.min(w * 0.3);
@@ -9194,17 +9248,7 @@ pub(crate) fn draw_part_popup(
                     );
                     // The heading already tells the state of the selected mode.
                     let other_mode = mode != state.mode;
-                    let detail = match availability {
-                        Availability::Gpu(gpu) if other_mode => gpu.reason().unwrap_or_default(),
-                        Availability::Checking if other_mode => "確認中です".into(),
-                        Availability::Busy if other_mode => "取得・削除中です".into(),
-                        Availability::Available => "導入済みです".into(),
-                        _ => format!(
-                            "約 {} MB・GPU メモリ {} GB 以上の製品",
-                            kind.model_bytes().div_ceil(1_000_000),
-                            kind.product_gb()
-                        ),
-                    };
+                    let detail = part_mode_detail(state, mode);
                     text(
                         egui::pos2(left, top + 28.0),
                         egui::Align::Min,
@@ -9286,7 +9330,7 @@ pub(crate) fn draw_part_popup(
                 let (input, shown) = draw_quantized_slider(
                     ui,
                     slider,
-                    id.with(("level", part)),
+                    id.with(("level", state.mode.index(), part)),
                     21,
                     state.levels[part].min(100) as f32 / 100.0,
                     1.0,
@@ -9306,12 +9350,12 @@ pub(crate) fn draw_part_popup(
                 );
                 let value = match input {
                     Some(QuantizedSliderInput::Reset) => {
-                        action = Some(Action::SetLevel(part, 100));
+                        action = Some(Action::SetLevel(state.mode, part, 100));
                         100
                     }
                     Some(QuantizedSliderInput::Step(step)) => {
                         let value = step as u32 * 5;
-                        action = Some(Action::SetLevel(part, value));
+                        action = Some(Action::SetLevel(state.mode, part, value));
                         value
                     }
                     None => shown.map_or(state.levels[part], |step| step as u32 * 5),
@@ -9341,13 +9385,13 @@ pub(crate) fn draw_part_popup(
                     (
                         "M",
                         state.states[part] == StemPartState::Mute,
-                        Action::ToggleMute(part),
+                        Action::ToggleMute(state.mode, part),
                         "ミュート: このパートの音を消します。もう一度押すと戻ります",
                     ),
                     (
                         "S",
                         state.states[part] == StemPartState::Solo,
-                        Action::ToggleSolo(part),
+                        Action::ToggleSolo(state.mode, part),
                         "ソロ: このパートだけを鳴らします。もう一度押すと戻ります",
                     ),
                 ]
@@ -9363,7 +9407,7 @@ pub(crate) fn draw_part_popup(
                     );
                     let response = ui.interact(
                         r,
-                        id.with(("ms", part, i)),
+                        id.with(("ms", state.mode.index(), part, i)),
                         if state.enabled {
                             egui::Sense::click()
                         } else {
@@ -9441,12 +9485,21 @@ pub(crate) fn draw_part_popup(
                 if state.enabled { ink } else { gray },
                 text_w,
             );
+            let bottom_id = |intent| {
+                part_bottom_action_id(
+                    id,
+                    match intent {
+                        Action::Reset(mode) => Some(mode),
+                        _ => None,
+                    },
+                )
+            };
             finish_part_bottom_actions_except(
                 ui.ctx(),
                 id,
                 button
                     .filter(|(_, _, enabled)| *enabled)
-                    .map(|(_, intent, _)| intent == Action::Reset),
+                    .map(|(_, intent, _)| bottom_id(intent)),
             );
             if let Some((label, intent, enabled)) = button {
                 let rect = egui::Rect::from_center_size(
@@ -9455,7 +9508,7 @@ pub(crate) fn draw_part_popup(
                 );
                 let response = ui.interact(
                     rect,
-                    part_bottom_action_id(id, intent == Action::Reset),
+                    bottom_id(intent),
                     if enabled {
                         egui::Sense::click()
                     } else {
@@ -9594,6 +9647,12 @@ pub fn draw_part_popup_states_snapshot_fixture(ui: &mut egui::Ui) {
             ..Default::default()
         });
     }
+    states.push(PartPopupState {
+        mode: crate::stem::StemMode::Four,
+        availability: Availability::Gpu(StemGpuAvailability::Insufficient(12 << 30)),
+        other_availability: Availability::Available,
+        ..Default::default()
+    });
     let ctx = ui.ctx().clone();
     for (i, state) in states.into_iter().enumerate() {
         let x = ui.max_rect().left() + (i % 2) as f32 * 352.0;
@@ -9681,8 +9740,16 @@ mod norm_popup_1377_tests {
         };
         for (track, text, action) in [
             (T::Off, "オフ: もとの音のまま", None),
-            (T::Checking, "この曲: 確認中", Some(A::Reset)),
-            (T::Ready, "この曲: 準備済み", Some(A::Reset)),
+            (
+                T::Checking,
+                "この曲: 確認中",
+                Some(A::Reset(crate::stem::StemMode::Vocals)),
+            ),
+            (
+                T::Ready,
+                "この曲: 準備済み",
+                Some(A::Reset(crate::stem::StemMode::Vocals)),
+            ),
             (
                 T::Unprepared,
                 "この曲: 未準備 (再生すると準備します)",
@@ -9939,6 +10006,9 @@ mod norm_popup_1377_tests {
                             } else {
                                 let detail = match availability {
                                     A::Missing => "追加モデルが必要です".into(),
+                                    A::Gpu(G::Insufficient(_)) => {
+                                        "GPU メモリ (8.0 GB) が足りません".into()
+                                    }
                                     A::Checking | A::Busy | A::Gpu(_) => tip.clone(),
                                     A::Available => unreachable!(),
                                 };
@@ -9952,6 +10022,63 @@ mod norm_popup_1377_tests {
                 }
             }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn stem_1406_four_unavailable_text_fits_hud_font() {
+        use crate::stem::StemMode;
+        use crate::stem_addon::{PartAvailability as A, StemGpuAvailability as G};
+        use crate::video::normalize_types::PartPopupState;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut failures = Vec::new();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            // The 328-point popup has a 1-point stroke, 6-point inner
+            // margins and 5-point body padding on each side.
+            let heading_w = 328.0 - 2.0 * (1.0 + 6.0 + 5.0);
+            let detail_w = heading_w - 52.0 - 4.0;
+            let availabilities = [
+                A::Missing, A::Busy, A::Checking, A::Gpu(G::Unavailable),
+                A::Gpu(G::NoDedicatedMemory),
+                A::Gpu(G::Insufficient(2 << 30)), A::Gpu(G::Insufficient(8 << 30)),
+                A::Gpu(G::Insufficient(12 << 30)),
+                A::Gpu(G::Insufficient((15.9 * (1u64 << 30) as f64) as u64)), A::Available,
+            ];
+            let width = |text: &str, size| {
+                ui.painter().layout_no_wrap(text.to_owned(), crate::ui_fonts::hud_text_font(size), egui::Color32::WHITE).size().x
+            };
+            for mode in [StemMode::Vocals, StemMode::Four] {
+                for availability in availabilities.into_iter().filter(|&a| a != A::Available) {
+                    for other_availability in availabilities {
+                        for enabled in [false, true] {
+                            for video in [false, true] {
+                                let state = PartPopupState {
+                                    mode, availability, other_availability, enabled,
+                                    offered_modes: &[StemMode::Vocals, StemMode::Four],
+                                    ..Default::default()
+                                };
+                                let heading = part_unavailable_heading(state, video);
+                                let measured = width(&heading, 12.5);
+                                if measured > heading_w {
+                                    failures.push(format!("{mode:?} {availability:?} {other_availability:?} enabled={enabled} video={video}: heading {heading} ({measured} > {heading_w})"));
+                                }
+                                for &row in state.offered_modes {
+                                    let detail = part_mode_detail(state, row);
+                                    let natural = width(&detail, 11.0);
+                                    let fitted = 11.0 * (detail_w / natural.max(1.0)).min(1.0);
+                                    let measured = width(&detail, fitted);
+                                    if measured > detail_w + 0.5 {
+                                        failures.push(format!("{mode:?} {availability:?} {other_availability:?} row={row:?}: detail {detail} ({measured} > {detail_w})"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
@@ -10024,12 +10151,12 @@ mod norm_popup_1377_tests {
         };
         assert!(state.muted(0) && !state.muted(1));
         assert_eq!(
-            click(state, id.with(("ms", 0usize, 0usize))),
-            Some(A::ToggleMute(0))
+            click(state, id.with(("ms", state.mode.index(), 0usize, 0usize))),
+            Some(A::ToggleMute(crate::stem::StemMode::Vocals, 0))
         );
         assert_eq!(
-            click(state, id.with(("ms", 1usize, 1usize))),
-            Some(A::ToggleSolo(1))
+            click(state, id.with(("ms", state.mode.index(), 1usize, 1usize))),
+            Some(A::ToggleSolo(crate::stem::StemMode::Vocals, 1))
         );
         assert_eq!(
             click(state, id.with(("mode", 1usize))),
@@ -10038,12 +10165,15 @@ mod norm_popup_1377_tests {
         state.track = T::Checking;
         assert!(!state.muted(0));
         state.enabled = false;
-        assert_eq!(click(state, id.with(("ms", 0usize, 0usize))), None);
+        assert_eq!(
+            click(state, id.with(("ms", state.mode.index(), 0usize, 0usize))),
+            None
+        );
         state.mode = StemMode::Four;
         state.enabled = true;
         assert_eq!(
-            click(state, id.with(("ms", 3usize, 0usize))),
-            Some(A::ToggleMute(3))
+            click(state, id.with(("ms", state.mode.index(), 3usize, 0usize))),
+            Some(A::ToggleMute(crate::stem::StemMode::Four, 3))
         );
         state.enabled = false;
         state.availability = Availability::Missing;
@@ -10099,7 +10229,7 @@ mod norm_popup_1377_tests {
                     run(state, vec![]);
                 }
                 let pos = ctx
-                    .read_response(part_bottom_action_id(id, reset))
+                    .read_response(part_bottom_action_id(id, reset.then_some(state.mode)))
                     .unwrap()
                     .rect
                     .center();
@@ -10176,7 +10306,7 @@ mod norm_popup_1377_tests {
                     run(state, vec![]);
                 }
                 let pos = ctx
-                    .read_response(part_bottom_action_id(id, false))
+                    .read_response(part_bottom_action_id(id, None))
                     .unwrap()
                     .rect
                     .center();
@@ -10193,7 +10323,7 @@ mod norm_popup_1377_tests {
                 };
                 run(state, edge(true));
                 if !ctx
-                    .read_response(part_bottom_action_id(id, false))
+                    .read_response(part_bottom_action_id(id, None))
                     .is_some_and(|response| response.is_pointer_button_down_on())
                 {
                     failures.push(format!(
@@ -10263,8 +10393,14 @@ mod norm_popup_1377_tests {
         for time in [0.0, 0.1, 0.2] {
             run(state, vec![], time);
         }
-        let slider = ctx.read_response(id.with(("level", 0usize))).unwrap().rect;
-        let second = ctx.read_response(id.with(("level", 1usize))).unwrap().rect;
+        let slider = ctx
+            .read_response(id.with(("level", state.mode.index(), 0usize)))
+            .unwrap()
+            .rect;
+        let second = ctx
+            .read_response(id.with(("level", state.mode.index(), 1usize)))
+            .unwrap()
+            .rect;
         assert!(!slider.intersects(second));
         let at = |fraction| {
             egui::pos2(
@@ -10291,12 +10427,12 @@ mod norm_popup_1377_tests {
                 button(at(0.23), true, egui::PointerButton::Primary),
                 1.0
             ),
-            Some(A::SetLevel(0, 25))
+            Some(A::SetLevel(crate::stem::StemMode::Vocals, 0, 25))
         );
         state.levels[0] = 25;
         assert_eq!(
             run(state, vec![egui::Event::PointerMoved(at(0.72))], 1.1),
-            Some(A::SetLevel(0, 70))
+            Some(A::SetLevel(crate::stem::StemMode::Vocals, 0, 70))
         );
         state.levels[0] = 70;
         run(
@@ -10332,7 +10468,9 @@ mod norm_popup_1377_tests {
                 button(at(0.72), false, egui::PointerButton::Primary),
                 time + 0.01,
             );
-            if (action == Some(A::SetLevel(0, 100))) != expected_reset {
+            if (action == Some(A::SetLevel(crate::stem::StemMode::Vocals, 0, 100)))
+                != expected_reset
+            {
                 failures.push(format!(
                     "click at {time}: {action:?}, expected reset={expected_reset}"
                 ));

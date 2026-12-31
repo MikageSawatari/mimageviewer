@@ -7348,7 +7348,7 @@ mod playback_overflow_tests {
             (1200.0, MusicControlPlace::Bar),
             (360.0, MusicControlPlace::Panel),
         ] {
-            for reason in ["source", "modal", "move"] {
+            for reason in ["source", "modal", "move", "mode"] {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut app = crate::app::setup_app_for_test();
                     let ctx = egui::Context::default();
@@ -7422,23 +7422,52 @@ mod playback_overflow_tests {
                         run(&mut app, width, vec![], false);
                     }
                     let scope = app.music_hud_runtime.scope.as_ref().unwrap().1;
+                    let part = usize::from(reason == "mode");
                     let old_id = music_control_id(scope, 0, MusicHudItem::Part, place)
                         .with("popup")
-                        .with(("level", 0usize));
+                        .with(("level", crate::stem::StemMode::Vocals.index(), part));
                     let slider = ctx.read_response(old_id).unwrap().rect;
                     let pos = slider.center();
                     run(&mut app, width, vec![egui::Event::PointerMoved(pos)], false);
                     run(&mut app, width, pointer(pos, true), false);
-                    let before = app.settings.audio_stem_vocal_levels[0];
+                    let before = app.settings.audio_stem_vocal_levels[part];
                     run(
                         &mut app,
                         width,
                         vec![egui::Event::PointerMoved(pos + egui::vec2(20.0, 0.0))],
                         false,
                     );
-                    assert_ne!(app.settings.audio_stem_vocal_levels[0], before);
+                    assert_ne!(app.settings.audio_stem_vocal_levels[part], before);
                     assert_eq!(ctx.dragged_id(), Some(old_id));
-                    let level = app.settings.audio_stem_vocal_levels[0];
+                    let level = app.settings.audio_stem_vocal_levels[part];
+                    if reason == "mode" {
+                        use crate::stem::StemMode;
+                        app.stem_setup
+                            .part_model_kind_for_test(StemMode::Four, true);
+                        assert!(app.select_stem_mode(&ctx, StemMode::Four));
+                        let four_before = app.settings.audio_stem_four_levels;
+                        for _ in 0..4 {
+                            run(&mut app, width, vec![], false);
+                        }
+                        let new_id = music_control_id(scope, 0, MusicHudItem::Part, place)
+                            .with("popup")
+                            .with(("level", StemMode::Four.index(), part));
+                        let new_pos = ctx.read_response(new_id).unwrap().rect.center();
+                        run(
+                            &mut app,
+                            width,
+                            vec![egui::Event::PointerMoved(new_pos - egui::vec2(20.0, 0.0))],
+                            false,
+                        );
+                        run(&mut app, width, pointer(new_pos, false), false);
+                        assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                        assert_eq!(app.settings.audio_stem_four_levels, four_before);
+                        run(&mut app, width, pointer(new_pos, true), false);
+                        run(&mut app, width, pointer(new_pos, false), false);
+                        assert_ne!(app.settings.audio_stem_four_levels[part], four_before[part]);
+                        assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                        return;
+                    }
                     match reason {
                         "source" => {
                             // A previously mounted source has been replaced by the no-source fixture.
@@ -7468,9 +7497,9 @@ mod playback_overflow_tests {
                         vec![egui::Event::PointerMoved(pos - egui::vec2(20.0, 0.0))],
                         false,
                     );
-                    assert_eq!(app.settings.audio_stem_vocal_levels[0], level);
+                    assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
                     run(&mut app, width, pointer(pos, false), false);
-                    assert_eq!(app.settings.audio_stem_vocal_levels[0], level);
+                    assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
                 }));
                 if let Err(error) = result {
                     failures.push(format!(

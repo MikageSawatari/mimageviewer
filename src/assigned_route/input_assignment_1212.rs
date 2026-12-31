@@ -233,7 +233,7 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
             }
         }
     }
-    assert_eq!(count, 725);
+    assert_eq!(count, 726);
     assert_eq!(
         canonical(
             RingActionId::Key(KeyAction::FsZoomMode),

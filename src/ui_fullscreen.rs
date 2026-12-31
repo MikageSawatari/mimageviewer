@@ -71482,8 +71482,12 @@ mod music_full_width_hud_tests {
                 }
                 assert!(app.part_popup_state(0).available());
                 assert!(
-                    ctx.read_response(id.with("popup").with(("level", 0usize)))
-                        .is_some()
+                    ctx.read_response(id.with("popup").with((
+                        "level",
+                        crate::stem::StemMode::Vocals.index(),
+                        0usize
+                    )))
+                    .is_some()
                 );
                 assert!(!app.settings.audio_stem_enabled);
                 // The independently owned main dialog does not disable the detached playback bar.
