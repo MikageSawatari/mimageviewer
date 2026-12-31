@@ -3374,9 +3374,17 @@ fn video_panels_above_strip_1318_bottom_wheel_and_strip_ends() {
             alt: false,
         };
         o.push_native_wheel_event(wheel(pos));
-        for _ in 0..4 {
+        // The list scrolls smoothly by the clock. Let it stop, or the button measured
+        // below may move away between the press and the release on a busy PC.
+        for _ in 0..60 {
+            let time = o.egui_ctx.input(|i| i.time) + 0.05;
+            o.started_at = Instant::now() - Duration::from_secs_f64(time);
             scrub_keeps_panels_1253_draw(&mut o);
+            if !o.egui_ctx.input(|i| i.is_scrolling()) {
+                break;
+            }
         }
+        assert!(!o.egui_ctx.input(|i| i.is_scrolling()));
         assert!(offsets(&o) > before);
         assert!(o.hover_preview_target_secs.is_none());
         if !right {
