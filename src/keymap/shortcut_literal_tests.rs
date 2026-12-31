@@ -747,7 +747,7 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
         "src/ui_dialogs/context_menu.rs",
         r####""キャンセル[N]""####,
         "ダイアログ固有の固定 Y/N",
-        1,
+        2,
     ),
     (
         "src/app.rs",
