@@ -8,7 +8,7 @@ enum LabelKey {
     Time(bool, u64, u64),
     Position(bool, u64),
     Speed(u64),
-    Track(usize),
+    Track(usize, crate::i18n::UiLanguage),
     Db(u64),
     Norm,
 }
@@ -112,8 +112,12 @@ impl TextCache {
         let speed = self.label(painter, 2, LabelKey::Speed(speed.to_bits()), 12.0, || {
             crate::video::clock::format_playback_speed(speed)
         });
-        let track = ordinal
-            .map(|n| self.label(painter, 3, LabelKey::Track(n), 12.0, || format!("音声 {n}")));
+        let track = ordinal.map(|n| {
+            let language = crate::i18n::current_language();
+            self.label(painter, 3, LabelKey::Track(n, language), 12.0, || {
+                format!("{} {n}", crate::i18n::translate(language, "音声"))
+            })
+        });
         let volume = super::overlay_draw::finite_video_volume(volume);
         let db = self.label(painter, 4, LabelKey::Db(volume.to_bits()), 13.0, || {
             super::render_core::format_video_volume_db_compact(volume)

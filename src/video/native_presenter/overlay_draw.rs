@@ -562,9 +562,15 @@ pub(super) fn draw_native_video_left_panel(
             let tab_width =
                 ((panel_rect.width() - 20.0 - close_reserved - tab_gap * 2.0) / 3.0).max(1.0);
             for (index, (tab, label)) in [
-                (NativeVideoLeftPanelTab::Jump, "ジャンプ"),
-                (NativeVideoLeftPanelTab::Transcript, "文字起こし"),
-                (NativeVideoLeftPanelTab::Adjustment, "画像補正"),
+                (NativeVideoLeftPanelTab::Jump, crate::i18n::tr("ジャンプ")),
+                (
+                    NativeVideoLeftPanelTab::Transcript,
+                    crate::i18n::tr("文字起こし"),
+                ),
+                (
+                    NativeVideoLeftPanelTab::Adjustment,
+                    crate::i18n::tr("画像補正"),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -688,7 +694,9 @@ pub(super) fn draw_native_video_left_panel(
                 );
                 draw_overlay_button_bg(ui.painter(), close_rect, response.hovered(), false);
                 draw_overlay_close_icon(ui.painter(), close_rect);
-                close_clicked = response.on_hover_text("左パネルを閉じる").clicked();
+                close_clicked = response
+                    .on_hover_text(crate::i18n::tr("左パネルを閉じる"))
+                    .clicked();
             }
         });
     if close_clicked {
@@ -732,8 +740,11 @@ fn draw_native_video_adjustment_body(
     let tab_gap = 4.0;
     let tab_width = ((rect.width() - 24.0 - tab_gap) * 0.5).max(80.0);
     for (index, (value, label)) in [
-        (NativeVideoAdjustmentTab::ColorTone, "色調"),
-        (NativeVideoAdjustmentTab::Filter, "フィルタ"),
+        (NativeVideoAdjustmentTab::ColorTone, crate::i18n::tr("色調")),
+        (
+            NativeVideoAdjustmentTab::Filter,
+            crate::i18n::tr("フィルタ"),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -835,7 +846,7 @@ fn draw_native_video_adjustment_body(
                     );
                     ui.add_space(6.0);
                     ui.separator();
-                    ui.label(egui::RichText::new("レベル補正").strong());
+                    ui.label(egui::RichText::new(crate::i18n::tr("レベル補正")).strong());
                     let mut black = adjustments.black_point as f32;
                     video_grade_slider(
                         ui,
@@ -869,7 +880,7 @@ fn draw_native_video_adjustment_body(
                     );
                 }
                 NativeVideoAdjustmentTab::Filter => {
-                    let filter_label = ui.label(egui::RichText::new("動画の拡大方法").strong());
+                    let filter_label = ui.label(egui::RichText::new(crate::i18n::tr("動画の拡大方法")).strong());
                     let previous_filter = *scale_filter;
                     let combo = egui::ComboBox::from_id_salt("native_video_scale_filter")
                         .selected_text(scale_filter.label())
@@ -890,7 +901,7 @@ fn draw_native_video_adjustment_body(
 
                     if *scale_filter == crate::settings::VideoScaleFilter::Anime {
                         ui.add_space(6.0);
-                        let budget_label = ui.label(egui::RichText::new("品質の余裕").strong());
+                        let budget_label = ui.label(egui::RichText::new(crate::i18n::tr("品質の余裕")).strong());
                         let previous_budget = *anime4k_budget;
                         let combo = egui::ComboBox::from_id_salt("native_video_anime4k_budget")
                             .selected_text(anime4k_budget.label())
@@ -910,11 +921,11 @@ fn draw_native_video_adjustment_body(
                         ui.add_space(4.0);
                         match anime4k_status {
                             super::NativeVideoAnime4kStatus::Waiting => {
-                                ui.label("測定待ち / 現在は「標準」で表示");
+                                ui.label(crate::i18n::tr("測定待ち / 現在は「標準」で表示"));
                             }
                             super::NativeVideoAnime4kStatus::Measuring { completed, total } => {
                                 ui.label(format!("測定中 ({completed}/{total})"));
-                                ui.label(egui::RichText::new("測定中は現在の表示を維持します").small().weak());
+                                ui.label(egui::RichText::new(crate::i18n::tr("測定中は現在の表示を維持します")).small().weak());
                             }
                             super::NativeVideoAnime4kStatus::Active { variant, predicted_us, budget_us } => {
                                 let predicted_ms = *predicted_us as f64 / 1000.0;
@@ -931,13 +942,13 @@ fn draw_native_video_adjustment_body(
                                     }
                                     crate::video::anime4k_policy::VideoAnime4kFallbackReason::MeasuredTooSlow { predicted_us, budget_us } => {
                                         ui.label(format!("Anime4K S / 予測 {:.1}ms / 予算 {:.1}ms", *predicted_us as f64 / 1000.0, *budget_us as f64 / 1000.0));
-                                        ui.label("再生の余裕を確保するため「標準」で表示します");
+                                        ui.label(crate::i18n::tr("再生の余裕を確保するため「標準」で表示します"));
                                     }
                                     crate::video::anime4k_policy::VideoAnime4kFallbackReason::InsufficientVideoMemory { .. } => {
-                                        ui.label("必要な余裕を確保できないため「標準」で表示します");
+                                        ui.label(crate::i18n::tr("必要な余裕を確保できないため「標準」で表示します"));
                                     }
                                     crate::video::anime4k_policy::VideoAnime4kFallbackReason::MeasurementUnavailable => {
-                                        ui.label("測定結果がないため「標準」で表示します");
+                                        ui.label(crate::i18n::tr("測定結果がないため「標準」で表示します"));
                                     }
                                     crate::video::anime4k_policy::VideoAnime4kFallbackReason::MeasurementFailed => {
                                         ui.label("測定できなかったため「標準」で表示します");
@@ -951,7 +962,7 @@ fn draw_native_video_adjustment_body(
                         if ui
                             .add_enabled(
                                 !matches!(anime4k_status, super::NativeVideoAnime4kStatus::Measuring { .. }),
-                                egui::Button::new("もう一度測定"),
+                                egui::Button::new(crate::i18n::tr("もう一度測定")),
                             )
                             .clicked()
                         {
@@ -969,7 +980,7 @@ fn draw_native_video_adjustment_body(
                             ).id_salt("video_downscale_smoothing")
                             .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
                             .suffix("%")
-                            .text("縮小時のなめらかさ"),
+                            .text(crate::i18n::tr("縮小時のなめらかさ")),
                         );
                         if response.changed() {
                             *downscale_smoothing_percent =
@@ -995,7 +1006,7 @@ fn draw_native_video_adjustment_body(
                     ui.add_space(6.0);
                     let lut_label = ui.label(egui::RichText::new("Creative LUT").strong());
                     ui.label(
-                        egui::RichText::new("環境設定 > 表示 > LUT で登録した .cube を適用")
+                        egui::RichText::new(crate::i18n::tr("環境設定 > 表示 > LUT で登録した .cube を適用"))
                             .small()
                             .weak(),
                     );
@@ -1006,9 +1017,9 @@ fn draw_native_video_adjustment_body(
                         .map(|entry| entry.name.as_str())
                         .unwrap_or_else(|| {
                             if adjustments.creative_lut.id.is_some() {
-                                "（未登録）"
+                                crate::i18n::tr("（未登録）")
                             } else {
-                                "なし"
+                                crate::i18n::tr("なし")
                             }
                         });
                     let before = adjustments.creative_lut.id;
@@ -1017,7 +1028,7 @@ fn draw_native_video_adjustment_body(
                         .width(ui.available_width())
                         .height(420.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut adjustments.creative_lut.id, None, "なし");
+                            ui.selectable_value(&mut adjustments.creative_lut.id, None, crate::i18n::tr("なし"));
                             for entry in creative_luts {
                                 let label = if entry.builtin {
                                     format!("プリセット: {}", entry.name)
@@ -1040,7 +1051,7 @@ fn draw_native_video_adjustment_body(
                     }
                     if let Some(id) = adjustments.creative_lut.id {
                         let strength_label = ui.horizontal(|ui| {
-                            let label = ui.label("適用量");
+                            let label = ui.label(crate::i18n::tr("適用量"));
                             if (adjustments.creative_lut.strength - 1.0).abs() > 0.001
                                 && ui.small_button("↩").clicked()
                             {
@@ -1052,7 +1063,7 @@ fn draw_native_video_adjustment_body(
                         }).inner;
                         let mut percent = adjustments.creative_lut.strength * 100.0;
                         let response =
-                            ui.add(crate::ui_helpers::PanelSlider::new(&mut percent, 0.0..=100.0).id_salt("video_lut_strength").reset_to(100.0).accessibility_label("適用量").suffix("%"))
+                            ui.add(crate::ui_helpers::PanelSlider::new(&mut percent, 0.0..=100.0).id_salt("video_lut_strength").reset_to(100.0).accessibility_label(crate::i18n::tr("適用量")).suffix("%"))
                                 .labelled_by(strength_label.id);
                         if response.changed() {
                             adjustments.creative_lut.strength = percent / 100.0;
@@ -1068,14 +1079,14 @@ fn draw_native_video_adjustment_body(
                                         .small(),
                                 );
                             } else if !choice.loaded {
-                                ui.label(egui::RichText::new("LUTを読み込み中…").small().weak());
+                                ui.label(egui::RichText::new(crate::i18n::tr("LUTを読み込み中…")).small().weak());
                             }
                         }
                     }
                 }
             }
             ui.add_space(10.0);
-            if ui.button("すべてリセット").clicked() {
+            if ui.button(crate::i18n::tr("すべてリセット")).clicked() {
                 *adjustments = crate::creative_lut::VideoAdjustments::default();
                 changed = true;
                 persist = true;
@@ -1083,9 +1094,9 @@ fn draw_native_video_adjustment_body(
 
             ui.add_space(10.0);
             ui.separator();
-            ui.label(egui::RichText::new("保存スロット").small().strong());
+            ui.label(egui::RichText::new(crate::i18n::tr("保存スロット")).small().strong());
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("読込").small());
+                ui.label(egui::RichText::new(crate::i18n::tr("読込")).small());
                 for slot_idx in 0..10 {
                     let key = crate::adjustment::slot_key_label(slot_idx);
                     let name = preset_slots.get(slot_idx).and_then(Option::as_ref);
@@ -1101,7 +1112,7 @@ fn draw_native_video_adjustment_body(
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("保存").small());
+                ui.label(egui::RichText::new(crate::i18n::tr("保存")).small());
                 for slot_idx in 0..10 {
                     let key = crate::adjustment::slot_key_label(slot_idx);
                     let name = preset_slots.get(slot_idx).and_then(Option::as_ref);
@@ -1140,7 +1151,7 @@ fn video_grade_slider(
 ) {
     let label_response = ui
         .horizontal(|ui| {
-            let label_response = ui.label(label);
+            let label_response = ui.label(crate::i18n::tr(label));
             if (*value - default).abs() > 0.001 && ui.small_button("↩").clicked() {
                 *value = default;
                 *changed = true;
@@ -1154,7 +1165,7 @@ fn video_grade_slider(
             crate::ui_helpers::PanelSlider::new(value, range)
                 .id_salt(("video_grade", label))
                 .reset_to(default)
-                .accessibility_label(label),
+                .accessibility_label(crate::i18n::tr(label)),
         )
         .labelled_by(label_response.id);
     *changed |= response.changed();
@@ -1204,7 +1215,7 @@ pub(crate) fn draw_native_jump_panel_body(
     painter.text(
         rect.min + egui::vec2(10.0, 10.0),
         egui::Align2::LEFT_TOP,
-        opts.title,
+        crate::i18n::tr(opts.title),
         egui::FontId::proportional(13.0),
         egui::Color32::from_rgb(238, 238, 238),
     );
@@ -1230,8 +1241,9 @@ pub(crate) fn draw_native_jump_panel_body(
             7.5,
             egui::Color32::from_rgb(255, 220, 82),
         );
-        let bulk_resp = bulk_resp
-            .hover_tip_dark("ブックマークを一括登録 (動画コメント等のチャプター形式の貼り付け)");
+        let bulk_resp = bulk_resp.hover_tip_dark(crate::i18n::tr(
+            "ブックマークを一括登録 (動画コメント等のチャプター形式の貼り付け)",
+        ));
         if bulk_resp.clicked() && bulk_bookmark_dialog.is_none() {
             *bulk_bookmark_dialog = Some(NativeBulkBookmarkDialog {
                 request_focus: true,
@@ -1258,7 +1270,7 @@ pub(crate) fn draw_native_jump_panel_body(
             egui::Color32::from_rgb(140, 245, 170),
         );
         let pin_resp = pin_resp.hover_tip_dark(native_label_with_shortcut(
-            "現在位置をピン留め",
+            crate::i18n::tr("現在位置をピン留め"),
             shortcut_labels.and_then(|s| s.pin.as_deref()),
         ));
         if pin_resp.clicked() {
@@ -1285,7 +1297,7 @@ pub(crate) fn draw_native_jump_panel_body(
         egui::Color32::from_rgb(255, 220, 82),
     );
     let bm_resp = bm_resp.hover_tip_dark(native_label_with_shortcut(
-        "現在位置をブックマーク",
+        crate::i18n::tr("現在位置をブックマーク"),
         shortcut_labels.and_then(|s| s.bookmark.as_deref()),
     ));
     if bm_resp.clicked() {
@@ -1320,7 +1332,7 @@ pub(crate) fn draw_native_jump_panel_body(
             if entries.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new(opts.empty_text).weak());
+                    ui.label(egui::RichText::new(crate::i18n::tr(opts.empty_text)).weak());
                 });
                 return;
             }
@@ -1348,15 +1360,18 @@ pub(crate) fn draw_native_jump_panel_body(
                 }
                 if opts.show_section_headers {
                     let (label, color) = match kind {
-                        NativeOverlayTimelineMarkerKind::Pin => {
-                            ("ピン留め", egui::Color32::from_rgb(140, 245, 170))
-                        }
-                        NativeOverlayTimelineMarkerKind::Bookmark => {
-                            ("ブックマーク", egui::Color32::from_rgb(255, 220, 82))
-                        }
-                        NativeOverlayTimelineMarkerKind::Chapter => {
-                            ("チャプター", egui::Color32::from_rgb(115, 210, 255))
-                        }
+                        NativeOverlayTimelineMarkerKind::Pin => (
+                            crate::i18n::tr("ピン留め"),
+                            egui::Color32::from_rgb(140, 245, 170),
+                        ),
+                        NativeOverlayTimelineMarkerKind::Bookmark => (
+                            crate::i18n::tr("ブックマーク"),
+                            egui::Color32::from_rgb(255, 220, 82),
+                        ),
+                        NativeOverlayTimelineMarkerKind::Chapter => (
+                            crate::i18n::tr("チャプター"),
+                            egui::Color32::from_rgb(115, 210, 255),
+                        ),
                     };
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
@@ -1561,7 +1576,7 @@ pub(super) fn draw_native_jump_row(
                     egui::Color32::from_rgb(225, 210, 150)
                 },
             );
-            let edit_resp = edit_resp.hover_tip_dark("ブックマーク名を編集");
+            let edit_resp = edit_resp.hover_tip_dark(crate::i18n::tr("ブックマーク名を編集"));
             if edit_resp.clicked() {
                 edit_clicked = true;
                 *bookmark_title_edit = Some(NativeBookmarkTitleEdit {
@@ -1588,7 +1603,7 @@ pub(super) fn draw_native_jump_row(
                 egui::FontId::monospace(12.0),
                 egui::Color32::from_rgb(240, 190, 190),
             );
-            let delete_resp = delete_resp.hover_tip_dark("ブックマークを削除");
+            let delete_resp = delete_resp.hover_tip_dark(crate::i18n::tr("ブックマークを削除"));
             if delete_resp.clicked() {
                 delete_clicked = true;
                 commands.push(NativeOverlayCommand::DeleteBookmark { id });
@@ -1611,7 +1626,7 @@ pub(super) fn draw_native_jump_row(
                 egui::FontId::monospace(12.0),
                 egui::Color32::from_rgb(240, 190, 190),
             );
-            let delete_resp = delete_resp.hover_tip_dark("ピン留めを解除");
+            let delete_resp = delete_resp.hover_tip_dark(crate::i18n::tr("ピン留めを解除"));
             if delete_resp.clicked() {
                 delete_clicked = true;
                 commands.push(NativeOverlayCommand::DeletePin);
@@ -1680,7 +1695,7 @@ pub(crate) fn draw_native_bookmark_title_editor(
                 .show(ui, |ui| {
                     ui.set_min_width(dialog_w - 24.0);
                     ui.label(
-                        egui::RichText::new("ブックマーク名")
+                        egui::RichText::new(crate::i18n::tr("ブックマーク名"))
                             .size(14.0)
                             .color(egui::Color32::from_rgb(238, 238, 238)),
                     );
@@ -1689,17 +1704,20 @@ pub(crate) fn draw_native_bookmark_title_editor(
                         ui,
                         &mut state.title,
                         Some(&mut state.request_focus),
-                        |edit| edit.desired_width(dialog_w - 24.0).hint_text("未設定"),
+                        |edit| {
+                            edit.desired_width(dialog_w - 24.0)
+                                .hint_text(crate::i18n::tr("未設定"))
+                        },
                     );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if ui.button("保存").clicked() {
+                        if ui.button(crate::i18n::tr("保存")).clicked() {
                             save = true;
                         }
-                        if ui.button("名称なし").clicked() {
+                        if ui.button(crate::i18n::tr("名称なし")).clicked() {
                             clear = true;
                         }
-                        if ui.button("キャンセル").clicked() {
+                        if ui.button(crate::i18n::tr("キャンセル")).clicked() {
                             cancel = true;
                         }
                     });
@@ -1833,8 +1851,16 @@ fn paint_native_video_touch_first_run_help(
 
     let label_y = layout.center_tap_rect.center().y;
     for (label_x, title, detail) in [
-        (layout.left_label_x, "左をタップ", "中シークで戻る"),
-        (layout.right_label_x, "右をタップ", "中シークで進む"),
+        (
+            layout.left_label_x,
+            crate::i18n::tr("左をタップ"),
+            crate::i18n::tr("中シークで戻る"),
+        ),
+        (
+            layout.right_label_x,
+            crate::i18n::tr("右をタップ"),
+            crate::i18n::tr("中シークで進む"),
+        ),
     ] {
         paint_native_video_touch_side_label(painter, egui::pos2(label_x, label_y), title, detail);
     }
@@ -1872,7 +1898,7 @@ fn paint_native_video_touch_center_label(painter: &egui::Painter, center_rect: e
     let title_rect = painter.text(
         center_rect.center() - egui::vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
-        "中央をタップ",
+        crate::i18n::tr("中央をタップ"),
         egui::FontId::proportional(18.0),
         egui::Color32::WHITE,
     );
@@ -1880,7 +1906,7 @@ fn paint_native_video_touch_center_label(painter: &egui::Painter, center_rect: e
     let detail_rect = painter.text(
         center_rect.center() + egui::vec2(0.0, 14.0),
         egui::Align2::CENTER_CENTER,
-        "HUD を表示 / 非表示",
+        crate::i18n::tr("HUD を表示 / 非表示"),
         egui::FontId::proportional(14.0),
         egui::Color32::from_gray(224),
     );
@@ -1891,7 +1917,7 @@ fn paint_native_video_touch_scaling_hint(painter: &egui::Painter, full_rect: egu
     let hint_rect = painter.text(
         full_rect.center_bottom() - egui::vec2(0.0, 16.0),
         egui::Align2::CENTER_BOTTOM,
-        "UI が小さい場合はメニューの「スケーリング」から変更できます",
+        crate::i18n::tr("UI が小さい場合はメニューの「スケーリング」から変更できます"),
         egui::FontId::proportional(12.0),
         egui::Color32::from_gray(198),
     );
@@ -1972,7 +1998,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                     ui.set_max_width(dialog_w - 28.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("ショートカット")
+                            egui::RichText::new(crate::i18n::tr("ショートカット"))
                                 .size(15.0)
                                 .color(egui::Color32::from_rgb(238, 238, 238)),
                         );
@@ -1993,9 +2019,11 @@ pub(super) fn draw_native_shortcut_help_dialog(
                     });
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new("現在のコンテキスト: 動画フルスクリーン")
-                            .size(12.0)
-                            .color(ui.visuals().text_color()),
+                        egui::RichText::new(crate::i18n::tr(
+                            "現在のコンテキスト: 動画フルスクリーン",
+                        ))
+                        .size(12.0)
+                        .color(ui.visuals().text_color()),
                     );
                     ui.add_space(6.0);
 
@@ -2038,7 +2066,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                             if show_video_zoom_rows && !help.video_zoom_rows.is_empty() {
                                 ui.add_space(10.0);
                                 ui.label(
-                                    egui::RichText::new("拡大表示中")
+                                    egui::RichText::new(crate::i18n::tr("拡大表示中"))
                                         .strong()
                                         .color(egui::Color32::from_rgb(232, 232, 236)),
                                 );
@@ -2059,7 +2087,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                             if show_touch_rows && !help.touch_rows.is_empty() {
                                 ui.add_space(10.0);
                                 ui.label(
-                                    egui::RichText::new("タッチ操作")
+                                    egui::RichText::new(crate::i18n::tr("タッチ操作"))
                                         .strong()
                                         .color(egui::Color32::from_rgb(232, 232, 236)),
                                 );
@@ -2080,7 +2108,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                             if !help.fixed_rows.is_empty() {
                                 ui.add_space(10.0);
                                 ui.label(
-                                    egui::RichText::new("固定キー")
+                                    egui::RichText::new(crate::i18n::tr("固定キー"))
                                         .strong()
                                         .color(egui::Color32::from_rgb(232, 232, 236)),
                                 );
@@ -2112,7 +2140,7 @@ pub(super) fn draw_native_shortcut_help_dialog(
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
-                    if ui.button("閉じる").clicked() {
+                    if ui.button(crate::i18n::tr("閉じる")).clicked() {
                         close_requested = true;
                     }
                 });
@@ -2201,7 +2229,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                     // 状態を解消する目的。
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("ブックマーク一括登録")
+                            egui::RichText::new(crate::i18n::tr("ブックマーク一括登録"))
                                 .size(15.0)
                                 .color(egui::Color32::from_rgb(238, 238, 238)),
                         );
@@ -2219,7 +2247,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                                     false,
                                 );
                                 draw_overlay_close_icon(ui.painter(), close_rect);
-                                if close_resp.hover_tip_dark("閉じる").clicked() {
+                                if close_resp.hover_tip_dark(crate::i18n::tr("閉じる")).clicked() {
                                     cancel = true;
                                 }
                             },
@@ -2292,7 +2320,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                     ui.add_space(6.0);
                     // プレビュー (パース結果の件数 + エラー行の通知)。
                     let preview_text = if state.textarea.trim().is_empty() {
-                        "貼り付け待ち".to_string()
+                        crate::i18n::tr_owned("貼り付け待ち")
                     } else if error_count == 0 {
                         format!("解釈成功: {entry_count} 件")
                     } else {
@@ -2332,14 +2360,14 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                     ui.separator();
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("現在のブックマーク一覧をエクスポート")
+                        egui::RichText::new(crate::i18n::tr("現在のブックマーク一覧をエクスポート"))
                             .size(12.0)
                             .color(ui.visuals().text_color()),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .button("一覧をクリップボードにコピー")
+                            .button(crate::i18n::tr("一覧をクリップボードにコピー"))
                             .on_hover_text(format!(
                                 "現在の{subject_noun}に登録されているブックマークを「mm:ss タイトル」\n\
                                  形式の行ごとにクリップボードへコピーします。"
@@ -2348,7 +2376,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                         {
                             request_export = true;
                         }
-                        ui.checkbox(&mut state.export_seconds_only, "秒単位にする")
+                        ui.checkbox(&mut state.export_seconds_only, crate::i18n::tr("秒単位にする"))
                             .on_hover_text(
                                 "ON: 整数秒に切り捨てます (動画コメント欄でリンク化される形式)。\n\
                                  OFF: 小数 3 桁 (ミリ秒精度) で書き出します。",
@@ -2359,7 +2387,7 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                     ui.separator();
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("誤登録対策")
+                        egui::RichText::new(crate::i18n::tr("誤登録対策"))
                             .size(12.0)
                             .color(ui.visuals().text_color()),
                     );
@@ -2373,15 +2401,15 @@ pub(crate) fn draw_native_bulk_bookmark_dialog(
                     } else {
                         ui.colored_label(
                             egui::Color32::from_rgb(250, 170, 130),
-                            egui::RichText::new("本当にすべて削除しますか? (取り消せません)")
+                            egui::RichText::new(crate::i18n::tr("本当にすべて削除しますか? (取り消せません)"))
                                 .size(12.0),
                         );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if ui.button("削除を実行").clicked() {
+                            if ui.button(crate::i18n::tr("削除を実行")).clicked() {
                                 confirm_clear_now = true;
                             }
-                            if ui.button("やめる").clicked() {
+                            if ui.button(crate::i18n::tr("やめる")).clicked() {
                                 state.confirm_clear_all = false;
                             }
                         });
@@ -2460,7 +2488,7 @@ fn native_panorama_projection_popup_size(ctx: &egui::Context) -> egui::Vec2 {
         }
         let title_width = fonts
             .layout_no_wrap(
-                "投影方式".to_owned(),
+                crate::i18n::tr_owned("投影方式"),
                 egui::FontId::proportional(11.0),
                 egui::Color32::WHITE,
             )
@@ -3070,9 +3098,9 @@ pub(super) fn draw_native_panel_callout(
         ));
         clicked = response
             .hover_tip_dark(if left {
-                "ジャンプパネルを開閉"
+                crate::i18n::tr("ジャンプパネルを開閉")
             } else {
-                "情報パネルを開閉"
+                crate::i18n::tr("情報パネルを開閉")
             })
             .clicked();
     });
@@ -3128,7 +3156,9 @@ pub(super) fn draw_native_touch_panel_handle(
             egui::Color32::WHITE,
             egui::Stroke::NONE,
         ));
-        clicked = response.hover_tip_dark("パネルを開く").clicked();
+        clicked = response
+            .hover_tip_dark(crate::i18n::tr("パネルを開く"))
+            .clicked();
     });
     clicked
 }
@@ -4553,7 +4583,7 @@ pub(super) fn draw_native_normalize_progress(
             painter.text(
                 egui::pos2(panel_rect.center().x, panel_rect.min.y + 22.0),
                 egui::Align2::CENTER_CENTER,
-                "音量ノーマライズ中…",
+                crate::i18n::tr("音量ノーマライズ中…"),
                 egui::FontId::proportional(16.0),
                 egui::Color32::from_rgb(238, 238, 238),
             );
@@ -4619,7 +4649,7 @@ pub(super) fn draw_native_normalize_progress(
                 egui::FontId::proportional(20.0),
                 cancel_color,
             );
-            let cancel_resp = cancel_resp.hover_tip_dark("キャンセル [ESC]");
+            let cancel_resp = cancel_resp.hover_tip_dark(crate::i18n::tr("キャンセル [ESC]"));
             if cancel_resp.clicked() || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 commands.push(NativeOverlayCommand::CancelNormalizeScan);
             }
@@ -4888,18 +4918,22 @@ fn draw_native_more_popup(
     let note_font = egui::FontId::proportional(11.0);
     let note = ctx.fonts_mut(|fonts| {
         fonts.layout(
-            "この動画を閉じると環境設定の値に戻ります".to_owned(),
+            crate::i18n::tr_owned("この動画を閉じると環境設定の値に戻ります"),
             note_font,
             egui::Color32::from_gray(180),
             (full_rect.width() - 40.0).clamp(120.0, 360.0),
         )
     });
-    let detached_label = native_label_with_shortcut("別ウィンドウ表示", detached_viewer_shortcut);
+    let detached_label = native_label_with_shortcut(
+        crate::i18n::tr("別ウィンドウ表示"),
+        detached_viewer_shortcut,
+    );
     let detached_font = egui::FontId::proportional(13.0);
     let detached_label = ctx.fonts_mut(|fonts| {
         fonts.layout_no_wrap(detached_label, detached_font.clone(), egui::Color32::WHITE)
     });
-    let mirror_label = native_label_with_shortcut("左右反転", display_mirror_shortcut);
+    let mirror_label =
+        native_label_with_shortcut(crate::i18n::tr("左右反転"), display_mirror_shortcut);
     let mirror_label = ctx.fonts_mut(|fonts| {
         fonts.layout_no_wrap(mirror_label, detached_font.clone(), egui::Color32::WHITE)
     });
@@ -5246,7 +5280,7 @@ pub(super) fn draw_native_top_bar(
                     more_rect.center(),
                     btn_size * 0.28,
                 );
-                let response = response.hover_tip_dark("その他の機能");
+                let response = response.hover_tip_dark(crate::i18n::tr("その他の機能"));
                 if response.clicked() {
                     *more_popup_open = !*more_popup_open;
                     if *more_popup_open {
@@ -5265,9 +5299,9 @@ pub(super) fn draw_native_top_bar(
                 top_bar_locked,
                 &crate::ui_helpers::chrome_lock_hint(
                     if top_bar_locked {
-                        "上部情報バー固定を解除"
+                        crate::i18n::tr("上部情報バー固定を解除")
                     } else {
-                        "上部情報バーを固定表示"
+                        crate::i18n::tr("上部情報バーを固定表示")
                     },
                     lock_suppressed,
                 ),
@@ -5289,7 +5323,7 @@ pub(super) fn draw_native_top_bar(
                 NativeTopButtonGlyph::WindowToggle,
                 false,
                 &native_label_with_shortcut(
-                    "ウィンドウ / 全画面 切り替え",
+                    crate::i18n::tr("ウィンドウ / 全画面 切り替え"),
                     shortcuts.and_then(|s| s.window_mode.as_deref()),
                 ),
                 NativeOverlayCommand::ToggleWindowMode,
@@ -5305,21 +5339,21 @@ pub(super) fn draw_native_top_bar(
                 *panorama_projection_popup_open = false;
             }
             let display_mode_tooltip = match panorama_detection {
-                None => "360 度動画の情報を読み込み中".to_owned(),
+                None => crate::i18n::tr_owned("360 度動画の情報を読み込み中"),
                 Some(Ok(crate::video::spherical_metadata::VideoPanoramaTrigger::Auto)) => {
                     native_label_with_shortcut(
-                        "360 度表示",
+                        crate::i18n::tr("360 度表示"),
                         shortcuts.and_then(|shortcuts| shortcuts.panorama.as_deref()),
                     )
                 }
                 Some(Ok(crate::video::spherical_metadata::VideoPanoramaTrigger::Hint)) => {
                     native_label_with_shortcut(
-                        "360 度表示 (2:1 候補)",
+                        crate::i18n::tr("360 度表示 (2:1 候補)"),
                         shortcuts.and_then(|shortcuts| shortcuts.panorama.as_deref()),
                     )
                 }
                 Some(Err(_)) => native_label_with_shortcut(
-                    "拡大表示",
+                    crate::i18n::tr("拡大表示"),
                     shortcuts.and_then(|shortcuts| shortcuts.panorama.as_deref()),
                 ),
             };
@@ -5360,7 +5394,7 @@ pub(super) fn draw_native_top_bar(
                         shortcuts.and_then(|shortcuts| shortcuts.panorama_projection.as_deref()),
                     )
                 } else {
-                    "音声モード中は投影方式を変更できません".to_owned()
+                    crate::i18n::tr_owned("音声モード中は投影方式を変更できません")
                 };
                 let projection_rect =
                     egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(btn_size, btn_size));
@@ -5409,9 +5443,9 @@ pub(super) fn draw_native_top_bar(
                     false,
                     panorama_controls_enabled,
                     if panorama_controls_enabled {
-                        "初期視点に戻す"
+                        crate::i18n::tr("初期視点に戻す")
                     } else {
-                        "音声モード中は視点をリセットできません"
+                        crate::i18n::tr("音声モード中は視点をリセットできません")
                     },
                     NativeOverlayCommand::ResetPanorama,
                     commands,
@@ -5435,7 +5469,7 @@ pub(super) fn draw_native_top_bar(
                     NativeTopButtonGlyph::PanoramaReset,
                     false,
                     true,
-                    "表示位置と倍率をリセット",
+                    crate::i18n::tr("表示位置と倍率をリセット"),
                     NativeOverlayCommand::ResetVideoZoom,
                     commands,
                     #[cfg(feature = "test-script")]
@@ -5498,7 +5532,7 @@ pub(super) fn draw_native_top_bar(
                     NativeTopButtonGlyph::AudioMode,
                     false,
                     &native_label_with_shortcut(
-                        "音声モード (映像を切って波形表示)",
+                        crate::i18n::tr("音声モード (映像を切って波形表示)"),
                         shortcuts.and_then(|s| s.toggle_audio_mode.as_deref()),
                     ),
                     NativeOverlayCommand::ToggleAudioMode,
@@ -5518,10 +5552,10 @@ pub(super) fn draw_native_top_bar(
                     false,
                     panorama_pose.is_none() && video_zoom_scale.is_none(),
                     if panorama_pose.is_some() || video_zoom_scale.is_some() {
-                        "表示モード中はサムネイル一覧を開けません".to_owned()
+                        crate::i18n::tr_owned("表示モード中はサムネイル一覧を開けません")
                     } else {
                         native_label_with_shortcut(
-                            "サムネイル一覧",
+                            crate::i18n::tr("サムネイル一覧"),
                             shortcuts.and_then(|s| s.tile_mode.as_deref()),
                         )
                     }
@@ -5546,7 +5580,7 @@ pub(super) fn draw_native_top_bar(
                     NativeTopButtonGlyph::PerfGraph,
                     perf_visible,
                     &native_label_with_shortcut(
-                        "Perfグラフ",
+                        crate::i18n::tr("Perfグラフ"),
                         shortcuts.and_then(|s| s.perf_overlay.as_deref()),
                     ),
                     NativeOverlayCommand::TogglePerfOverlay,
@@ -5566,7 +5600,7 @@ pub(super) fn draw_native_top_bar(
                     "native_top_vst3",
                     NativeTopButtonGlyph::Vst3,
                     vst3_panel_visible,
-                    "VST3 パネル表示/非表示",
+                    crate::i18n::tr("VST3 パネル表示/非表示"),
                     NativeOverlayCommand::ToggleVst3Gui,
                     commands,
                 );
@@ -5741,7 +5775,10 @@ pub(super) fn draw_native_top_bar_tile(
                 "native_tile_top_close",
                 NativeTopButtonGlyph::Close,
                 false,
-                &native_label_with_shortcut("動画に戻る", return_shortcut.as_deref()),
+                &native_label_with_shortcut(
+                    crate::i18n::tr("動画に戻る"),
+                    return_shortcut.as_deref(),
+                ),
                 NativeOverlayCommand::ToggleTileMode,
                 commands,
             );
@@ -5757,7 +5794,7 @@ pub(super) fn draw_native_top_bar_tile(
                 "native_tile_columns_more",
                 NativeTopButtonGlyph::TileColumnsMore,
                 false,
-                "サムネ列数を増やす [Ctrl+ホイール下]",
+                crate::i18n::tr("サムネ列数を増やす [Ctrl+ホイール下]"),
                 NativeOverlayCommand::TileColumnsDelta { delta: 1 },
                 commands,
             );
@@ -5773,7 +5810,7 @@ pub(super) fn draw_native_top_bar_tile(
                 "native_tile_columns_less",
                 NativeTopButtonGlyph::TileColumnsLess,
                 false,
-                "サムネ列数を減らす [Ctrl+ホイール上]",
+                crate::i18n::tr("サムネ列数を減らす [Ctrl+ホイール上]"),
                 NativeOverlayCommand::TileColumnsDelta { delta: -1 },
                 commands,
             );
@@ -5913,7 +5950,7 @@ pub(super) fn draw_native_navigation_preview(
                 "native_preview_top_close",
                 NativeTopButtonGlyph::Close,
                 false,
-                "動画を終了",
+                crate::i18n::tr("動画を終了"),
                 NativeOverlayCommand::CloseFullscreen,
                 commands,
             );
@@ -6024,7 +6061,7 @@ pub(super) fn draw_native_vst3_panel(
                     ui.painter_at(note_rect).text(
                         note_rect.left_center(),
                         egui::Align2::LEFT_CENTER,
-                        "音響調整を一時的にオフにしています",
+                        crate::i18n::tr("音響調整を一時的にオフにしています"),
                         egui::TextStyle::Body.resolve(ui.style()),
                         ui.visuals().text_color(),
                     );
@@ -6034,7 +6071,7 @@ pub(super) fn draw_native_vst3_panel(
                     ui.add_space(6.0);
                     ui.colored_label(
                         egui::Color32::from_rgb(238, 184, 88),
-                        "このセッションでは VST3 が一時停止しています",
+                        crate::i18n::tr("このセッションでは VST3 が一時停止しています"),
                     );
                     ui.label(
                         egui::RichText::new(reason)
@@ -6784,7 +6821,7 @@ pub(super) fn draw_native_metadata_panel(
             painter.text(
                 rect.min + egui::vec2(14.0, 14.0),
                 egui::Align2::LEFT_TOP,
-                "動画メタ情報",
+                crate::i18n::tr("動画メタ情報"),
                 egui::FontId::proportional(13.0),
                 egui::Color32::from_rgb(238, 238, 238),
             );
@@ -6812,9 +6849,9 @@ pub(super) fn draw_native_metadata_panel(
                 info_panel_locked,
             );
             let lock_hint = if info_panel_locked {
-                "固定を解除 (映像へ重ねる一時表示に戻す)"
+                crate::i18n::tr("固定を解除 (映像へ重ねる一時表示に戻す)")
             } else {
-                "パネルを固定 (映像に重ねず、前後へ移動しても表示したまま)"
+                crate::i18n::tr("パネルを固定 (映像に重ねず、前後へ移動しても表示したまま)")
             };
             if lock_response
                 .on_hover_text(crate::ui_helpers::chrome_lock_hint(
@@ -6837,7 +6874,10 @@ pub(super) fn draw_native_metadata_panel(
                 );
                 draw_overlay_button_bg(painter, close_rect, response.hovered(), false);
                 draw_overlay_close_icon(painter, close_rect);
-                if response.on_hover_text("情報パネルを閉じる").clicked() {
+                if response
+                    .on_hover_text(crate::i18n::tr("情報パネルを閉じる"))
+                    .clicked()
+                {
                     *tag_picker_open = false;
                     commands.push(NativeOverlayCommand::CloseInfoPanel);
                 }
@@ -6910,7 +6950,7 @@ pub(super) fn draw_native_metadata_panel(
                 );
             let mut rows = vec![
                 (
-                    "出力",
+                    crate::i18n::tr("出力"),
                     metadata
                         .audio_output_status
                         .strip_prefix("出力: ")
@@ -6918,19 +6958,25 @@ pub(super) fn draw_native_metadata_panel(
                         .to_owned(),
                 ),
                 (
-                    "文字起こし",
-                    crate::transcript_panel::summary_value(transcript),
+                    crate::i18n::tr("文字起こし"),
+                    crate::i18n::tr_owned(&crate::transcript_panel::summary_value(transcript)),
                 ),
-                ("ファイル", metadata.file_name.clone()),
-                ("タイトル", title.to_string()),
-                ("アーティスト", metadata.artist.clone().unwrap_or_default()),
+                (crate::i18n::tr("ファイル"), metadata.file_name.clone()),
+                (crate::i18n::tr("タイトル"), title.to_string()),
                 (
-                    "元動画URL",
+                    crate::i18n::tr("アーティスト"),
+                    metadata.artist.clone().unwrap_or_default(),
+                ),
+                (
+                    crate::i18n::tr("元動画URL"),
                     metadata.original_url.clone().unwrap_or_default(),
                 ),
-                ("説明", metadata.description.clone().unwrap_or_default()),
                 (
-                    "解像度",
+                    crate::i18n::tr("説明"),
+                    metadata.description.clone().unwrap_or_default(),
+                ),
+                (
+                    crate::i18n::tr("解像度"),
                     if metadata.probe_info_available {
                         format!("{}x{}", metadata.width, metadata.height)
                     } else {
@@ -6938,17 +6984,17 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "フレームレート",
+                    crate::i18n::tr("フレームレート"),
                     if metadata.probe_info_available {
                         format_fps(metadata.avg_fps)
                     } else {
                         String::new()
                     },
                 ),
-                ("コーデック", metadata.video_codec.clone()),
-                ("デコーダ", metadata.video_decoder.clone()),
+                (crate::i18n::tr("コーデック"), metadata.video_codec.clone()),
+                (crate::i18n::tr("デコーダ"), metadata.video_decoder.clone()),
                 (
-                    "音声",
+                    crate::i18n::tr("音声"),
                     if metadata.probe_info_available {
                         audio_label
                     } else {
@@ -6956,7 +7002,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "音声トラック",
+                    crate::i18n::tr("音声トラック"),
                     if metadata.audio_track_count >= 2 {
                         format!("{} 本", metadata.audio_track_count)
                     } else {
@@ -6964,7 +7010,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "総ビットレート",
+                    crate::i18n::tr("総ビットレート"),
                     if metadata.probe_info_available {
                         format_bitrate(metadata.bit_rate_bps)
                     } else {
@@ -6972,7 +7018,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "長さ",
+                    crate::i18n::tr("長さ"),
                     if metadata.probe_info_available {
                         format_overlay_time(metadata.duration_secs)
                     } else {
@@ -6980,7 +7026,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "チャプター",
+                    crate::i18n::tr("チャプター"),
                     if metadata.probe_info_available {
                         metadata.chapter_count.to_string()
                     } else {
@@ -6988,7 +7034,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "GPU経路",
+                    crate::i18n::tr("GPU経路"),
                     if metadata.probe_info_available {
                         gpu_path_kind.to_string()
                     } else {
@@ -6996,7 +7042,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "デコード",
+                    crate::i18n::tr("デコード"),
                     if metadata.probe_info_available {
                         decode_kind.to_string()
                     } else {
@@ -7004,7 +7050,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "フレーム表示",
+                    crate::i18n::tr("フレーム表示"),
                     if metadata.probe_info_available {
                         frame_path_kind.to_string()
                     } else {
@@ -7012,7 +7058,7 @@ pub(super) fn draw_native_metadata_panel(
                     },
                 ),
                 (
-                    "デインターレース",
+                    crate::i18n::tr("デインターレース"),
                     if metadata.probe_info_available {
                         deinterlace_text
                     } else {
@@ -7191,7 +7237,7 @@ pub(super) fn draw_native_tile_overlay(
                 let message = state
                     .video_open_status
                     .map(crate::video::avio_progress::build_preparing_message)
-                    .unwrap_or_else(|| "タイルを準備中...".to_string());
+                    .unwrap_or_else(|| crate::i18n::tr_owned("タイルを準備中..."));
                 painter.text(
                     full_rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -8286,9 +8332,9 @@ pub(crate) fn draw_overlay_speed_control(
         *popup_open = !*popup_open;
     }
     if !*popup_open {
-        speed_resp = speed_resp.hover_tip_dark(
-            tooltip.unwrap_or_else(|| "再生速度 (ホイールで変更、ダブルクリックで x1)".into()),
-        );
+        speed_resp = speed_resp.hover_tip_dark(tooltip.unwrap_or_else(|| {
+            crate::i18n::tr_owned("再生速度 (ホイールで変更、ダブルクリックで x1)")
+        }));
     }
     if *popup_open {
         let frame = egui::Frame::new()
@@ -8444,7 +8490,7 @@ pub(crate) fn draw_overlay_speed_control(
 pub(crate) fn ab_repeat_tooltip(state: crate::video::AbRepeatState) -> String {
     use crate::video::AbRepeatState;
     match state {
-        AbRepeatState::Off => "A-B リピート: A を決める".into(),
+        AbRepeatState::Off => crate::i18n::tr_owned("A-B リピート: A を決める"),
         AbRepeatState::APending { a } => format!(
             "A-B リピート: A {} / B を決める",
             crate::video_jump::format_jump_entry_time(a, [a])

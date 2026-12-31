@@ -1955,7 +1955,7 @@ impl App {
             FsCacheEntry::Video { player, .. }
                 if player.take_audio_track_failure_notification() =>
             {
-                Some("音声トラックを切り替えられませんでした")
+                Some(crate::i18n::tr("音声トラックを切り替えられませんでした"))
             }
             _ => None,
         })
@@ -1966,7 +1966,9 @@ impl App {
             FsCacheEntry::Video { player, .. }
                 if player.take_audio_track_open_notice().is_some() =>
             {
-                Some("保存した音声トラックを開けなかったため、既定のトラックで再生します")
+                Some(crate::i18n::tr(
+                    "保存した音声トラックを開けなかったため、既定のトラックで再生します",
+                ))
             }
             _ => None,
         })
@@ -2515,7 +2517,7 @@ impl App {
                 Self::format_navigation_preview_time(thumbnail.target_secs)
             )
         } else {
-            "プレビュー未保存 - 再生準備中...".to_string()
+            crate::i18n::tr_owned("プレビュー未保存 - 再生準備中...")
         };
         crate::video::native_presenter::NativeOverlayNavigationPreview {
             file_name,
@@ -2719,9 +2721,9 @@ impl App {
                     "[native-video] detached host wait timeout: idx={idx} waited_ms={:.1}",
                     requested_at.elapsed().as_secs_f64() * 1000.0
                 ));
-                self.show_feedback_error(
-                    "別ウィンドウの準備に失敗したため動画を開けませんでした".to_string(),
-                );
+                self.show_feedback_error(crate::i18n::tr_owned(
+                    "別ウィンドウの準備に失敗したため動画を開けませんでした",
+                ));
                 if let Some(window_id) = parked_live_window_id {
                     self.request_parked_live_media_close_after_poll(
                         window_id,
@@ -2809,7 +2811,9 @@ impl App {
                     ],
                 );
             }
-            self.show_feedback_error("前の動画デコード終了待ちがタイムアウトしました".to_string());
+            self.show_feedback_error(crate::i18n::tr_owned(
+                "前の動画デコード終了待ちがタイムアウトしました",
+            ));
             if let Some(window_id) = parked_live_window_id {
                 self.request_parked_live_media_close_after_poll(
                     window_id,
@@ -4282,7 +4286,7 @@ impl App {
             crate::logger::log(format!(
                 "[native-video] deferred source swap aborted: presenter closed target_idx={target_idx}"
             ));
-            self.show_feedback_warning("動画プレゼンターが閉じられました".to_string());
+            self.show_feedback_warning(crate::i18n::tr_owned("動画プレゼンターが閉じられました"));
             if let Some(window_id) = parked_live_window_id {
                 crate::logger::log(format!(
                     "[native-video] parked deferred source swap aborted; closing owner after poll: \
@@ -4346,9 +4350,9 @@ impl App {
                         ],
                     );
                 }
-                self.show_feedback_error(
-                    "前の動画デコード終了待ちがタイムアウトしました".to_string(),
-                );
+                self.show_feedback_error(crate::i18n::tr_owned(
+                    "前の動画デコード終了待ちがタイムアウトしました",
+                ));
                 if let Some(window_id) = parked_live_window_id {
                     crate::logger::log(format!(
                         "[native-video] parked deferred source swap timed out; closing owner after poll: \
@@ -7121,20 +7125,26 @@ impl App {
             crate::video::NativeVideoOutputEvent::ToggleSidePanelMode => {
                 self.cycle_fs_side_panel_mode();
                 let label = self.settings.fullscreen_side_panel_mode.label();
-                self.show_native_video_overlay_toast(format!("パネル表示: {label}"), false);
+                self.show_native_video_overlay_toast(
+                    format!("{}: {label}", crate::i18n::tr("パネル表示")),
+                    false,
+                );
                 self.sync_native_video_metadata(fs_idx);
                 self.mark_native_video_hud_activity(ctx);
             }
             crate::video::NativeVideoOutputEvent::ToggleBarLock { bar } => {
                 let locked = toggle_native_video_bar_lock_setting(&mut self.settings, bar);
                 let label = match bar {
-                    crate::video::NativeVideoBar::Top => "上部情報バー",
-                    crate::video::NativeVideoBar::Seek => "下部シークバー",
+                    crate::video::NativeVideoBar::Top => crate::i18n::tr("上部情報バー"),
+                    crate::video::NativeVideoBar::Seek => crate::i18n::tr("下部シークバー"),
                 };
                 self.settings.save();
                 self.sync_native_video_metadata(fs_idx);
                 self.show_native_video_overlay_toast(
-                    format!("{label}: {}", if locked { "固定" } else { "自動表示" }),
+                    format!(
+                        "{label}: {}",
+                        crate::i18n::tr(if locked { "固定" } else { "自動表示" })
+                    ),
                     false,
                 );
                 self.mark_native_video_hud_activity(ctx);
@@ -7152,8 +7162,9 @@ impl App {
                 self.sync_native_video_metadata(fs_idx);
                 self.show_native_video_overlay_toast(
                     format!(
-                        "シークストリップ: {}",
-                        if locked { "固定" } else { "自動表示" }
+                        "{}: {}",
+                        crate::i18n::tr("シークストリップ"),
+                        crate::i18n::tr(if locked { "固定" } else { "自動表示" })
                     ),
                     false,
                 );
@@ -8013,13 +8024,16 @@ impl App {
     /// 設定保存 → effective mode を再計算して player に反映 → トースト → HUD activity 更新。
     pub(crate) fn cycle_native_video_loop_common(&mut self, ctx: &egui::Context, fs_idx: usize) {
         if self.video_continuous_mode.is_enabled() {
-            self.show_native_video_overlay_warning("連続再生中はループ無効".to_string(), false);
+            self.show_native_video_overlay_warning(
+                crate::i18n::tr_owned("連続再生中はループ無効"),
+                false,
+            );
             self.mark_native_video_hud_activity(ctx);
             return;
         }
         if !self.player_ab_repeat(fs_idx).is_off() {
             self.show_native_video_overlay_warning(
-                "A-B リピート中はループを切り替えられません".into(),
+                crate::i18n::tr_owned("A-B リピート中はループを切り替えられません"),
                 false,
             );
             self.mark_native_video_hud_activity(ctx);
@@ -8049,7 +8063,10 @@ impl App {
         // トースト通知 (右上、J/K や画像系ショートカットと同じ位置・サイズ)。
         // 中央 (= centered=true) はクリック面積が大きすぎてループボタンを覆ってしまう。
         let label = next.label();
-        self.show_native_video_overlay_toast(format!("ループ: {label}"), false);
+        self.show_native_video_overlay_toast(
+            format!("{}: {label}", crate::i18n::tr("ループ")),
+            false,
+        );
 
         #[cfg(windows)]
         self.mark_native_video_hud_activity(ctx);
@@ -9316,7 +9333,7 @@ impl App {
                 entry: crate::video::native_presenter::NativeOverlayJumpEntry {
                     pts_secs,
                     kind: crate::video::native_presenter::NativeOverlayTimelineMarkerKind::Pin,
-                    title: Some("代表フレーム".to_string()),
+                    title: Some(crate::i18n::tr_owned("代表フレーム")),
                     bookmark_id: None,
                     thumbnail: None,
                 },
@@ -9766,15 +9783,21 @@ impl App {
         let fixed_rows = self.native_overlay_fixed_help_rows();
 
         let video_zoom_rows = [
-            ("マウスホイール".to_string(), "拡大 / 縮小".to_string()),
-            ("左ドラッグ".to_string(), "表示位置を移動".to_string()),
             (
-                self.keymap.chord_labels(KeyAction::FsPanorama).join(" / "),
-                "拡大表示を終了".to_string(),
+                crate::i18n::tr_owned("マウスホイール"),
+                crate::i18n::tr_owned("拡大 / 縮小"),
             ),
             (
-                "上バーのリセット".to_string(),
-                "表示位置と倍率を戻す".to_string(),
+                crate::i18n::tr_owned("左ドラッグ"),
+                crate::i18n::tr_owned("表示位置を移動"),
+            ),
+            (
+                self.keymap.chord_labels(KeyAction::FsPanorama).join(" / "),
+                crate::i18n::tr_owned("拡大表示を終了"),
+            ),
+            (
+                crate::i18n::tr_owned("上バーのリセット"),
+                crate::i18n::tr_owned("表示位置と倍率を戻す"),
             ),
         ]
         .into_iter()
@@ -9788,8 +9811,8 @@ impl App {
         ]
         .into_iter()
         .map(|(keys, description)| NativeOverlayShortcutHelpRow {
-            keys: keys.to_string(),
-            description: description.to_string(),
+            keys: crate::i18n::tr_owned(keys),
+            description: crate::i18n::tr_owned(description),
         })
         .collect();
 
@@ -9861,7 +9884,7 @@ impl App {
                 let keys = if *keys == "?" {
                     self.keymap.context_shortcuts_help_label()
                 } else {
-                    (*keys).to_owned()
+                    crate::i18n::tr_owned(keys)
                 };
                 self.arrow_help_for_viewer(
                     &keys,
@@ -9901,7 +9924,7 @@ impl App {
                     }
                     NativeOverlayShortcutHelpRow {
                         keys,
-                        description: label,
+                        description: crate::i18n::tr_owned(&label),
                     }
                 })
             })
@@ -13172,7 +13195,7 @@ impl App {
         let count = entries.len();
         if count == 0 {
             self.show_native_video_overlay_warning(
-                "コピーするブックマークがありません".to_string(),
+                crate::i18n::tr_owned("コピーするブックマークがありません"),
                 true,
             );
             self.mark_native_video_hud_activity(ctx);
@@ -13181,9 +13204,9 @@ impl App {
         let text = crate::video_bookmarks_parser::format_chapter_lines(&entries, seconds_only);
         ctx.copy_text(text);
         let unit_label = if seconds_only {
-            "秒単位"
+            crate::i18n::tr("秒単位")
         } else {
-            "ミリ秒精度"
+            crate::i18n::tr("ミリ秒精度")
         };
         let msg = format!("{count} 件をクリップボードへコピーしました ({unit_label})");
         crate::logger::log(format!(
@@ -13222,7 +13245,7 @@ impl App {
                     path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
                 ));
                 self.show_native_video_overlay_toast(
-                    "この動画のブックマークをすべて削除しました".to_string(),
+                    crate::i18n::tr_owned("この動画のブックマークをすべて削除しました"),
                     true,
                 );
             }
@@ -13283,7 +13306,7 @@ impl App {
         let Some((path, pts)) = snapshot else { return };
         if self.video_bookmark_db.is_none() {
             crate::logger::log("bookmark add failed: DB not open".to_string());
-            self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+            self.show_feedback_warning(crate::i18n::tr_owned("ブックマークを追加できませんでした"));
             return;
         }
         let Some(db) = self.user_video_bookmark_db() else {
@@ -13292,12 +13315,16 @@ impl App {
         {
             match db.add_unless_same_position(&path, pts) {
                 Ok(None) => {
-                    self.show_feedback_warning("同じ位置にブックマークがあります".to_string());
+                    self.show_feedback_warning(crate::i18n::tr_owned(
+                        "同じ位置にブックマークがあります",
+                    ));
                     return;
                 }
                 Err(e) => {
                     crate::logger::log(format!("video bookmark add failed: {e}"));
-                    self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
+                    self.show_feedback_warning(crate::i18n::tr_owned(
+                        "ブックマークを追加できませんでした",
+                    ));
                     return;
                 }
                 Ok(Some(_)) => {}
@@ -15625,11 +15652,13 @@ impl App {
                 // CH/BM ループ中ならマーカージャンプ後に loop_target を更新
                 self.apply_loop_mode_to_player(fs_idx);
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);
-                let direction = if next { "次の" } else { "前の" };
+                let direction = crate::i18n::tr(if next { "次の" } else { "前の" });
                 let kind_label = match marker.kind {
-                    crate::ui_fullscreen::NavMarkerKind::Chapter => "チャプター",
-                    crate::ui_fullscreen::NavMarkerKind::Bookmark => "ブックマーク",
-                    crate::ui_fullscreen::NavMarkerKind::Pin => "ピン",
+                    crate::ui_fullscreen::NavMarkerKind::Chapter => crate::i18n::tr("チャプター"),
+                    crate::ui_fullscreen::NavMarkerKind::Bookmark => {
+                        crate::i18n::tr("ブックマーク")
+                    }
+                    crate::ui_fullscreen::NavMarkerKind::Pin => crate::i18n::tr("ピン"),
                 };
                 let toast = match (marker.kind, marker.title.as_deref()) {
                     (crate::ui_fullscreen::NavMarkerKind::Chapter, Some(title))
@@ -15757,7 +15786,7 @@ impl App {
                 crate::video::dsp::DspState::Enabled
             )
         {
-            self.show_feedback_warning("VST3 が有効ではありません".to_string());
+            self.show_feedback_warning(crate::i18n::tr_owned("VST3 が有効ではありません"));
             return;
         }
         let Some((placement, rect, owner_hwnd)) =
@@ -15811,7 +15840,7 @@ impl App {
             Some(FsCacheEntry::Video { player, .. }) => {
                 player.attach_native_output_from_config(config)
             }
-            _ => Err("音声プレイヤーが見つかりません".to_string()),
+            _ => Err(crate::i18n::tr_owned("音声プレイヤーが見つかりません")),
         };
         match attach {
             Ok(()) => {
@@ -16417,7 +16446,9 @@ impl App {
         if let Some(reason) =
             video_audio_enter_gate_rejection(VideoAudioEnterGate::AudioTrackMissing(no_audio_track))
         {
-            self.show_feedback_warning("この動画には音声トラックがありません".to_string());
+            self.show_feedback_warning(crate::i18n::tr_owned(
+                "この動画には音声トラックがありません",
+            ));
             return VideoAudioEnterOutcome::Rejected(reason);
         }
         // exit で placement 復帰の判定に使う enter 時点の物理ターゲット (placement / rect /
@@ -16435,9 +16466,9 @@ impl App {
                 target_available: entry_target.is_some(),
             })
         {
-            self.show_feedback_warning(
-                "別ウィンドウの準備中です。少し待ってからもう一度お試しください".to_string(),
-            );
+            self.show_feedback_warning(crate::i18n::tr_owned(
+                "別ウィンドウの準備中です。少し待ってからもう一度お試しください",
+            ));
             return VideoAudioEnterOutcome::Rejected(reason);
         }
         if self.video_zoom_state.take().is_some() {
@@ -16923,7 +16954,7 @@ impl App {
                 crate::video::dsp::DspState::Enabled
             )
         {
-            self.show_feedback_warning("VST3 が有効ではありません".to_string());
+            self.show_feedback_warning(crate::i18n::tr_owned("VST3 が有効ではありません"));
             return;
         }
         // presenter が上がっている (HWND publish 済み) こと。音声モードなら通常 hidden で存在する。
@@ -17264,8 +17295,8 @@ impl App {
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);
                 return;
             }
-            crate::video::RelativeSeekOutcome::AtStart => "動画先頭です",
-            crate::video::RelativeSeekOutcome::AtEnd => "動画末尾です",
+            crate::video::RelativeSeekOutcome::AtStart => crate::i18n::tr("動画先頭です"),
+            crate::video::RelativeSeekOutcome::AtEnd => crate::i18n::tr("動画末尾です"),
         };
         // ←→ 押しっぱなしの間は repeat ごとに re-show されて表示が維持され、
         // キーを離すと linger 経過 (700ms) で早めに消える。通常トーストの
@@ -17300,9 +17331,9 @@ impl App {
                     KeyAction::FsCtrlNavPrev
                 };
                 let desc = if at_end {
-                    "ツリー順で次へ"
+                    crate::i18n::tr("ツリー順で次へ")
                 } else {
-                    "ツリー順で前へ"
+                    crate::i18n::tr("ツリー順で前へ")
                 };
                 match keymap.ui_key_parts(action) {
                     Some(key) => format!("{}  {key} {desc}", scope.title(at_end)),
@@ -17311,23 +17342,23 @@ impl App {
             }
             crate::ui_fullscreen::FsBoundaryHint::NoImageFolder { forward, .. } => {
                 if forward {
-                    "次の画像・動画フォルダが見つかりません".to_string()
+                    crate::i18n::tr_owned("次の画像・動画フォルダが見つかりません")
                 } else {
-                    "前の画像・動画フォルダが見つかりません".to_string()
+                    crate::i18n::tr_owned("前の画像・動画フォルダが見つかりません")
                 }
             }
             crate::ui_fullscreen::FsBoundaryHint::NoSiblingFolder { forward, .. } => {
                 if forward {
-                    "次の兄弟フォルダはありません".to_string()
+                    crate::i18n::tr_owned("次の兄弟フォルダはありません")
                 } else {
-                    "前の兄弟フォルダはありません".to_string()
+                    crate::i18n::tr_owned("前の兄弟フォルダはありません")
                 }
             }
             crate::ui_fullscreen::FsBoundaryHint::SearchEnd { forward, .. } => {
                 if forward {
-                    "これ以上先の検索結果はありません".to_string()
+                    crate::i18n::tr_owned("これ以上先の検索結果はありません")
                 } else {
-                    "これ以上前の検索結果はありません".to_string()
+                    crate::i18n::tr_owned("これ以上前の検索結果はありません")
                 }
             }
             crate::ui_fullscreen::FsBoundaryHint::NavNoOp { reason, .. } => {

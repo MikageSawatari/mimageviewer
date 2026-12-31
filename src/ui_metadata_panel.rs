@@ -8,6 +8,7 @@ use eframe::egui;
 
 use crate::app::{AdjustSpreadTarget, App, VisibleSpreadEditPages};
 use crate::exif_reader::{self, ExifInfo};
+use crate::i18n::{UiLanguage, current_language, tr, tr_owned};
 use crate::png_metadata::{
     A1111Metadata, AiMetadata, ComfyPromptRole, ComfyUIMetadata, UnresolvedInputSafety,
 };
@@ -304,8 +305,8 @@ fn draw_metadata_info_target_selector(
     let before = *selected;
     ui.horizontal(|ui| {
         for (side, label) in [
-            (AdjustSpreadTarget::Left, "左ページ"),
-            (AdjustSpreadTarget::Right, "右ページ"),
+            (AdjustSpreadTarget::Left, tr("左ページ")),
+            (AdjustSpreadTarget::Right, tr("右ページ")),
         ] {
             if ui
                 .add(egui::Button::selectable(*selected == side, label))
@@ -317,8 +318,8 @@ fn draw_metadata_info_target_selector(
     });
     ui.label(
         egui::RichText::new(match selected {
-            AdjustSpreadTarget::Left => "対象: 左ページ",
-            AdjustSpreadTarget::Right => "対象: 右ページ",
+            AdjustSpreadTarget::Left => tr("対象: 左ページ"),
+            AdjustSpreadTarget::Right => tr("対象: 右ページ"),
         })
         .color(LABEL_COLOR)
         .size(11.0),
@@ -1395,7 +1396,7 @@ fn similar_origin_line(origin: &crate::similar_index::OriginItem) -> String {
     let size = crate::ui_helpers::format_bytes_small(origin.file_size.max(0) as u64);
     let size = match origin.kind {
         crate::similar_db::ItemKind::Image => size,
-        crate::similar_db::ItemKind::ZipPage => format!("書庫 {size}"),
+        crate::similar_db::ItemKind::ZipPage => format!("{} {size}", tr("書庫")),
         crate::similar_db::ItemKind::PdfPage => format!("PDF {size}"),
     };
     format!(
@@ -1414,13 +1415,14 @@ fn similar_difference_line(
     let size = crate::ui_helpers::format_bytes_small(hit.file_size.max(0) as u64);
     let size = match hit.kind {
         crate::similar_db::ItemKind::Image => size,
-        crate::similar_db::ItemKind::ZipPage => format!("書庫 {size}"),
+        crate::similar_db::ItemKind::ZipPage => format!("{} {size}", tr("書庫")),
         crate::similar_db::ItemKind::PdfPage => format!("PDF {size}"),
     };
     format!(
-        "{}×{} (この画像は {}×{}) / {} / {}",
+        "{}×{} ({} {}×{}) / {} / {}",
         hit.width,
         hit.height,
+        tr("この画像は"),
         origin.width,
         origin.height,
         hit.format.display_name(),
@@ -1496,7 +1498,11 @@ fn similar_path_parts(
         },
         Some(crate::similar_index::SimilarItemTarget::PdfPage { pdf_path, page_num }) => {
             SimilarPathParts {
-                name: format!("{} ページ目", page_num + 1),
+                name: if current_language() == UiLanguage::Korean {
+                    format!("{}페이지", page_num + 1)
+                } else {
+                    format!("{} ページ目", page_num + 1)
+                },
                 segments: split(&crate::ui_dialogs::context_menu::native_path_text(pdf_path)),
             }
         }
@@ -1646,7 +1652,7 @@ fn draw_similar_card(
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "読込中",
+                            tr("読込中"),
                             egui::FontId::proportional(10.0),
                             DIM_COLOR,
                         );
@@ -1655,7 +1661,7 @@ fn draw_similar_card(
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "画像なし",
+                            tr("画像なし"),
                             egui::FontId::proportional(10.0),
                             DIM_COLOR,
                         );
@@ -2341,9 +2347,9 @@ impl App {
             locked_now,
         );
         let lock_hint = if locked_now {
-            "固定を解除 (画像へ重ねる一時表示に戻す)"
+            tr("固定を解除 (画像へ重ねる一時表示に戻す)")
         } else {
-            "パネルを固定 (画像に重ねず、前後へ移動しても表示したまま)"
+            tr("パネルを固定 (画像に重ねず、前後へ移動しても表示したまま)")
         };
         if lock_resp
             .on_hover_text(crate::ui_helpers::chrome_lock_hint(
@@ -2392,7 +2398,7 @@ impl App {
                 [egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)],
                 stroke,
             );
-            if close_resp.on_hover_text("情報パネルを閉じる").clicked() {
+            if close_resp.on_hover_text(tr("情報パネルを閉じる")).clicked() {
                 crate::ime_focus::record_side_panel_close(ctx, "ui_metadata_panel:explicit_close");
                 self.close_fullscreen_info_panel();
             }
@@ -2462,7 +2468,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(
-                        egui::RichText::new("移動先を読み込んでいます")
+                        egui::RichText::new(tr("移動先を読み込んでいます"))
                             .color(TEXT_COLOR)
                             .size(12.0),
                     );
@@ -2715,9 +2721,9 @@ impl App {
                         .map(|(slot, shown)| SimilarPageView {
                             heading: spread_headings.then(|| {
                                 if slot == 0 {
-                                    "左ページ"
+                                    tr("左ページ")
                                 } else {
-                                    "右ページ"
+                                    tr("右ページ")
                                 }
                             }),
                             item_key: page_keys.get(slot).and_then(Option::as_deref),
@@ -2868,7 +2874,11 @@ impl App {
                         set_container_rating = crate::ui_helpers::draw_rating_stars(ui, stars);
                         if rating_idx.is_some() {
                             ui.add_space(4.0);
-                            ui.label(egui::RichText::new("ページ").color(LABEL_COLOR).size(11.0));
+                            ui.label(
+                                egui::RichText::new(tr("ページ"))
+                                    .color(LABEL_COLOR)
+                                    .size(11.0),
+                            );
                         }
                     }
                     if rating_idx.is_some() {
@@ -3527,9 +3537,9 @@ impl App {
 
         let meta = self.current_container_rating_target()?.meta;
         let label = match meta.kind {
-            RatingItemKind::Folder | RatingItemKind::ZipDir => "フォルダ",
+            RatingItemKind::Folder | RatingItemKind::ZipDir => tr("フォルダ"),
             RatingItemKind::PdfFile => "PDF",
-            RatingItemKind::ZipFile | RatingItemKind::ConvertibleArchive => "書庫",
+            RatingItemKind::ZipFile | RatingItemKind::ConvertibleArchive => tr("書庫"),
             _ => return None,
         };
         Some((label, self.current_folder_rating()))
@@ -3624,8 +3634,8 @@ impl App {
         let folder_name = tag_path_display_name(&folder_path);
         let folder_target = self.tag_target_for_path(folder_path, false);
         let mut rows = vec![self.build_tag_panel_row(
-            Some("フォルダ".to_string()),
-            Some(format!("タグ対象: {folder_name}")),
+            Some(tr_owned("フォルダ")),
+            Some(format!("{} {folder_name}", tr("タグ対象:"))),
             vec![folder_target],
         )];
 
@@ -3637,12 +3647,12 @@ impl App {
         }
         if !page_targets.is_empty() {
             let page_note = if page_targets.len() >= 2 {
-                "タグ対象: 表示中の2ページ"
+                tr("タグ対象: 表示中の2ページ")
             } else {
-                "タグ対象: 現在のページ"
+                tr("タグ対象: 現在のページ")
             };
             rows.push(self.build_tag_panel_row(
-                Some("ページ".to_string()),
+                Some(tr_owned("ページ")),
                 Some(page_note.to_string()),
                 page_targets,
             ));
@@ -3680,12 +3690,13 @@ impl App {
         let target_kind = match self.items.get(idx)? {
             GridItem::ZipImage { .. }
             | GridItem::ZipFile(_)
-            | GridItem::ConvertibleArchive { .. } => "この本",
-            GridItem::PdfPage { .. } | GridItem::PdfFile(_) => "このPDF",
+            | GridItem::ConvertibleArchive { .. } => tr("この本"),
+            GridItem::PdfPage { .. } | GridItem::PdfFile(_) => tr("このPDF"),
             _ => return None,
         };
         Some(format!(
-            "タグ対象: {target_kind} ({})",
+            "{} {target_kind} ({})",
+            tr("タグ対象:"),
             tag_path_display_name(target_path)
         ))
     }
@@ -4012,14 +4023,18 @@ fn draw_tag_panel(
     let any_taggable = rows.iter().any(|row| !row.targets.is_empty());
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("タグ")
+            egui::RichText::new(tr("タグ"))
                 .color(egui::Color32::WHITE)
                 .size(14.0)
                 .strong(),
         );
         if !any_taggable {
-            ui.label(egui::RichText::new("(対象外)").size(10.0).color(DIM_COLOR))
-                .on_hover_text("この項目にはタグを付けられません。");
+            ui.label(
+                egui::RichText::new(tr("(対象外)"))
+                    .size(10.0)
+                    .color(DIM_COLOR),
+            )
+            .on_hover_text(tr("この項目にはタグを付けられません。"));
         }
     });
     ui.add_space(4.0);
@@ -4050,9 +4065,9 @@ fn draw_tag_panel(
                 let resp = ui
                     .small_button(plus_label)
                     .on_hover_text(if row_picker_open {
-                        "タグ入力を閉じる"
+                        tr("タグ入力を閉じる")
                     } else {
-                        "タグを検索/入力して付ける"
+                        tr("タグを検索/入力して付ける")
                     });
                 if resp.clicked() {
                     if row_picker_open {
@@ -4077,7 +4092,7 @@ fn draw_tag_panel(
         // (丸ドット等の装飾は付けない: ラベルの色とボタン背景で状態を伝える)。
         if visible_tags.is_empty() {
             ui.label(
-                egui::RichText::new("（タグなし）")
+                egui::RichText::new(tr("（タグなし）"))
                     .size(11.0)
                     .color(DIM_COLOR),
             );
@@ -4090,15 +4105,24 @@ fn draw_tag_panel(
                     let is_taggable = !row.targets.is_empty();
                     let resp = ui.add_enabled(is_taggable, btn);
                     let resp = resp.on_hover_text(match state {
+                        TagButtonState::On if current_language() == UiLanguage::Korean => {
+                            format!("클릭하여 `{with_hash}` 삭제")
+                        }
                         TagButtonState::On => format!("クリックで `{with_hash}` を削除"),
+                        TagButtonState::Mixed if current_language() == UiLanguage::Korean => {
+                            format!("일부 항목에만 적용됨. 클릭하여 모든 항목에 `{with_hash}` 추가")
+                        }
                         TagButtonState::Mixed => {
                             format!("一部の対象に付与済み。クリックで `{with_hash}` を全対象に付与")
+                        }
+                        TagButtonState::Off if current_language() == UiLanguage::Korean => {
+                            format!("클릭하여 `{with_hash}` 추가")
                         }
                         TagButtonState::Off => format!("クリックで `{with_hash}` を付与"),
                     });
                     let clicked = resp.clicked();
                     resp.context_menu(|ui| {
-                        if ui.button("このタグで探す").clicked() {
+                        if ui.button(tr("このタグで探す")).clicked() {
                             *searched_tag = Some(def.name.clone());
                             ui.close();
                         }
@@ -4123,14 +4147,14 @@ fn draw_image_color_palette_section(
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("画像色")
+            egui::RichText::new(tr("画像色"))
                 .color(egui::Color32::WHITE)
                 .size(14.0)
                 .strong(),
         )
-        .on_hover_text("画像として扱える項目だけを、この色で絞り込みます。");
+        .on_hover_text(tr("画像として扱える項目だけを、この色で絞り込みます。"));
         ui.label(
-            egui::RichText::new(format!("{} 色", palette.colors.len()))
+            egui::RichText::new(format!("{} {}", palette.colors.len(), tr("色")))
                 .color(DIM_COLOR)
                 .size(11.0),
         );
@@ -4157,9 +4181,10 @@ fn draw_image_color_palette_section(
                 egui::epaint::StrokeKind::Outside,
             );
             let tooltip = format!(
-                "{} ({:.1}%)\nクリックで画像色フィルタに使用",
+                "{} ({:.1}%)\n{}",
                 crate::color_search::hex_rgb(rgb),
-                color.ratio * 100.0
+                color.ratio * 100.0,
+                tr("クリックで画像色フィルタに使用")
             );
             if response.on_hover_text(tooltip).clicked() {
                 *clicked_rgb = Some(rgb);
@@ -4187,13 +4212,13 @@ fn draw_fullscreen_tag_picker_panel(
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("タグを選択")
+            egui::RichText::new(tr("タグを選択"))
                 .color(egui::Color32::WHITE)
                 .size(15.0)
                 .strong(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("戻る").clicked() {
+            if ui.button(tr("戻る")).clicked() {
                 close_fullscreen_tag_picker(
                     picker_open,
                     picker_input,
@@ -4208,7 +4233,7 @@ fn draw_fullscreen_tag_picker_panel(
 
     let Some(row_idx) = selected_idx else {
         ui.label(
-            egui::RichText::new("タグを付けられる対象がありません。")
+            egui::RichText::new(tr("タグを付けられる対象がありません。"))
                 .size(12.0)
                 .color(DIM_COLOR),
         );
@@ -4278,20 +4303,22 @@ fn draw_fullscreen_tag_picker(
 ) {
     ui.add_space(5.0);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("タグ:").size(12.0).color(DIM_COLOR));
+        ui.label(egui::RichText::new(tr("タグ:")).size(12.0).color(DIM_COLOR));
         let input_resp = crate::ime_focus::add_sized_singleline(
             ui,
             egui::vec2(180.0, 22.0),
             input,
             Some(focus_request),
             |edit| {
-                edit.hint_text("タグを検索/入力")
+                edit.hint_text(tr("タグを検索/入力"))
                     .return_key(None::<egui::KeyboardShortcut>)
             },
         );
         let normalized = crate::tags_db::normalize_tag_display_name(input.trim());
         let valid = tag_panel_input_valid(&normalized);
-        let add_clicked = ui.add_enabled(valid, egui::Button::new("付ける")).clicked();
+        let add_clicked = ui
+            .add_enabled(valid, egui::Button::new(tr("付ける")))
+            .clicked();
         let enter_pressed = input_resp.has_focus() && enter_pressed;
         if valid && (add_clicked || enter_pressed) {
             *set_tag = Some((normalized.clone(), true, row.targets.clone()));
@@ -4306,9 +4333,9 @@ fn draw_fullscreen_tag_picker(
     if input_too_long || input_has_whitespace {
         ui.label(
             egui::RichText::new(if input_too_long {
-                "タグ名は64文字以内です。"
+                tr("タグ名は64文字以内です。")
             } else {
-                "タグ名に空白は使えません。"
+                tr("タグ名に空白は使えません。")
             })
             .size(11.0)
             .color(egui::Color32::from_rgb(220, 120, 90)),
@@ -4320,7 +4347,11 @@ fn draw_fullscreen_tag_picker(
     let mut choices = tag_panel_picker_choices(tag_catalog, &query_key, *recent_tab);
     choices.truncate(12);
     if choices.is_empty() {
-        ui.label(egui::RichText::new("候補なし").size(11.0).color(DIM_COLOR));
+        ui.label(
+            egui::RichText::new(tr("候補なし"))
+                .size(11.0)
+                .color(DIM_COLOR),
+        );
         return;
     }
 
@@ -4350,9 +4381,9 @@ fn draw_fullscreen_tag_picker(
                 .inner;
             resp.on_hover_text(tag);
             let meta = if choice.count > 0 {
-                format!("{}件", choice.count)
+                format!("{}{}", choice.count, tr("件"))
             } else if choice.pinned {
-                "ピン".to_string()
+                tr_owned("ピン")
             } else {
                 String::new()
             };
@@ -4366,7 +4397,7 @@ fn draw_fullscreen_tag_picker(
             );
             let state = tag_button_state(row, &choice.tag_key);
             let add = state != TagButtonState::On;
-            let label = if add { "付ける" } else { "外す" };
+            let label = if add { tr("付ける") } else { tr("外す") };
             if ui.button(label).clicked() {
                 *set_tag = Some((choice.name.clone(), add, row.targets.clone()));
                 *close_after_apply = true;
@@ -4404,10 +4435,10 @@ fn tag_button_visuals(state: TagButtonState) -> (egui::Color32, egui::Color32, e
 fn draw_tag_picker_tabs(ui: &mut egui::Ui, recent_tab: &mut bool) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if tag_picker_tab_button(ui, "ピン留め", !*recent_tab).clicked() {
+        if tag_picker_tab_button(ui, tr("ピン留め"), !*recent_tab).clicked() {
             *recent_tab = false;
         }
-        if tag_picker_tab_button(ui, "最近", *recent_tab).clicked() {
+        if tag_picker_tab_button(ui, tr("最近"), *recent_tab).clicked() {
             *recent_tab = true;
         }
     });
@@ -4520,7 +4551,7 @@ fn draw_metadata_panel_tabs(
         ui,
         info_rect,
         "metadata_panel_info_tab",
-        "情報",
+        tr("情報"),
         *tab == MetadataPanelTab::Info,
     )
     .clicked()
@@ -4531,7 +4562,7 @@ fn draw_metadata_panel_tabs(
         ui,
         similar_rect,
         "metadata_panel_similar_tab",
-        "類似",
+        tr("類似"),
         *tab == MetadataPanelTab::Similar,
     )
     .clicked()
@@ -4621,7 +4652,7 @@ fn draw_similar_book_history(
         return;
     };
     ui.label(
-        egui::RichText::new("類似の閲覧履歴")
+        egui::RichText::new(tr("類似の閲覧履歴"))
             .color(egui::Color32::WHITE)
             .size(14.0)
             .strong(),
@@ -4653,9 +4684,9 @@ fn draw_similar_book_history(
                 );
             });
             if is_current {
-                ui.label(egui::RichText::new("現在").color(DIM_COLOR).size(11.0));
+                ui.label(egui::RichText::new(tr("現在")).color(DIM_COLOR).size(11.0));
             } else {
-                let move_button = ui.small_button("移動");
+                let move_button = ui.small_button(tr("移動"));
                 let trace = observe_similar_move_response(
                     state,
                     move_frame,
@@ -4710,51 +4741,51 @@ fn draw_similar_page_results(
         SimilarPanelModel::NoIndex => {
             draw_similar_state_message(
                 ui,
-                "索引がありません",
+                tr("索引がありません"),
                 Some(SIMILAR_INDEX_NO_STORE_GUIDANCE),
             );
-            if ui.button("お気に入りの設定を開く").clicked() {
+            if ui.button(tr("お気に入りの設定を開く")).clicked() {
                 actions.open_favorites = true;
             }
         }
         SimilarPanelModel::Preparing => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("準備中");
+                ui.label(tr("準備中"));
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         SimilarPanelModel::NotIndexed => {
             draw_similar_state_message(
                 ui,
-                "この画像は索引に含まれていません",
+                tr("この画像は索引に含まれていません"),
                 Some(SIMILAR_INDEX_MISSING_ITEM_GUIDANCE),
             );
-            if ui.button("お気に入りの設定を開く").clicked() {
+            if ui.button(tr("お気に入りの設定を開く")).clicked() {
                 actions.open_favorites = true;
             }
         }
         SimilarPanelModel::Featureless => {
             draw_similar_state_message(
                 ui,
-                "この画像は特徴が少ないため判定できません",
-                Some(
+                tr("この画像は特徴が少ないため判定できません"),
+                Some(tr(
                     "色や模様の情報が乏しい画像 (単色・ほぼ白紙など) は、別の画像と区別できないため対象外です。",
-                ),
+                )),
             );
         }
         SimilarPanelModel::Empty => {
-            draw_similar_state_message(ui, "別バージョンは見つかりませんでした", None);
+            draw_similar_state_message(ui, tr("別バージョンは見つかりませんでした"), None);
         }
         SimilarPanelModel::Failed(error) => {
-            draw_similar_state_message(ui, "索引を読み込めませんでした", Some(error));
+            draw_similar_state_message(ui, tr("索引を読み込めませんでした"), Some(error));
         }
         SimilarPanelModel::Results(matches) => {
             let origin = &matches.origin;
             let origin_path = similar_path_parts(origin.target.as_ref(), &origin.item_key);
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("表示中")
+                    egui::RichText::new(tr("表示中"))
                         .color(egui::Color32::WHITE)
                         .size(14.0)
                         .strong(),
@@ -4791,8 +4822,8 @@ fn draw_similar_page_results(
                         ui.add_space(8.0);
                     }
                     let heading = match hit.band {
-                        crate::similar_index::MatchBand::NearlyIdentical => "ほぼ同一",
-                        crate::similar_index::MatchBand::OtherVersion => "別バージョン",
+                        crate::similar_index::MatchBand::NearlyIdentical => tr("ほぼ同一"),
+                        crate::similar_index::MatchBand::OtherVersion => tr("別バージョン"),
                     };
                     ui.label(
                         egui::RichText::new(heading)
@@ -4826,9 +4857,9 @@ fn draw_similar_page_results(
                     );
                     state.mark_thumbnail_demand(&hit.item_key, &mut actions.thumbnail_demand);
                 }
-                let response = response.on_hover_text("クリックでこの画像へ移動");
+                let response = response.on_hover_text(tr("クリックでこの画像へ移動"));
                 response.context_menu(|ui| {
-                    if ui.button("パスをコピー").clicked() {
+                    if ui.button(tr("パスをコピー")).clicked() {
                         ctx.copy_text(similar_copy_path_text(hit));
                         ui.close();
                     }
@@ -4987,7 +5018,7 @@ fn draw_book_relations(
         return;
     }
     let _heading = ui.label(
-        egui::RichText::new("この本と重なる本")
+        egui::RichText::new(tr("この本と重なる本"))
             .color(egui::Color32::WHITE)
             .size(14.0)
             .strong(),
@@ -5005,13 +5036,13 @@ fn draw_book_relations(
             book_draw_probe_update(|probe| probe.spinner_drawn = true);
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("調べています");
+                ui.label(tr("調べています"));
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         BookQuery::Featureless => {
             ui.label(
-                egui::RichText::new("この本は特徴の少ないページばかりで判定できません")
+                egui::RichText::new(tr("この本は特徴の少ないページばかりで判定できません"))
                     .color(DIM_COLOR)
                     .size(11.0),
             );
@@ -5020,7 +5051,7 @@ fn draw_book_relations(
             #[cfg(test)]
             book_draw_probe_update(|probe| probe.state_message = Some(BOOK_TOO_LARGE_MESSAGE));
             ui.label(
-                egui::RichText::new(BOOK_TOO_LARGE_MESSAGE)
+                egui::RichText::new(tr(BOOK_TOO_LARGE_MESSAGE))
                     .color(DIM_COLOR)
                     .size(11.0),
             );
@@ -5031,21 +5062,21 @@ fn draw_book_relations(
                 probe.state_message = Some(BOOK_TOO_MANY_CANDIDATES_MESSAGE)
             });
             ui.label(
-                egui::RichText::new(BOOK_TOO_MANY_CANDIDATES_MESSAGE)
+                egui::RichText::new(tr(BOOK_TOO_MANY_CANDIDATES_MESSAGE))
                     .color(DIM_COLOR)
                     .size(11.0),
             );
         }
         BookQuery::Failed(error) => {
             ui.label(
-                egui::RichText::new(format!("調べられませんでした: {error}"))
+                egui::RichText::new(format!("{} {error}", tr("調べられませんでした:")))
                     .color(DIM_COLOR)
                     .size(11.0),
             );
         }
         BookQuery::Ready(relations) if relations.hits.is_empty() => {
             ui.label(
-                egui::RichText::new("重なる本は見つかりませんでした")
+                egui::RichText::new(tr("重なる本は見つかりませんでした"))
                     .color(DIM_COLOR)
                     .size(11.0),
             );
@@ -5093,8 +5124,8 @@ fn draw_book_relations(
                 // 単体画像の結果と同じ語彙にする。あちらに [移動] があってこちらに無いと、
                 // 本へ移る手段が帯のクリックだけになり、操作が別物に見える。
                 let move_button = ui
-                    .small_button("移動")
-                    .on_hover_text("重なりが始まるページを、相手の本で開く");
+                    .small_button(tr("移動"))
+                    .on_hover_text(tr("重なりが始まるページを、相手の本で開く"));
                 #[cfg(test)]
                 LAST_BOOK_MOVE_BUTTON_RECT.with(|last| last.set(Some(move_button.rect)));
                 let trace = observe_similar_move_response(
@@ -5159,11 +5190,21 @@ fn book_relation_name(container_key: &str) -> String {
 /// どれだけを占めるかという事実だけを出す。
 fn book_relation_line(hit: &crate::similar_index::BookRelationHit, origin_pages: usize) -> String {
     let relation = match &hit.pair.relation {
-        crate::dupe::book::Relation::Same => "ほぼ同じ内容",
-        crate::dupe::book::Relation::Contains { .. } => "片方がもう片方を含む",
-        crate::dupe::book::Relation::Unrelated => "部分的に重なる",
-        crate::dupe::book::Relation::Undecidable => "判定できる材料が足りない",
+        crate::dupe::book::Relation::Same => tr("ほぼ同じ内容"),
+        crate::dupe::book::Relation::Contains { .. } => tr("片方がもう片方を含む"),
+        crate::dupe::book::Relation::Unrelated => tr("部分的に重なる"),
+        crate::dupe::book::Relation::Undecidable => tr("判定できる材料が足りない"),
     };
+    if current_language() == UiLanguage::Korean {
+        return format!(
+            "{relation} / {}페이지 일치 / 이 책 {:.0}% · 상대 책 {:.0}%\n이 책 {}페이지 · 상대 책 {}페이지",
+            hit.pair.matched,
+            hit.pair.coverage_a * 100.0,
+            hit.pair.coverage_b * 100.0,
+            origin_pages,
+            hit.other_page_count
+        );
+    }
     format!(
         "{relation} / {} ページ一致 / この本の {:.0}% ・相手の {:.0}%\nこの本 {} ページ ・相手 {} ページ",
         hit.pair.matched,
@@ -5189,26 +5230,26 @@ fn draw_page_strip_legend(ui: &mut egui::Ui) {
         swatch(
             ui,
             BookPageState::Strong,
-            "ほぼ同一",
-            "対応するページがあり、見た目もほぼ同じ",
+            tr("ほぼ同一"),
+            tr("対応するページがあり、見た目もほぼ同じ"),
         );
         swatch(
             ui,
             BookPageState::Weak,
-            "別バージョン",
-            "対応するページはあるが、解像度や修正で見た目が違う",
+            tr("別バージョン"),
+            tr("対応するページはあるが、解像度や修正で見た目が違う"),
         );
         swatch(
             ui,
             BookPageState::Unmatched,
-            "対応なし",
-            "相手の本に対応するページが無い",
+            tr("対応なし"),
+            tr("相手の本に対応するページが無い"),
         );
         swatch(
             ui,
             BookPageState::Excluded,
-            "対象外",
-            "特徴が少ないか、どの本にもあるページ。割合の分母からも外れている",
+            tr("対象外"),
+            tr("特徴が少ないか、どの本にもあるページ。割合の分母からも外れている"),
         );
     });
 }
@@ -5641,7 +5682,7 @@ fn draw_page_strip(
         egui::StrokeKind::Inside,
     );
     let Some(page) = target_hit.map(|hit| hit.page) else {
-        response.on_hover_text("ここに対応するページはありません");
+        response.on_hover_text(tr("ここに対応するページはありません"));
         return;
     };
     let Some(entry) = strip.get(page).and_then(|entry| entry.match_override()) else {
@@ -5662,11 +5703,19 @@ fn draw_page_strip(
     );
     state.mark_thumbnail_demand(&item_key, &mut actions.thumbnail_demand);
     let thumb = state.thumbnail_state(&item_key);
-    let caption = format!(
-        "この本の {} ページ目 → 相手の {} ページ目",
-        page + 1,
-        entry.other_page_index + 1
-    );
+    let caption = if current_language() == UiLanguage::Korean {
+        format!(
+            "이 책 {}페이지 → 상대 책 {}페이지",
+            page + 1,
+            entry.other_page_index + 1
+        )
+    } else {
+        format!(
+            "この本の {} ページ目 → 相手の {} ページ目",
+            page + 1,
+            entry.other_page_index + 1
+        )
+    };
     response.clone().on_hover_ui(|ui| {
         ui.set_max_width(STRIP_PREVIEW_SIZE);
         ui.label(egui::RichText::new(caption).size(11.0));
@@ -5679,12 +5728,12 @@ fn draw_page_strip(
             Some(SimilarThumbState::Loading) | None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(egui::RichText::new("読込中").size(10.0));
+                    ui.label(egui::RichText::new(tr("読込中")).size(10.0));
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             Some(SimilarThumbState::Failed) => {
-                ui.label(egui::RichText::new("画像なし").size(10.0));
+                ui.label(egui::RichText::new(tr("画像なし")).size(10.0));
             }
         }
     });
@@ -5743,21 +5792,33 @@ fn draw_similar_state_message(ui: &mut egui::Ui, headline: &str, detail: Option<
 /// どの候補が対象なのか画面から読み取れなかった。押した対象が曖昧にならないボタンにする。
 fn similar_compare_shortcut_hint(keymap: &crate::keymap::Keymap) -> String {
     let hints = [
-        (crate::keymap::KeyAction::FsCompareCycle, "表示"),
-        (crate::keymap::KeyAction::FsCompareWipe, "ワイプ"),
-        (crate::keymap::KeyAction::FsCompareDiff, "差分"),
+        (crate::keymap::KeyAction::FsCompareCycle, tr("表示")),
+        (crate::keymap::KeyAction::FsCompareWipe, tr("ワイプ")),
+        (crate::keymap::KeyAction::FsCompareDiff, tr("差分")),
     ]
     .iter()
     .filter_map(|(action, desc)| {
-        keymap
-            .ui_chord_label(*action)
-            .map(|key| format!("{key} で{desc}"))
+        keymap.ui_chord_label(*action).map(|key| {
+            if current_language() == UiLanguage::Korean {
+                format!("{key} 키로 {desc}")
+            } else {
+                format!("{key} で{desc}")
+            }
+        })
     })
     .collect::<Vec<_>>();
     if hints.is_empty() {
-        "比較画像に設定する。".to_owned()
+        tr_owned("比較画像に設定する。")
     } else {
-        format!("比較画像に設定する。設定後は {}", hints.join("、"))
+        if current_language() == UiLanguage::Korean {
+            format!(
+                "{} 설정 후: {}",
+                tr("比較画像に設定する。"),
+                hints.join(", ")
+            )
+        } else {
+            format!("比較画像に設定する。設定後は {}", hints.join("、"))
+        }
     }
 }
 
@@ -5773,7 +5834,9 @@ fn draw_similar_hit_buttons(
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let move_button = ui.small_button("移動").on_hover_text("この画像を開く");
+        let move_button = ui
+            .small_button(tr("移動"))
+            .on_hover_text(tr("この画像を開く"));
         let trace = observe_similar_move_response(
             panel_state,
             move_frame,
@@ -5797,11 +5860,9 @@ fn draw_similar_hit_buttons(
         }
 
         let (label, hover) = match compare_state {
-            SimilarCompareState::Pinned => ("比較解除", "比較画像の設定を解除する".to_owned()),
-            SimilarCompareState::Preparing => ("準備中", "比較画像を準備しています".to_owned()),
-            SimilarCompareState::Idle => {
-                ("比較に設定", { similar_compare_shortcut_hint(keymap) })
-            }
+            SimilarCompareState::Pinned => (tr("比較解除"), tr_owned("比較画像の設定を解除する")),
+            SimilarCompareState::Preparing => (tr("準備中"), tr_owned("比較画像を準備しています")),
+            SimilarCompareState::Idle => (tr("比較に設定"), similar_compare_shortcut_hint(keymap)),
         };
         let pin = ui.add_enabled(
             !matches!(compare_state, SimilarCompareState::Preparing),
@@ -5812,10 +5873,10 @@ fn draw_similar_hit_buttons(
         }
 
         let peek = ui
-            .add(egui::Button::new("長押し表示").small())
-            .on_hover_text(
+            .add(egui::Button::new(tr("長押し表示")).small())
+            .on_hover_text(tr(
                 "押している間だけこの画像を表示する。準備が終わる前に離した場合は元の画像を保つ",
-            );
+            ));
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(
@@ -6470,8 +6531,10 @@ fn draw_comfyui_panel(
     if !meta.unresolved_inputs.is_empty() {
         ui.add_space(6.0);
         egui::CollapsingHeader::new(format!(
-            "未解決の入力 ({} 件)",
-            meta.unresolved_inputs.len()
+            "{} ({} {})",
+            tr("未解決の入力"),
+            meta.unresolved_inputs.len(),
+            tr("件")
         ))
         .id_salt("comfyui_unresolved_inputs")
         .default_open(false)
@@ -6482,7 +6545,7 @@ fn draw_comfyui_panel(
                     ComfyPromptRole::Negative => "Negative",
                 };
                 let source_class = if input.source_class.is_empty() {
-                    "(class 不明)"
+                    tr("(class 不明)")
                 } else {
                     input.source_class.as_str()
                 };
@@ -6628,13 +6691,13 @@ fn caption_stale_message(
         return None;
     }
     Some(if !value.is_source_stale() {
-        "向きが変わっています。右クリックの『AI 説明文を作る』で作り直せます"
+        tr("向きが変わっています。右クリックの『AI 説明文を作る』で作り直せます")
     } else if !book {
-        "画像が変わっています。右クリックの『AI 説明文を作る』で作り直せます"
+        tr("画像が変わっています。右クリックの『AI 説明文を作る』で作り直せます")
     } else if value.has_video_cover() {
-        "表紙が変わっています。動画の表紙からは説明文を作れません"
+        tr("表紙が変わっています。動画の表紙からは説明文を作れません")
     } else {
-        "表紙が変わっています。右クリックの『AI 説明文を作る』で作り直せます"
+        tr("表紙が変わっています。右クリックの『AI 説明文を作る』で作り直せます")
     })
 }
 
@@ -6655,9 +6718,9 @@ fn draw_caption_section_with_kind(
         apply_metadata_panel_dark_widget_style(ui);
         ui.label(
             egui::RichText::new(if book {
-                "この本の AI 説明"
+                tr("この本の AI 説明")
             } else {
-                "AI 説明"
+                tr("AI 説明")
             })
             .color(ui.visuals().text_color())
             .size(16.0)
@@ -6666,26 +6729,26 @@ fn draw_caption_section_with_kind(
         ui.add_space(8.0);
         match row.status {
             crate::ai_caption_db::CaptionStatus::Ok => {
-                draw_text_section(ui, ctx, "説明文", &row.caption);
+                draw_text_section(ui, ctx, tr("説明文"), &row.caption);
                 if !row.visible_text.is_empty() {
                     ui.add_space(8.0);
-                    draw_text_section(ui, ctx, "画像内の文字", &row.visible_text);
+                    draw_text_section(ui, ctx, tr("画像内の文字"), &row.visible_text);
                 }
                 ui.add_space(8.0);
-                draw_text_section(ui, ctx, "検索語", &row.keywords.join("、"));
+                draw_text_section(ui, ctx, tr("検索語"), &row.keywords.join("、"));
             }
             crate::ai_caption_db::CaptionStatus::Failed => {
                 ui.label(if book {
-                    "この本の説明文を作れませんでした"
+                    tr("この本の説明文を作れませんでした")
                 } else {
-                    "この画像の説明文を作れませんでした"
+                    tr("この画像の説明文を作れませんでした")
                 });
             }
         }
         ui.add_space(8.0);
         let date = crate::app::format_details_timestamp(row.created_at / 1000, false);
         ui.label(
-            egui::RichText::new(format!("作成日: {date}"))
+            egui::RichText::new(format!("{} {date}", tr("作成日:")))
                 .color(ui.visuals().weak_text_color())
                 .size(11.0),
         )
@@ -7833,7 +7896,7 @@ fn draw_exif_panel(
                     .strong(),
             );
             ui.small_button("Copy")
-                .on_hover_text("表示中の EXIF をまとめてテキストでコピー")
+                .on_hover_text(tr("表示中の EXIF をまとめてテキストでコピー"))
                 .clicked()
         })
         .inner;
@@ -7842,7 +7905,7 @@ fn draw_exif_panel(
     for (group, fields) in &exif.sections {
         let key = format!("{:?}", group);
         let open = sections_open.entry(key).or_insert(true);
-        let display_section = group.display_name();
+        let display_section = tr(group.display_name());
         let header = if *open {
             format!("▼ {display_section}")
         } else {
@@ -7863,16 +7926,16 @@ fn draw_exif_panel(
         if *open {
             ui.add_space(2.0);
             for (tag_name, value) in fields {
-                let display_tag = exif_reader::tag_display_name(tag_name);
+                let display_tag = tr(exif_reader::tag_display_name(tag_name));
                 draw_key_value_wrapped(ui, display_tag, value);
             }
             if *group == exif_reader::TagGroup::Gps
                 && let Some(gps) = exif.gps_coordinates()
                 && ui
-                    .button("Google マップで開く")
-                    .on_hover_text(
+                    .button(tr("Google マップで開く"))
+                    .on_hover_text(tr(
                         "既定のブラウザーが開き、撮影位置（緯度・経度）が Google に送られます。",
-                    )
+                    ))
                     .clicked()
             {
                 // This pass's info_idx EXIF owns the action; never retain a pending location.
@@ -8005,7 +8068,7 @@ fn draw_collapsible_json_section(
 /// 特定スキーマの代表フィールドをハードコードしない (どんな JSON でも同一ロジック)。
 fn draw_sidecar_section(ui: &mut egui::Ui, sc: &crate::external_metadata::SidecarDisplay) {
     ui.label(
-        egui::RichText::new("外部メタデータ")
+        egui::RichText::new(tr("外部メタデータ"))
             .color(egui::Color32::WHITE)
             .size(16.0)
             .strong(),
@@ -8076,11 +8139,15 @@ fn draw_json_node(ui: &mut egui::Ui, key: Option<&str>, v: &serde_json::Value, d
                     .collect::<Vec<_>>()
                     .join(", ");
                 if a.len() > MAX_ITEMS {
-                    joined.push_str(&format!(" … (他 {} 件)", a.len() - MAX_ITEMS));
+                    joined.push_str(&format!(" {}", json_remaining_count(a.len() - MAX_ITEMS)));
                 }
                 draw_key_value_wrapped(ui, key.unwrap_or("-"), &joined);
             } else if depth >= MAX_DEPTH {
-                draw_key_value_wrapped(ui, key.unwrap_or("-"), &format!("[{} 件]", a.len()));
+                draw_key_value_wrapped(
+                    ui,
+                    key.unwrap_or("-"),
+                    &format!("[{} {}]", a.len(), tr("件")),
+                );
             } else {
                 if let Some(k) = key {
                     json_dim_label(ui, &format!("{k}:"));
@@ -8090,21 +8157,25 @@ fn draw_json_node(ui: &mut egui::Ui, key: Option<&str>, v: &serde_json::Value, d
                         draw_json_node(ui, Some(&format!("[{i}]")), e, depth + 1);
                     }
                     if a.len() > MAX_ITEMS {
-                        json_dim_label(ui, &format!("… (他 {} 件)", a.len() - MAX_ITEMS));
+                        json_dim_label(ui, &json_remaining_count(a.len() - MAX_ITEMS));
                     }
                 });
             }
         }
         serde_json::Value::Object(m) => {
             if depth >= MAX_DEPTH {
-                draw_key_value_wrapped(ui, key.unwrap_or("-"), &format!("{{{} キー}}", m.len()));
+                draw_key_value_wrapped(
+                    ui,
+                    key.unwrap_or("-"),
+                    &format!("{{{} {}}}", m.len(), tr("キー")),
+                );
             } else if depth == 0 {
                 // トップレベルはインデントせず並べる (キー数も先頭 MAX_ITEMS 件で打ち切る)
                 for (k, val) in m.iter().take(MAX_ITEMS) {
                     draw_json_node(ui, Some(k), val, depth + 1);
                 }
                 if m.len() > MAX_ITEMS {
-                    json_dim_label(ui, &format!("… (他 {} 件)", m.len() - MAX_ITEMS));
+                    json_dim_label(ui, &json_remaining_count(m.len() - MAX_ITEMS));
                 }
             } else {
                 if let Some(k) = key {
@@ -8115,7 +8186,7 @@ fn draw_json_node(ui: &mut egui::Ui, key: Option<&str>, v: &serde_json::Value, d
                         draw_json_node(ui, Some(k), val, depth + 1);
                     }
                     if m.len() > MAX_ITEMS {
-                        json_dim_label(ui, &format!("… (他 {} 件)", m.len() - MAX_ITEMS));
+                        json_dim_label(ui, &json_remaining_count(m.len() - MAX_ITEMS));
                     }
                 });
             }
@@ -8127,19 +8198,27 @@ fn draw_json_node(ui: &mut egui::Ui, key: Option<&str>, v: &serde_json::Value, d
 
 /// 「X ツイート情報」セクションを描画する。
 /// `xtw:TweetId` がある画像 (mXD が保存したもの) のときだけ呼ばれる。
+fn json_remaining_count(count: usize) -> String {
+    if current_language() == UiLanguage::Korean {
+        format!("… (외 {count}건)")
+    } else {
+        format!("… (他 {count} 件)")
+    }
+}
+
 fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
     // ヘッダー
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("X ツイート情報")
+            egui::RichText::new(tr("X ツイート情報"))
                 .color(egui::Color32::WHITE)
                 .size(16.0)
                 .strong(),
         );
         if let Some(src) = &t.source {
             let (label, color) = match src.as_str() {
-                "Likes" => ("いいね", egui::Color32::from_rgb(240, 100, 140)),
-                "Bookmarks" => ("ブックマーク", egui::Color32::from_rgb(100, 160, 240)),
+                "Likes" => (tr("いいね"), egui::Color32::from_rgb(240, 100, 140)),
+                "Bookmarks" => (tr("ブックマーク"), egui::Color32::from_rgb(100, 160, 240)),
                 other => (other, egui::Color32::from_rgb(180, 180, 180)),
             };
             ui.label(
@@ -8175,14 +8254,14 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
             (false, true) => display,
             _ => String::new(),
         };
-        draw_key_value_wrapped(ui, "投稿者", &combined);
+        draw_key_value_wrapped(ui, tr("投稿者"), &combined);
     }
 
     if let Some(ts) = t.posted_at.as_deref() {
-        draw_key_value_wrapped(ui, "投稿日時", &format_xmp_datetime(ts));
+        draw_key_value_wrapped(ui, tr("投稿日時"), &format_xmp_datetime(ts));
     }
     if let Some(ts) = t.discovered_at.as_deref() {
-        draw_key_value_wrapped(ui, "発見日時", &format_xmp_datetime(ts));
+        draw_key_value_wrapped(ui, tr("発見日時"), &format_xmp_datetime(ts));
     }
 
     // スレッド / メディア位置 (単独投稿・単枚は省略)
@@ -8191,20 +8270,24 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
     if thread_interesting || media_interesting {
         let mut parts = Vec::new();
         if let Some(tp) = t.thread_part {
-            parts.push(format!("スレッド {tp} 番目"));
+            parts.push(if current_language() == UiLanguage::Korean {
+                format!("스레드 {tp}번째")
+            } else {
+                format!("スレッド {tp} 番目")
+            });
         }
         if let (Some(mi), Some(mc)) = (t.media_index, t.media_count) {
-            parts.push(format!("メディア {mi}/{mc}"));
+            parts.push(format!("{} {mi}/{mc}", tr("メディア")));
         }
         if !parts.is_empty() {
-            draw_key_value_wrapped(ui, "位置", &parts.join(" / "));
+            draw_key_value_wrapped(ui, tr("位置"), &parts.join(" / "));
         }
     }
 
     // 本文
     if let Some(body) = t.description.as_deref().filter(|s| !s.is_empty()) {
         ui.add_space(4.0);
-        draw_text_section(ui, ctx, "本文", body);
+        draw_text_section(ui, ctx, tr("本文"), body);
     }
 
     // アクションボタン
@@ -8212,7 +8295,10 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
     ui.horizontal_wrapped(|ui| {
         if let Some(url) = t.tweet_url.as_deref() {
             if xmp_reader::is_safe_tweet_url(url)
-                && ui.button("元ツイートを開く").on_hover_text(url).clicked()
+                && ui
+                    .button(tr("元ツイートを開く"))
+                    .on_hover_text(url)
+                    .clicked()
             {
                 let _ = crate::external_links::spawn_open(
                     crate::external_links::OpenTarget::Tweet(url.to_owned()),
@@ -8223,7 +8309,7 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
         if let Some(url) = t.author_url.as_deref() {
             if xmp_reader::is_safe_tweet_url(url)
                 && ui
-                    .button("投稿者のタイムラインを開く")
+                    .button(tr("投稿者のタイムラインを開く"))
                     .on_hover_text(url)
                     .clicked()
             {
@@ -8234,7 +8320,8 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
             }
         }
         if let Some(url) = t.tweet_url.as_deref() {
-            if xmp_reader::is_safe_tweet_url(url) && ui.small_button("URL コピー").clicked() {
+            if xmp_reader::is_safe_tweet_url(url) && ui.small_button(tr("URL コピー")).clicked()
+            {
                 ctx.copy_text(url.to_string());
             }
         }
@@ -8254,15 +8341,15 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
             .map(|s| format!("@{s}"))
             .unwrap_or_default();
         let label = match (by.is_empty(), handle.is_empty()) {
-            (false, false) => format!("{by} ({handle}) が引用"),
-            (_, false) => format!("{handle} が引用"),
-            (false, _) => format!("{by} が引用"),
-            _ => "別ツイートから引用".to_string(),
+            (false, false) => format!("{by} ({handle}) {}", tr("が引用")),
+            (_, false) => format!("{handle} {}", tr("が引用")),
+            (false, _) => format!("{by} {}", tr("が引用")),
+            _ => tr_owned("別ツイートから引用"),
         };
         ui.label(egui::RichText::new(label).color(DIM_COLOR).size(BODY_FONT));
         if xmp_reader::is_safe_tweet_url(qurl)
             && ui
-                .button("引用した投稿を開く")
+                .button(tr("引用した投稿を開く"))
                 .on_hover_text(qurl)
                 .clicked()
         {

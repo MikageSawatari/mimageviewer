@@ -732,7 +732,7 @@ fn paint_native_seek_preview(
     }
     if !state.thumbnail_matches {
         let galley = painter.layout_no_wrap(
-            "シーク中".to_owned(),
+            crate::i18n::tr_owned("シーク中"),
             egui::FontId::proportional(14.0),
             egui::Color32::from_rgb(238, 238, 238),
         );
@@ -920,9 +920,9 @@ fn draw_native_seek_strip_lock_button(
     );
     let response = response.hover_tip_dark(crate::ui_helpers::chrome_lock_hint(
         if strip_locked {
-            "ストリップ固定を解除"
+            crate::i18n::tr("ストリップ固定を解除")
         } else {
-            "ストリップを固定表示"
+            crate::i18n::tr("ストリップを固定表示")
         },
         lock_suppressed,
     ));
@@ -1550,8 +1550,8 @@ fn draw_native_seek_strip(
             // 変えられる値が無い。数字を残すと、動かないつまみが出ているように見える。
             if layout.span.has_range_setting() {
                 let range_name = match strip.center.mode() {
-                    crate::settings::VideoSeekStripMode::Thumbnails => "画像間隔",
-                    crate::settings::VideoSeekStripMode::Waveform => "表示範囲",
+                    crate::settings::VideoSeekStripMode::Thumbnails => crate::i18n::tr("画像間隔"),
+                    crate::settings::VideoSeekStripMode::Waveform => crate::i18n::tr("表示範囲"),
                 };
                 let range_value = crate::video::seek_strip::format_seek_strip_range_value(
                     strip.center.mode(),
@@ -1808,19 +1808,19 @@ fn draw_native_seek_strip_menu_button(
         reason
     } else {
         match view {
-            SeekStripView::Hidden => "シークストリップ: オフ (クリックで次の表示)",
+            SeekStripView::Hidden => crate::i18n::tr("シークストリップ: オフ (クリックで次の表示)"),
             SeekStripView::Showing(showing) => match (showing.mode, showing.span) {
                 (crate::settings::VideoSeekStripMode::Thumbnails, SeekStripSpan::Window) => {
-                    "シークストリップ: 場面 (周辺)"
+                    crate::i18n::tr("シークストリップ: 場面 (周辺)")
                 }
                 (crate::settings::VideoSeekStripMode::Thumbnails, SeekStripSpan::Whole) => {
-                    "シークストリップ: 場面 (全体)"
+                    crate::i18n::tr("シークストリップ: 場面 (全体)")
                 }
                 (crate::settings::VideoSeekStripMode::Waveform, SeekStripSpan::Window) => {
-                    "シークストリップ: 波形 (周辺)"
+                    crate::i18n::tr("シークストリップ: 波形 (周辺)")
                 }
                 (crate::settings::VideoSeekStripMode::Waveform, SeekStripSpan::Whole) => {
-                    "シークストリップ: 波形 (全体)"
+                    crate::i18n::tr("シークストリップ: 波形 (全体)")
                 }
             },
         }
@@ -1871,7 +1871,7 @@ fn draw_native_seek_strip_menu(
     let compact = labels.compact;
     let tiny = labels.tiny;
     let view_rows: Vec<(String, bool, NativeOverlayCommand)> = std::iter::once((
-        "非表示".to_owned(),
+        crate::i18n::tr_owned("非表示"),
         !view.is_visible(),
         NativeOverlayCommand::SetSeekStripView {
             view: SeekStripView::Hidden,
@@ -6110,7 +6110,7 @@ pub enum NativeOverlaySeekStripThumbnailNotice {
 impl NativeOverlaySeekStripThumbnailNotice {
     fn label(self) -> &'static str {
         match self {
-            Self::Unavailable => "サムネイルを表示できません",
+            Self::Unavailable => crate::i18n::tr("サムネイルを表示できません"),
         }
     }
 }
@@ -6124,8 +6124,8 @@ pub enum NativeOverlaySeekStripWaveNotice {
 impl NativeOverlaySeekStripWaveNotice {
     fn label(self) -> &'static str {
         match self {
-            Self::NoAudioTrack => "この動画に音声はありません",
-            Self::Failed => "波形を表示できません",
+            Self::NoAudioTrack => crate::i18n::tr("この動画に音声はありません"),
+            Self::Failed => crate::i18n::tr("波形を表示できません"),
         }
     }
 }
@@ -9458,7 +9458,7 @@ impl NativeRenderCore {
     }
     fn sync_overlay_video_scale_state(&mut self) {
         let outside_note = if self.panorama_pose.is_some() {
-            Some("360 投影中のため一時停止しています".to_owned())
+            Some(crate::i18n::tr_owned("360 投影中のため一時停止しています"))
         } else {
             self.active_scale_fallback.as_ref().and_then(|fallback| {
                 if fallback.key.filter != self.selected_scale_filter
@@ -17031,7 +17031,7 @@ impl NativeEguiOverlayState {
         let position_controls_available =
             crate::video::seek_strip::video_position_controls_available(duration_secs);
         let seek_strip_unavailable_tooltip = if !position_controls_available {
-            Some("長さの情報がない動画では使えません")
+            Some(crate::i18n::tr("長さの情報がない動画では使えません"))
         } else {
             None
         };
@@ -17621,7 +17621,7 @@ impl NativeEguiOverlayState {
                         ctx,
                         overlay_height_points,
                         navigation_preview_content_rect,
-                        "動画を再生できません",
+                        crate::i18n::tr("動画を再生できません"),
                         Some(error),
                         true,
                     ));
@@ -17644,7 +17644,7 @@ impl NativeEguiOverlayState {
                         ctx,
                         overlay_height_points,
                         navigation_preview_content_rect,
-                        "シーク中...",
+                        crate::i18n::tr("シーク中..."),
                         None,
                         false,
                     ));
@@ -17920,9 +17920,13 @@ impl NativeEguiOverlayState {
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                         .unwrap_or_else(|| match now_marker.kind {
-                            NativeOverlayTimelineMarkerKind::Bookmark => "(無題)".to_string(),
-                            NativeOverlayTimelineMarkerKind::Chapter => "(無題)".to_string(),
-                            _ => "(無題)".to_string(),
+                            NativeOverlayTimelineMarkerKind::Bookmark => {
+                                crate::i18n::tr_owned("(無題)")
+                            }
+                            NativeOverlayTimelineMarkerKind::Chapter => {
+                                crate::i18n::tr_owned("(無題)")
+                            }
+                            _ => crate::i18n::tr_owned("(無題)"),
                         });
                     let banner_height = 26.0;
                     let banner_gap = 6.0;
@@ -18472,9 +18476,9 @@ impl NativeEguiOverlayState {
                                         let pin_resp =
                                             pin_resp.hover_tip_dark(native_label_with_shortcut(
                                                 if hover_preview_pinned {
-                                                    "この位置でピン留めを上書き"
+                                                    crate::i18n::tr("この位置でピン留めを上書き")
                                                 } else {
-                                                    "この位置をピン留め"
+                                                    crate::i18n::tr("この位置をピン留め")
                                                 },
                                                 shortcut_labels.and_then(|s| s.pin.as_deref()),
                                             ));
@@ -18486,9 +18490,9 @@ impl NativeEguiOverlayState {
                                         let bookmark_resp = bookmark_resp.hover_tip_dark(
                                             native_label_with_shortcut(
                                                 if hover_preview_bookmarked {
-                                                    "ブックマーク済み"
+                                                    crate::i18n::tr("ブックマーク済み")
                                                 } else {
-                                                    "ブックマークを追加"
+                                                    crate::i18n::tr("ブックマークを追加")
                                                 },
                                                 shortcut_labels.and_then(|s| s.bookmark.as_deref()),
                                             ),
@@ -20069,7 +20073,7 @@ fn draw_native_bottom_controls(
                 draw_overlay_play_icon(painter, play_rect.center(), btn_size * 0.38);
             }
             let play_resp = play_resp.hover_tip_dark(native_label_with_shortcut(
-                if is_playing { "一時停止" } else { "再生" },
+                crate::i18n::tr(if is_playing { "一時停止" } else { "再生" }),
                 shortcut_labels.and_then(|s| s.play_pause.as_deref()),
             ));
             if play_resp.clicked() {
@@ -20135,9 +20139,9 @@ fn draw_native_bottom_controls(
             draw_overlay_speaker_icon(painter, mute_rect.center(), btn_size * 0.46, muted);
             let mute_resp = mute_resp.hover_tip_dark(native_label_with_shortcut(
                 if muted {
-                    "ミュート解除"
+                    crate::i18n::tr("ミュート解除")
                 } else {
-                    "ミュート"
+                    crate::i18n::tr("ミュート")
                 },
                 shortcut_labels.and_then(|s| s.mute.as_deref()),
             ));
@@ -20171,9 +20175,9 @@ fn draw_native_bottom_controls(
                 bottom_lock.bar_locked(),
                 &crate::ui_helpers::chrome_lock_hint(
                     if bottom_lock.bar_locked() {
-                        "シークバー固定を解除"
+                        crate::i18n::tr("シークバー固定を解除")
                     } else {
-                        "シークバーを固定表示"
+                        crate::i18n::tr("シークバーを固定表示")
                     },
                     bottom_lock.bar_locked() && !effective_bottom_lock.bar_locked(),
                 ),
@@ -20319,7 +20323,7 @@ fn draw_native_falling_controls(
                 rect.center(),
                 button_size * 0.28,
             );
-            let response = response.hover_tip_dark("その他の機能");
+            let response = response.hover_tip_dark(crate::i18n::tr("その他の機能"));
             if response.clicked() {
                 popup.toggle_more();
                 if popup.overflow_open() {
@@ -20660,7 +20664,7 @@ fn draw_native_falling_control(
             draw_overlay_button_bg(painter, replay_rect, replay_resp.hovered(), false);
             draw_overlay_replay_icon(painter, replay_rect.center(), btn_size * 0.36);
             let replay_resp = replay_resp.hover_tip_dark(native_label_with_shortcut(
-                "最初から再生 (頭出し + 即再生)",
+                crate::i18n::tr("最初から再生 (頭出し + 即再生)"),
                 shortcut_labels.and_then(|s| s.seek_start.as_deref()),
             ));
             if replay_resp.clicked() {
@@ -20752,16 +20756,16 @@ fn draw_native_falling_control(
                 }
             }
             let hover_text = if continuous_active {
-                "連続再生中はループ無効".to_owned()
+                crate::i18n::tr_owned("連続再生中はループ無効")
             } else if !ab_repeat.is_off() {
-                "A-B リピート中はループを切り替えられません".to_owned()
+                crate::i18n::tr_owned("A-B リピート中はループを切り替えられません")
             } else {
                 native_label_with_shortcut(
                     match loop_mode {
-                        VideoLoopMode::Off => "ループ再生",
-                        VideoLoopMode::Full => "ループ: 全体",
-                        VideoLoopMode::Chapter => "ループ: チャプター",
-                        VideoLoopMode::Bookmark => "ループ: ブックマーク",
+                        VideoLoopMode::Off => crate::i18n::tr("ループ再生"),
+                        VideoLoopMode::Full => crate::i18n::tr("ループ: 全体"),
+                        VideoLoopMode::Chapter => crate::i18n::tr("ループ: チャプター"),
+                        VideoLoopMode::Bookmark => crate::i18n::tr("ループ: ブックマーク"),
                     },
                     shortcut_labels.and_then(|s| s.loop_mode.as_deref()),
                 )
@@ -20773,7 +20777,7 @@ fn draw_native_falling_control(
         }
         HudItem::AbRepeat => {
             let tooltip = if continuous_active {
-                "連続再生中は A-B リピート無効".to_owned()
+                crate::i18n::tr_owned("連続再生中は A-B リピート無効")
             } else {
                 super::overlay_draw::ab_repeat_tooltip(ab_repeat)
             };
@@ -20814,9 +20818,13 @@ fn draw_native_falling_control(
             );
             draw_overlay_continuous_icon(painter, continuous_rect, continuous_mode);
             let continuous_hover = match continuous_mode {
-                crate::video::VideoContinuousMode::Off => "連続再生",
-                crate::video::VideoContinuousMode::Continuous => "連続再生: 末尾で停止",
-                crate::video::VideoContinuousMode::ContinuousLoop => "連続再生: 末尾で先頭へ",
+                crate::video::VideoContinuousMode::Off => crate::i18n::tr("連続再生"),
+                crate::video::VideoContinuousMode::Continuous => {
+                    crate::i18n::tr("連続再生: 末尾で停止")
+                }
+                crate::video::VideoContinuousMode::ContinuousLoop => {
+                    crate::i18n::tr("連続再生: 末尾で先頭へ")
+                }
             };
             let continuous_resp = continuous_resp.hover_tip_dark(continuous_hover);
             if continuous_resp.clicked() {
@@ -20867,7 +20875,7 @@ fn draw_native_falling_control(
                 view.hud_rect.top(),
                 popup_top,
                 Some(native_label_with_shortcut(
-                    "再生速度 (ホイールで変更、ダブルクリックで x1)",
+                    crate::i18n::tr("再生速度 (ホイールで変更、ダブルクリックで x1)"),
                     native_joined_shortcuts(&[
                         shortcut_labels.and_then(|s| s.speed_up.as_deref()),
                         shortcut_labels.and_then(|s| s.speed_down.as_deref()),
@@ -20897,17 +20905,19 @@ fn draw_native_falling_control(
                 egui::Sense::CLICK | egui::Sense::HOVER,
             );
             let norm_hover_label = match norm_ui_state {
-                NormalizeUiState::Off => "音量ノーマライズ (-14 LUFS)。クリックで ON".to_string(),
+                NormalizeUiState::Off => {
+                    crate::i18n::tr_owned("音量ノーマライズ (-14 LUFS)。クリックで ON")
+                }
                 NormalizeUiState::OnApplied { gain_db } => {
                     format!("音量ノーマライズ ON ({gain_db:+.1}dB / -14 LUFS)。クリックで OFF")
                 }
                 NormalizeUiState::ProvisionalApplied { gain_db } => {
                     format!("音量ノーマライズ ON (仮 {gain_db:+.1}dB / 確定測定中)。クリックで OFF")
                 }
-                NormalizeUiState::OnUnmeasured => {
-                    "音量ノーマライズが有効です。クリックして測定 / 右クリックで OFF".to_string()
-                }
-                NormalizeUiState::Scanning => "ノーマライズ中…".to_string(),
+                NormalizeUiState::OnUnmeasured => crate::i18n::tr_owned(
+                    "音量ノーマライズが有効です。クリックして測定 / 右クリックで OFF",
+                ),
+                NormalizeUiState::Scanning => crate::i18n::tr_owned("ノーマライズ中…"),
             };
             draw_overlay_button_bg(
                 painter,
@@ -20979,7 +20989,7 @@ fn draw_native_falling_control(
                 shortcut_labels.and_then(|s| s.volume_down.as_deref()),
             ]);
             let vol_tooltip = native_label_with_shortcut(
-                "音量 (ダブルクリックで 0dB)",
+                crate::i18n::tr("音量 (ダブルクリックで 0dB)"),
                 volume_shortcuts.as_deref(),
             );
             if let Some((value, persist)) = draw_overlay_volume_slider(
@@ -21031,7 +21041,7 @@ fn draw_native_falling_control(
                     if limiter_resp.hovered() { 4.5 } else { 4.0 },
                     egui::Color32::from_rgb(255, 72, 72),
                 );
-                limiter_resp.hover_tip_dark("出力リミッターが作動しました");
+                limiter_resp.hover_tip_dark(crate::i18n::tr("出力リミッターが作動しました"));
             }
         }
         HudItem::PrevMarker => {
@@ -21058,11 +21068,11 @@ fn draw_native_falling_control(
             draw_overlay_skip_to_marker_icon(painter, prev_marker_rect, -1, markers_present);
             let prev_marker_resp = prev_marker_resp.hover_tip_dark(if markers_present {
                 native_label_with_shortcut(
-                    "前のマーカー (チャプター/ブックマーク/ピン)",
+                    crate::i18n::tr("前のマーカー (チャプター/ブックマーク/ピン)"),
                     shortcut_labels.and_then(|s| s.marker_prev.as_deref()),
                 )
             } else {
-                "マーカーがありません".to_owned()
+                crate::i18n::tr_owned("マーカーがありません")
             });
             if markers_present && prev_marker_resp.clicked() {
                 commands.push(NativeOverlayCommand::JumpMarker { next: false });
@@ -21092,11 +21102,11 @@ fn draw_native_falling_control(
             draw_overlay_skip_to_marker_icon(painter, next_marker_rect, 1, markers_present);
             let next_marker_resp = next_marker_resp.hover_tip_dark(if markers_present {
                 native_label_with_shortcut(
-                    "次のマーカー (チャプター/ブックマーク/ピン)",
+                    crate::i18n::tr("次のマーカー (チャプター/ブックマーク/ピン)"),
                     shortcut_labels.and_then(|s| s.marker_next.as_deref()),
                 )
             } else {
-                "マーカーがありません".to_owned()
+                crate::i18n::tr_owned("マーカーがありません")
             });
             if markers_present && next_marker_resp.clicked() {
                 commands.push(NativeOverlayCommand::JumpMarker { next: true });
@@ -21112,7 +21122,7 @@ fn draw_native_falling_control(
                 native_falling_control_id(item, place),
                 -1,
                 &native_label_with_shortcut(
-                    "前のフレーム",
+                    crate::i18n::tr("前のフレーム"),
                     shortcut_labels.and_then(|labels| labels.frame_step_back.as_deref()),
                 ),
                 frame_step_hold,
@@ -21128,8 +21138,8 @@ fn draw_native_falling_control(
             );
             draw_overlay_button_bg(painter, screenshot_rect, screenshot_resp.hovered(), false);
             draw_overlay_camera_icon(painter, screenshot_rect);
-            let screenshot_resp =
-                screenshot_resp.hover_tip_dark("現在フレームをクリップボードにコピー");
+            let screenshot_resp = screenshot_resp
+                .hover_tip_dark(crate::i18n::tr("現在フレームをクリップボードにコピー"));
             if screenshot_resp.clicked() {
                 commands.push(NativeOverlayCommand::CopyFrameToClipboard);
             }
@@ -21144,7 +21154,7 @@ fn draw_native_falling_control(
             draw_overlay_button_bg(painter, save_rect, save_resp.hovered(), false);
             draw_overlay_save_icon(painter, save_rect);
             let save_resp = save_resp.hover_tip_dark(native_label_with_shortcut(
-                "現在フレームをファイル保存",
+                crate::i18n::tr("現在フレームをファイル保存"),
                 shortcut_labels.and_then(|s| s.capture.as_deref()),
             ));
             if save_resp.clicked() {
@@ -21160,7 +21170,7 @@ fn draw_native_falling_control(
                 native_falling_control_id(item, place),
                 1,
                 &native_label_with_shortcut(
-                    "次のフレーム",
+                    crate::i18n::tr("次のフレーム"),
                     shortcut_labels.and_then(|labels| labels.frame_step_forward.as_deref()),
                 ),
                 frame_step_hold,

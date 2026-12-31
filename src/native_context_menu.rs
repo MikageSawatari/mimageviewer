@@ -147,8 +147,10 @@ fn shell_menu_insert_position(placement: ShellMenuPlacement, nodes: &[MenuNode])
 
 fn shell_submenu_label(placement: ShellMenuPlacement) -> Option<&'static str> {
     match placement {
-        ShellMenuPlacement::Submenu => Some("Windows のメニュー"),
-        ShellMenuPlacement::CollectionSourceSubmenu => Some("元ファイルのWindowsメニュー"),
+        ShellMenuPlacement::Submenu => Some(crate::i18n::tr("Windows のメニュー")),
+        ShellMenuPlacement::CollectionSourceSubmenu => {
+            Some(crate::i18n::tr("元ファイルのWindowsメニュー"))
+        }
         ShellMenuPlacement::Inline => None,
     }
 }
@@ -1169,7 +1171,7 @@ mod windows_impl {
             unsafe { CreatePopupMenu() }
                 .map_err(|error| format!("CreatePopupMenu(Windows submenu) failed: {error}"))?,
         );
-        append_menu_string(submenu.handle(), 0, "読み込み中…", false)
+        append_menu_string(submenu.handle(), 0, crate::i18n::tr("読み込み中…"), false)
             .map_err(|error| format!("AppendMenuW(Windows placeholder) failed: {error}"))?;
         let label = wide_null(submenu_label);
         unsafe {
@@ -1225,7 +1227,7 @@ mod windows_impl {
                             format!("CreatePopupMenu(submenu) failed: {error}")
                         })?);
                     append_miv_menu_nodes(child.handle(), children, leaf_index, disabled_reasons)?;
-                    let escaped = label.replace('&', "&&");
+                    let escaped = translate_menu_label(label).replace('&', "&&");
                     let wide = wide_null(&escaped);
                     unsafe {
                         AppendMenuW(
@@ -1254,8 +1256,25 @@ mod windows_impl {
             && let Some(reason) = reason
             && !reason.is_empty()
         {
-            reasons.insert(command_id, reason.to_string());
+            reasons.insert(command_id, crate::i18n::tr_owned(reason));
         }
+    }
+
+    fn translate_menu_label(label: &str) -> String {
+        let translated = crate::i18n::tr_owned(label);
+        if translated != label {
+            return translated;
+        }
+        if let Some((base, shortcut)) = label.rsplit_once(" (")
+            && shortcut.ends_with(')')
+        {
+            let base = translate_menu_label(base);
+            return format!("{base} ({shortcut}");
+        }
+        if let Some(base) = label.strip_prefix("📌 ") {
+            return format!("📌 {}", crate::i18n::tr(base));
+        }
+        translated
     }
 
     fn append_menu_string(
@@ -1264,7 +1283,7 @@ mod windows_impl {
         label: &str,
         enabled: bool,
     ) -> windows::core::Result<()> {
-        let escaped = label.replace('&', "&&");
+        let escaped = translate_menu_label(label).replace('&', "&&");
         let wide = wide_null(&escaped);
         let flags = if enabled {
             MF_STRING
@@ -1622,7 +1641,7 @@ mod windows_impl {
                 let _ = append_menu_string(
                     self.handle,
                     0,
-                    "Windows のメニューを読み込めませんでした",
+                    crate::i18n::tr("Windows のメニューを読み込めませんでした"),
                     false,
                 );
                 *self.query_error.borrow_mut() = Some(reason);

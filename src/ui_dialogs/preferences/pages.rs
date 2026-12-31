@@ -591,26 +591,31 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
     state.poll_ui_font_tasks(&ctx);
 
     anchored(ui, state, "font/ui-font", |ui, state| {
-        ui.label(egui::RichText::new("UI フォント").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("UI フォント")).strong());
         ui.label(
         egui::RichText::new(
-            "選択した日本語フォントを画面全体で使用します。Italic / Oblique や日本語を含まないフォントは候補に表示しません。記号・絵文字は既定フォントで補います。",
+            crate::i18n::tr("選択した日本語フォントを画面全体で使用します。Italic / Oblique や日本語を含まないフォントは候補に表示しません。記号・絵文字は既定フォントで補います。"),
         )
         .weak(),
     );
         ui.label(
         egui::RichText::new(
-            "フォントの大きさは、設定メニューの「スケーリング」で UI 全体と一緒に調整できます。",
+            crate::i18n::tr("フォントの大きさは、設定メニューの「スケーリング」で UI 全体と一緒に調整できます。"),
         )
         .weak(),
     );
         ui.add_space(4.0);
 
         let mut selected = state.settings.ui_font.selection.clone();
-        let selected_label = selected.display_name().to_string();
+        let selected_label = match &selected {
+            UiFontSelection::Default | UiFontSelection::Unknown => {
+                crate::i18n::tr("既定 (Yu Gothic Medium)").to_string()
+            }
+            UiFontSelection::Face { .. } => selected.display_name().to_string(),
+        };
         let filter = state.ui_font_filter.trim().to_lowercase();
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("フォント:");
+            let label = ui.label(crate::i18n::tr("フォント:"));
             egui::ComboBox::from_id_salt("ui_font_face")
                 .selected_text(selected_label)
                 .width(270.0)
@@ -618,11 +623,14 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     ui.selectable_value(
                         &mut selected,
                         UiFontSelection::Default,
-                        "既定 (Yu Gothic)",
+                        crate::i18n::tr("既定 (Yu Gothic)"),
                     );
                     ui.separator();
                     if state.ui_font_catalog_rx.is_some() {
-                        ui.label(egui::RichText::new("システムフォントを読み込み中…").weak());
+                        ui.label(
+                            egui::RichText::new(crate::i18n::tr("システムフォントを読み込み中…"))
+                                .weak(),
+                        );
                     }
                     egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
@@ -636,7 +644,11 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
                                 if !filter.is_empty() && !face.search_text().contains(&filter) {
                                     continue;
                                 }
-                                let suffix = if face.imported { "  [追加]" } else { "" };
+                                let suffix = if face.imported {
+                                    crate::i18n::tr("  [追加]")
+                                } else {
+                                    ""
+                                };
                                 ui.selectable_value(
                                     &mut selected,
                                     face.selection.clone(),
@@ -649,13 +661,17 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .labelled_by(label.id);
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("絞り込み:");
+            ui.label(crate::i18n::tr("絞り込み:"));
             crate::ime_focus::add_singleline(ui, &mut state.ui_font_filter, None, |edit| {
-                edit.desired_width(210.0).hint_text("フォント名")
+                edit.desired_width(210.0)
+                    .hint_text(crate::i18n::tr("フォント名"))
             });
             let import_busy = state.ui_font_import_rx.is_some();
             if ui
-                .add_enabled(!import_busy, egui::Button::new("フォントファイルを追加…"))
+                .add_enabled(
+                    !import_busy,
+                    egui::Button::new(crate::i18n::tr("フォントファイルを追加…")),
+                )
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("TrueType / OpenType", &["ttf", "otf", "ttc", "otc"])
@@ -675,7 +691,7 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(4.0);
     anchored(ui, state, "font/vertical-adjust", |ui, state| {
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("縦位置の微調整:");
+            let label = ui.label(crate::i18n::tr("縦位置の微調整:"));
             let response = ui
                 .add(
                     crate::ui_helpers::PanelSlider::new(
@@ -694,7 +710,7 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
             if ui
                 .add_enabled(
                     state.settings.ui_font.vertical_adjust != 0.0,
-                    egui::Button::new("0 に戻す"),
+                    egui::Button::new(crate::i18n::tr("0 に戻す")),
                 )
                 .clicked()
             {
@@ -703,15 +719,15 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
             }
         });
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(crate::i18n::tr(
                 "文字の実メトリクスから自動補正した位置に加える値です。正の値で下へ移動します。",
-            )
+            ))
             .weak(),
         );
     });
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("プレビュー").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("プレビュー")).strong());
     egui::Frame::new()
         .fill(egui::Color32::from_gray(36))
         .inner_margin(egui::Margin::same(6))
@@ -731,7 +747,7 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 ui.add_space(20.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("プレビューを作成中…");
+                    ui.label(crate::i18n::tr("プレビューを作成中…"));
                 });
                 ui.add_space(20.0);
             }
@@ -746,33 +762,33 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
 pub(super) fn page_startup(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "startup/mode", |ui, state| {
-        ui.label(egui::RichText::new("起動時に開く場所").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("起動時に開く場所")).strong());
         ui.add_space(4.0);
 
         ui.radio_value(
             &mut state.settings.startup_folder_mode,
             StartupFolderMode::Previous,
-            StartupFolderMode::Previous.label(),
+            crate::i18n::tr(StartupFolderMode::Previous.label()),
         );
         ui.radio_value(
             &mut state.settings.startup_folder_mode,
             StartupFolderMode::Desktop,
-            StartupFolderMode::Desktop.label(),
+            crate::i18n::tr(StartupFolderMode::Desktop.label()),
         );
         ui.radio_value(
             &mut state.settings.startup_folder_mode,
             StartupFolderMode::Drives,
-            StartupFolderMode::Drives.label(),
+            crate::i18n::tr(StartupFolderMode::Drives.label()),
         );
         ui.radio_value(
             &mut state.settings.startup_folder_mode,
             StartupFolderMode::ReadingHistory,
-            StartupFolderMode::ReadingHistory.label(),
+            crate::i18n::tr(StartupFolderMode::ReadingHistory.label()),
         );
         ui.radio_value(
             &mut state.settings.startup_folder_mode,
             StartupFolderMode::Specific,
-            StartupFolderMode::Specific.label(),
+            crate::i18n::tr(StartupFolderMode::Specific.label()),
         );
     });
 
@@ -781,11 +797,11 @@ pub(super) fn page_startup(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.indent("startup_restore_cursor", |ui| {
             ui.checkbox(
                 &mut state.settings.restore_last_cursor,
-                "前回のカーソル位置を復元する",
+                crate::i18n::tr("前回のカーソル位置を復元する"),
             );
             ui.label(
                 egui::RichText::new(
-                    "前回終了したときにいた場所をそのまま開いた場合だけ、選んでいた項目にカーソルを戻します。項目が無くなっていたときは先頭を選びます。",
+                    crate::i18n::tr("前回終了したときにいた場所をそのまま開いた場合だけ、選んでいた項目にカーソルを戻します。項目が無くなっていたときは先頭を選びます。"),
                 )
                 .weak(),
             );
@@ -798,13 +814,16 @@ pub(super) fn page_startup(ui: &mut egui::Ui, state: &mut PreferencesState) {
             state.settings.startup_folder_mode == StartupFolderMode::Specific,
             |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("指定フォルダ:");
+                    ui.label(crate::i18n::tr("指定フォルダ:"));
                     let edit_width = (ui.available_width() - 120.0).clamp(180.0, 420.0);
                     let mut output = crate::ime_focus::show_singleline(
                         ui,
                         &mut state.startup_folder_path_input,
                         None,
-                        |edit| edit.desired_width(edit_width).hint_text("例: D:\\Images"),
+                        |edit| {
+                            edit.desired_width(edit_width)
+                                .hint_text(crate::i18n::tr("例: D:\\Images"))
+                        },
                     );
                     let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                         ui,
@@ -820,7 +839,7 @@ pub(super) fn page_startup(ui: &mut egui::Ui, state: &mut PreferencesState) {
                             Some(std::path::PathBuf::from(trimmed))
                         };
                     }
-                    if ui.button("フォルダを開く").clicked()
+                    if ui.button(crate::i18n::tr("フォルダを開く")).clicked()
                         && let Some(dir) = rfd::FileDialog::new().pick_folder()
                     {
                         state.startup_folder_path_input = dir.display().to_string();
@@ -832,7 +851,7 @@ pub(super) fn page_startup(ui: &mut egui::Ui, state: &mut PreferencesState) {
         );
         ui.label(
         egui::RichText::new(
-            "指定フォルダが開けない場合はデスクトップに、デスクトップも取得できない場合は前回フォルダにフォールバックします。",
+            crate::i18n::tr("指定フォルダが開けない場合はデスクトップに、デスクトップも取得できない場合は前回フォルダにフォールバックします。"),
         )
         .weak(),
     );
@@ -843,29 +862,29 @@ pub(super) fn page_startup(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(10.0);
 
     anchored(ui, state, "startup/window-state", |ui, state| {
-        ui.label(egui::RichText::new("起動時のウィンドウ状態").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("起動時のウィンドウ状態")).strong());
         ui.add_space(4.0);
 
         ui.radio_value(
             &mut state.settings.startup_window_state,
             StartupWindowState::RememberLast,
-            StartupWindowState::RememberLast.label(),
+            crate::i18n::tr(StartupWindowState::RememberLast.label()),
         );
         ui.radio_value(
             &mut state.settings.startup_window_state,
             StartupWindowState::Normal,
-            StartupWindowState::Normal.label(),
+            crate::i18n::tr(StartupWindowState::Normal.label()),
         );
         ui.radio_value(
             &mut state.settings.startup_window_state,
             StartupWindowState::Maximized,
-            StartupWindowState::Maximized.label(),
+            crate::i18n::tr(StartupWindowState::Maximized.label()),
         );
 
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(
-                "ウィンドウの位置とサイズは、どの選択でも前回終了時のものを復元します。\n最大化を解いたときは、その位置とサイズに戻ります。",
+                crate::i18n::tr("ウィンドウの位置とサイズは、どの選択でも前回終了時のものを復元します。\n最大化を解いたときは、その位置とサイズに戻ります。"),
             )
             .weak(),
         );
@@ -886,17 +905,17 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
     state.ensure_external_tool_editor_loaded();
 
     anchored(ui, state, "external-tools/list", |ui, state| {
-        ui.label(egui::RichText::new("登録した外部ツール").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("登録した外部ツール")).strong());
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(crate::i18n::tr(
                 "登録と設定はこの画面だけで完結します。下の「現在の実ファイルで起動して確認」
 だけは、環境設定を開いた時点で選んでいた実ファイル 1 件を使います。",
-            )
+            ))
             .weak(),
         );
         ui.label(
             egui::RichText::new(
-                "一覧の上から 10 件が固定キースロット 1〜10 です。「上へ」「下へ」で並べ替えると、対応するスロットも変わります。11 件目以降は固定キーの対象外です。",
+                crate::i18n::tr("一覧の上から 10 件が固定キースロット 1〜10 です。「上へ」「下へ」で並べ替えると、対応するスロットも変わります。11 件目以降は固定キーの対象外です。"),
             )
             .weak(),
         );
@@ -910,9 +929,9 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
             .striped(true)
             .min_col_width(120.0)
             .show(ui, |ui| {
-                ui.strong("固定キースロット");
-                ui.strong("名前");
-                ui.strong("起動方法");
+                ui.strong(crate::i18n::tr("固定キースロット"));
+                ui.strong(crate::i18n::tr("名前"));
+                ui.strong(crate::i18n::tr("起動方法"));
                 ui.end_row();
                 for (index, tool) in state
                     .settings
@@ -1027,7 +1046,9 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
     ui.add_space(8.0);
 
     let Some(id) = state.external_tool_selected else {
-        ui.label("外部ツールを追加すると、ここで設定を編集できます。");
+        ui.label(crate::i18n::tr(
+            "外部ツールを追加すると、ここで設定を編集できます。",
+        ));
         return;
     };
     let Some(index) = state
@@ -1040,19 +1061,19 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
     };
     let mut tool = state.settings.external_tools[index].clone();
 
-    ui.label(egui::RichText::new("選択したツールの設定").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("選択したツールの設定")).strong());
     ui.add_space(4.0);
     egui::Grid::new("external_tool_editor")
         .num_columns(2)
         .spacing([10.0, 6.0])
         .show(ui, |ui| {
-            let field_label = ui.label("名前");
+            let field_label = ui.label(crate::i18n::tr("名前"));
             crate::ime_focus::add_singleline(ui, &mut tool.name, None, |edit| {
                 edit.desired_width(360.0)
             }).labelled_by(field_label.id);
             ui.end_row();
 
-            let field_label = ui.label("プログラム / スクリプト");
+            let field_label = ui.label(crate::i18n::tr("プログラム / スクリプト"));
             if tool.launch.uses_process_options() {
                 let mut output = crate::ime_focus::show_singleline(
                     ui,
@@ -1077,7 +1098,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
             }
             ui.end_row();
 
-            let field_label = ui.label("引数");
+            let field_label = ui.label(crate::i18n::tr("引数"));
             ui.add_enabled_ui(tool.launch.uses_process_options(), |ui| {
                 crate::ime_focus::add_singleline(ui, &mut tool.arguments, None, |edit| {
                     edit.desired_width(360.0)
@@ -1085,7 +1106,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
             });
             ui.end_row();
 
-            let field_label = ui.label("作業フォルダー");
+            let field_label = ui.label(crate::i18n::tr("作業フォルダー"));
             ui.add_enabled_ui(tool.launch.uses_process_options(), |ui| {
                 let mut output = crate::ime_focus::show_singleline(
                     ui,
@@ -1113,7 +1134,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
 
             ui.label("");
             ui.add_enabled_ui(tool.launch.uses_process_options(), |ui| {
-                ui.checkbox(&mut tool.show_console, "コンソール窓を表示する");
+                ui.checkbox(&mut tool.show_console, crate::i18n::tr("コンソール窓を表示する"));
             });
             ui.end_row();
 
@@ -1129,7 +1150,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
             );
             ui.end_row();
 
-            let field_label = ui.label("渡すもの");
+            let field_label = ui.label(crate::i18n::tr("渡すもの"));
             let payload_options = [
                 (
                     crate::external_tool::PayloadPolicy::TempEdited,
@@ -1183,7 +1204,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
             );
             ui.end_row();
 
-            let field_label = ui.label("動画");
+            let field_label = ui.label(crate::i18n::tr("動画"));
             ui.add_enabled_ui(!passes_real_file, |ui| {
                 enum_combo(
                     ui,
@@ -1220,7 +1241,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
                 ui.end_row();
             }
 
-            let field_label = ui.label("見開き");
+            let field_label = ui.label(crate::i18n::tr("見開き"));
             enum_combo(
                 ui,
                 "external_tool_spread",
@@ -1262,7 +1283,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
                 ui.end_row();
             }
 
-            let field_label = ui.label("複数選択");
+            let field_label = ui.label(crate::i18n::tr("複数選択"));
             enum_combo(
                 ui,
                 "external_tool_selection",
@@ -1291,22 +1312,22 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
                 }
                 crate::external_tool::SelectionPolicy::Each
                 | crate::external_tool::SelectionPolicy::Batch => {
-                    ui.label("確認なしで起動する上限");
+                    ui.label(crate::i18n::tr("確認なしで起動する上限"));
                     ui.add(
                         egui::DragValue::new(&mut tool.confirmation_threshold)
                             .speed(1.0)
                             .suffix(" 件"),
                     )
-                    .on_hover_text("対象件数がこの値を超えると、起動前に確認します");
+                    .on_hover_text(crate::i18n::tr("対象件数がこの値を超えると、起動前に確認します"));
                     ui.end_row();
 
-                    ui.label("起動する対象件数の上限");
+                    ui.label(crate::i18n::tr("起動する対象件数の上限"));
                     ui.add(
                         egui::DragValue::new(&mut tool.max_targets)
                             .speed(1.0)
                             .suffix(" 件"),
                     )
-                    .on_hover_text("対象件数がこの値を超えると、起動しません");
+                    .on_hover_text(crate::i18n::tr("対象件数がこの値を超えると、起動しません"));
                     ui.end_row();
                 }
             }
@@ -1336,7 +1357,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
                 ui.end_row();
             }
 
-            let field_label = ui.label("PDF レンダリング長辺");
+            let field_label = ui.label(crate::i18n::tr("PDF レンダリング長辺"));
             enum_combo(
                 ui,
                 "external_tool_pdf_edge",
@@ -1347,7 +1368,7 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
         });
 
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut tool.keep_temp, "一時ファイルを残す");
+        ui.checkbox(&mut tool.keep_temp, crate::i18n::tr("一時ファイルを残す"));
     });
 
     // payload と両立しない下位設定を、保存前にここで揃える。設定画面に「効かない選択」を
@@ -1383,17 +1404,20 @@ pub(super) fn page_external_tools(ui: &mut egui::Ui, state: &mut PreferencesStat
     match crate::external_tool::build_launch_request_for_preview(&tool, &state.external_tool_target)
     {
         Ok(request) => {
-            ui.label(egui::RichText::new("現在の対象での引数プレビュー").strong());
+            ui.label(egui::RichText::new(crate::i18n::tr("現在の対象での引数プレビュー")).strong());
             match &request.launch {
                 crate::external_tool::ExternalToolLaunch::Association { .. } => {
-                    ui.label(format!("{}でファイルを開きます", tool.launch_description()));
+                    ui.label(
+                        crate::i18n::tr("{}でファイルを開きます")
+                            .replace("{}", &tool.launch_description()),
+                    );
                 }
                 crate::external_tool::ExternalToolLaunch::OsDefault => {
-                    ui.label("OS の関連付けでファイルを開きます");
+                    ui.label(crate::i18n::tr("OS の関連付けでファイルを開きます"));
                 }
                 crate::external_tool::ExternalToolLaunch::Executable(_) => {
                     if request.arguments.is_empty() {
-                        ui.label("(引数なし)");
+                        ui.label(crate::i18n::tr("(引数なし)"));
                     } else {
                         for (position, argument) in request.arguments.iter().enumerate() {
                             ui.monospace(format!(
@@ -1729,66 +1753,70 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "thumbnail/type-icon", |ui, state| {
         ui.checkbox(
             &mut state.settings.thumb_show_type_icon,
-            "サムネイルに種類アイコンを表示する",
+            crate::i18n::tr("サムネイルに種類アイコンを表示する"),
         );
-        ui.small(
+        ui.small(crate::i18n::tr(
             "画像が表示された後も、左上の固定マークでフォルダ・書庫・画像などを見分けられます。",
-        );
+        ));
     });
     anchored(ui, state, "thumbnail/folder-background", |ui, state| {
         // フォルダのセルの背景に色を付ける
         super::folder_background::draw_settings(ui, &mut state.settings);
     });
     anchored(ui, state, "thumbnail/container-type-icon", |ui, state| {
-        ui.label("代表画像の代わりに種類のアイコンで表示する:");
+        ui.label(crate::i18n::tr(
+            "代表画像の代わりに種類のアイコンで表示する:",
+        ));
         ui.horizontal_wrapped(|ui| {
             let kinds = &mut state.settings.thumb_container_icon_kinds;
-            ui.checkbox(&mut kinds.folder, "実フォルダ");
-            ui.checkbox(&mut kinds.archive, "書庫 (ZIP・RAR など)");
-            ui.checkbox(&mut kinds.pdf_epub, "PDF・EPUB");
+            ui.checkbox(&mut kinds.folder, crate::i18n::tr("実フォルダ"));
+            ui.checkbox(&mut kinds.archive, crate::i18n::tr("書庫 (ZIP・RAR など)"));
+            ui.checkbox(&mut kinds.pdf_epub, crate::i18n::tr("PDF・EPUB"));
         });
         ui.small(
-            "選んだ種類は代表画像を使わずアイコンで表示します。書庫の中のフォルダは「書庫」に従います。画像・動画・音声と、本を開いた後のページはそのままです。固定した代表画像やキャッシュは残り、外すと再び表示されます。",
+            crate::i18n::tr("選んだ種類は代表画像を使わずアイコンで表示します。書庫の中のフォルダは「書庫」に従います。画像・動画・音声と、本を開いた後のページはそのままです。固定した代表画像やキャッシュは残り、外すと再び表示されます。"),
         );
     });
     anchored(ui, state, "thumbnail/cover-auto-crop", |ui, state| {
         ui.checkbox(
             &mut state.settings.thumb_cover_auto_crop,
-            "つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)",
+            crate::i18n::tr("つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)"),
         )
-        .on_hover_text("お気に入りごとの入/切は「お気に入り」→「編集」で変えられます。");
+        .on_hover_text(crate::i18n::tr(
+            "お気に入りごとの入/切は「お気に入り」→「編集」で変えられます。",
+        ));
         ui.add_enabled_ui(state.settings.thumb_cover_auto_crop, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label("綴じ方向:");
+                ui.label(crate::i18n::tr("綴じ方向:"));
                 ui.radio_value(
                     &mut state.settings.thumb_cover_auto_crop_binding,
                     settings::ReadingDirection::Rtl,
-                    "右綴じ",
+                    crate::i18n::tr("右綴じ"),
                 );
                 ui.radio_value(
                     &mut state.settings.thumb_cover_auto_crop_binding,
                     settings::ReadingDirection::Ltr,
-                    "左綴じ",
+                    crate::i18n::tr("左綴じ"),
                 );
             });
             ui.checkbox(
                 &mut state.settings.thumb_cover_auto_crop_folders,
-                "画像フォルダの本も対象にする",
+                crate::i18n::tr("画像フォルダの本も対象にする"),
             );
         });
-        ui.small("表表紙の側はこの綴じ方向で判定します。手動で指定した範囲を優先し、判定できない表紙は全体を表示します。");
-        ui.small("写真のように見える表紙は切りません。画像フォルダの本は、表紙が変わったときに判定し直します。");
+        ui.small(crate::i18n::tr("表表紙の側はこの綴じ方向で判定します。手動で指定した範囲を優先し、判定できない表紙は全体を表示します。"));
+        ui.small(crate::i18n::tr("写真のように見える表紙は切りません。画像フォルダの本は、表紙が変わったときに判定し直します。"));
     });
     anchored(ui, state, "thumbnail/show-image-names", |ui, state| {
         ui.checkbox(
             &mut state.settings.thumb_show_image_names,
-            "画像のファイル名を表示する",
+            crate::i18n::tr("画像のファイル名を表示する"),
         );
-        ui.small("画像 (書庫の中の画像を含む) のサムネイルの下にもファイル名を表示します。文字サイズ・行数・表示幅の設定がそのまま効きます。");
+        ui.small(crate::i18n::tr("画像 (書庫の中の画像を含む) のサムネイルの下にもファイル名を表示します。文字サイズ・行数・表示幅の設定がそのまま効きます。"));
     });
     anchored(ui, state, "thumbnail/name-font-scale", |ui, state| {
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("名前の文字サイズ:");
+            let label = ui.label(crate::i18n::tr("名前の文字サイズ:"));
             egui::ComboBox::from_id_salt("thumb_name_font_scale_percent")
                 .selected_text(format!("{}%", state.settings.thumb_name_font_scale_percent))
                 .show_ui(ui, |ui| {
@@ -1803,20 +1831,25 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .response
                 .labelled_by(label.id);
         });
-        ui.small("全体の「スケーリング」とは別に、サムネイル一覧のファイル名・フォルダ名だけを大きくします。");
+        ui.small(crate::i18n::tr("全体の「スケーリング」とは別に、サムネイル一覧のファイル名・フォルダ名だけを大きくします。"));
     });
     anchored(ui, state, "thumbnail/name-prioritize-width", |ui, state| {
         ui.checkbox(
             &mut state.settings.thumb_name_prioritize_width,
-            "ファイル名の表示幅を優先する",
+            crate::i18n::tr("ファイル名の表示幅を優先する"),
         );
-        ui.small("形式の表示をファイル名のすぐ上の段に移します。");
+        ui.small(crate::i18n::tr(
+            "形式の表示をファイル名のすぐ上の段に移します。",
+        ));
     });
     anchored(ui, state, "thumbnail/name-max-lines", |ui, state| {
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("名前の最大行数:");
+            let label = ui.label(crate::i18n::tr("名前の最大行数:"));
             egui::ComboBox::from_id_salt("thumb_name_max_lines")
-                .selected_text(format!("{} 行", state.settings.thumb_name_max_lines))
+                .selected_text(
+                    crate::i18n::tr("{} 行")
+                        .replace("{}", &state.settings.thumb_name_max_lines.to_string()),
+                )
                 .show_ui(ui, |ui| {
                     for lines in
                         settings::THUMB_NAME_MAX_LINES_MIN..=settings::THUMB_NAME_MAX_LINES_MAX
@@ -1824,46 +1857,48 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         ui.selectable_value(
                             &mut state.settings.thumb_name_max_lines,
                             lines,
-                            format!("{lines} 行"),
+                            crate::i18n::tr("{} 行").replace("{}", &lines.to_string()),
                         );
                     }
                 })
                 .response
                 .labelled_by(label.id);
         });
-        ui.small("行数を増やすと長い名前を折り返して表示します。収まらない部分は省略します。");
+        ui.small(crate::i18n::tr(
+            "行数を増やすと長い名前を折り返して表示します。収まらない部分は省略します。",
+        ));
     });
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(8.0);
     anchored(ui, state, "thumbnail/rating-sort-unrated", |ui, state| {
         use crate::rating_sort::RatingSortUnratedPosition;
-        ui.label(egui::RichText::new("評価順での未評価の位置").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("評価順での未評価の位置")).strong());
         ui.radio_value(
             &mut state.settings.rating_sort_unrated_position,
             RatingSortUnratedPosition::BetweenThreeAndTwo,
-            "★3 と ★2 の間（既定）",
+            crate::i18n::tr("★3 と ★2 の間（既定）"),
         );
         let below_all = ui.radio_value(
             &mut state.settings.rating_sort_unrated_position,
             RatingSortUnratedPosition::BelowAll,
-            "すべての評価より下",
+            crate::i18n::tr("すべての評価より下"),
         );
         #[cfg(all(windows, feature = "test-script"))]
         crate::test_script::register_clickable_widget("すべての評価より下", &below_all);
         #[cfg(not(all(windows, feature = "test-script")))]
         let _ = below_all;
-        ui.small(
+        ui.small(crate::i18n::tr(
             "低い順では、この並びを逆にします。評価を変えた後は一覧を更新すると並びが変わります。",
-        );
+        ));
     });
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(8.0);
     anchored(ui, state, "thumbnail/category-order", |ui, state| {
-        ui.label(egui::RichText::new("グリッドのカテゴリ表示順").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("グリッドのカテゴリ表示順")).strong());
         ui.small(
-        "各カテゴリを表示する行を選びます。同じ行のカテゴリは、現在のソート順で混ぜて表示します。空の行は表示時に詰められます。",
+        crate::i18n::tr("各カテゴリを表示する行を選びます。同じ行のカテゴリは、現在のソート順で混ぜて表示します。空の行は表示時に詰められます。"),
     );
         // このページで唯一お気に入りごとに記憶する項目 (FavoriteViewState::grid_display_order)。
         favorite_standard_settings_notice(ui, state);
@@ -1874,9 +1909,9 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .striped(true)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.strong("表示順");
+                ui.strong(crate::i18n::tr("表示順"));
                 for kind in GridItemDisplayKind::ALL {
-                    ui.strong(kind.label());
+                    ui.strong(crate::i18n::tr(kind.label()));
                 }
                 ui.end_row();
                 for row in 0..4 {
@@ -1947,9 +1982,9 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(12.0);
     anchored(ui, state, "thumbnail/click-selection", |ui, state| {
         let s = &mut state.settings;
-        ui.label(egui::RichText::new("一覧のクリック選択").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("一覧のクリック選択")).strong());
         ui.horizontal(|ui| {
-            let label = ui.label("選択方式:");
+            let label = ui.label(crate::i18n::tr("選択方式:"));
             egui::ComboBox::from_id_salt("grid_click_selection_mode")
                 .selected_text(s.grid_click_selection_mode.label())
                 .show_ui(ui, |ui| {
@@ -1966,26 +2001,31 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
     );
         ui.checkbox(
             &mut s.grid_open_selected_item_on_click,
-            "選択済み項目をもう一度クリックすると開く",
+            crate::i18n::tr("選択済み項目をもう一度クリックすると開く"),
         );
         ui.small(
-            "修飾キーなしのマウスクリックにだけ適用します。エクスプローラー方式で他の項目が選択されているときは、1 件へ畳むだけで開きません。タッチ操作は対象外です。",
+            crate::i18n::tr("修飾キーなしのマウスクリックにだけ適用します。エクスプローラー方式で他の項目が選択されているときは、1 件へ畳むだけで開きません。タッチ操作は対象外です。"),
         );
         draw_grid_background_double_click_setting(ui, s);
     });
     ui.add_space(6.0);
     anchored(ui, state, "thumbnail/cursor-wrap", |ui, state| {
         let s = &mut state.settings;
-        ui.checkbox(&mut s.grid_cursor_wrap, "カーソル移動をループする");
-        ui.small("先頭で↑、末尾で↓を押したとき、反対の端へ移動します。");
+        ui.checkbox(
+            &mut s.grid_cursor_wrap,
+            crate::i18n::tr("カーソル移動をループする"),
+        );
+        ui.small(crate::i18n::tr(
+            "先頭で↑、末尾で↓を押したとき、反対の端へ移動します。",
+        ));
     });
 
     ui.add_space(12.0);
     anchored(ui, state, "thumbnail/selection-info", |ui, state| {
         let s = &mut state.settings;
-        ui.label(egui::RichText::new("選択情報の表示").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("選択情報の表示")).strong());
         ui.horizontal(|ui| {
-            let label = ui.label("表示方法:");
+            let label = ui.label(crate::i18n::tr("表示方法:"));
             egui::ComboBox::from_id_salt("selection_info_display_mode")
                 .selected_text(s.selection_info_display_mode.label())
                 .show_ui(ui, |ui| {
@@ -1997,13 +2037,13 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .labelled_by(label.id);
         });
         ui.label(
-        "ツールチップは選択行の下に表示します。下部情報バーはヘッダと選択中の 1 行をウィンドウ下部に表示します。",
+        crate::i18n::tr("ツールチップは選択行の下に表示します。下部情報バーはヘッダと選択中の 1 行をウィンドウ下部に表示します。"),
     );
     });
     anchored(ui, state, "thumbnail/details-selection-bar", |ui, state| {
         let s = &mut state.settings;
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("詳細表示時の下部情報バー:");
+            let label = ui.label(crate::i18n::tr("詳細表示時の下部情報バー:"));
             egui::ComboBox::from_id_salt("details_selection_bar_mode")
                 .selected_text(s.details_selection_bar_mode.label())
                 .show_ui(ui, |ui| {
@@ -2015,7 +2055,7 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .labelled_by(label.id);
         });
         ui.small(
-        "サムネイル表示では一覧と同じ列設定を使います。詳細表示では、一覧と同じ設定・専用の設定・表示しないを選べます。",
+        crate::i18n::tr("サムネイル表示では一覧と同じ列設定を使います。詳細表示では、一覧と同じ設定・専用の設定・表示しないを選べます。"),
     );
     });
     ui.add_space(12.0);
@@ -2027,27 +2067,60 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.separator();
     anchored(ui, state, "thumbnail/tooltip-items", |ui, state| {
         let s = &mut state.settings;
-        ui.label("ツールチップに表示する項目:");
+        ui.label(crate::i18n::tr("ツールチップに表示する項目:"));
         ui.add_space(4.0);
-        ui.checkbox(&mut s.thumb_tooltip_show_filename, "ファイル名");
-        ui.checkbox(&mut s.thumb_tooltip_show_image_dimensions, "画像解像度");
-        ui.checkbox(&mut s.thumb_tooltip_show_video_duration, "長さ");
-        ui.checkbox(&mut s.thumb_tooltip_show_kind, "種類");
-        ui.checkbox(&mut s.thumb_tooltip_show_page_count, "ページ数");
-        ui.checkbox(&mut s.thumb_tooltip_show_file_size, "サイズ");
-        ui.checkbox(&mut s.thumb_tooltip_show_modified, "更新日時");
-        ui.checkbox(&mut s.thumb_tooltip_show_created, "作成日時");
-        ui.checkbox(&mut s.thumb_tooltip_show_video_dimensions, "動画解像度");
-        ui.checkbox(&mut s.thumb_tooltip_show_video_codec, "コーデック");
-        ui.checkbox(&mut s.thumb_tooltip_show_location, "親フォルダ名");
-        ui.checkbox(&mut s.thumb_tooltip_show_full_location, "場所");
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_filename,
+            crate::i18n::tr("ファイル名"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_image_dimensions,
+            crate::i18n::tr("画像解像度"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_video_duration,
+            crate::i18n::tr("長さ"),
+        );
+        ui.checkbox(&mut s.thumb_tooltip_show_kind, crate::i18n::tr("種類"));
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_page_count,
+            crate::i18n::tr("ページ数"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_file_size,
+            crate::i18n::tr("サイズ"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_modified,
+            crate::i18n::tr("更新日時"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_created,
+            crate::i18n::tr("作成日時"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_video_dimensions,
+            crate::i18n::tr("動画解像度"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_video_codec,
+            crate::i18n::tr("コーデック"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_location,
+            crate::i18n::tr("親フォルダ名"),
+        );
+        ui.checkbox(
+            &mut s.thumb_tooltip_show_full_location,
+            crate::i18n::tr("場所"),
+        );
         ui.checkbox(
             &mut s.thumb_tooltip_show_reading_history_last_read,
-            "閲覧履歴: 最終閲覧",
+            crate::i18n::tr("閲覧履歴: 最終閲覧"),
         );
         ui.checkbox(
             &mut s.thumb_tooltip_show_reading_history_progress,
-            "閲覧履歴: 閲覧位置",
+            crate::i18n::tr("閲覧履歴: 閲覧位置"),
         );
     });
     ui.add_space(12.0);
@@ -2070,23 +2143,23 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
 /// 記憶する項目と共通の項目を区切りの中で書き分ける。記憶する項目を変えたら説明も直す。
 pub(super) fn draw_favorite_view_state_section(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "thumbnail/favorite-view-state", |ui, state| {
-        ui.label(egui::RichText::new("お気に入りごとの表示状態").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("お気に入りごとの表示状態")).strong());
         ui.checkbox(
             &mut state.settings.remember_favorite_view_state,
-            "お気に入りごとに表示状態を記憶する",
+            crate::i18n::tr("お気に入りごとに表示状態を記憶する"),
         );
         ui.small(
-            "お気に入り配下で、次の項目だけをその場所専用に自動で記憶します: サムネイル／詳細、サムネイルサイズと比率、グリッドのカテゴリ表示順、ソート、単ページ／見開き、連結方式、指定サイズの幅・高さ。",
+            crate::i18n::tr("お気に入り配下で、次の項目だけをその場所専用に自動で記憶します: サムネイル／詳細、サムネイルサイズと比率、グリッドのカテゴリ表示順、ソート、単ページ／見開き、連結方式、指定サイズの幅・高さ。"),
         );
         ui.small(
-            "このページのほかの設定 (種類アイコン、表表紙の自動切り出し、名前の表示、ツールチップの項目など) と、詳細一覧の列設定・選択列は、すべての場所で共通です。OFF にしても保存済みの状態は残ります。",
+            crate::i18n::tr("このページのほかの設定 (種類アイコン、表表紙の自動切り出し、名前の表示、ツールチップの項目など) と、詳細一覧の列設定・選択列は、すべての場所で共通です。OFF にしても保存済みの状態は残ります。"),
         );
         favorite_standard_settings_notice(ui, state);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     state.favorite_view_state_entry_count > 0,
-                    egui::Button::new("保存済みの表示状態をすべてクリア…").wrap(),
+                    egui::Button::new(crate::i18n::tr("保存済みの表示状態をすべてクリア…")).wrap(),
                 )
                 .clicked()
             {
@@ -2120,7 +2193,7 @@ pub(super) fn draw_video_thumbnail_indicator_settings(
     ui: &mut egui::Ui,
     settings: &mut settings::Settings,
 ) {
-    ui.label(egui::RichText::new("動画サムネイルの目印").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("動画サムネイルの目印")).strong());
     ui.horizontal(|ui| {
         let label = ui.label("表示:");
         egui::ComboBox::from_id_salt("video_thumbnail_indicator")
@@ -2138,14 +2211,14 @@ pub(super) fn draw_video_thumbnail_indicator_settings(
             .labelled_by(label.id);
     });
     ui.small(
-        "動画の代表画像に重ねる再生アイコンを、左下の小さなバッジへ替えるか、非表示にできます。音声の音楽アイコンには影響しません。",
+        crate::i18n::tr("動画の代表画像に重ねる再生アイコンを、左下の小さなバッジへ替えるか、非表示にできます。音声の音楽アイコンには影響しません。"),
     );
 }
 
 fn draw_video_hover_preview_setting(ui: &mut egui::Ui, settings: &mut settings::Settings) {
     ui.checkbox(
         &mut settings.thumb_video_hover_preview,
-        "動画のサムネイルにマウスを乗せると、音声なしで再生する",
+        crate::i18n::tr("動画のサムネイルにマウスを乗せると、音声なしで再生する"),
     );
 }
 
@@ -2204,11 +2277,11 @@ pub(super) fn draw_media_sidecar_thumbnail_settings(
     ui: &mut egui::Ui,
     settings: &mut settings::Settings,
 ) {
-    ui.label(egui::RichText::new("動画・音声のサムネイル").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("動画・音声のサムネイル")).strong());
     ui.add_space(4.0);
     ui.checkbox(
         &mut settings.video_thumb_use_sidecar_image,
-        "同名の画像をサムネイルに使う（動画・音声）",
+        crate::i18n::tr("同名の画像をサムネイルに使う（動画・音声）"),
     )
     .on_hover_text(
         "例: movie.mp4 + movie.jpg、song.mp3 + song.jpg を同じフォルダに置きます。\n\
@@ -2217,14 +2290,16 @@ pub(super) fn draw_media_sidecar_thumbnail_settings(
          画像行の省略は別設定です。省略が ON なら、この項目を OFF にしても画像行は表示されません。\n\
          既存設定の OFF は音声にも引き継ぎます。動画のピン留めフレームは常に最優先。",
     );
-    ui.small("同名画像の表示・省略は「ファイル処理 → 同名ファイル」で設定します。");
+    ui.small(crate::i18n::tr(
+        "同名画像の表示・省略は「ファイル処理 → 同名ファイル」で設定します。",
+    ));
 }
 
 pub(super) fn draw_audio_thumbnail_indicator_settings(
     ui: &mut egui::Ui,
     settings: &mut settings::Settings,
 ) {
-    ui.label(egui::RichText::new("音声サムネイルの目印").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("音声サムネイルの目印")).strong());
     ui.horizontal(|ui| {
         let label = ui.label("表示:");
         egui::ComboBox::from_id_salt("audio_thumbnail_indicator")
@@ -2241,25 +2316,25 @@ pub(super) fn draw_audio_thumbnail_indicator_settings(
             .response
             .labelled_by(label.id);
     });
-    ui.small("同名画像・埋め込み画像に重ねる音楽アイコンを、左下の文字バッジへ替えるか、非表示にできます。画像がない場合の音楽アイコンは常に表示します。");
+    ui.small(crate::i18n::tr("同名画像・埋め込み画像に重ねる音楽アイコンを、左下の文字バッジへ替えるか、非表示にできます。画像がない場合の音楽アイコンは常に表示します。"));
 }
 
 pub(super) fn draw_media_duration_settings(ui: &mut egui::Ui, settings: &mut settings::Settings) {
     ui.add_space(6.0);
     ui.checkbox(
         &mut settings.thumb_show_media_duration,
-        "動画・音声の長さをサムネイルに表示する",
+        crate::i18n::tr("動画・音声の長さをサムネイルに表示する"),
     );
-    ui.small("右下に分:秒、1 時間以上は時:分:秒で表示します。フィルタ一致数や他の表示と重なる場合は上へ移し、収まらない場合は表示しません。");
+    ui.small(crate::i18n::tr("右下に分:秒、1 時間以上は時:分:秒で表示します。フィルタ一致数や他の表示と重なる場合は上へ移し、収まらない場合は表示しません。"));
 }
 
 pub(super) fn draw_page_count_settings(ui: &mut egui::Ui, settings: &mut settings::Settings) {
     ui.add_space(6.0);
     ui.checkbox(
         &mut settings.thumb_show_page_count,
-        "本のページ数をサムネイルに表示する",
+        crate::i18n::tr("本のページ数をサムネイルに表示する"),
     );
-    ui.small("ZIP・PDF・画像だけのフォルダなどの右下にページ数を表示します。初めて表示する本は中を数えるため、少し遅れて表示されます。フィルタ一致数や他の表示と重なる場合は上へ移し、収まらない場合は表示しません。");
+    ui.small(crate::i18n::tr("ZIP・PDF・画像だけのフォルダなどの右下にページ数を表示します。初めて表示する本は中を数えるため、少し遅れて表示されます。フィルタ一致数や他の表示と重なる場合は上へ移し、収まらない場合は表示しません。"));
 }
 
 pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -3644,10 +3719,12 @@ pub(super) fn page_book(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "book/root", |ui, state| {
         let s = &mut state.settings;
 
-        ui.label("製本した本（本棚）の保存先フォルダを設定します。");
+        ui.label(crate::i18n::tr(
+            "製本した本（本棚）の保存先フォルダを設定します。",
+        ));
         ui.add_space(8.0);
 
-        ui.label("本棚の保存先");
+        ui.label(crate::i18n::tr("本棚の保存先"));
         ui.horizontal_wrapped(|ui| {
             let edit_width = (ui.available_width() - 190.0).clamp(180.0, 360.0);
             let mut output =
@@ -3669,11 +3746,11 @@ pub(super) fn page_book(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     Some(std::path::PathBuf::from(trimmed))
                 };
             }
-            if ui.button("既定に戻す").clicked() {
+            if ui.button(crate::i18n::tr("既定に戻す")).clicked() {
                 state.book_root_input.clear();
                 s.book_root = None;
             }
-            if ui.button("フォルダを開く").clicked() {
+            if ui.button(crate::i18n::tr("フォルダを開く")).clicked() {
                 let dir = s
                     .book_root
                     .clone()
@@ -3687,13 +3764,15 @@ pub(super) fn page_book(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .clone()
             .unwrap_or_else(crate::books::default_books_root);
         ui.label(
-            egui::RichText::new(format!("本棚: {}", effective.display()))
-                .size(11.0)
-                .color(ui.visuals().weak_text_color()),
+            egui::RichText::new(
+                crate::i18n::tr("本棚: {}").replace("{}", &effective.display().to_string()),
+            )
+            .size(11.0)
+            .color(ui.visuals().weak_text_color()),
         );
         ui.label(
         egui::RichText::new(
-            "保存先を変更しても既存の本は移動しません。元の場所に通常のフォルダとして残ります。",
+            crate::i18n::tr("保存先を変更しても既存の本は移動しません。元の場所に通常のフォルダとして残ります。"),
         )
         .size(11.0)
             .color(ui.visuals().weak_text_color()),
@@ -4663,7 +4742,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     ui.separator();
     ui.add_space(8.0);
-    ui.label(egui::RichText::new("AI 推論バックエンド").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("AI 推論バックエンド")).strong());
     ui.add_space(4.0);
     ui.label(
         "AI アップスケール / ノイズ除去 / 消しゴム機能で使う実行環境を選択します。\n\
@@ -4706,7 +4785,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
     let mut new_choice = current_choice;
     anchored(ui, state, "ai-backend/backend", |ui, state| {
-        ui.label("バックエンド:");
+        ui.label(crate::i18n::tr("バックエンド:"));
         anchored(ui, state, "ai-backend/tensorrt-pack", |ui, _state| {
             ui.horizontal_wrapped(|ui| {
                 ui.radio_value(
@@ -4722,7 +4801,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     new_choice = AiBackend::TensorRt;
                 }
                 if !nvidia {
-                    trt_resp.on_hover_text("NVIDIA GPU が検出されていません");
+                    trt_resp.on_hover_text(crate::i18n::tr("NVIDIA GPU が検出されていません"));
                 }
             });
         });
@@ -4740,7 +4819,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if new_choice == AiBackend::TensorRt {
         ui.separator();
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("TensorRT 設定").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("TensorRT 設定")).strong());
         ui.add_space(4.0);
 
         if !state.trt_pack_installed {
@@ -4811,7 +4890,9 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
 /// Cached VLM model/GPU view. All management work is dispatched by App.
 pub(super) fn page_ai_caption(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    ui.label("このモデルは「マニュアルに質問」の答えの文にも使います");
+    ui.label(crate::i18n::tr(
+        "このモデルは「マニュアルに質問」の答えの文にも使います",
+    ));
     anchored(ui, state, "ai-caption/manage", |ui, state| {
         let (download, remove, folder) =
             super::super::vlm_addon::draw_preferences(ui, &state.vlm_view);
@@ -4831,8 +4912,8 @@ pub(super) fn page_ai_tagging(ui: &mut egui::Ui, state: &mut PreferencesState) {
         state.tagger_folder_requested |= folder;
     });
     ui.separator();
-    ui.label(egui::RichText::new("表示するタグ").strong());
-    ui.label("しきい値以上のタグを、確からしさの高い順に上限まで表示します。作成し直す必要はありません。");
+    ui.label(egui::RichText::new(crate::i18n::tr("表示するタグ")).strong());
+    ui.label(crate::i18n::tr("しきい値以上のタグを、確からしさの高い順に上限まで表示します。作成し直す必要はありません。"));
     anchored(ui, state, "ai-tagging/threshold-general", |ui, state| {
         auto_tag_threshold(
             ui,
@@ -4874,7 +4955,7 @@ pub(super) fn page_ai_tagging(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.weak("上限は項目ごとの数です。0 にするとその区分のタグを表示しません。");
     anchored(ui, state, "ai-tagging/name-mode", |ui, state| {
         use crate::settings::AutoTagNameMode;
-        ui.label(egui::RichText::new("名前の表示").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("名前の表示")).strong());
         ui.radio_value(
             &mut state.settings.auto_tag_name_mode,
             AutoTagNameMode::Japanese,
@@ -4905,7 +4986,10 @@ pub(super) fn page_ai_tagging(ui: &mut egui::Ui, state: &mut PreferencesState) {
         }
     });
     anchored(ui, state, "ai-tagging/dictionary-folder", |ui, state| {
-        if ui.button("上書きの辞書のフォルダを開く").clicked() {
+        if ui
+            .button(crate::i18n::tr("上書きの辞書のフォルダを開く"))
+            .clicked()
+        {
             state.auto_tag_dictionary_folder_requested = true;
         }
         ui.weak("ja-overrides.json を編集すると、日本語名の変更や、付けないタグの指定ができます。");
@@ -5011,7 +5095,7 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
     use crate::editing_addon::AddonStatus;
 
     anchored(ui, state, "editing-addon/manage", |ui, state| {
-        ui.label(egui::RichText::new("編集用追加ファイル").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("編集用追加ファイル")).strong());
         ui.add_space(4.0);
         ui.label(
             "吹き出し・テキスト・オノマトペ機能と、補正レイヤーの被写体分離 (人物などの\n\
@@ -5118,17 +5202,17 @@ pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState
                 ui.add_space(4.0);
                 ui.label(msg);
                 ui.add_space(10.0);
-                ui.label("再ダウンロードすると修復できます。");
+                ui.label(crate::i18n::tr("再ダウンロードすると修復できます。"));
                 crate::ai::model_footprint::draw_addon(
                     ui,
                     crate::ai::model_footprint::AddonKind::Editing,
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("再ダウンロード").clicked() {
+                    if ui.button(crate::i18n::tr("再ダウンロード")).clicked() {
                         state.start_editing_addon_install_requested = true;
                     }
-                    if ui.button("インストール先を開く").clicked() {
+                    if ui.button(crate::i18n::tr("インストール先を開く")).clicked() {
                         state.open_editing_addon_folder_requested = true;
                     }
                 });
@@ -5158,18 +5242,21 @@ pub(super) fn book_cover_only_setting(ui: &mut egui::Ui, state: &mut Preferences
 }
 
 pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    ui.label(
+    ui.label(crate::i18n::tr(
         "サムネイルキャッシュをいつ生成するかを指定します。\n\
          Off にしても既存のキャッシュは引き続き読み込まれます。",
-    );
+    ));
     ui.add_space(8.0);
 
     anchored(ui, state, "cache/mode", |ui, state| {
         let s = &mut state.settings;
-        ui.label(egui::RichText::new("モード").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("モード")).strong());
         ui.add_space(4.0);
         for policy in [CachePolicy::Off, CachePolicy::Auto, CachePolicy::Always] {
-            if ui.radio(s.cache_policy == policy, policy.label()).clicked() {
+            if ui
+                .radio(s.cache_policy == policy, crate::i18n::tr(policy.label()))
+                .clicked()
+            {
                 s.cache_policy = policy;
             }
         }
@@ -5187,10 +5274,12 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_enabled_ui(auto_active, |ui| {
         anchored(ui, state, "cache/auto-time", |ui, state| {
             let s = &mut state.settings;
-            ui.label(egui::RichText::new("Auto モードのしきい値").strong());
+            ui.label(egui::RichText::new(crate::i18n::tr("Auto モードのしきい値")).strong());
             ui.add_space(4.0);
 
-            let label = ui.label("時間しきい値 (decode + display の合計がこれ以上ならキャッシュ):");
+            let label = ui.label(crate::i18n::tr(
+                "時間しきい値 (decode + display の合計がこれ以上ならキャッシュ):",
+            ));
             ui.add(
                 crate::ui_helpers::PanelSlider::new(
                     &mut s.cache_threshold_ms,
@@ -5204,14 +5293,16 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .suffix(" ms"),
             )
             .labelled_by(label.id);
-            ui.label("  小さいほど多くキャッシュ。25 ms 推奨。");
+            ui.label(crate::i18n::tr("  小さいほど多くキャッシュ。25 ms 推奨。"));
         });
 
         ui.add_space(8.0);
 
         anchored(ui, state, "cache/auto-size", |ui, state| {
             let s = &mut state.settings;
-            let label = ui.label("サイズしきい値 (このサイズ以上は無条件キャッシュ):");
+            let label = ui.label(crate::i18n::tr(
+                "サイズしきい値 (このサイズ以上は無条件キャッシュ):",
+            ));
             let mut size_mb = (s.cache_size_threshold_bytes as f64) / 1_000_000.0;
             if ui
                 .add(
@@ -5231,7 +5322,9 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
             {
                 s.cache_size_threshold_bytes = (size_mb * 1_000_000.0) as u64;
             }
-            ui.label("  2 MB 推奨。これ以上の重い画像が確実にキャッシュされます。");
+            ui.label(crate::i18n::tr(
+                "  2 MB 推奨。これ以上の重い画像が確実にキャッシュされます。",
+            ));
         });
 
         ui.add_space(8.0);
@@ -5240,15 +5333,15 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let s = &mut state.settings;
             ui.checkbox(
                 &mut s.cache_webp_always,
-                "既存 .webp は常にキャッシュ (処理が重いため推奨)",
+                crate::i18n::tr("既存 .webp は常にキャッシュ (処理が重いため推奨)"),
             );
             ui.checkbox(
                 &mut s.cache_pdf_always,
-                "PDF ページは常にキャッシュ (処理が重いため推奨)",
+                crate::i18n::tr("PDF ページは常にキャッシュ (処理が重いため推奨)"),
             );
             ui.checkbox(
                 &mut s.cache_zip_always,
-                "ZIP 内画像は常にキャッシュ (処理が重いため推奨)",
+                crate::i18n::tr("ZIP 内画像は常にキャッシュ (処理が重いため推奨)"),
             );
         });
     });
@@ -5259,7 +5352,7 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
     anchored(ui, state, "cache/edit-preview", |ui, state| {
         let s = &mut state.settings;
-        ui.label(egui::RichText::new("編集結果のプレビューキャッシュ").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("編集結果のプレビューキャッシュ")).strong());
         ui.add_space(4.0);
         ui.checkbox(
             &mut s.edit_preview_cache_enabled,
@@ -5303,9 +5396,11 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
             }
         });
         ui.label(
-            egui::RichText::new("OFF にして OK を押すと、この派生キャッシュは削除されます。")
-                .small()
-                .weak(),
+            egui::RichText::new(crate::i18n::tr(
+                "OFF にして OK を押すと、この派生キャッシュは削除されます。",
+            ))
+            .small()
+            .weak(),
         );
     });
 
@@ -5315,14 +5410,14 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
     anchored(ui, state, "cache/archive-handling", |ui, state| {
         let s = &mut state.settings;
-        ui.label(egui::RichText::new("変換済みアーカイブキャッシュ").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("変換済みアーカイブキャッシュ")).strong());
         ui.add_space(4.0);
         ui.label(
             "RAR / 7z / LZH から作成した ZIP キャッシュの容量上限です。\n\
          上限を超えた場合、次回の変換完了後に最終アクセスが古いものから削除します。",
         );
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("RAR / 7z / LZH の処理").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("RAR / 7z / LZH の処理")).strong());
         let mut archive_handling = s.archive_file_handling_resolved();
         for &handling in ArchiveFileHandling::all_user_visible() {
             if ui
@@ -5344,12 +5439,12 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(8.0);
     anchored(ui, state, "cache/epub-handling", |ui, state| {
         let s = &mut state.settings;
-        ui.label(egui::RichText::new("EPUB の処理").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("EPUB の処理")).strong());
         for &handling in crate::settings::EpubFileHandling::all() {
             ui.radio_value(&mut s.epub_file_handling, handling, handling.label())
                 .on_hover_text(handling.description());
         }
-        if ui.button("既定値に戻す").clicked() {
+        if ui.button(crate::i18n::tr("既定値に戻す")).clicked() {
             reset_epub_file_handling(s);
         }
         ui.label(
@@ -5408,7 +5503,7 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 crate::ui_helpers::format_count(limit_mb)
             ));
         } else {
-            ui.label("現在の上限: 無制限");
+            ui.label(crate::i18n::tr("現在の上限: 無制限"));
         }
     });
 }
@@ -5649,73 +5744,91 @@ pub(super) fn draw_video_bar_visibility_settings(
     ui: &mut egui::Ui,
     settings: &mut crate::settings::Settings,
 ) {
-    ui.label(egui::RichText::new("再生画面のバー").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("再生画面のバー")).strong());
     ui.add_space(4.0);
-    ui.label("動画の上部バーと、下部バー・シークストリップを固定表示できます。");
+    ui.label(crate::i18n::tr(
+        "動画の上部バーと、下部バー・シークストリップを固定表示できます。",
+    ));
     ui.add_space(6.0);
 
-    ui.checkbox(&mut settings.video_top_bar_locked, "上部情報バーを固定表示");
-    ui.small("ON のときは再生画面上端に情報バー領域を確保し、映像をその下の領域にフィットします。上部情報バー端の鍵アイコンからも切り替えできます。");
+    ui.checkbox(
+        &mut settings.video_top_bar_locked,
+        crate::i18n::tr("上部情報バーを固定表示"),
+    );
+    ui.small(crate::i18n::tr("ON のときは再生画面上端に情報バー領域を確保し、映像をその下の領域にフィットします。上部情報バー端の鍵アイコンからも切り替えできます。"));
     let mut bottom_lock = settings.video_bottom_lock();
     let mut seek_bar_locked = bottom_lock.bar_locked();
     if ui
-        .checkbox(&mut seek_bar_locked, "下部シークバーを固定表示")
+        .checkbox(
+            &mut seek_bar_locked,
+            crate::i18n::tr("下部シークバーを固定表示"),
+        )
         .changed()
     {
         bottom_lock = bottom_lock.with_bar(seek_bar_locked);
         settings.set_video_bottom_lock(bottom_lock);
     }
-    ui.small("ON のときは再生画面下端にシークバー領域を確保し、映像をその上の領域にフィットします。下部シークバー端の鍵アイコンからも切り替えできます。");
+    ui.small(crate::i18n::tr("ON のときは再生画面下端にシークバー領域を確保し、映像をその上の領域にフィットします。下部シークバー端の鍵アイコンからも切り替えできます。"));
     let mut seek_strip_locked = bottom_lock.strip_locked();
     if ui
-        .checkbox(&mut seek_strip_locked, "シークストリップを固定表示")
+        .checkbox(
+            &mut seek_strip_locked,
+            crate::i18n::tr("シークストリップを固定表示"),
+        )
         .changed()
     {
         settings.set_video_seek_strip_locked(seek_strip_locked);
     }
-    ui.small("ON にするとストリップを開いたままにし、下部シークバーも固定して、ストリップの領域を映像から除外します。ストリップ右上の鍵アイコンからも切り替えできます。");
-    ui.small("固定バーと映像の間隔は、静止画フルスクリーンと共通の余白設定を使います。");
+    ui.small(crate::i18n::tr("ON にするとストリップを開いたままにし、下部シークバーも固定して、ストリップの領域を映像から除外します。ストリップ右上の鍵アイコンからも切り替えできます。"));
+    ui.small(crate::i18n::tr(
+        "固定バーと映像の間隔は、静止画フルスクリーンと共通の余白設定を使います。",
+    ));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         let combo = egui::ComboBox::from_id_salt("マウスオーバーのサムネイル")
-            .selected_text(settings.video_seek_hover_preview_mode.label())
+            .selected_text(crate::i18n::tr(
+                settings.video_seek_hover_preview_mode.label(),
+            ))
             .show_ui(ui, |ui| {
                 for mode in crate::settings::VideoSeekHoverPreviewMode::ALL {
                     ui.selectable_value(
                         &mut settings.video_seek_hover_preview_mode,
                         mode,
-                        mode.label(),
+                        crate::i18n::tr(mode.label()),
                     );
                 }
             });
         combo
             .response
-            .labelled_by(ui.label("マウスオーバーのサムネイル").id);
+            .labelled_by(ui.label(crate::i18n::tr("マウスオーバーのサムネイル")).id);
     });
     ui.horizontal_wrapped(|ui| {
         let combo = egui::ComboBox::from_id_salt("サムネイルストリップ表示中の通常シークバー")
-            .selected_text(settings.video_seek_bar_with_strip.label())
+            .selected_text(crate::i18n::tr(settings.video_seek_bar_with_strip.label()))
             .show_ui(ui, |ui| {
                 for mode in crate::settings::VideoSeekBarWithStrip::ALL {
                     ui.selectable_value(
                         &mut settings.video_seek_bar_with_strip,
                         mode,
-                        mode.label(),
+                        crate::i18n::tr(mode.label()),
                     );
                 }
             });
-        combo
-            .response
-            .labelled_by(ui.label("サムネイルストリップ表示中の通常シークバー").id);
+        combo.response.labelled_by(
+            ui.label(crate::i18n::tr(
+                "サムネイルストリップ表示中の通常シークバー",
+            ))
+            .id,
+        );
     });
 }
 
 pub(super) fn draw_video_click_play_pause_setting(ui: &mut egui::Ui, settings: &mut Settings) {
     ui.checkbox(
         &mut settings.video_click_toggles_playback,
-        "動画・音楽の画面のクリックで再生 / 一時停止する",
+        crate::i18n::tr("動画・音楽の画面のクリックで再生 / 一時停止する"),
     );
-    ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。音楽の波形のクリックは、この設定に関係なく再生位置の移動です。");
+    ui.small(crate::i18n::tr("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。音楽の波形のクリックは、この設定に関係なく再生位置の移動です。"));
 }
 
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -5726,14 +5839,14 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         anchored(ui, state, "video/hardware-decode", |ui, state| {
             let s = &mut state.settings;
 
-            ui.label(egui::RichText::new("ハードウェアデコード").strong());
+            ui.label(egui::RichText::new(crate::i18n::tr("ハードウェアデコード")).strong());
             ui.add_space(4.0);
             ui.label(
             "GPU の動画デコード機能 (Direct3D 11) を使って HEVC / 4K 動画の CPU 負荷を下げます。\n\
          D3D11VA 非対応のコーデックは CPU デコードで再生し、対応コーデックの初期化失敗はエラーとして表示します。",
         );
             ui.add_space(6.0);
-            ui.checkbox(&mut s.video_hw_decode, "ハードウェアデコードを有効にする")
+            ui.checkbox(&mut s.video_hw_decode, crate::i18n::tr("ハードウェアデコードを有効にする"))
             .on_hover_text(
                 "ON (既定): 対応コーデックは GPU でデコード。D3D11VA 非対応コーデックは CPU でデコード。\n\
          OFF: 常に CPU でデコード。\n\
@@ -5744,7 +5857,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_space(12.0);
         anchored(ui, state, "video/deinterlace", |ui, state| {
             let s = &mut state.settings;
-            ui.label(egui::RichText::new("デインターレース").strong());
+            ui.label(egui::RichText::new(crate::i18n::tr("デインターレース")).strong());
             ui.add_space(4.0);
             ui.label(
                 "インターレース動画の横縞ノイズを、FFmpeg の bwdif フィルタで表示前に補正します。",
@@ -5758,7 +5871,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     }
                 });
             ui.label(
-            egui::RichText::new("自動: インターレースとしてデコードされたフレームだけ補正。切り替え後は次に開く動画から反映されます。")
+            egui::RichText::new(crate::i18n::tr("自動: インターレースとしてデコードされたフレームだけ補正。切り替え後は次に開く動画から反映されます。"))
                 .small(),
         );
         });
@@ -5772,7 +5885,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.separator();
         ui.add_space(8.0);
 
-        ui.label(egui::RichText::new("再生").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("再生")).strong());
         ui.add_space(4.0);
         anchored(ui, state, "video/click-play-pause", |ui, state| {
             draw_video_click_play_pause_setting(ui, &mut state.settings);
@@ -5780,7 +5893,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_space(8.0);
         anchored(ui, state, "video/seek-steps", |ui, state| {
             let s = &mut state.settings;
-            ui.label("相対シークの秒数");
+            ui.label(crate::i18n::tr("相対シークの秒数"));
             ui.horizontal_wrapped(|ui| {
                 for (label, value) in [
                     ("小", &mut s.video_seek_small_secs),
@@ -5843,7 +5956,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let s = &mut state.settings;
             s.video_speed_cycle =
                 crate::settings::sanitized_video_speed_cycle(&s.video_speed_cycle);
-            ui.label("速度の順送り");
+            ui.label(crate::i18n::tr("速度の順送り"));
             ui.horizontal_wrapped(|ui| {
                 for speed in crate::video::clock::PLAYBACK_SPEED_CHOICES {
                     let mut selected = s.video_speed_cycle.contains(&speed);
@@ -5872,7 +5985,10 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         });
         anchored(ui, state, "video/start-muted", |ui, state| {
             let s = &mut state.settings;
-            ui.checkbox(&mut s.video_start_muted, "起動直後はミュートで開始");
+            ui.checkbox(
+                &mut s.video_start_muted,
+                crate::i18n::tr("起動直後はミュートで開始"),
+            );
         });
 
         ui.add_space(8.0);
@@ -5931,7 +6047,9 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_space(8.0);
         anchored(ui, state, "video/seek-strip-cycle", |ui, state| {
             let s = &mut state.settings;
-            ui.label("シークストリップをキーで切り替えるときに通す表示");
+            ui.label(crate::i18n::tr(
+                "シークストリップをキーで切り替えるときに通す表示",
+            ));
             let mut cycle = s.video_seek_strip_cycle;
             for showing in crate::video::seek_strip_layout::SEEK_STRIP_SHOWING_ORDER {
                 let mut enabled = cycle.contains(showing);
@@ -6018,7 +6136,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("リモート動画ストリーミング").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("リモート動画ストリーミング")).strong());
         ui.add_space(4.0);
         anchored(ui, state, "video/remote-streaming", |ui, state| {
             let s = &mut state.settings;
@@ -6154,7 +6272,7 @@ pub(super) fn page_creative_lut(ui: &mut egui::Ui, state: &mut PreferencesState)
 
 pub(super) fn draw_effetune_input_limit_settings(ui: &mut egui::Ui, settings: &mut Settings) {
     {
-        ui.label(egui::RichText::new("音響調整 (mIV Sound)").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("音響調整 (mIV Sound)")).strong());
         ui.checkbox(
             &mut settings.effetune_pre_limiter_enabled,
             "mIV Sound に渡す前に 0dB を超える音を抑える",
@@ -6208,7 +6326,7 @@ pub(super) fn draw_effetune_minimized_settings(ui: &mut egui::Ui, settings: &mut
 
 fn draw_audio_normalize_cache_controls(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.add_space(12.0);
-    ui.label(egui::RichText::new("音量ノーマライズ測定値").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("音量ノーマライズ測定値")).strong());
     ui.add_space(4.0);
 
     if state.audio_normalize_db_available {
@@ -8090,13 +8208,19 @@ fn draw_fullscreen_n_scroll_order_setting(ui: &mut egui::Ui, value: &mut Fullscr
 }
 
 fn draw_fullscreen_smooth_page_scroll_setting(ui: &mut egui::Ui, value: &mut bool) {
-    ui.checkbox(value, "ページ内のスクロールを滑らかに動かす");
-    ui.small("ページ内を動かすキー・ホイールに適用します。タッチパッド、連結読み、ドラッグ、ズームには適用しません。");
+    ui.checkbox(
+        value,
+        crate::i18n::tr("ページ内のスクロールを滑らかに動かす"),
+    );
+    ui.small(crate::i18n::tr("ページ内を動かすキー・ホイールに適用します。タッチパッド、連結読み、ドラッグ、ズームには適用しません。"));
 }
 
 fn draw_fullscreen_bound_drag_pan_setting(ui: &mut egui::Ui, value: &mut bool) {
-    ui.checkbox(value, "閲覧時のドラッグ移動を画像の端までに制限する");
-    ui.small("ページ単位の静止画表示で、画面からはみ出す方向は画像の端で止まり、画面に収まる方向は動きません。補正パネルを開いているときや編集中、ズームモード・連結読み・360 度表示には適用しません。キー・ホイール・ズームの動きは変わりません。");
+    ui.checkbox(
+        value,
+        crate::i18n::tr("閲覧時のドラッグ移動を画像の端までに制限する"),
+    );
+    ui.small(crate::i18n::tr("ページ単位の静止画表示で、画面からはみ出す方向は画像の端で止まり、画面に収まる方向は動きません。補正パネルを開いているときや編集中、ズームモード・連結読み・360 度表示には適用しません。キー・ホイール・ズームの動きは変わりません。"));
 }
 
 fn draw_fullscreen_n_scroll_step_setting(ui: &mut egui::Ui, value: &mut u32) {
@@ -8190,51 +8314,55 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                     ui.selectable_value(&mut s.fullscreen_side_panel_mode, mode, mode.label());
                 }
             });
-        ui.small("通常ホバーは左端 / 右端で各パネルを表示します。クリック表示は最端の細いバーをクリックして開きます。");
+        ui.small(crate::i18n::tr("通常ホバーは左端 / 右端で各パネルを表示します。クリック表示は最端の細いバーをクリックして開きます。"));
     });
     ui.add_space(8.0);
     anchored(ui, state, "spread/image-margin-color", |ui, state| {
         let color = &mut state.settings.fullscreen_image_margin_color;
-        ui.label(egui::RichText::new("画像の余白色").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("画像の余白色")).strong());
         ui.horizontal_wrapped(|ui| {
             for (label, preset) in [
-                ("黒", [0, 0, 0]),
-                ("灰", [128, 128, 128]),
-                ("白", [255, 255, 255]),
+                (crate::i18n::tr("黒"), [0, 0, 0]),
+                (crate::i18n::tr("灰"), [128, 128, 128]),
+                (crate::i18n::tr("白"), [255, 255, 255]),
             ] {
                 if ui.selectable_label(*color == preset, label).clicked() {
                     *color = preset;
                 }
             }
             ui.separator();
-            let color_label = ui.label("任意の色");
+            let color_label = ui.label(crate::i18n::tr("任意の色"));
             ui.color_edit_button_srgb(color).labelled_by(color_label.id);
         });
-        ui.small("静止画・本の画像外と、静止画サムネイル列の空欄に使います。");
+        ui.small(crate::i18n::tr(
+            "静止画・本の画像外と、静止画サムネイル列の空欄に使います。",
+        ));
     });
     ui.add_space(8.0);
     anchored(ui, state, "spread/video-margin-color", |ui, state| {
         let color = &mut state.settings.fullscreen_video_margin_color;
-        ui.label(egui::RichText::new("動画の余白色").strong());
+        ui.label(egui::RichText::new(crate::i18n::tr("動画の余白色")).strong());
         ui.horizontal_wrapped(|ui| {
             for (label, preset) in [
-                ("黒", [0, 0, 0]),
-                ("灰", [128, 128, 128]),
-                ("白", [255, 255, 255]),
+                (crate::i18n::tr("黒"), [0, 0, 0]),
+                (crate::i18n::tr("灰"), [128, 128, 128]),
+                (crate::i18n::tr("白"), [255, 255, 255]),
             ] {
                 if ui.selectable_label(*color == preset, label).clicked() {
                     *color = preset;
                 }
             }
             ui.separator();
-            let color_label = ui.label("任意の色");
+            let color_label = ui.label(crate::i18n::tr("任意の色"));
             ui.color_edit_button_srgb(color).labelled_by(color_label.id);
         });
-        ui.small("動画の映像外に使います。動画に元から含まれる黒帯や字幕は変わりません。");
+        ui.small(crate::i18n::tr(
+            "動画の映像外に使います。動画に元から含まれる黒帯や字幕は変わりません。",
+        ));
     });
-    ui.small("どちらの余白色を変えても、透過画像内の黒 / 白 / 市松、音声画面、操作パネルは変わりません。");
+    ui.small(crate::i18n::tr("どちらの余白色を変えても、透過画像内の黒 / 白 / 市松、音声画面、操作パネルは変わりません。"));
     ui.add_space(8.0);
-    ui.label(egui::RichText::new("前後移動").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("前後移動")).strong());
     anchored(ui, state, "spread/manual-nav-wrap", |ui, state| {
         draw_fullscreen_manual_nav_wrap_setting(
             shortcut_keymap,
@@ -8245,28 +8373,28 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         );
     });
     ui.add_space(8.0);
-    ui.label(egui::RichText::new("案内と状況表示").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("案内と状況表示")).strong());
     anchored(ui, state, "spread/boundary-notice", |ui, state| {
         ui.checkbox(
             &mut state.settings.fullscreen_boundary_notice_visible,
-            "先頭 / 末尾の案内を表示",
+            crate::i18n::tr("先頭 / 末尾の案内を表示"),
         );
     });
     anchored(ui, state, "spread/processing-status", |ui, state| {
         ui.checkbox(
             &mut state.settings.fullscreen_processing_status_visible,
-            "処理状況を表示",
+            crate::i18n::tr("処理状況を表示"),
         );
     });
     anchored(ui, state, "spread/prefetch-status", |ui, state| {
         ui.checkbox(
             &mut state.settings.fullscreen_prefetch_status_visible,
-            "先読み状況を表示",
+            crate::i18n::tr("先読み状況を表示"),
         );
     });
     anchored(ui, state, "spread/progress-style", |ui, state| {
         ui.horizontal(|ui| {
-            let label = ui.label("進み具合の表示:");
+            let label = ui.label(crate::i18n::tr("進み具合の表示:"));
             egui::ComboBox::from_id_salt("fullscreen_progress_style")
                 .selected_text(state.settings.fullscreen_progress_style.label())
                 .show_ui(ui, |ui| {
@@ -8281,13 +8409,15 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 .response
                 .labelled_by(label.id);
         });
-        ui.small("控えめでは、画面の上端の細い線で進み具合を示します。カーソルを画面の上のほうへ動かすと詳しい表示が出ます。");
+        ui.small(crate::i18n::tr("控えめでは、画面の上端の細い線で進み具合を示します。カーソルを画面の上のほうへ動かすと詳しい表示が出ます。"));
     });
-    ui.small("「処理状況」は現在のページ、「先読み状況」は前後ページの準備を示します。OFF にしても処理自体は変わりません。");
-    ui.small("まだ表示できる画像がない間の「読込中...」は、これらの設定にかかわらず表示されます。");
+    ui.small(crate::i18n::tr("「処理状況」は現在のページ、「先読み状況」は前後ページの準備を示します。OFF にしても処理自体は変わりません。"));
+    ui.small(crate::i18n::tr(
+        "まだ表示できる画像がない間の「読込中...」は、これらの設定にかかわらず表示されます。",
+    ));
     ui.add_space(8.0);
     ui.label(
-        "フルスクリーンで画像を開いたときの初期表示。\n数字キー 1-5 でページ構成、6 で連結方式、7 で横方向、0 でズーム/フィットを切り替えできます。",
+        crate::i18n::tr("フルスクリーンで画像を開いたときの初期表示。\n数字キー 1-5 でページ構成、6 で連結方式、7 で横方向、0 でズーム/フィットを切り替えできます。"),
     );
     favorite_standard_settings_notice(ui, state);
     ui.add_space(4.0);
@@ -8303,7 +8433,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 });
             combo
                 .response
-                .labelled_by(ui.label("デフォルトのページ構成").id);
+                .labelled_by(ui.label(crate::i18n::tr("デフォルトのページ構成")).id);
         });
     });
     anchored(
@@ -8320,14 +8450,16 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     anchored(ui, state, "spread/document-direction", |ui, state| {
         ui.checkbox(
             &mut state.settings.follow_document_reading_direction,
-            "PDF / EPUB の右開き指定に従う",
+            crate::i18n::tr("PDF / EPUB の右開き指定に従う"),
         );
-        ui.small("本ごとに保存した見開き設定がある場合は、その設定を優先します。");
+        ui.small(crate::i18n::tr(
+            "本ごとに保存した見開き設定がある場合は、その設定を優先します。",
+        ));
     });
     anchored(ui, state, "spread/remember-adjustment", |ui, state| {
         ui.checkbox(
             &mut state.settings.remember_spread_shift_per_book,
-            "見開きの調整を本ごとに記憶する",
+            crate::i18n::tr("見開きの調整を本ごとに記憶する"),
         );
         ui.small(format!("{spread_keys}で合わせ直した組み合わせを記憶します。OFFにしても今の表示と保存済み調整は残り、新しく開く本には適用しません。", spread_keys = shortcut_keymap.ui_action_group_label(&[KeyAction::FsSpreadShiftLeft,KeyAction::FsSpreadShiftRight], "", true).unwrap_or_else(|| "前後移動".to_owned())));
     });
@@ -8356,13 +8488,13 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     anchored(ui, state, "spread/page-alone", |ui, state| {
         ui.checkbox(
             &mut state.settings.page_after_cover_alone_enabled,
-            "表紙の次のページを単独で表示",
+            crate::i18n::tr("表紙の次のページを単独で表示"),
         );
         ui.checkbox(
             &mut state.settings.last_page_alone_enabled,
-            "最終ページを単独で表示",
+            crate::i18n::tr("最終ページを単独で表示"),
         );
-        ui.small("表紙あり見開きだけに適用します。単独ページの空き側は白く表示し、書き出し画像には含めません。本ごとに変更できます。");
+        ui.small(crate::i18n::tr("表紙あり見開きだけに適用します。単独ページの空き側は白く表示し、書き出し画像には含めません。本ごとに変更できます。"));
     });
     ui.add_space(8.0);
     anchored(ui, state, "spread/reading-flow", |ui, state| {
@@ -8377,7 +8509,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 });
             combo
                 .response
-                .labelled_by(ui.label("デフォルトの連結方式").id);
+                .labelled_by(ui.label(crate::i18n::tr("デフォルトの連結方式")).id);
         });
     });
     anchored(ui, state, "spread/direction", |ui, state| {
@@ -8410,14 +8542,22 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.horizontal(|ui| {
         anchored(ui, state, "spread/no-upscale", |ui, state| {
             let s = &mut state.settings;
-            ui.checkbox(&mut s.fullscreen_fit_no_upscale, "拡大しない");
+            ui.checkbox(
+                &mut s.fullscreen_fit_no_upscale,
+                crate::i18n::tr("拡大しない"),
+            );
         });
         anchored(ui, state, "spread/no-downscale", |ui, state| {
             let s = &mut state.settings;
-            ui.checkbox(&mut s.fullscreen_fit_no_downscale, "縮小しない");
+            ui.checkbox(
+                &mut s.fullscreen_fit_no_downscale,
+                crate::i18n::tr("縮小しない"),
+            );
         });
     });
-    ui.small("自動フィット時の倍率制限。ホイールなどの手動ズームは制限しません。");
+    ui.small(crate::i18n::tr(
+        "自動フィット時の倍率制限。ホイールなどの手動ズームは制限しません。",
+    ));
     anchored(ui, state, "spread/page-start-position", |ui, state| {
         draw_fullscreen_page_start_position_setting(ui, &mut state.settings);
     });
@@ -8432,10 +8572,10 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.add_space(8.0);
     anchored(ui, state, "spread/anime-limit", |ui, state| {
         let s = &mut state.settings;
-        ui.label(egui::RichText::new("アニメ塗り拡大のサイズ上限").strong());
-        ui.small(
+        ui.label(egui::RichText::new(crate::i18n::tr("アニメ塗り拡大のサイズ上限")).strong());
+        ui.small(crate::i18n::tr(
             "画面に表示されている元画像範囲の長辺が上限を超える場合は、標準の拡大で表示します。",
-        );
+        ));
         egui::ComboBox::from_label("元画像範囲の長辺")
             .selected_text(s.anime_upscale_source_limit.label())
             .show_ui(ui, |ui| {
@@ -8768,7 +8908,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         draw_fullscreen_n_scroll_wrap_step_setting(ui, &mut state.settings);
     });
     ui.add_space(8.0);
-    ui.label(egui::RichText::new("360 度ビュー").strong());
+    ui.label(egui::RichText::new(crate::i18n::tr("360 度ビュー")).strong());
     anchored(ui, state, "spread/panorama-projection", |ui, state| {
         let s = &mut state.settings;
         egui::ComboBox::from_label("投影方式")
@@ -11924,15 +12064,19 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
 }
 
 pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.label("複数フレーム移動の数");
+    ui.label(crate::i18n::tr("複数フレーム移動の数"));
     // The suffix is hidden while a field is edited. Reserve the widest count so the
     // fields to its right stay where they are.
-    let field_size = jump_count_field_size(ui, crate::settings::VIDEO_FRAME_JUMP_MAX, "フレーム");
+    let field_size = jump_count_field_size(
+        ui,
+        crate::settings::VIDEO_FRAME_JUMP_MAX,
+        crate::i18n::tr("フレーム"),
+    );
     ui.horizontal_wrapped(|ui| {
         for (label, value) in [
-            ("小", &mut s.video_frame_jump_small_frames),
-            ("中", &mut s.video_frame_jump_medium_frames),
-            ("大", &mut s.video_frame_jump_large_frames),
+            (crate::i18n::tr("小"), &mut s.video_frame_jump_small_frames),
+            (crate::i18n::tr("中"), &mut s.video_frame_jump_medium_frames),
+            (crate::i18n::tr("大"), &mut s.video_frame_jump_large_frames),
         ] {
             let label = ui.label(label);
             ui.add(
@@ -11941,13 +12085,13 @@ pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings
                         crate::settings::VIDEO_FRAME_JUMP_MIN
                             ..=crate::settings::VIDEO_FRAME_JUMP_MAX,
                     )
-                    .suffix(" フレーム")
+                    .suffix(crate::i18n::tr(" フレーム"))
                     .min_size(field_size),
             )
             .labelled_by(label.id);
         }
     });
-    ui.small("操作カスタマイズの「動画を複数フレーム戻す / 進める」の小・中・大で動く数です。最初はどのキーにも割り当てていません。1 フレームずつの移動は変わりません。");
+    ui.small(crate::i18n::tr("操作カスタマイズの「動画を複数フレーム戻す / 進める」の小・中・大で動く数です。最初はどのキーにも割り当てていません。1 フレームずつの移動は変わりません。"));
 }
 
 fn jump_count_field_size(ui: &egui::Ui, maximum: u32, unit: &str) -> egui::Vec2 {
@@ -11965,13 +12109,26 @@ fn jump_count_field_size(ui: &egui::Ui, maximum: u32, unit: &str) -> egui::Vec2 
 }
 
 pub(super) fn draw_fullscreen_page_jump_settings(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.label("複数ページ移動の数");
-    let field_size = jump_count_field_size(ui, crate::settings::FULLSCREEN_PAGE_JUMP_MAX, "ページ");
+    ui.label(crate::i18n::tr("複数ページ移動の数"));
+    let field_size = jump_count_field_size(
+        ui,
+        crate::settings::FULLSCREEN_PAGE_JUMP_MAX,
+        crate::i18n::tr("ページ"),
+    );
     ui.horizontal_wrapped(|ui| {
         for (name, value) in [
-            ("小", &mut s.fullscreen_page_jump_small_pages),
-            ("中", &mut s.fullscreen_page_jump_medium_pages),
-            ("大", &mut s.fullscreen_page_jump_large_pages),
+            (
+                crate::i18n::tr("小"),
+                &mut s.fullscreen_page_jump_small_pages,
+            ),
+            (
+                crate::i18n::tr("中"),
+                &mut s.fullscreen_page_jump_medium_pages,
+            ),
+            (
+                crate::i18n::tr("大"),
+                &mut s.fullscreen_page_jump_large_pages,
+            ),
         ] {
             let label = ui.label(name);
             ui.add(
@@ -11980,11 +12137,11 @@ pub(super) fn draw_fullscreen_page_jump_settings(ui: &mut egui::Ui, s: &mut Sett
                         crate::settings::FULLSCREEN_PAGE_JUMP_MIN
                             ..=crate::settings::FULLSCREEN_PAGE_JUMP_MAX,
                     )
-                    .suffix(" ページ")
+                    .suffix(crate::i18n::tr(" ページ"))
                     .min_size(field_size),
             )
             .labelled_by(label.id);
         }
     });
-    ui.small("操作カスタマイズの「画像を複数ページ戻す / 進める」の小・中・大で動く数です。「進める」は右→左の本でも先へ動きます。最初はどのキーにも割り当てていません。");
+    ui.small(crate::i18n::tr("操作カスタマイズの「画像を複数ページ戻す / 進める」の小・中・大で動く数です。「進める」は右→左の本でも先へ動きます。最初はどのキーにも割り当てていません。"));
 }

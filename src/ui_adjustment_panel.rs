@@ -33,6 +33,7 @@ use crate::app::{
     LocalAdjustRegionSegmentationScope, PageEditTool,
 };
 use crate::displayed_image_transform::DisplayedImageTransform;
+use crate::i18n::{UiLanguage, current_language, tr, tr_owned};
 use crate::keymap::KeyAction;
 use crate::local_adjust_catalog::{EFFECT_GROUPS, EffectKind, effect_picker_matches_query};
 use crate::local_adjust_effect_ui::draw_effect_params;
@@ -119,7 +120,7 @@ fn draw_adjustment_slot_row(
             let index = row * 2 + col;
             let key = crate::adjustment::slot_key_label(index);
             let name = slots.slots[index].as_ref().map_or_else(
-                || format!("{key}:空"),
+                || format!("{key}:{}", tr("空")),
                 |slot| format!("{key}:{}", crate::ui_helpers::truncate_name(&slot.name, 7)),
             );
             let name_response = ui
@@ -388,7 +389,8 @@ fn show_local_adjust_effect_picker_window(
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 70),
         ));
     crate::os_theme::with_dark_context_style(ctx, || {
-        egui::Window::new("加工内容を選択")
+        egui::Window::new(tr("加工内容を選択"))
+            .id(egui::Id::unique("加工内容を選択"))
             .drag_area(egui::WindowDrag::Anywhere)
             .order(egui::Order::Debug)
             .frame(dialog_frame)
@@ -407,14 +409,17 @@ fn show_local_adjust_effect_picker_window(
                         // Reserve the actual button and spacing before filling the search field.
                         let clear_clicked = ui
                             .add_enabled(!effect_query.is_empty(), egui::Button::new("×"))
-                            .on_hover_text("検索をクリア")
+                            .on_hover_text(tr("検索をクリア"))
                             .clicked();
                         crate::ime_focus::add_sized_singleline(
                             ui,
                             egui::vec2(ui.available_width(), 24.0),
                             effect_query,
                             None,
-                            |edit| edit.hint_text("効果名で検索").desired_width(f32::INFINITY),
+                            |edit| {
+                                edit.hint_text(tr("効果名で検索"))
+                                    .desired_width(f32::INFINITY)
+                            },
                         );
                         // Apply clear after text/IME events, as in the left-to-right row.
                         if clear_clicked {
@@ -439,7 +444,7 @@ fn show_local_adjust_effect_picker_window(
                         }
                         any_effect = true;
                         ui.label(
-                            egui::RichText::new(group.title)
+                            egui::RichText::new(tr(group.title))
                                 .size(13.0)
                                 .strong()
                                 .color(egui::Color32::WHITE),
@@ -457,12 +462,12 @@ fn show_local_adjust_effect_picker_window(
                                                     LOCAL_ADJUST_EFFECT_PICKER_BUTTON_H,
                                                 ),
                                                 egui::Button::new(
-                                                    egui::RichText::new(kind.picker_label())
+                                                    egui::RichText::new(tr(kind.picker_label()))
                                                         .size(12.0),
                                                 )
                                                 .wrap_mode(egui::TextWrapMode::Extend),
                                             )
-                                            .on_hover_text(kind.description());
+                                            .on_hover_text(tr(kind.description()));
                                         if response.clicked() {
                                             picked_effect = Some(kind);
                                         }
@@ -474,7 +479,7 @@ fn show_local_adjust_effect_picker_window(
                     }
                     if !any_effect {
                         ui.label(
-                            egui::RichText::new("該当する効果がありません")
+                            egui::RichText::new(tr("該当する効果がありません"))
                                 .size(11.0)
                                 .weak(),
                         );
@@ -527,11 +532,15 @@ fn adjust_scope_standard_label_with_limit(
     max_chars: usize,
 ) -> String {
     match active_favorite_name {
+        Some(name) if current_language() == UiLanguage::Korean => format!(
+            "기본값(즐겨찾기 ‘{}’)",
+            crate::ui_helpers::truncate_name(name, max_chars)
+        ),
         Some(name) => format!(
             "標準（お気に入り「{}」）",
             crate::ui_helpers::truncate_name(name, max_chars)
         ),
-        None => "標準（共通）".to_string(),
+        None => tr_owned("標準（共通）"),
     }
 }
 
@@ -974,14 +983,14 @@ impl MaskKind {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Full => "画像全体に同じ効果をかけます。",
-            Self::Raster => "ブラシ、囲み、図形で手動作成するマスクです。",
-            Self::LinearGradient => "線に沿って段階的に効果をかけます。",
-            Self::RadialGradient => "中心から外側へ段階的に効果をかけます。",
-            Self::LumaRange => "明るさの範囲でマスクを作ります。",
-            Self::ColorRange => "指定色に近い範囲をマスクにします。",
-            Self::Subject => "AI で被写体マスクを生成して使います。",
-            Self::Segmentation => "色と境界から領域候補を生成してクリック選択します。",
+            Self::Full => tr("画像全体に同じ効果をかけます。"),
+            Self::Raster => tr("ブラシ、囲み、図形で手動作成するマスクです。"),
+            Self::LinearGradient => tr("線に沿って段階的に効果をかけます。"),
+            Self::RadialGradient => tr("中心から外側へ段階的に効果をかけます。"),
+            Self::LumaRange => tr("明るさの範囲でマスクを作ります。"),
+            Self::ColorRange => tr("指定色に近い範囲をマスクにします。"),
+            Self::Subject => tr("AI で被写体マスクを生成して使います。"),
+            Self::Segmentation => tr("色と境界から領域候補を生成してクリック選択します。"),
         }
     }
 }
@@ -2576,10 +2585,10 @@ mod local_adjust_segmentation_tests {
 
 fn local_mask_edit_target_label(target: LocalAdjustMaskEditTarget) -> &'static str {
     match target {
-        LocalAdjustMaskEditTarget::None => "閉じる",
-        LocalAdjustMaskEditTarget::Base => "手動マスク",
-        LocalAdjustMaskEditTarget::OverrideAdd => "追加マスク",
-        LocalAdjustMaskEditTarget::OverrideSubtract => "削除マスク",
+        LocalAdjustMaskEditTarget::None => tr("閉じる"),
+        LocalAdjustMaskEditTarget::Base => tr("手動マスク"),
+        LocalAdjustMaskEditTarget::OverrideAdd => tr("追加マスク"),
+        LocalAdjustMaskEditTarget::OverrideSubtract => tr("削除マスク"),
     }
 }
 
@@ -4385,12 +4394,12 @@ pub(crate) fn draw_mask_color_preset_controls(
     ui.horizontal(|ui| {
         let (label, button_layout, reverse) = match layout {
             MaskColorControlsLayout::Adjustment => (
-                "表示:",
+                tr("表示:"),
                 egui::Layout::right_to_left(egui::Align::Center),
                 true,
             ),
             MaskColorControlsLayout::LoopAnimation => (
-                "マスクの色",
+                tr("マスクの色"),
                 egui::Layout::left_to_right(egui::Align::Center),
                 false,
             ),
@@ -4404,7 +4413,7 @@ pub(crate) fn draw_mask_color_preset_controls(
                 let (text, fill, stroke) =
                     mask_color_button_visuals(ui.visuals(), layout, preset, selected);
                 let button = egui::Button::new(
-                    egui::RichText::new(preset.label())
+                    egui::RichText::new(tr(preset.label()))
                         .strong()
                         .size(10.0)
                         .color(text),
@@ -4414,7 +4423,11 @@ pub(crate) fn draw_mask_color_preset_controls(
                 .stroke(stroke);
                 if ui
                     .add_sized(egui::vec2(24.0, 18.0), button)
-                    .on_hover_text(format!("マスクカラー: {}", preset.description()))
+                    .on_hover_text(format!(
+                        "{} {}",
+                        tr("マスクカラー:"),
+                        tr(preset.description())
+                    ))
                     .clicked()
                 {
                     *mask_color_preset = preset;
@@ -4437,7 +4450,7 @@ fn draw_local_adjust_display_controls(
         ui.spacing_mut().item_spacing.x = 4.0;
         if local_adjust_panel_toggle_button(
             ui,
-            &keymap.compact_action_label("元画像", KeyAction::LaShowSource),
+            &keymap.compact_action_label(tr("元画像"), KeyAction::LaShowSource),
             *show_source,
             Some(btn_size),
             false,
@@ -4448,7 +4461,7 @@ fn draw_local_adjust_display_controls(
         }
         if local_adjust_panel_toggle_button(
             ui,
-            &keymap.compact_action_label("マスク", KeyAction::LaShowMask),
+            &keymap.compact_action_label(tr("マスク"), KeyAction::LaShowMask),
             *show_mask,
             Some(btn_size),
             false,
@@ -4482,7 +4495,7 @@ fn draw_local_adjust_layer_list(
     let btn_w = ((panel_w - 20.0 - 4.0) / 2.0).max(96.0);
     let action_row_w = btn_w * 2.0 + 4.0;
     ui.label(
-        egui::RichText::new("レイヤー")
+        egui::RichText::new(tr("レイヤー"))
             .size(14.0)
             .strong()
             .color(egui::Color32::WHITE),
@@ -4490,17 +4503,18 @@ fn draw_local_adjust_layer_list(
     if ui
         .add_sized(
             egui::vec2(action_row_w, 24.0),
-            egui::Button::new("+ 補正レイヤー"),
+            egui::Button::new(tr("+ 補正レイヤー")),
         )
         .clicked()
     {
         *add_layer_dialog_open = true;
     }
-    ui.checkbox(preview_to_selected_layer, "選択レイヤーまでプレビュー");
+    ui.checkbox(preview_to_selected_layer, tr("選択レイヤーまでプレビュー"));
     if *preview_to_selected_layer && !layers.is_empty() {
         ui.label(
             egui::RichText::new(format!(
-                "表示中: 1〜{} / {}",
+                "{} 1〜{} / {}",
+                tr("表示中:"),
                 selected_layer.min(layers.len() - 1) + 1,
                 layers.len()
             ))
@@ -4510,7 +4524,7 @@ fn draw_local_adjust_layer_list(
     }
     if layers.is_empty() {
         ui.label(
-            egui::RichText::new("補正レイヤーを追加してください。")
+            egui::RichText::new(tr("補正レイヤーを追加してください。"))
                 .size(11.0)
                 .weak(),
         );
@@ -4549,7 +4563,7 @@ fn draw_local_adjust_layer_list(
                         let enabled_response = ui.checkbox(&mut enabled, "");
                         crate::ui_helpers::set_accessibility_label(
                             &enabled_response,
-                            layer.effect.display_label(),
+                            tr(layer.effect.display_label()),
                         );
                         if enabled_response.changed() {
                             *set_enabled = Some((idx, enabled));
@@ -4558,11 +4572,11 @@ fn draw_local_adjust_layer_list(
                             ui.spacing_mut().item_spacing.x = 2.0;
                             let before = draw_local_mask_application_button(
                                 ui,
-                                "前",
+                                tr("前"),
                                 layer.mask_before_effect,
                             );
                             if before
-                                .on_hover_text("ONで、マスク範囲だけを効果の入力素材にします。")
+                                .on_hover_text(tr("ONで、マスク範囲だけを効果の入力素材にします。"))
                                 .clicked()
                             {
                                 let mut edited = layer.clone();
@@ -4577,11 +4591,11 @@ fn draw_local_adjust_layer_list(
                             }
                             let after = draw_local_mask_application_button(
                                 ui,
-                                "後",
+                                tr("後"),
                                 layer.mask_after_effect,
                             );
                             if after
-                                .on_hover_text("ONで、効果後の結果をマスク範囲で切り取ります。")
+                                .on_hover_text(tr("ONで、効果後の結果をマスク範囲で切り取ります。"))
                                 .clicked()
                             {
                                 let mut edited = layer.clone();
@@ -4608,8 +4622,8 @@ fn draw_local_adjust_layer_list(
                         } else {
                             egui::Color32::from_gray(145)
                         };
-                        let mask_line = MaskKind::from_mask(&layer.mask).label();
-                        let effect_line = layer.effect.display_label();
+                        let mask_line = tr(MaskKind::from_mask(&layer.mask).label());
+                        let effect_line = tr(layer.effect.display_label());
                         if ui
                             .add(
                                 egui::Label::new(
@@ -4698,13 +4712,16 @@ fn draw_local_adjust_layer_list(
         {
             *move_layer = Some((selected_layer, selected_layer + 1));
         }
-        if ui.add_sized(wide_btn, egui::Button::new("複製")).clicked() {
+        if ui
+            .add_sized(wide_btn, egui::Button::new(tr("複製")))
+            .clicked()
+        {
             *duplicate_layer = Some(selected_layer);
         }
         if ui
             .add_sized(
                 wide_btn,
-                egui::Button::new("削除").fill(egui::Color32::from_rgb(120, 50, 50)),
+                egui::Button::new(tr("削除")).fill(egui::Color32::from_rgb(120, 50, 50)),
             )
             .clicked()
         {
@@ -4720,11 +4737,11 @@ fn draw_local_adjust_effect_selector(
     selected_layer: usize,
     effect_picker_dialog_open: &mut bool,
 ) {
-    ui.label(egui::RichText::new("加工内容:").color(ui.visuals().text_color()));
+    ui.label(egui::RichText::new(tr("加工内容:")).color(ui.visuals().text_color()));
     let label = layers
         .get(selected_layer)
-        .map(|layer| layer.effect.display_label().to_string())
-        .unwrap_or_else(|| "効果なし".to_string());
+        .map(|layer| tr_owned(layer.effect.display_label()))
+        .unwrap_or_else(|| tr_owned("効果なし"));
     ui.horizontal(|ui| {
         ui.add_sized(
             egui::vec2((panel_w - 82.0).max(160.0), 24.0),
@@ -4735,8 +4752,8 @@ fn draw_local_adjust_effect_selector(
             ),
         );
         if ui
-            .add_sized(egui::vec2(74.0, 24.0), egui::Button::new("効果選択"))
-            .on_hover_text("効果をグループ別の一覧から選びます。")
+            .add_sized(egui::vec2(74.0, 24.0), egui::Button::new(tr("効果選択")))
+            .on_hover_text(tr("効果をグループ別の一覧から選びます。"))
             .clicked()
         {
             *effect_picker_dialog_open = true;
@@ -4765,11 +4782,11 @@ fn draw_local_adjust_manual_tool_selector(
     let mask_kind = MaskKind::from_mask(&layer.mask);
     ui.label(
         egui::RichText::new(if mask_kind == MaskKind::Raster {
-            "手動マスク:"
+            tr("手動マスク:")
         } else if mask_kind == MaskKind::Full {
-            "削除マスク:"
+            tr("削除マスク:")
         } else {
-            "追加/削除マスク:"
+            tr("追加/削除マスク:")
         })
         .color(ui.visuals().text_color()),
     );
@@ -4794,9 +4811,9 @@ fn draw_local_adjust_manual_tool_selector(
                 *mask_edit_target = LocalAdjustMaskEditTarget::None;
             }
             let label = if layer.manual_override.subtract.is_some() {
-                "削除マスクあり"
+                tr("削除マスクあり")
             } else {
-                "削除マスク"
+                tr("削除マスク")
             };
             if local_adjust_panel_toggle_button(
                 ui,
@@ -4821,9 +4838,9 @@ fn draw_local_adjust_manual_tool_selector(
             }
             ui.horizontal(|ui| {
                 let add_label = if layer.manual_override.add.is_some() {
-                    "追加マスクあり"
+                    tr("追加マスクあり")
                 } else {
-                    "追加マスク"
+                    tr("追加マスク")
                 };
                 if local_adjust_panel_toggle_button(
                     ui,
@@ -4842,9 +4859,9 @@ fn draw_local_adjust_manual_tool_selector(
                         };
                 }
                 let subtract_label = if layer.manual_override.subtract.is_some() {
-                    "削除マスクあり"
+                    tr("削除マスクあり")
                 } else {
-                    "削除マスク"
+                    tr("削除マスク")
                 };
                 if local_adjust_panel_toggle_button(
                     ui,
@@ -4878,14 +4895,15 @@ fn draw_local_adjust_manual_tool_selector(
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(format!(
-                        "{}を編集中",
-                        local_mask_edit_target_label(active_target)
+                        "{}{}",
+                        local_mask_edit_target_label(active_target),
+                        tr("を編集中")
                     ))
                     .strong()
                     .color(egui::Color32::WHITE),
                 );
                 ui.label(
-                    egui::RichText::new("追加は1.0、削除は0.0でベースマスクを上書きします。")
+                    egui::RichText::new(tr("追加は1.0、削除は0.0でベースマスクを上書きします。"))
                         .size(10.0)
                         .weak(),
                 );
@@ -4905,16 +4923,19 @@ fn draw_local_adjust_manual_tool_selector(
                     }
                     _ => false,
                 };
-                let clear_label =
-                    format!("{}を全消去", local_mask_edit_target_label(active_target));
+                let clear_label = format!(
+                    "{}{}",
+                    local_mask_edit_target_label(active_target),
+                    tr("を全消去")
+                );
                 if ui
                     .add_enabled(
                         has_target,
                         egui::Button::new(clear_label).fill(egui::Color32::from_rgb(95, 45, 45)),
                     )
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "現在開いている追加/削除マスクだけを空にします。ベースマスクは残ります。",
-                    )
+                    ))
                     .clicked()
                 {
                     let mut edited = layer.clone();
@@ -4940,9 +4961,9 @@ fn draw_local_adjust_manual_tool_selector(
         ui.horizontal(|ui| {
             ui.add_space(2.0);
             let help = if mask_kind == MaskKind::Full {
-                "全体マスクでは削除マスクだけを開いて除外範囲を描きます。"
+                tr("全体マスクでは削除マスクだけを開いて除外範囲を描きます。")
             } else {
-                "必要なときだけ追加マスク/削除マスクを開いて手描きします。"
+                tr("必要なときだけ追加マスク/削除マスクを開いて手描きします。")
             };
             ui.label(egui::RichText::new(help).size(10.0).weak());
         });
@@ -4974,12 +4995,12 @@ fn draw_local_manual_mask_tool_panel(
     mask_tool: &mut LocalAdjustMaskTool,
     bitmap_mask_op: &mut Option<LocalAdjustBitmapMaskOp>,
 ) {
-    ui.label(egui::RichText::new("描画 / 消去:").color(ui.visuals().text_color()));
+    ui.label(egui::RichText::new(tr("描画 / 消去:")).color(ui.visuals().text_color()));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if local_adjust_panel_toggle_button(
             ui,
-            &keymap.compact_action_label("描画", KeyAction::LaPaintAdd),
+            &keymap.compact_action_label(tr("描画"), KeyAction::LaPaintAdd),
             *mask_paint_add,
             Some(btn_size),
             true,
@@ -4990,7 +5011,7 @@ fn draw_local_manual_mask_tool_panel(
         }
         if local_adjust_panel_toggle_button(
             ui,
-            &keymap.compact_action_label("消去", KeyAction::LaPaintErase),
+            &keymap.compact_action_label(tr("消去"), KeyAction::LaPaintErase),
             !*mask_paint_add,
             Some(btn_size),
             false,
@@ -5001,19 +5022,19 @@ fn draw_local_manual_mask_tool_panel(
         }
     });
     ui.separator();
-    ui.label(egui::RichText::new("ビットマップ:").color(ui.visuals().text_color()));
+    ui.label(egui::RichText::new(tr("ビットマップ:")).color(ui.visuals().text_color()));
     for row in [
         &[
-            (LocalAdjustMaskTool::Brush, "筆"),
-            (LocalAdjustMaskTool::Bucket, "バケツ"),
+            (LocalAdjustMaskTool::Brush, tr("筆")),
+            (LocalAdjustMaskTool::Bucket, tr("バケツ")),
         ][..],
         &[
-            (LocalAdjustMaskTool::EdgeBrush, "境界筆"),
-            (LocalAdjustMaskTool::GapFillBrush, "隙間補完"),
+            (LocalAdjustMaskTool::EdgeBrush, tr("境界筆")),
+            (LocalAdjustMaskTool::GapFillBrush, tr("隙間補完")),
         ][..],
         &[
-            (LocalAdjustMaskTool::Lasso, "囲み"),
-            (LocalAdjustMaskTool::Polygon, "多角形"),
+            (LocalAdjustMaskTool::Lasso, tr("囲み")),
+            (LocalAdjustMaskTool::Polygon, tr("多角形")),
         ][..],
     ] {
         ui.horizontal(|ui| {
@@ -5046,31 +5067,31 @@ fn draw_local_manual_mask_tool_panel(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if ui
-            .add_sized(btn_size, egui::Button::new("1px拡張"))
+            .add_sized(btn_size, egui::Button::new(tr("1px拡張")))
             .clicked()
         {
             *bitmap_mask_op = Some(LocalAdjustBitmapMaskOp::Expand);
         }
         if ui
-            .add_sized(btn_size, egui::Button::new("1px縮小"))
+            .add_sized(btn_size, egui::Button::new(tr("1px縮小")))
             .clicked()
         {
             *bitmap_mask_op = Some(LocalAdjustBitmapMaskOp::Shrink);
         }
     });
-    ui.label(egui::RichText::new("オブジェクト:").color(ui.visuals().text_color()));
+    ui.label(egui::RichText::new(tr("オブジェクト:")).color(ui.visuals().text_color()));
     for row in [
         [
-            (LocalAdjustMaskTool::Select, "選択"),
-            (LocalAdjustMaskTool::Line, "直線"),
+            (LocalAdjustMaskTool::Select, tr("選択")),
+            (LocalAdjustMaskTool::Line, tr("直線")),
         ],
         [
-            (LocalAdjustMaskTool::VertLine, "縦線"),
-            (LocalAdjustMaskTool::HorizLine, "横線"),
+            (LocalAdjustMaskTool::VertLine, tr("縦線")),
+            (LocalAdjustMaskTool::HorizLine, tr("横線")),
         ],
         [
-            (LocalAdjustMaskTool::Rect, "矩形"),
-            (LocalAdjustMaskTool::Ellipse, "楕円"),
+            (LocalAdjustMaskTool::Rect, tr("矩形")),
+            (LocalAdjustMaskTool::Ellipse, tr("楕円")),
         ],
     ] {
         ui.horizontal(|ui| {
@@ -5138,7 +5159,7 @@ fn draw_local_tool_settings(
         LocalAdjustMaskTool::Brush
         | LocalAdjustMaskTool::EdgeBrush
         | LocalAdjustMaskTool::GapFillBrush => {
-            ui.add(PanelSlider::new(mask_brush_radius, 1.0..=160.0).text("筆サイズ"));
+            ui.add(PanelSlider::new(mask_brush_radius, 1.0..=160.0).text(tr("筆サイズ")));
         }
         LocalAdjustMaskTool::Line
         | LocalAdjustMaskTool::VertLine
@@ -5152,10 +5173,10 @@ fn draw_local_tool_settings(
                         | LocalAdjustMaskTool::HorizLine
                 ) =>
         {
-            ui.add(PanelSlider::new(mask_line_width, 1.0..=160.0).text("線幅"));
+            ui.add(PanelSlider::new(mask_line_width, 1.0..=160.0).text(tr("線幅")));
             if selected_line_thickness.is_some() {
                 ui.label(
-                    egui::RichText::new("選択中の直線にも反映します。")
+                    egui::RichText::new(tr("選択中の直線にも反映します。"))
                         .size(10.0)
                         .weak(),
                 );
@@ -5179,41 +5200,47 @@ fn draw_local_tool_settings(
                 bucket_gap_tolerance,
             );
             ui.label(
-                egui::RichText::new("画像をクリックしたときに1回だけ塗りつぶします。")
+                egui::RichText::new(tr("画像をクリックしたときに1回だけ塗りつぶします。"))
                     .size(10.0)
                     .weak(),
             );
         }
         LocalAdjustMaskTool::EdgeBrush => {
-            ui.add(PanelSlider::new(boundary_edge_threshold, 0.0..=120.0).text("境界しきい値"));
-            ui.add(PanelSlider::new(boundary_ink_threshold, 0.0..=120.0).text("線内部しきい値"));
-            ui.add(PanelSlider::new(boundary_gap_px, 0.0..=4.0).text("境界ギャップ補完"));
-            ui.add(PanelSlider::new(edge_brush_tolerance, 0.0..=160.0).text("色差許容"));
-            ui.checkbox(edge_brush_include_boundary, "境界線を含む");
+            ui.add(PanelSlider::new(boundary_edge_threshold, 0.0..=120.0).text(tr("境界しきい値")));
+            ui.add(
+                PanelSlider::new(boundary_ink_threshold, 0.0..=120.0).text(tr("線内部しきい値")),
+            );
+            ui.add(PanelSlider::new(boundary_gap_px, 0.0..=4.0).text(tr("境界ギャップ補完")));
+            ui.add(PanelSlider::new(edge_brush_tolerance, 0.0..=160.0).text(tr("色差許容")));
+            ui.checkbox(edge_brush_include_boundary, tr("境界線を含む"));
             ui.label(
                 egui::RichText::new(
-                    "開始点から連結している近い色だけを、境界で止めて塗ります。Ctrl中は境界を表示しながら通常筆です。",
+                    tr("開始点から連結している近い色だけを、境界で止めて塗ります。Ctrl中は境界を表示しながら通常筆です。"),
                 )
                 .size(10.0)
                 .weak(),
             );
         }
         LocalAdjustMaskTool::GapFillBrush => {
-            ui.add(PanelSlider::new(mask_gap_fill_distance, 1.0..=48.0).text("隙間幅"));
+            ui.add(PanelSlider::new(mask_gap_fill_distance, 1.0..=48.0).text(tr("隙間幅")));
             ui.label(
-                egui::RichText::new("左右または上下のマスクに挟まれた細い未塗り部分を補完します。")
-                    .size(10.0)
-                    .weak(),
+                egui::RichText::new(tr(
+                    "左右または上下のマスクに挟まれた細い未塗り部分を補完します。",
+                ))
+                .size(10.0)
+                .weak(),
             );
         }
         LocalAdjustMaskTool::Polygon => {
-            ui.add(PanelSlider::new(boundary_edge_threshold, 0.0..=120.0).text("境界しきい値"));
-            ui.add(PanelSlider::new(boundary_ink_threshold, 0.0..=120.0).text("線内部しきい値"));
-            ui.add(PanelSlider::new(boundary_gap_px, 0.0..=4.0).text("境界ギャップ補完"));
-            ui.add(PanelSlider::new(edge_snap_radius, 2.0..=64.0).text("吸着半径"));
+            ui.add(PanelSlider::new(boundary_edge_threshold, 0.0..=120.0).text(tr("境界しきい値")));
+            ui.add(
+                PanelSlider::new(boundary_ink_threshold, 0.0..=120.0).text(tr("線内部しきい値")),
+            );
+            ui.add(PanelSlider::new(boundary_gap_px, 0.0..=4.0).text(tr("境界ギャップ補完")));
+            ui.add(PanelSlider::new(edge_snap_radius, 2.0..=64.0).text(tr("吸着半径")));
             ui.label(
                 egui::RichText::new(
-                    "Ctrl中は候補点が近くの境界へ吸着します。右クリックまたは始点クリックで確定します。",
+                    tr("Ctrl中は候補点が近くの境界へ吸着します。右クリックまたは始点クリックで確定します。"),
                 )
                     .size(10.0)
                     .weak(),
@@ -5221,7 +5248,7 @@ fn draw_local_tool_settings(
         }
         LocalAdjustMaskTool::Brush => {
             ui.label(
-                egui::RichText::new("ドラッグした範囲をマスクに描画します。")
+                egui::RichText::new(tr("ドラッグした範囲をマスクに描画します。"))
                     .size(10.0)
                     .weak(),
             );
@@ -5235,8 +5262,9 @@ fn draw_local_tool_settings(
     ui.separator();
     ui.label(
         egui::RichText::new(format!(
-            "{}を編集中",
-            local_mask_edit_target_label(active_target)
+            "{}{}",
+            local_mask_edit_target_label(active_target),
+            tr("を編集中")
         ))
         .size(10.0)
         .weak(),
@@ -5333,37 +5361,37 @@ fn draw_selected_local_adjust_layer_editor(
             }
         } else {
             ui.label(
-                egui::RichText::new("ツール設定")
+                egui::RichText::new(tr("ツール設定"))
                     .size(14.0)
                     .strong()
                     .color(egui::Color32::WHITE),
             );
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "追加マスク/削除マスクを開くと、手描きツール設定を表示します。",
-                )
+                ))
                 .size(11.0)
                 .weak(),
             );
         }
         if selected_mask_kind != Some(MaskKind::Raster) && manual_edit_controls_visible {
             let help = match selected_mask_kind {
-                Some(MaskKind::LinearGradient) | Some(MaskKind::RadialGradient) => {
-                    "選択ツールでは画像上のドラッグで生成/調整します。筆などに切り替えると追加/削除マスクを描けます。"
-                }
-                Some(MaskKind::ColorRange) => {
-                    "選択ツールでは画像上クリックでスポイト指定します。筆などに切り替えると追加/削除マスクを描けます。"
-                }
+                Some(MaskKind::LinearGradient) | Some(MaskKind::RadialGradient) => tr(
+                    "選択ツールでは画像上のドラッグで生成/調整します。筆などに切り替えると追加/削除マスクを描けます。",
+                ),
+                Some(MaskKind::ColorRange) => tr(
+                    "選択ツールでは画像上クリックでスポイト指定します。筆などに切り替えると追加/削除マスクを描けます。",
+                ),
                 Some(MaskKind::LumaRange) => {
-                    "輝度範囲はスライダーで調整します。筆などで追加/削除マスクを描けます。"
+                    tr("輝度範囲はスライダーで調整します。筆などで追加/削除マスクを描けます。")
                 }
-                Some(MaskKind::Full) => "全体マスクに対して削除マスクを描けます。",
+                Some(MaskKind::Full) => tr("全体マスクに対して削除マスクを描けます。"),
                 Some(MaskKind::Subject) => {
-                    "被写体/背景マットを保ったまま、筆などで追加/削除マスクを描けます。"
+                    tr("被写体/背景マットを保ったまま、筆などで追加/削除マスクを描けます。")
                 }
-                Some(MaskKind::Segmentation) => {
-                    "選択ツールでは領域候補をクリック/ドラッグでON/OFFします。筆などでは追加/削除マスクを描けます。"
-                }
+                Some(MaskKind::Segmentation) => tr(
+                    "選択ツールでは領域候補をクリック/ドラッグでON/OFFします。筆などでは追加/削除マスクを描けます。",
+                ),
                 None | Some(MaskKind::Raster) => "",
             };
             if !help.is_empty() {
@@ -5375,47 +5403,50 @@ fn draw_selected_local_adjust_layer_editor(
     draw_local_adjust_panel_section(ui, LocalAdjustPanelSection::Mask, |ui| {
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("マスク設定")
+                egui::RichText::new(tr("マスク設定"))
                     .size(14.0)
                     .strong()
                     .color(egui::Color32::WHITE),
             );
             ui.add_space(8.0);
             if ui
-                .add_sized(egui::vec2(112.0, 24.0), egui::Button::new("マスク種類変更"))
-                .on_hover_text("加工内容を残したまま、ベースマスクの種類を変更します。")
+                .add_sized(
+                    egui::vec2(112.0, 24.0),
+                    egui::Button::new(tr("マスク種類変更")),
+                )
+                .on_hover_text(tr("加工内容を残したまま、ベースマスクの種類を変更します。"))
                 .clicked()
             {
                 *change_mask_dialog_open = true;
             }
         });
         changed |= ui
-            .checkbox(&mut edited.mask_inverted, "マスク反転")
+            .checkbox(&mut edited.mask_inverted, tr("マスク反転"))
             .changed();
         changed |= ui
-            .add(PanelSlider::new(&mut edited.opacity, 0.0..=1.0).text("不透明度"))
+            .add(PanelSlider::new(&mut edited.opacity, 0.0..=1.0).text(tr("不透明度")))
             .changed();
         if matches!(&edited.effect, local_adjust_core::LocalEffect::Repair(_)) {
             ui.label(
-                egui::RichText::new("修復／塗りは常にマスク範囲だけへ適用します。")
+                egui::RichText::new(tr("修復／塗りは常にマスク範囲だけへ適用します。"))
                     .size(10.0)
                     .weak(),
             );
         } else {
             ui.horizontal(|ui| {
-                ui.label("マスク適用");
+                ui.label(tr("マスク適用"));
                 let before_response =
-                    draw_local_mask_application_button(ui, "前", edited.mask_before_effect);
+                    draw_local_mask_application_button(ui, tr("前"), edited.mask_before_effect);
                 let before_clicked = before_response.clicked();
-                before_response.on_hover_text("ONで、マスク範囲だけを効果の入力素材にします。");
+                before_response.on_hover_text(tr("ONで、マスク範囲だけを効果の入力素材にします。"));
                 if before_clicked {
                     edited.mask_before_effect = !edited.mask_before_effect;
                     changed = true;
                 }
                 let after_response =
-                    draw_local_mask_application_button(ui, "後", edited.mask_after_effect);
+                    draw_local_mask_application_button(ui, tr("後"), edited.mask_after_effect);
                 let after_clicked = after_response.clicked();
-                after_response.on_hover_text("ONで、効果後の結果をマスク範囲で切り取ります。");
+                after_response.on_hover_text(tr("ONで、効果後の結果をマスク範囲で切り取ります。"));
                 if after_clicked {
                     edited.mask_after_effect = !edited.mask_after_effect;
                     changed = true;
@@ -5423,20 +5454,20 @@ fn draw_selected_local_adjust_layer_editor(
             });
         }
         changed |= ui
-            .add(PanelSlider::new(&mut edited.mask_expand_px, -32.0..=32.0).text("拡張/縮小"))
+            .add(PanelSlider::new(&mut edited.mask_expand_px, -32.0..=32.0).text(tr("拡張/縮小")))
             .changed();
         let is_repair = matches!(&edited.effect, local_adjust_core::LocalEffect::Repair(_));
         let feather = ui.add(
             PanelSlider::new(&mut edited.mask_feather_px, 0.0..=64.0).text(if is_repair {
-                "境界なじませ"
+                tr("境界なじませ")
             } else {
-                "ぼかし境界"
+                tr("ぼかし境界")
             }),
         );
         changed |= feather.changed();
         if is_repair {
             feather.on_hover_text(
-                "修復元の探索や生成テクスチャは変えず、最後の合成境界だけを内側へ滑らかになじませます。必要なら先に「拡張/縮小」で修復範囲を広げてください。",
+                tr("修復元の探索や生成テクスチャは変えず、最後の合成境界だけを内側へ滑らかになじませます。必要なら先に「拡張/縮小」で修復範囲を広げてください。"),
             );
         }
         ui.separator();
@@ -5706,9 +5737,9 @@ impl LocalAdjustSubjectRefinementPreset {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Standard => "標準",
-            Self::Firm => "硬め",
-            Self::Soft => "柔らかめ",
+            Self::Standard => tr("標準"),
+            Self::Firm => tr("硬め"),
+            Self::Soft => tr("柔らかめ"),
         }
     }
 
@@ -6790,7 +6821,7 @@ fn draw_local_adjust_effect_center_marker(
     painter.text(
         center + egui::vec2(10.0, -12.0),
         egui::Align2::LEFT_BOTTOM,
-        label,
+        tr(label),
         egui::FontId::proportional(11.0),
         egui::Color32::from_rgba_unmultiplied(230, 245, 255, 220),
     );
@@ -8592,10 +8623,10 @@ fn local_adjust_pair_slider(
 fn draw_range_mask_sliders(ui: &mut egui::Ui, mask: &mut local_adjust_core::RangeMask) -> bool {
     let mut changed = false;
     let editable = local_adjust_core::luma_range_edit_range(mask.max, PairEndpoint::Lower);
-    changed |= local_adjust_pair_slider(ui, &mut mask.min, 0.0..=1.0, editable, "下限");
+    changed |= local_adjust_pair_slider(ui, &mut mask.min, 0.0..=1.0, editable, tr("下限"));
     let editable = local_adjust_core::luma_range_edit_range(mask.min, PairEndpoint::Upper);
-    changed |= local_adjust_pair_slider(ui, &mut mask.max, 0.0..=1.0, editable, "上限");
-    changed |= local_adjust_slider(ui, &mut mask.feather, 0.0..=1.0, "範囲ぼかし");
+    changed |= local_adjust_pair_slider(ui, &mut mask.max, 0.0..=1.0, editable, tr("上限"));
+    changed |= local_adjust_slider(ui, &mut mask.feather, 0.0..=1.0, tr("範囲ぼかし"));
     changed
 }
 
@@ -8617,66 +8648,73 @@ fn draw_local_mask_editor(
     match &mut layer.mask {
         local_adjust_core::LocalMask::Full => {
             ui.label(
-                egui::RichText::new("画像全体に効果を適用します。")
+                egui::RichText::new(tr("画像全体に効果を適用します。"))
                     .size(11.0)
                     .weak(),
             );
         }
         local_adjust_core::LocalMask::Raster(mask) => {
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("クリア").clicked() {
+                if ui.small_button(tr("クリア")).clicked() {
                     mask.alpha_mut().fill(0.0);
                     changed = true;
                 }
-                if ui.small_button("塗りつぶし").clicked() {
+                if ui.small_button(tr("塗りつぶし")).clicked() {
                     mask.alpha_mut().fill(1.0);
                     changed = true;
                 }
             });
-            ui.label(format!("ビットマップ: {} x {}", mask.width, mask.height));
+            ui.label(format!(
+                "{} {} x {}",
+                tr("ビットマップ:"),
+                mask.width,
+                mask.height
+            ));
         }
         local_adjust_core::LocalMask::RasterVector(mask) => {
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("ビットマップ消去").clicked() {
+                if ui.small_button(tr("ビットマップ消去")).clicked() {
                     mask.alpha_mut().fill(0.0);
                     changed = true;
                 }
-                if ui.small_button("オブジェクト消去").clicked() {
+                if ui.small_button(tr("オブジェクト消去")).clicked() {
                     mask.shapes.clear();
                     changed = true;
                 }
             });
             ui.label(format!(
-                "手動マスク: {} x {} / オブジェクト {}",
+                "{} {} x {} / {} {}",
+                tr("手動マスク:"),
                 mask.width,
                 mask.height,
+                tr("オブジェクト"),
                 mask.shapes.len()
             ));
         }
         local_adjust_core::LocalMask::LinearGradient(mask) => {
             if !mask.initialized {
-                ui.label("画像上でドラッグして範囲を生成します。");
+                ui.label(tr("画像上でドラッグして範囲を生成します。"));
             } else {
-                if ui.small_button("グラデーションをクリア").clicked() {
+                if ui.small_button(tr("グラデーションをクリア")).clicked() {
                     *mask = local_adjust_core::LinearGradientMask::default();
                     changed = true;
                 }
-                changed |= local_adjust_slider(ui, &mut mask.start[0], 0.0..=1.0, "開始 X");
-                changed |= local_adjust_slider(ui, &mut mask.start[1], 0.0..=1.0, "開始 Y");
-                changed |= local_adjust_slider(ui, &mut mask.end[0], 0.0..=1.0, "終了 X");
-                changed |= local_adjust_slider(ui, &mut mask.end[1], 0.0..=1.0, "終了 Y");
+                changed |= local_adjust_slider(ui, &mut mask.start[0], 0.0..=1.0, tr("開始 X"));
+                changed |= local_adjust_slider(ui, &mut mask.start[1], 0.0..=1.0, tr("開始 Y"));
+                changed |= local_adjust_slider(ui, &mut mask.end[0], 0.0..=1.0, tr("終了 X"));
+                changed |= local_adjust_slider(ui, &mut mask.end[1], 0.0..=1.0, tr("終了 Y"));
             }
         }
         local_adjust_core::LocalMask::RadialGradient(mask) => {
             if !mask.initialized {
-                ui.label("画像上でドラッグして範囲を生成します。");
+                ui.label(tr("画像上でドラッグして範囲を生成します。"));
             } else {
-                if ui.small_button("グラデーションをクリア").clicked() {
+                if ui.small_button(tr("グラデーションをクリア")).clicked() {
                     *mask = local_adjust_core::RadialGradientMask::default();
                     changed = true;
                 }
-                changed |= local_adjust_slider(ui, &mut mask.center[0], 0.0..=1.0, "中心 X");
-                changed |= local_adjust_slider(ui, &mut mask.center[1], 0.0..=1.0, "中心 Y");
+                changed |= local_adjust_slider(ui, &mut mask.center[0], 0.0..=1.0, tr("中心 X"));
+                changed |= local_adjust_slider(ui, &mut mask.center[1], 0.0..=1.0, tr("中心 Y"));
                 let editable = local_adjust_core::radial_mask_edit_range(
                     mask.outer_radius,
                     PairEndpoint::Lower,
@@ -8686,7 +8724,7 @@ fn draw_local_mask_editor(
                     &mut mask.inner_radius,
                     0.0..=1.5,
                     editable,
-                    "内側 横",
+                    tr("内側 横"),
                 );
                 let editable = local_adjust_core::radial_mask_edit_range(
                     mask.outer_radius_y,
@@ -8697,7 +8735,7 @@ fn draw_local_mask_editor(
                     &mut mask.inner_radius_y,
                     0.0..=1.5,
                     editable,
-                    "内側 縦",
+                    tr("内側 縦"),
                 );
                 let editable = local_adjust_core::radial_mask_edit_range(
                     mask.inner_radius,
@@ -8708,7 +8746,7 @@ fn draw_local_mask_editor(
                     &mut mask.outer_radius,
                     0.0..=1.5,
                     editable,
-                    "外側 横",
+                    tr("外側 横"),
                 );
                 let editable = local_adjust_core::radial_mask_edit_range(
                     mask.inner_radius_y,
@@ -8719,16 +8757,16 @@ fn draw_local_mask_editor(
                     &mut mask.outer_radius_y,
                     0.0..=1.5,
                     editable,
-                    "外側 縦",
+                    tr("外側 縦"),
                 );
             }
         }
         local_adjust_core::LocalMask::LumaRange(mask) => {
-            ui.label(egui::RichText::new("輝度範囲").size(11.0).weak());
+            ui.label(egui::RichText::new(tr("輝度範囲")).size(11.0).weak());
             changed |= draw_range_mask_sliders(ui, mask);
         }
         local_adjust_core::LocalMask::ColorRange(mask) => {
-            if !mask.initialized && ui.small_button("白を対象色にする").clicked() {
+            if !mask.initialized && ui.small_button(tr("白を対象色にする")).clicked() {
                 mask.initialized = true;
                 mask.target_rgb = [255, 255, 255];
                 changed = true;
@@ -8748,27 +8786,34 @@ fn draw_local_mask_editor(
                 mask.initialized = true;
                 changed = true;
             }
-            changed |= local_adjust_slider(ui, &mut mask.tolerance, 0.0..=1.0, "許容幅");
-            changed |= local_adjust_slider(ui, &mut mask.feather, 0.0..=1.0, "範囲ぼかし");
+            changed |= local_adjust_slider(ui, &mut mask.tolerance, 0.0..=1.0, tr("許容幅"));
+            changed |= local_adjust_slider(ui, &mut mask.feather, 0.0..=1.0, tr("範囲ぼかし"));
         }
         local_adjust_core::LocalMask::Subject(mask) => {
-            ui.label(format!("被写体マスク: {} x {}", mask.width, mask.height));
+            ui.label(format!(
+                "{} {} x {}",
+                tr("被写体マスク:"),
+                mask.width,
+                mask.height
+            ));
             let generated_mask_available = local_adjust_subject_mask_has_content(mask);
             let generate_label = if segmentation_pending {
-                "生成中..."
+                tr("生成中...")
             } else if generated_mask_available {
-                "元画像から再生成"
+                tr("元画像から再生成")
             } else {
-                "被写体マスク生成"
+                tr("被写体マスク生成")
             };
             let generate_response = ui.add_enabled(
                 !segmentation_pending && subject_model_available,
                 egui::Button::new(generate_label),
             );
             let generate_tip = if subject_model_available {
-                "元画像から AI で被写体マスクを生成します。"
+                tr("元画像から AI で被写体マスクを生成します。")
             } else {
-                "被写体マスク生成には編集用追加ファイルが必要です。保存済みマスクの表示・編集は可能です。"
+                tr(
+                    "被写体マスク生成には編集用追加ファイルが必要です。保存済みマスクの表示・編集は可能です。",
+                )
             };
             if generate_response.on_hover_text(generate_tip).clicked() {
                 effect_requests.generate_subject_mask = Some(layer_idx);
@@ -8777,15 +8822,15 @@ fn draw_local_mask_editor(
             if !subject_model_available {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        egui::RichText::new("編集用追加ファイルが必要です")
+                        egui::RichText::new(tr("編集用追加ファイルが必要です"))
                             .size(11.0)
                             .color(egui::Color32::from_rgb(255, 180, 90)),
                     );
                     if ui
-                        .small_button("ダウンロード")
-                        .on_hover_text(
+                        .small_button(tr("ダウンロード"))
+                        .on_hover_text(tr(
                             "被写体分離モデルを含む編集用追加ファイルをダウンロードします。",
-                        )
+                        ))
                         .clicked()
                     {
                         effect_requests.request_editing_addon_download = true;
@@ -8793,26 +8838,28 @@ fn draw_local_mask_editor(
                 });
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("被写体を選択").clicked() {
+                if ui.small_button(tr("被写体を選択")).clicked() {
                     layer.mask_inverted = false;
                     changed = true;
                 }
-                if ui.small_button("背景を選択").clicked() {
+                if ui.small_button(tr("背景を選択")).clicked() {
                     layer.mask_inverted = true;
                     changed = true;
                 }
             });
             ui.separator();
             ui.label(
-                egui::RichText::new("マスク補正")
+                egui::RichText::new(tr("マスク補正"))
                     .size(11.0)
                     .strong()
                     .color(ui.visuals().text_color()),
             );
             let mut refinement_enabled = mask.refinement.enabled;
-            let enable_response = ui.checkbox(&mut refinement_enabled, "マスクを整形");
+            let enable_response = ui.checkbox(&mut refinement_enabled, tr("マスクを整形"));
             if enable_response
-                .on_hover_text("ONにすると、生成直後の元マットから境界向けのマスクを再生成します。")
+                .on_hover_text(tr(
+                    "ONにすると、生成直後の元マットから境界向けのマスクを再生成します。",
+                ))
                 .changed()
             {
                 mask.refinement.enabled = refinement_enabled;
@@ -8841,23 +8888,23 @@ fn draw_local_mask_editor(
             let threshold_response = ui
                 .add_enabled(
                     controls_enabled,
-                    PanelSlider::new(&mut threshold, 0.05..=0.95).text("しきい値"),
+                    PanelSlider::new(&mut threshold, 0.05..=0.95).text(tr("しきい値")),
                 )
-                .on_hover_text(
+                .on_hover_text(tr(
                     "この値以上を被写体として残します。上げるほど背景側の半透明が減ります。",
-                );
+                ));
             let expand_response = ui
                 .add_enabled(
                     controls_enabled,
-                    PanelSlider::new(&mut expand, -4..=4).text("収縮/拡張"),
+                    PanelSlider::new(&mut expand, -4..=4).text(tr("収縮/拡張")),
                 )
-                .on_hover_text("マイナスで少し内側へ縮め、プラスで外側へ広げます。");
+                .on_hover_text(tr("マイナスで少し内側へ縮め、プラスで外側へ広げます。"));
             let feather_response = ui
                 .add_enabled(
                     controls_enabled,
-                    PanelSlider::new(&mut feather, 0..=8).text("境界なめらか"),
+                    PanelSlider::new(&mut feather, 0..=8).text(tr("境界なめらか")),
                 )
-                .on_hover_text("2値化後の境界だけをなじませます。0は完全な2値です。");
+                .on_hover_text(tr("2値化後の境界だけをなじませます。0は完全な2値です。"));
             if controls_enabled
                 && (threshold_response.changed()
                     || expand_response.changed()
@@ -8874,28 +8921,31 @@ fn draw_local_mask_editor(
 
             let stats = local_adjust_subject_mask_stats(mask);
             let mode_label = if mask.refinement.enabled {
-                "整形済み"
+                tr("整形済み")
             } else {
-                "元マット"
+                tr("元マット")
             };
             ui.label(
                 egui::RichText::new(format!(
-                    "{mode_label} / 前景 {:.1}% / 半透明 {:.1}%",
-                    stats.foreground_percent, stats.soft_percent
+                    "{mode_label} / {} {:.1}% / {} {:.1}%",
+                    tr("前景"),
+                    stats.foreground_percent,
+                    tr("半透明"),
+                    stats.soft_percent
                 ))
                 .size(10.0)
                 .weak(),
             );
         }
         local_adjust_core::LocalMask::Segmentation(mask) => {
-            ui.label(egui::RichText::new("領域分割").size(11.0).weak());
+            ui.label(egui::RichText::new(tr("領域分割")).size(11.0).weak());
             let response =
-                ui.add(PanelSlider::new(region_color_tolerance, 4.0..=120.0).text("色差許容"));
-            response.on_hover_text("大きいほど近い色が同じ領域にまとまります。");
+                ui.add(PanelSlider::new(region_color_tolerance, 4.0..=120.0).text(tr("色差許容")));
+            response.on_hover_text(tr("大きいほど近い色が同じ領域にまとまります。"));
             let mut min_area = (*region_min_area).clamp(1, 2048) as i32;
             if ui
-                .add(PanelSlider::new(&mut min_area, 1..=2048).text("最小領域"))
-                .on_hover_text("この面積より小さい候補を捨てます。")
+                .add(PanelSlider::new(&mut min_area, 1..=2048).text(tr("最小領域")))
+                .on_hover_text(tr("この面積より小さい候補を捨てます。"))
                 .changed()
             {
                 *region_min_area = min_area.max(1) as usize;
@@ -8903,7 +8953,7 @@ fn draw_local_mask_editor(
             if ui
                 .add_enabled(
                     !segmentation_pending,
-                    egui::Button::new("画像全体を領域分割"),
+                    egui::Button::new(tr("画像全体を領域分割")),
                 )
                 .clicked()
             {
@@ -8913,7 +8963,7 @@ fn draw_local_mask_editor(
             if ui
                 .add_enabled(
                     !segmentation_pending && subject_mask_available,
-                    egui::Button::new("被写体内を領域分割"),
+                    egui::Button::new(tr("被写体内を領域分割")),
                 )
                 .clicked()
             {
@@ -8923,7 +8973,7 @@ fn draw_local_mask_editor(
             if ui
                 .add_enabled(
                     !segmentation_pending && subject_mask_available,
-                    egui::Button::new("背景を領域分割"),
+                    egui::Button::new(tr("背景を領域分割")),
                 )
                 .clicked()
             {
@@ -8932,30 +8982,32 @@ fn draw_local_mask_editor(
             }
             if !subject_mask_available {
                 ui.label(
-                    egui::RichText::new("被写体マスクがあると、被写体内や背景だけを分割できます。")
-                        .size(10.0)
-                        .weak(),
+                    egui::RichText::new(tr(
+                        "被写体マスクがあると、被写体内や背景だけを分割できます。",
+                    ))
+                    .size(10.0)
+                    .weak(),
                 );
             }
             crate::ui_helpers::draw_panel_choice_row(
                 ui,
-                &[(true, "追加", None), (false, "解除", None)],
+                &[(true, tr("追加"), None), (false, tr("解除"), None)],
                 mask_paint_add,
             );
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("全選択").clicked() {
+                if ui.small_button(tr("全選択")).clicked() {
                     for selected in mask.selected.iter_mut().skip(1) {
                         *selected = true;
                     }
                     changed = true;
                 }
-                if ui.small_button("全解除").clicked() {
+                if ui.small_button(tr("全解除")).clicked() {
                     for selected in mask.selected.iter_mut().skip(1) {
                         *selected = false;
                     }
                     changed = true;
                 }
-                if ui.small_button("選択反転").clicked() {
+                if ui.small_button(tr("選択反転")).clicked() {
                     for selected in mask.selected.iter_mut().skip(1) {
                         *selected = !*selected;
                     }
@@ -8964,12 +9016,14 @@ fn draw_local_mask_editor(
             });
             let selected_count = mask.selected.iter().skip(1).filter(|&&v| v).count();
             ui.label(format!(
-                "領域: {} / 選択: {}",
+                "{} {} / {} {}",
+                tr("領域:"),
                 mask.label_count(),
+                tr("選択:"),
                 selected_count
             ));
             ui.label(
-                egui::RichText::new("画像上の領域をクリックして追加/解除します。")
+                egui::RichText::new(tr("画像上の領域をクリックして追加/解除します。"))
                     .size(10.0)
                     .weak(),
             );
@@ -9003,7 +9057,9 @@ fn draw_header_icon_button(
     if enabled {
         resp.on_hover_text(tooltip)
     } else {
-        resp.on_hover_text(disabled_tooltip.unwrap_or("画像を開いているときのみ使用できます"))
+        resp.on_hover_text(
+            disabled_tooltip.unwrap_or_else(|| tr("画像を開いているときのみ使用できます")),
+        )
     }
 }
 
@@ -9069,7 +9125,7 @@ fn draw_left_panel_tab_button(
     selected: &mut crate::settings::FullscreenLeftPanelTab,
 ) -> bool {
     let active = *selected == tab;
-    let resp = crate::ui_helpers::draw_panel_tab_button(ui, rect, id, tab.label(), active);
+    let resp = crate::ui_helpers::draw_panel_tab_button(ui, rect, id, tr(tab.label()), active);
     if resp.clicked() && !active {
         *selected = tab;
         true
@@ -9108,7 +9164,7 @@ fn draw_left_panel_close_button(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Re
         ],
         stroke,
     );
-    response.on_hover_text("閉じる")
+    response.on_hover_text(tr("閉じる"))
 }
 
 /// The frame's resolved presentation owns the close button, while the glyph shows the raw lock.
@@ -9118,14 +9174,14 @@ pub(crate) fn left_panel_lock_hint(
     lock_effective: bool,
 ) -> String {
     let hint = if raw_locked {
-        "固定を解除 (画像へ重ねる一時表示に戻す)"
+        tr("固定を解除 (画像へ重ねる一時表示に戻す)")
     } else {
-        "パネルを固定 (画像に重ねず、前後へ移動しても表示したまま)"
+        tr("パネルを固定 (画像に重ねず、前後へ移動しても表示したまま)")
     };
     if raw_locked && suppressed {
         crate::ui_helpers::chrome_lock_hint(hint, true)
     } else if raw_locked && !lock_effective {
-        format!("{hint}\n幅が足りないため自動表示にしています")
+        format!("{hint}\n{}", tr("幅が足りないため自動表示にしています"))
     } else {
         hint.to_owned()
     }
@@ -9219,7 +9275,7 @@ macro_rules! slider_with_reset {
                     *$val = $default;
                     $changed = true;
                 }
-                reset_resp.on_hover_text("デフォルトに戻す");
+                reset_resp.on_hover_text(tr("デフォルトに戻す"));
             }
         });
         let slider = PanelSlider::new($val, $range)
@@ -9255,7 +9311,7 @@ macro_rules! slider_log_with_reset {
                     *$val = $default;
                     $changed = true;
                 }
-                reset_resp.on_hover_text("デフォルトに戻す");
+                reset_resp.on_hover_text(tr("デフォルトに戻す"));
             }
         });
         let slider = PanelSlider::new($val, $range)
@@ -9323,16 +9379,16 @@ fn draw_colorize_gradient_preview(ui: &mut egui::Ui, params: &crate::colorize::C
     let colorized = crate::colorize::preview_lut(params);
 
     ui.label(
-        egui::RichText::new("階調プレビュー（暗部 → 明部）")
+        egui::RichText::new(tr("階調プレビュー（暗部 → 明部）"))
             .size(SECTION_FONT)
             .color(ui.visuals().text_color()),
     );
-    draw_colorize_gradient_bar(ui, &grayscale, "カラー化前の入力輝度です。");
+    draw_colorize_gradient_bar(ui, &grayscale, tr("カラー化前の入力輝度です。"));
     ui.add_space(2.0);
     draw_colorize_gradient_bar(
         ui,
         &colorized,
-        "現在のパレット、制御点、強さ、元画像の明るさ保持を反映した階調です。",
+        tr("現在のパレット、制御点、強さ、元画像の明るさ保持を反映した階調です。"),
     );
 }
 
@@ -9370,7 +9426,7 @@ fn draw_colorize_preset_slots(
     ui.separator();
     ui.add_space(4.0);
     ui.label(
-        egui::RichText::new("カラー化設定保存スロット")
+        egui::RichText::new(tr("カラー化設定保存スロット"))
             .size(SECTION_FONT)
             .color(ui.visuals().text_color()),
     );
@@ -9385,7 +9441,11 @@ fn draw_colorize_preset_slots(
                         .small()
                         .min_size(egui::vec2(22.0, 22.0)),
                 )
-                .on_hover_text(format!("カラー化スロット{}を読み込む", slot_index + 1));
+                .on_hover_text(if current_language() == UiLanguage::Korean {
+                    format!("색상 입히기 슬롯 {} 불러오기", slot_index + 1)
+                } else {
+                    format!("カラー化スロット{}を読み込む", slot_index + 1)
+                });
             if load.clicked()
                 && let Some(saved) = slots.slots[slot_index].clone()
             {
@@ -9398,10 +9458,11 @@ fn draw_colorize_preset_slots(
                         .small()
                         .min_size(egui::vec2(22.0, 22.0)),
                 )
-                .on_hover_text(format!(
-                    "現在のカラー化設定をスロット{}に保存",
-                    slot_index + 1
-                ))
+                .on_hover_text(if current_language() == UiLanguage::Korean {
+                    format!("현재 색상 입히기 설정을 슬롯 {}에 저장", slot_index + 1)
+                } else {
+                    format!("現在のカラー化設定をスロット{}に保存", slot_index + 1)
+                })
                 .clicked()
             {
                 slots.slots[slot_index] = Some(params.clone());
@@ -9464,9 +9525,9 @@ fn colorize_mono_status_text(
     decision: Option<crate::final_composite::ColorizeApplicability>,
 ) -> String {
     let Some(p95) = decision.and_then(|d| d.p95_residual) else {
-        return "このページの色味: 未判定".to_owned();
+        return tr_owned("このページの色味: 未判定");
     };
-    format!("このページの色味: {:.0}", p95.ceil())
+    format!("{} {:.0}", tr("このページの色味:"), p95.ceil())
 }
 
 fn draw_colorize_mono_status(
@@ -9480,7 +9541,7 @@ fn draw_colorize_mono_status(
     let rejected = decision.is_some_and(|d| d.p95_residual.is_some() && !d.applies);
     ui.add_visible(
         rejected,
-        egui::Label::new(egui::RichText::new(COLORIZE_MONO_REJECTED).weak()).wrap(),
+        egui::Label::new(egui::RichText::new(tr(COLORIZE_MONO_REJECTED)).weak()).wrap(),
     );
 }
 
@@ -9495,7 +9556,7 @@ fn draw_colorize_lut_hint(
         .as_ref()
         .is_some_and(|stats| crate::final_composite::should_suggest_tone_conversion(params, stats))
     {
-        ui.add(egui::Label::new(egui::RichText::new(LUT_COLORIZE_TONE_HINT).weak()).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(tr(LUT_COLORIZE_TONE_HINT)).weak()).wrap());
     }
 }
 
@@ -9518,7 +9579,7 @@ fn draw_colorize_settings(
 
     ui.add_enabled_ui(!read_only_params, |ui| {
         ui.label(
-            egui::RichText::new("カラー化")
+            egui::RichText::new(tr("カラー化"))
                 .size(SECTION_FONT)
                 .color(ui.visuals().text_color()),
         );
@@ -9537,7 +9598,10 @@ fn draw_colorize_settings(
             .unwrap_or(ColorizeMode::MonochromeOnly);
 
         let mut enabled = params.colorize.is_enabled();
-        if ui.checkbox(&mut enabled, "カラー化を有効にする").changed() {
+        if ui
+            .checkbox(&mut enabled, tr("カラー化を有効にする"))
+            .changed()
+        {
             params.colorize.mode = if enabled {
                 restore_mode
             } else {
@@ -9556,7 +9620,7 @@ fn draw_colorize_settings(
             };
             let mut only_monochrome = displayed_mode != ColorizeMode::AllImages;
             if ui
-                .checkbox(&mut only_monochrome, "モノクロ系画像だけに適用")
+                .checkbox(&mut only_monochrome, tr("モノクロ系画像だけに適用"))
                 .on_hover_text(
                     "純粋なグレースケールだけでなく、黄ばんだ紙や青みのあるスキャンも\n\
                  一本の色軸に沿う画像として判定します。",
@@ -9605,11 +9669,11 @@ fn draw_colorize_settings(
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label("濃さを整える");
+                ui.label(tr("濃さを整える"));
                 if params.colorize.density_normalization_strength != 0
                     && ui
                         .small_button("↩")
-                        .on_hover_text("補正なし（0%）に戻す")
+                        .on_hover_text(tr("補正なし（0%）に戻す"))
                         .clicked()
                 {
                     params.colorize.density_normalization_strength = 0;
@@ -9621,7 +9685,7 @@ fn draw_colorize_settings(
                 .add(
                     PanelSlider::new(&mut density_strength, 0.0..=100.0)
                         .reset_to(0.0)
-                        .text("強度")
+                        .text(tr("強度"))
                         .step_by(1.0)
                         .suffix("%"),
                 )
@@ -9640,7 +9704,7 @@ fn draw_colorize_settings(
             ui.separator();
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("カラー化プリセット")
+                egui::RichText::new(tr("カラー化プリセット"))
                     .size(SECTION_FONT)
                     .color(ui.visuals().text_color()),
             );
@@ -9650,7 +9714,7 @@ fn draw_colorize_settings(
                 ColorizePalette::Custom,
             ] {
                 if ui
-                    .radio_value(&mut params.colorize.palette, palette, palette.label())
+                    .radio_value(&mut params.colorize.palette, palette, tr(palette.label()))
                     .changed()
                 {
                     changed = true;
@@ -9663,13 +9727,13 @@ fn draw_colorize_settings(
             if params.colorize.palette == ColorizePalette::Custom {
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("制御点（暗部 → 明部）")
+                    egui::RichText::new(tr("制御点（暗部 → 明部）"))
                         .size(SECTION_FONT)
                         .color(ui.visuals().text_color()),
                 )
-                .on_hover_text(
+                .on_hover_text(tr(
                     "各色の「強さ」が、その色の担当範囲と隣接色への補間カーブを決めます。",
-                );
+                ));
                 let mut remove_index = None;
                 let mut move_action = None;
                 let point_count = params.colorize.control_points.len();
@@ -9680,7 +9744,7 @@ fn draw_colorize_settings(
                         if ui.color_edit_button_srgb(&mut point.color).changed() {
                             changed = true;
                         }
-                        let strength_label = ui.label("強さ");
+                        let strength_label = ui.label(tr("強さ"));
                         let response = ui.add(
                             egui::DragValue::new(&mut point.strength)
                                 .range(0.0..=10.0)
@@ -9705,7 +9769,7 @@ fn draw_colorize_settings(
                         }
                         if ui
                             .add_enabled(point_count > 2, egui::Button::new("×").small())
-                            .on_hover_text("この制御点を削除")
+                            .on_hover_text(tr("この制御点を削除"))
                             .clicked()
                         {
                             remove_index = Some(index);
@@ -9722,7 +9786,7 @@ fn draw_colorize_settings(
                 if ui
                     .add_enabled(
                         params.colorize.control_points.len() < 10,
-                        egui::Button::new("＋ 制御点を追加").small(),
+                        egui::Button::new(tr("＋ 制御点を追加")).small(),
                     )
                     .clicked()
                 {
@@ -9742,11 +9806,11 @@ fn draw_colorize_settings(
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label("元画像の明るさを保持");
+                ui.label(tr("元画像の明るさを保持"));
                 if params.colorize.luminance_weight != 100
                     && ui
                         .small_button("↩")
-                        .on_hover_text("デフォルトの 100% に戻す")
+                        .on_hover_text(tr("デフォルトの 100% に戻す"))
                         .clicked()
                 {
                     params.colorize.luminance_weight = 100;
@@ -9757,11 +9821,11 @@ fn draw_colorize_settings(
             let response = ui.add(
                 PanelSlider::new(&mut luminance_weight, 0.0..=100.0)
                     .reset_to(100.0)
-                    .accessibility_label("元画像の明るさを保持")
+                    .accessibility_label(tr("元画像の明るさを保持"))
                     .step_by(1.0)
                     .suffix("%"),
             );
-            crate::ui_helpers::set_accessibility_label(&response, "元画像の明るさを保持");
+            crate::ui_helpers::set_accessibility_label(&response, tr("元画像の明るさを保持"));
             if response.changed() {
                 params.colorize.luminance_weight = luminance_weight as u8;
                 changed = true;
@@ -9772,21 +9836,25 @@ fn draw_colorize_settings(
             ui.separator();
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("スクリーントーン濃淡変換")
+                egui::RichText::new(tr("スクリーントーン濃淡変換"))
                     .size(SECTION_FONT)
                     .color(ui.visuals().text_color()),
             );
             for method in ToneDensityMethod::ALL {
                 if ui
-                    .radio_value(&mut params.colorize.tone_method, *method, method.label())
-                    .on_hover_text(method.description())
+                    .radio_value(
+                        &mut params.colorize.tone_method,
+                        *method,
+                        tr(method.label()),
+                    )
+                    .on_hover_text(tr(method.description()))
                     .changed()
                 {
                     changed = true;
                 }
             }
             ui.label(
-                egui::RichText::new(params.colorize.tone_method.description())
+                egui::RichText::new(tr(params.colorize.tone_method.description()))
                     .size(SECTION_FONT - 1.0)
                     .weak(),
             );
@@ -9803,11 +9871,11 @@ fn draw_colorize_settings(
             }
             if params.colorize.tone_method != ToneDensityMethod::Off {
                 ui.horizontal(|ui| {
-                    ui.label("検出スケール（長辺比）");
+                    ui.label(tr("検出スケール（長辺比）"));
                     if (params.colorize.tone_radius - 1.0).abs() > 0.001
                         && ui
                             .small_button("↩")
-                            .on_hover_text("デフォルトに戻す")
+                            .on_hover_text(tr("デフォルトに戻す"))
                             .clicked()
                     {
                         params.colorize.tone_radius = 1.0;
@@ -9818,7 +9886,7 @@ fn draw_colorize_settings(
                     .add(
                         PanelSlider::new(&mut params.colorize.tone_radius, 0.1..=4.0)
                             .reset_to(1.0)
-                            .accessibility_label("検出スケール（長辺比）")
+                            .accessibility_label(tr("検出スケール（長辺比）"))
                             .step_by(0.1)
                             .fixed_decimals(1),
                     )
@@ -9833,11 +9901,11 @@ fn draw_colorize_settings(
                 dragging |= response.dragged();
 
                 ui.horizontal(|ui| {
-                    ui.label("変換の強さ");
+                    ui.label(tr("変換の強さ"));
                     if params.colorize.tone_strength != 100
                         && ui
                             .small_button("↩")
-                            .on_hover_text("デフォルトに戻す")
+                            .on_hover_text(tr("デフォルトに戻す"))
                             .clicked()
                     {
                         params.colorize.tone_strength = 100;
@@ -9848,11 +9916,11 @@ fn draw_colorize_settings(
                 let response = ui.add(
                     PanelSlider::new(&mut strength, 0.0..=100.0)
                         .reset_to(100.0)
-                        .accessibility_label("変換の強さ")
+                        .accessibility_label(tr("変換の強さ"))
                         .step_by(1.0)
                         .suffix("%"),
                 );
-                crate::ui_helpers::set_accessibility_label(&response, "変換の強さ");
+                crate::ui_helpers::set_accessibility_label(&response, tr("変換の強さ"));
                 if response.changed() {
                     params.colorize.tone_strength = strength as u8;
                     changed = true;
@@ -10086,31 +10154,34 @@ fn draw_cvd_sim_controls(
     cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
     cvd_sim_severity_percent: &mut u8,
 ) -> bool {
-    ui.label(egui::RichText::new("色覚シミュレーション (表示のみ)").size(SECTION_FONT));
-    ui.checkbox(cvd_sim_enabled, "有効にする");
+    ui.label(egui::RichText::new(tr("色覚シミュレーション (表示のみ)")).size(SECTION_FONT));
+    ui.checkbox(cvd_sim_enabled, tr("有効にする"));
     let before_kind = *cvd_sim_kind;
     let kind_response = egui::ComboBox::from_id_salt("cvd_sim_kind")
-        .selected_text(cvd_sim_kind.label())
+        .selected_text(tr(cvd_sim_kind.label()))
         .show_ui(ui, |ui| {
             for kind in crate::cvd_sim::CvdSimKind::ALL {
-                ui.selectable_value(cvd_sim_kind, kind, kind.label());
+                ui.selectable_value(cvd_sim_kind, kind, tr(kind.label()));
             }
         });
-    crate::ui_helpers::set_accessibility_label(&kind_response.response, "色覚シミュレーションの型");
+    crate::ui_helpers::set_accessibility_label(
+        &kind_response.response,
+        tr("色覚シミュレーションの型"),
+    );
     let mut settings_changed = before_kind != *cvd_sim_kind;
     let severity = ui.add_enabled(
         *cvd_sim_kind != crate::cvd_sim::CvdSimKind::Achromat,
         PanelSlider::new(cvd_sim_severity_percent, 10..=100)
             .step_by(10.0)
-            .text("程度")
+            .text(tr("程度"))
             .suffix("%"),
     );
     // Persist the final drag value through the existing settings save boundary.
     settings_changed |= severity.drag_stopped() || (severity.changed() && !severity.dragged());
     ui.label(
-        egui::RichText::new(
+        egui::RichText::new(tr(
             "保存・書き出し・コピーには含まれません。見え方には個人差があり、目安です",
-        )
+        ))
         .size(SECTION_FONT - 1.0)
         .weak(),
     );
@@ -10220,7 +10291,7 @@ fn draw_sliders_for_owner(
         ui.spacing_mut().item_spacing.x = 3.0;
         for tab in crate::settings::AdjustmentSettingsTab::ALL {
             if ui
-                .selectable_label(*settings_tab == *tab, tab.label())
+                .selectable_label(*settings_tab == *tab, tr(tab.label()))
                 .clicked()
                 && *settings_tab != *tab
             {
@@ -10246,7 +10317,7 @@ fn draw_sliders_for_owner(
         ui.add_enabled_ui(!read_only_params, |ui| {
             // ── 補正モード ──
             ui.label(
-                egui::RichText::new("補正モード")
+                egui::RichText::new(tr("補正モード"))
                     .size(SECTION_FONT)
                     .color(ui.visuals().text_color()),
             );
@@ -10256,7 +10327,7 @@ fn draw_sliders_for_owner(
                 if ui
                     .radio(
                         params.auto_mode.is_none(),
-                        egui::RichText::new("手動").color(ui.visuals().text_color()),
+                        egui::RichText::new(tr("手動")).color(ui.visuals().text_color()),
                     )
                     .clicked()
                 {
@@ -10266,7 +10337,7 @@ fn draw_sliders_for_owner(
                 if ui
                     .radio(
                         params.auto_mode == Some(AutoMode::Auto),
-                        egui::RichText::new("自動補正").color(ui.visuals().text_color()),
+                        egui::RichText::new(tr("自動補正")).color(ui.visuals().text_color()),
                     )
                     .clicked()
                 {
@@ -10276,7 +10347,8 @@ fn draw_sliders_for_owner(
                 if ui
                     .radio(
                         params.auto_mode == Some(AutoMode::MangaCleanup),
-                        egui::RichText::new("モノクロ漫画補正").color(ui.visuals().text_color()),
+                        egui::RichText::new(tr("モノクロ漫画補正"))
+                            .color(ui.visuals().text_color()),
                     )
                     .clicked()
                 {
@@ -10291,7 +10363,7 @@ fn draw_sliders_for_owner(
 
             slider_with_reset!(
                 ui,
-                "明るさ",
+                tr("明るさ"),
                 &mut params.brightness,
                 -100.0..=100.0,
                 0.0_f32,
@@ -10301,7 +10373,7 @@ fn draw_sliders_for_owner(
             );
             slider_with_reset!(
                 ui,
-                "コントラスト",
+                tr("コントラスト"),
                 &mut params.contrast,
                 -100.0..=100.0,
                 0.0_f32,
@@ -10311,7 +10383,7 @@ fn draw_sliders_for_owner(
             );
             slider_log_with_reset!(
                 ui,
-                "ガンマ",
+                tr("ガンマ"),
                 &mut params.gamma,
                 0.2..=5.0,
                 0.01,
@@ -10322,7 +10394,7 @@ fn draw_sliders_for_owner(
             );
             slider_with_reset!(
                 ui,
-                "彩度",
+                tr("彩度"),
                 &mut params.saturation,
                 -100.0..=100.0,
                 0.0_f32,
@@ -10332,7 +10404,7 @@ fn draw_sliders_for_owner(
             );
             slider_with_reset!(
                 ui,
-                "色温度",
+                tr("色温度"),
                 &mut params.temperature,
                 -100.0..=100.0,
                 0.0_f32,
@@ -10346,7 +10418,7 @@ fn draw_sliders_for_owner(
             ui.add_space(4.0);
 
             ui.label(
-                egui::RichText::new("レベル補正")
+                egui::RichText::new(tr("レベル補正"))
                     .size(SECTION_FONT)
                     .color(ui.visuals().text_color()),
             );
@@ -10354,14 +10426,14 @@ fn draw_sliders_for_owner(
                 let mut bp = params.black_point as f32;
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("黒点")
+                        egui::RichText::new(tr("黒点"))
                             .size(SECTION_FONT)
                             .color(ui.visuals().text_color()),
                     );
                     if bp != 0.0 && !is_auto {
                         if ui
                             .small_button("↩")
-                            .on_hover_text("デフォルトに戻す")
+                            .on_hover_text(tr("デフォルトに戻す"))
                             .clicked()
                         {
                             bp = 0.0;
@@ -10372,14 +10444,14 @@ fn draw_sliders_for_owner(
                 });
                 let slider = PanelSlider::new(&mut bp, 0.0..=254.0)
                     .reset_to(0.0)
-                    .accessibility_label("黒点")
+                    .accessibility_label(tr("黒点"))
                     .step_by(1.0);
                 let r = if is_auto {
                     ui.add_enabled(false, slider)
                 } else {
                     ui.add(slider)
                 };
-                crate::ui_helpers::set_accessibility_label(&r, "黒点");
+                crate::ui_helpers::set_accessibility_label(&r, tr("黒点"));
                 if r.changed() {
                     params.black_point = bp as u8;
                     changed = true;
@@ -10392,14 +10464,14 @@ fn draw_sliders_for_owner(
                 let mut wp = params.white_point as f32;
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("白点")
+                        egui::RichText::new(tr("白点"))
                             .size(SECTION_FONT)
                             .color(ui.visuals().text_color()),
                     );
                     if wp != 255.0 && !is_auto {
                         if ui
                             .small_button("↩")
-                            .on_hover_text("デフォルトに戻す")
+                            .on_hover_text(tr("デフォルトに戻す"))
                             .clicked()
                         {
                             wp = 255.0;
@@ -10410,14 +10482,14 @@ fn draw_sliders_for_owner(
                 });
                 let slider = PanelSlider::new(&mut wp, 1.0..=255.0)
                     .reset_to(255.0)
-                    .accessibility_label("白点")
+                    .accessibility_label(tr("白点"))
                     .step_by(1.0);
                 let r = if is_auto {
                     ui.add_enabled(false, slider)
                 } else {
                     ui.add(slider)
                 };
-                crate::ui_helpers::set_accessibility_label(&r, "白点");
+                crate::ui_helpers::set_accessibility_label(&r, tr("白点"));
                 if r.changed() {
                     params.white_point = wp as u8;
                     changed = true;
@@ -10429,14 +10501,14 @@ fn draw_sliders_for_owner(
             {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("中間点")
+                        egui::RichText::new(tr("中間点"))
                             .size(SECTION_FONT)
                             .color(ui.visuals().text_color()),
                     );
                     if (params.midtone - 1.0).abs() > 0.001 && !is_auto {
                         if ui
                             .small_button("↩")
-                            .on_hover_text("デフォルトに戻す")
+                            .on_hover_text(tr("デフォルトに戻す"))
                             .clicked()
                         {
                             params.midtone = 1.0;
@@ -10446,7 +10518,7 @@ fn draw_sliders_for_owner(
                 });
                 let slider = PanelSlider::new(&mut params.midtone, 0.1..=10.0)
                     .reset_to(1.0)
-                    .accessibility_label("中間点")
+                    .accessibility_label(tr("中間点"))
                     .logarithmic(true)
                     .step_by(0.01);
                 let r = if is_auto {
@@ -10454,7 +10526,7 @@ fn draw_sliders_for_owner(
                 } else {
                     ui.add(slider)
                 };
-                crate::ui_helpers::set_accessibility_label(&r, "中間点");
+                crate::ui_helpers::set_accessibility_label(&r, tr("中間点"));
                 if r.changed() {
                     changed = true;
                 }
@@ -10479,18 +10551,19 @@ fn draw_sliders_for_owner(
         };
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(
-                egui::RichText::new(
-                    keymap
-                        .ui_cycle_label("AI ノイズ除去", &[(KeyAction::FsDenoiseCycle, "ON/OFF")]),
-                )
+                egui::RichText::new(keymap.ui_cycle_label(
+                    tr("AI ノイズ除去"),
+                    &[(KeyAction::FsDenoiseCycle, "ON/OFF")],
+                ))
                 .size(SECTION_FONT)
                 .color(ui.visuals().text_color()),
             );
             if let Some(limit) = ai_denoise_disabled_limit {
                 ui.label(
                     egui::RichText::new(crate::ui_helpers::processing_size_outside_note(&format!(
-                        "{} 未満",
-                        limit.label()
+                        "{} {}",
+                        tr(&limit.label()),
+                        tr("未満")
                     )))
                     .size(SECTION_FONT - 1.0)
                     .weak()
@@ -10500,10 +10573,10 @@ fn draw_sliders_for_owner(
             if !ai_feature_mode.allows_denoise() {
                 let note = match ai_feature_mode {
                     crate::settings::AiFeatureMode::Disabled => {
-                        "（AI機能なしではノイズ除去は実行されません）"
+                        tr("（AI機能なしではノイズ除去は実行されません）")
                     }
                     crate::settings::AiFeatureMode::Light => {
-                        "（軽量ではノイズ除去は実行されません。保存済み設定は保持されます）"
+                        tr("（軽量ではノイズ除去は実行されません。保存済み設定は保持されます）")
                     }
                     crate::settings::AiFeatureMode::HighQuality => "",
                 };
@@ -10523,7 +10596,7 @@ fn draw_sliders_for_owner(
                     ai_feature_mode.allows_denoise(),
                     egui::Checkbox::new(
                         &mut toggled,
-                        egui::RichText::new("JPEG ノイズ除去を適用")
+                        egui::RichText::new(tr("JPEG ノイズ除去を適用"))
                             .color(ui.visuals().text_color()),
                     ),
                 )
@@ -10540,11 +10613,11 @@ fn draw_sliders_for_owner(
 
             ui.label(
                 egui::RichText::new(keymap.ui_cycle_label(
-                    "AI アップスケール",
+                    tr("AI アップスケール"),
                     &[
-                        (KeyAction::FsAiModelNext, "次"),
-                        (KeyAction::FsAiModelPrev, "前"),
-                        (KeyAction::FsAiModelReset, "リセット"),
+                        (KeyAction::FsAiModelNext, tr("次")),
+                        (KeyAction::FsAiModelPrev, tr("前")),
+                        (KeyAction::FsAiModelReset, tr("リセット")),
                     ],
                 ))
                 .size(SECTION_FONT)
@@ -10553,10 +10626,12 @@ fn draw_sliders_for_owner(
             if let Some(limit) = ai_upscale_disabled_limit {
                 ui.label(
                     egui::RichText::new(format!(
-                        "通常のモデル: {}",
+                        "{} {}",
+                        tr("通常のモデル:"),
                         crate::ui_helpers::processing_size_outside_note(&format!(
-                            "{} 未満",
-                            limit.label()
+                            "{} {}",
+                            tr(&limit.label()),
+                            tr("未満")
                         ))
                     ))
                     .size(SECTION_FONT - 1.0)
@@ -10571,7 +10646,7 @@ fn draw_sliders_for_owner(
                 upscale_select_slots,
                 upscale_user_models,
             );
-            *model_management_requested |= ui.button("モデルを管理…").clicked();
+            *model_management_requested |= ui.button(tr("モデルを管理…")).clicked();
 
             *manga_request = crate::ui_mangajanai::draw_controls_with_users(
                 ui,
@@ -10594,7 +10669,7 @@ fn draw_sliders_for_owner(
                 let mut strength = params.smart_sharpen as f32;
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("シャープ化")
+                        egui::RichText::new(tr("シャープ化"))
                             .size(SECTION_FONT)
                             .color(ui.visuals().text_color()),
                     )
@@ -10608,7 +10683,7 @@ fn draw_sliders_for_owner(
                     if strength != 0.0
                         && ui
                             .small_button("↩")
-                            .on_hover_text("デフォルトに戻す")
+                            .on_hover_text(tr("デフォルトに戻す"))
                             .clicked()
                     {
                         strength = 0.0;
@@ -10627,7 +10702,7 @@ fn draw_sliders_for_owner(
                 );
                 if upscale_will_run {
                     ui.label(
-                        egui::RichText::new("（AI アップスケール実行時は適用されません）")
+                        egui::RichText::new(tr("（AI アップスケール実行時は適用されません）"))
                             .size(SECTION_FONT - 1.0)
                             .weak()
                             .italics(),
@@ -10636,10 +10711,10 @@ fn draw_sliders_for_owner(
                 let r = ui.add(
                     PanelSlider::new(&mut strength, 0.0..=100.0)
                         .reset_to(0.0)
-                        .accessibility_label("シャープ化")
+                        .accessibility_label(tr("シャープ化"))
                         .step_by(1.0),
                 );
-                crate::ui_helpers::set_accessibility_label(&r, "シャープ化");
+                crate::ui_helpers::set_accessibility_label(&r, tr("シャープ化"));
                 if r.changed() {
                     params.smart_sharpen = strength as u8;
                     changed = true;
@@ -10675,9 +10750,9 @@ fn draw_sliders_for_owner(
                     .color(ui.visuals().text_color()),
             );
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "登録した .cube LUT を最終表示・コピー・書き出しに適用します。",
-                )
+                ))
                 .size(SECTION_FONT - 1.0)
                 .weak(),
             );
@@ -10685,9 +10760,12 @@ fn draw_sliders_for_owner(
                 draw_image_creative_lut_combo(ui, &mut params.creative_lut.id, creative_luts);
             if let Some(id) = params.creative_lut.id {
                 ui.horizontal(|ui| {
-                    ui.label("適用量");
+                    ui.label(tr("適用量"));
                     if (params.creative_lut.strength - 1.0).abs() > 0.001
-                        && ui.small_button("↩").on_hover_text("100% に戻す").clicked()
+                        && ui
+                            .small_button("↩")
+                            .on_hover_text(tr("100% に戻す"))
+                            .clicked()
                     {
                         params.creative_lut.strength = 1.0;
                         changed = true;
@@ -10696,7 +10774,7 @@ fn draw_sliders_for_owner(
                 let response = ui.add(
                     PanelSlider::new(&mut params.creative_lut.strength, 0.0..=1.0)
                         .reset_to(1.0)
-                        .accessibility_label("適用量")
+                        .accessibility_label(tr("適用量"))
                         .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
                         .custom_parser(|text| {
                             text.trim_end_matches('%')
@@ -10706,26 +10784,26 @@ fn draw_sliders_for_owner(
                                 .map(|value| value / 100.0)
                         }),
                 );
-                crate::ui_helpers::set_accessibility_label(&response, "適用量");
+                crate::ui_helpers::set_accessibility_label(&response, tr("適用量"));
                 changed |= response.changed();
                 dragging |= response.dragged();
 
                 if let Some(error) = creative_lut_library.error(id) {
                     ui.label(
-                        egui::RichText::new(format!("LUTを読み込めません: {error}"))
+                        egui::RichText::new(format!("{} {error}", tr("LUTを読み込めません:")))
                             .size(SECTION_FONT - 1.0)
                             .color(ui.visuals().error_fg_color),
                     );
                 } else if creative_lut_library.get(Some(id)).is_none() {
                     ui.label(
-                        egui::RichText::new("LUTを読み込み中…")
+                        egui::RichText::new(tr("LUTを読み込み中…"))
                             .size(SECTION_FONT - 1.0)
                             .weak(),
                     );
                 }
             }
             ui.label(
-                egui::RichText::new("追加・削除: 環境設定 > 表示 > LUT")
+                egui::RichText::new(tr("追加・削除: 環境設定 > 表示 > LUT"))
                     .size(SECTION_FONT - 1.0)
                     .weak(),
             );
@@ -10750,11 +10828,11 @@ fn draw_sliders_for_owner(
 
             // ── 縮小表示とポストフィルタ (レトロ系 + 写真系エフェクト) ──
             ui.horizontal(|ui| {
-                ui.label("縮小時のなめらかさ");
+                ui.label(tr("縮小時のなめらかさ"));
                 if *downscale_smoothing_percent != crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
                     && ui
                         .small_button("↩")
-                        .on_hover_text("既定の 0% に戻す")
+                        .on_hover_text(tr("既定の 0% に戻す"))
                         .clicked()
                 {
                     *downscale_smoothing_percent = crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN;
@@ -10769,7 +10847,7 @@ fn draw_sliders_for_owner(
                             ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
                     )
                     .reset_to(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN)
-                    .accessibility_label("縮小時のなめらかさ")
+                    .accessibility_label(tr("縮小時のなめらかさ"))
                     .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
                     .suffix("%"),
                 )
@@ -10777,7 +10855,10 @@ fn draw_sliders_for_owner(
                     "縮小表示で網点やトーンのちらつきが気になるときに上げます。\n\
                  上げるほど細部は柔らかくなります",
                 );
-            crate::ui_helpers::set_accessibility_label(&smoothing_response, "縮小時のなめらかさ");
+            crate::ui_helpers::set_accessibility_label(
+                &smoothing_response,
+                tr("縮小時のなめらかさ"),
+            );
             if smoothing_response.dragged() {
                 dragging = true;
             }
@@ -10796,11 +10877,11 @@ fn draw_sliders_for_owner(
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(
                 egui::RichText::new(keymap.ui_cycle_label(
-                    "ポストフィルタ",
+                    tr("ポストフィルタ"),
                     &[
-                        (KeyAction::FsPostFilterNext, "次"),
-                        (KeyAction::FsPostFilterPrev, "前"),
-                        (KeyAction::FsPostFilterReset, "リセット"),
+                        (KeyAction::FsPostFilterNext, tr("次")),
+                        (KeyAction::FsPostFilterPrev, tr("前")),
+                        (KeyAction::FsPostFilterReset, tr("リセット")),
                     ],
                 ))
                 .size(SECTION_FONT)
@@ -10812,33 +10893,33 @@ fn draw_sliders_for_owner(
                     ui.label(egui::RichText::new(text).size(SECTION_FONT - 1.0).weak());
                 };
 
-                group_heading(ui, "── 基本 ──");
+                group_heading(ui, tr("── 基本 ──"));
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::None,
-                    PostFilter::None.display_label(),
+                    tr(PostFilter::None.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Nearest,
-                    PostFilter::Nearest.display_label(),
+                    tr(PostFilter::Nearest.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::UpscaleSharp,
-                    PostFilter::UpscaleSharp.display_label(),
+                    tr(PostFilter::UpscaleSharp.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::UpscaleAnime,
-                    PostFilter::UpscaleAnime.display_label(),
+                    tr(PostFilter::UpscaleAnime.display_label()),
                 );
                 if params.post_filter == PostFilter::UpscaleAnime
                     && let Some((_, limit)) = anime_upscale_disabled_limit
                 {
                     ui.label(
                         egui::RichText::new(crate::ui_helpers::processing_size_outside_note(
-                            &format!("長辺 {limit}px 以下"),
+                            &format!("{} {limit}px {}", tr("長辺"), tr("以下")),
                         ))
                         .size(SECTION_FONT - 1.0)
                         .weak()
@@ -10848,201 +10929,201 @@ fn draw_sliders_for_owner(
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::UpscalePixelArt,
-                    PostFilter::UpscalePixelArt.display_label(),
+                    tr(PostFilter::UpscalePixelArt.display_label()),
                 );
                 ui.separator();
                 group_heading(ui, "── CRT ──");
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::CrtSimple,
-                    PostFilter::CrtSimple.display_label(),
+                    tr(PostFilter::CrtSimple.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::CrtFull,
-                    PostFilter::CrtFull.display_label(),
+                    tr(PostFilter::CrtFull.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::CrtArcade,
-                    PostFilter::CrtArcade.display_label(),
+                    tr(PostFilter::CrtArcade.display_label()),
                 );
                 ui.separator();
-                group_heading(ui, "── 減色・ディザ (色数昇順) ──");
+                group_heading(ui, tr("── 減色・ディザ (色数昇順) ──"));
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Dither1bit,
-                    PostFilter::Dither1bit.display_label(),
+                    tr(PostFilter::Dither1bit.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::GameBoy,
-                    PostFilter::GameBoy.display_label(),
+                    tr(PostFilter::GameBoy.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Pc98,
-                    PostFilter::Pc98.display_label(),
+                    tr(PostFilter::Pc98.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::GameGear,
-                    PostFilter::GameGear.display_label(),
+                    tr(PostFilter::GameGear.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Famicom,
-                    PostFilter::Famicom.display_label(),
+                    tr(PostFilter::Famicom.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::MegaDrive,
-                    PostFilter::MegaDrive.display_label(),
+                    tr(PostFilter::MegaDrive.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Msx2Plus,
-                    PostFilter::Msx2Plus.display_label(),
+                    tr(PostFilter::Msx2Plus.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Sfc,
-                    PostFilter::Sfc.display_label(),
+                    tr(PostFilter::Sfc.display_label()),
                 );
                 ui.separator();
-                group_heading(ui, "── CRT × 非液晶機種 ──");
+                group_heading(ui, tr("── CRT × 非液晶機種 ──"));
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::ComboFamicomCrt,
-                    PostFilter::ComboFamicomCrt.display_label(),
+                    tr(PostFilter::ComboFamicomCrt.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::ComboPc98Crt,
-                    PostFilter::ComboPc98Crt.display_label(),
+                    tr(PostFilter::ComboPc98Crt.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::ComboMsx2PlusCrt,
-                    PostFilter::ComboMsx2PlusCrt.display_label(),
+                    tr(PostFilter::ComboMsx2PlusCrt.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::ComboMegaDriveCrt,
-                    PostFilter::ComboMegaDriveCrt.display_label(),
+                    tr(PostFilter::ComboMegaDriveCrt.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::ComboSfcCrt,
-                    PostFilter::ComboSfcCrt.display_label(),
+                    tr(PostFilter::ComboSfcCrt.display_label()),
                 );
                 ui.separator();
-                group_heading(ui, "── カラーグレーディング ──");
+                group_heading(ui, tr("── カラーグレーディング ──"));
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Sepia,
-                    PostFilter::Sepia.display_label(),
+                    tr(PostFilter::Sepia.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::MonoNeutral,
-                    PostFilter::MonoNeutral.display_label(),
+                    tr(PostFilter::MonoNeutral.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::MonoCool,
-                    PostFilter::MonoCool.display_label(),
+                    tr(PostFilter::MonoCool.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::MonoWarm,
-                    PostFilter::MonoWarm.display_label(),
+                    tr(PostFilter::MonoWarm.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::WarmTone,
-                    PostFilter::WarmTone.display_label(),
+                    tr(PostFilter::WarmTone.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::CoolTone,
-                    PostFilter::CoolTone.display_label(),
+                    tr(PostFilter::CoolTone.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::TealOrange,
-                    PostFilter::TealOrange.display_label(),
+                    tr(PostFilter::TealOrange.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::KodakPortra,
-                    PostFilter::KodakPortra.display_label(),
+                    tr(PostFilter::KodakPortra.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::FujiVelvia,
-                    PostFilter::FujiVelvia.display_label(),
+                    tr(PostFilter::FujiVelvia.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::BleachBypass,
-                    PostFilter::BleachBypass.display_label(),
+                    tr(PostFilter::BleachBypass.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::CrossProcess,
-                    PostFilter::CrossProcess.display_label(),
+                    tr(PostFilter::CrossProcess.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Vintage,
-                    PostFilter::Vintage.display_label(),
+                    tr(PostFilter::Vintage.display_label()),
                 );
                 ui.separator();
-                group_heading(ui, "── アナログフィルム ──");
+                group_heading(ui, tr("── アナログフィルム ──"));
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::FilmGrain,
-                    PostFilter::FilmGrain.display_label(),
+                    tr(PostFilter::FilmGrain.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Vignette,
-                    PostFilter::Vignette.display_label(),
+                    tr(PostFilter::Vignette.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::LightLeak,
-                    PostFilter::LightLeak.display_label(),
+                    tr(PostFilter::LightLeak.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::SoftFocus,
-                    PostFilter::SoftFocus.display_label(),
+                    tr(PostFilter::SoftFocus.display_label()),
                 );
                 ui.separator();
-                group_heading(ui, "── 絵画・描画風 ──");
+                group_heading(ui, tr("── 絵画・描画風 ──"));
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Halftone,
-                    PostFilter::Halftone.display_label(),
+                    tr(PostFilter::Halftone.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::OilPaint,
-                    PostFilter::OilPaint.display_label(),
+                    tr(PostFilter::OilPaint.display_label()),
                 );
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Sketch,
-                    PostFilter::Sketch.display_label(),
+                    tr(PostFilter::Sketch.display_label()),
                 );
                 ui.separator();
-                group_heading(ui, "── 実用 ──");
+                group_heading(ui, tr("── 実用 ──"));
                 ui.radio_value(
                     &mut params.post_filter,
                     PostFilter::Sharpen,
-                    PostFilter::Sharpen.display_label(),
+                    tr(PostFilter::Sharpen.display_label()),
                 );
             }
             if params.post_filter != before_pf {
@@ -11065,9 +11146,9 @@ fn draw_image_creative_lut_combo(
         .map(|entry| entry.name.as_str())
         .unwrap_or_else(|| {
             if selected_id.is_some() {
-                "（未登録）"
+                tr("（未登録）")
             } else {
-                "なし"
+                tr("なし")
             }
         });
     let before = *selected_id;
@@ -11078,16 +11159,16 @@ fn draw_image_creative_lut_combo(
         .popup_style(crate::os_theme::dark_popup_style(ui.ctx()))
         .show_ui(ui, |ui| {
             crate::os_theme::apply_dark_ui(ui);
-            ui.selectable_value(selected_id, None, "なし");
+            ui.selectable_value(selected_id, None, tr("なし"));
             for entry in creative_luts {
                 let label = if entry.is_builtin() {
-                    format!("プリセット: {}", entry.name)
+                    format!("{} {}", tr("プリセット:"), entry.name)
                 } else {
                     entry.name.clone()
                 };
                 let hover = entry
                     .builtin
-                    .map(|builtin| builtin.description().to_owned())
+                    .map(|builtin| tr_owned(builtin.description()))
                     .unwrap_or_else(|| entry.path.display().to_string());
                 ui.selectable_value(selected_id, Some(entry.id), label)
                     .on_hover_text(hover);
@@ -11312,7 +11393,7 @@ fn draw_bookmark_title_edit(
     let response = crate::ime_focus::add_singleline(ui, title, Some(request_focus), |edit| {
         edit.id(book_bookmark_title_edit_widget_id(bookmark_id))
             .desired_width(available_width)
-            .hint_text("未設定")
+            .hint_text(tr("未設定"))
             .return_key(None::<egui::KeyboardShortcut>)
     });
     let submit = response.has_focus() && enter_pressed;
@@ -15101,7 +15182,7 @@ impl App {
         }
         let Some(path) = rfd::FileDialog::new()
             .add_filter("3D LUT (.cube)", &["cube"])
-            .set_title("3D LUTを選択")
+            .set_title(tr("3D LUTを選択"))
             .pick_file()
         else {
             return;
@@ -15575,7 +15656,8 @@ impl App {
                 egui::Color32::from_rgba_unmultiplied(255, 255, 255, 70),
             ));
         crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Window::new("補正レイヤーを追加")
+            egui::Window::new(tr("補正レイヤーを追加"))
+                .id(egui::Id::unique("補正レイヤーを追加"))
                 .drag_area(egui::WindowDrag::Anywhere)
                 .order(egui::Order::Debug)
                 .frame(dialog_frame)
@@ -15589,7 +15671,7 @@ impl App {
                     crate::os_theme::apply_dark_ui(ui);
                     ui.label(
                     egui::RichText::new(
-                        "使いたいマスク種類を選んでください。クリックするとレイヤーを追加します。",
+                        tr("使いたいマスク種類を選んでください。クリックするとレイヤーを追加します。"),
                     )
                     .size(11.0)
                     .weak(),
@@ -15598,7 +15680,7 @@ impl App {
                     local_adjust_picker_scroll_area(ui).show(ui, |ui| {
                         for group in MASK_GROUPS {
                             ui.label(
-                                egui::RichText::new(group.title)
+                                egui::RichText::new(tr(group.title))
                                     .size(13.0)
                                     .strong()
                                     .color(egui::Color32::WHITE),
@@ -15610,7 +15692,7 @@ impl App {
                                         .add_sized(
                                             LOCAL_ADJUST_MASK_PICKER_BUTTON_SIZE,
                                             egui::Button::new(
-                                                egui::RichText::new(kind.label())
+                                                egui::RichText::new(tr(kind.label()))
                                                     .size(12.0)
                                                     .strong(),
                                             )
@@ -15626,7 +15708,7 @@ impl App {
                         }
                         let (w, h) = image_dims;
                         ui.label(
-                            egui::RichText::new(format!("対象画像: {} x {}", w.max(1), h.max(1)))
+                            egui::RichText::new(format!("{} {} x {}", tr("対象画像:"), w.max(1), h.max(1)))
                                 .size(10.0)
                                 .weak(),
                         );
@@ -15668,7 +15750,8 @@ impl App {
                 egui::Color32::from_rgba_unmultiplied(255, 255, 255, 70),
             ));
         crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Window::new("マスク種類変更")
+            egui::Window::new(tr("マスク種類変更"))
+                .id(egui::Id::unique("マスク種類変更"))
                 .drag_area(egui::WindowDrag::Anywhere)
                 .order(egui::Order::Debug)
                 .frame(dialog_frame)
@@ -15680,11 +15763,11 @@ impl App {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     crate::os_theme::apply_dark_ui(ui);
-                    ui.checkbox(&mut keep_manual_override, "追加/削除マスクを維持");
+                    ui.checkbox(&mut keep_manual_override, tr("追加/削除マスクを維持"));
                     ui.label(
-                        egui::RichText::new(
+                        egui::RichText::new(tr(
                             "加工内容は残したまま、選択中レイヤーのベースマスクだけを変更します。",
-                        )
+                        ))
                         .size(11.0)
                         .weak(),
                     );
@@ -15692,7 +15775,7 @@ impl App {
                     local_adjust_picker_scroll_area(ui).show(ui, |ui| {
                         for group in MASK_GROUPS {
                             ui.label(
-                                egui::RichText::new(group.title)
+                                egui::RichText::new(tr(group.title))
                                     .size(13.0)
                                     .strong()
                                     .color(egui::Color32::WHITE),
@@ -15706,7 +15789,7 @@ impl App {
                                             ui.add_sized(
                                                 LOCAL_ADJUST_MASK_PICKER_BUTTON_SIZE,
                                                 egui::Button::new(
-                                                    egui::RichText::new(kind.label())
+                                                    egui::RichText::new(tr(kind.label()))
                                                         .size(12.0)
                                                         .strong(),
                                                 )
@@ -15715,7 +15798,7 @@ impl App {
                                         })
                                         .inner
                                         .on_hover_text(if is_current {
-                                            "現在のマスク種類です。"
+                                            tr("現在のマスク種類です。")
                                         } else {
                                             kind.description()
                                         });
@@ -15819,25 +15902,25 @@ impl App {
                 });
         let local_adjust_render_ready = self.current_local_adjust_texture(fs_idx).is_some();
         let local_adjust_status = if segmentation_pending {
-            "マスク生成中...".to_string()
+            tr_owned("マスク生成中...")
         } else if self.local_adjust_lut_pending.is_some() {
-            "LUT読み込み中...".to_string()
+            tr_owned("LUT読み込み中...")
         } else if layers.is_empty() {
-            "補正レイヤーなし".to_string()
+            tr_owned("補正レイヤーなし")
         } else {
-            format!("補正レイヤー {}件", layers.len())
+            format!("{} {}{}", tr("補正レイヤー"), layers.len(), tr("件"))
         };
         let (local_adjust_indicator, local_adjust_indicator_color) = if segmentation_pending
             || self.local_adjust_lut_pending.is_some()
             || local_adjust_render_pending
         {
-            ("処理中", egui::Color32::from_rgb(255, 210, 90))
+            (tr("処理中"), egui::Color32::from_rgb(255, 210, 90))
         } else if active_local_adjust_layers && local_adjust_render_ready {
-            ("反映済", egui::Color32::from_rgb(120, 220, 150))
+            (tr("反映済"), egui::Color32::from_rgb(120, 220, 150))
         } else if active_local_adjust_layers {
-            ("待機中", egui::Color32::from_rgb(255, 210, 90))
+            (tr("待機中"), egui::Color32::from_rgb(255, 210, 90))
         } else {
-            ("待機", egui::Color32::from_gray(165))
+            (tr("待機"), egui::Color32::from_gray(165))
         };
         // 被写体マットモデル (編集用追加パック) の有無。毎フレーム I/O を避けるため
         // App キャッシュ (subject_matte_path) を読むだけ (install/uninstall で更新される)。
@@ -15925,7 +16008,7 @@ impl App {
 
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new("補正レイヤー")
+                                egui::RichText::new(tr("補正レイヤー"))
                                     .size(15.0)
                                     .strong()
                                     .color(egui::Color32::WHITE),
@@ -15951,7 +16034,7 @@ impl App {
                                     if close_resp.clicked() {
                                         close_clicked = true;
                                     }
-                                    close_resp.on_hover_text("閉じる");
+                                    close_resp.on_hover_text(tr("閉じる"));
                                 },
                             );
                         });
@@ -16012,7 +16095,7 @@ impl App {
                                                         self.raw_edit_target_gate(left),
                                                         egui::Button::selectable(
                                                             is_left,
-                                                            "左ページ",
+                                                            tr("左ページ"),
                                                         ),
                                                     )
                                                     .clicked()
@@ -16024,7 +16107,7 @@ impl App {
                                                         self.raw_edit_target_gate(right),
                                                         egui::Button::selectable(
                                                             !is_left,
-                                                            "右ページ",
+                                                            tr("右ページ"),
                                                         ),
                                                     )
                                                     .clicked()
@@ -16034,13 +16117,14 @@ impl App {
                                             });
                                             ui.label(
                                                 egui::RichText::new(format!(
-                                                    "対象: {}",
+                                                    "{} {}",
+                                                    tr("対象:"),
                                                     if fs_idx == left {
-                                                        "左ページ"
+                                                        tr("左ページ")
                                                     } else if fs_idx == right {
-                                                        "右ページ"
+                                                        tr("右ページ")
                                                     } else {
-                                                        "現在ページ"
+                                                        tr("現在ページ")
                                                     }
                                                 ))
                                                 .size(11.0)
@@ -16131,7 +16215,7 @@ impl App {
                                         self.mask_detect_available(
                                             crate::app::MaskDetectTool::LocalAdjust,
                                         ),
-                                        egui::Button::new("自動検出…"),
+                                        egui::Button::new(tr("自動検出…")),
                                     );
                                     #[cfg(test)]
                                     {
@@ -16188,9 +16272,9 @@ impl App {
                                     );
                                 } else {
                                     ui.label(
-                                        egui::RichText::new(
+                                        egui::RichText::new(tr(
                                             "左側のレイヤーパネルからレイヤーを追加してください。",
-                                        )
+                                        ))
                                         .size(11.0)
                                         .weak(),
                                     );
@@ -16365,12 +16449,12 @@ impl App {
     ) {
         if self.current_book_identity(fs_idx).is_none() {
             ui.add_space(12.0);
-            ui.label("この画像は本のブックマーク対象ではありません。");
+            ui.label(tr("この画像は本のブックマーク対象ではありません。"));
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "製本、画像のみフォルダ本、ZIP・PDF・対応アーカイブで利用できます。",
-                )
+                ))
                 .small()
                 .color(egui::Color32::from_gray(170)),
             );
@@ -16389,18 +16473,22 @@ impl App {
             .collect();
         self.ensure_bookmark_panel_thumbnails(&thumb_indices);
 
-        let add_tooltip = self
-            .keymap
-            .chord_list_bracket_label("現在ページをブックマークに追加", KeyAction::FsBookBookmark);
+        let add_tooltip = self.keymap.chord_list_bracket_label(
+            tr("現在ページをブックマークに追加"),
+            KeyAction::FsBookBookmark,
+        );
         let empty_hint = match self.keymap.first_chord_label(KeyAction::FsBookBookmark) {
             Some(shortcut) => {
-                format!("{shortcut} キーまたは上の追加ボタンで現在ページを追加できます。")
+                format!(
+                    "{shortcut} {}",
+                    tr("キーまたは上の追加ボタンで現在ページを追加できます。")
+                )
             }
-            None => "上の追加ボタンで現在ページを追加できます。".to_string(),
+            None => tr_owned("上の追加ボタンで現在ページを追加できます。"),
         };
         let mut add_requested = false;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("この本のブックマーク").strong());
+            ui.label(egui::RichText::new(tr("この本のブックマーク")).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add_response = ui.add_sized(egui::vec2(24.0, 20.0), egui::Button::new(""));
                 crate::ui_fullscreen::draw_icons::draw_bookmark_icon(
@@ -16410,7 +16498,7 @@ impl App {
                     egui::Color32::from_rgb(255, 220, 82),
                 );
                 add_requested = add_response.on_hover_text(&add_tooltip).clicked();
-                ui.label(format!("{} 件", rows.len()));
+                ui.label(format!("{} {}", rows.len(), tr("件")));
             });
         });
         if add_requested {
@@ -16420,13 +16508,13 @@ impl App {
         if self.current_book_bookmarks_request.is_some() && rows.is_empty() {
             ui.add_space(12.0);
             ui.spinner();
-            ui.label("読み込み中…");
+            ui.label(tr("読み込み中…"));
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
         if rows.is_empty() {
             ui.add_space(12.0);
-            ui.label("ブックマークはまだありません。");
+            ui.label(tr("ブックマークはまだありません。"));
             ui.label(
                 egui::RichText::new(empty_hint)
                     .small()
@@ -16536,15 +16624,15 @@ impl App {
                                         control_clicked = true;
                                     }
                                     ui.horizontal(|ui| {
-                                        if ui.small_button("保存").clicked() {
+                                        if ui.small_button(tr("保存")).clicked() {
                                             save_title = Some((bookmark.id, edit.title.clone()));
                                             control_clicked = true;
                                         }
-                                        if ui.small_button("名称なし").clicked() {
+                                        if ui.small_button(tr("名称なし")).clicked() {
                                             save_title = Some((bookmark.id, String::new()));
                                             control_clicked = true;
                                         }
-                                        if ui.small_button("キャンセル").clicked() {
+                                        if ui.small_button(tr("キャンセル")).clicked() {
                                             cancel_title_edit = true;
                                             control_clicked = true;
                                         }
@@ -16552,17 +16640,21 @@ impl App {
                                 } else {
                                     ui.label(
                                         egui::RichText::new(
-                                            bookmark.title.as_deref().unwrap_or("名称なし"),
+                                            bookmark
+                                                .title
+                                                .as_deref()
+                                                .unwrap_or_else(|| tr("名称なし")),
                                         )
                                         .strong(),
                                     );
                                 }
                                 ui.label(format!(
-                                    "{} ページ",
+                                    "{} {}",
                                     resolution
                                         .target_item_index
                                         .unwrap_or(bookmark.page_index_hint)
-                                        .saturating_add(1)
+                                        .saturating_add(1),
+                                    tr("ページ")
                                 ));
                                 ui.label(
                                     egui::RichText::new(bookmark.page_identity.display_name())
@@ -16572,9 +16664,9 @@ impl App {
                                     ui.label(
                                         egui::RichText::new(
                                             if self.composition_hides_bookmark(bookmark) {
-                                                "本の構成で非表示になっています"
+                                                tr("本の構成で非表示になっています")
                                             } else {
-                                                "ページが見つかりません"
+                                                tr("ページが見つかりません")
                                             },
                                         )
                                         .small()
@@ -16583,7 +16675,7 @@ impl App {
                                 }
                                 if title_edit.as_ref().map(|edit| edit.id) != Some(bookmark.id) {
                                     ui.horizontal(|ui| {
-                                        if ui.small_button("名前を編集").clicked() {
+                                        if ui.small_button(tr("名前を編集")).clicked() {
                                             start_title_edit =
                                                 Some(crate::app::BookBookmarkTitleEdit {
                                                     focus_viewport: ctx.viewport_id(),
@@ -16596,7 +16688,7 @@ impl App {
                                                 });
                                             control_clicked = true;
                                         }
-                                        if ui.small_button("削除").clicked() {
+                                        if ui.small_button(tr("削除")).clicked() {
                                             remove_id = Some(bookmark.id);
                                             control_clicked = true;
                                         }
@@ -16708,7 +16800,7 @@ impl App {
 
     pub(crate) fn adjustment_standard_label(&self, standard: AdjustmentStandard) -> String {
         let scope = match standard {
-            AdjustmentStandard::BookPageFixed => return "標準（本の無補正）".to_owned(),
+            AdjustmentStandard::BookPageFixed => return tr_owned("標準（本の無補正）"),
             AdjustmentStandard::Writable(scope) => scope,
         };
         let favorite_name = match scope {
@@ -16797,7 +16889,8 @@ impl App {
         let mut confirmed = false;
         let mut canceled = false;
         crate::os_theme::with_dark_context_style(ctx, || {
-            egui::Window::new("このお気に入りの標準設定が削除されます")
+            egui::Window::new(tr("このお気に入りの標準設定が削除されます"))
+                .id(egui::Id::unique("このお気に入りの標準設定が削除されます"))
                 .drag_area(egui::WindowDrag::Anywhere)
                 .order(egui::Order::Debug)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -16806,11 +16899,18 @@ impl App {
                 .show(ctx, |ui| {
                     crate::os_theme::apply_dark_ui(ui);
                     ui.set_min_width(420.0);
-                    ui.label(format!(
-                        "お気に入り「{}」の標準設定を解除します。",
-                        pending.favorite_name
-                    ));
-                    ui.label("このお気に入りの標準設定が削除されます");
+                    ui.label(if current_language() == UiLanguage::Korean {
+                        format!(
+                            "즐겨찾기 ‘{}’의 기본 설정을 해제합니다.",
+                            pending.favorite_name
+                        )
+                    } else {
+                        format!(
+                            "お気に入り「{}」の標準設定を解除します。",
+                            pending.favorite_name
+                        )
+                    });
+                    ui.label(tr("このお気に入りの標準設定が削除されます"));
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
@@ -16818,7 +16918,7 @@ impl App {
                         if ui.button("OK").clicked() {
                             confirmed = true;
                         }
-                        if ui.button("キャンセル").clicked() {
+                        if ui.button(tr("キャンセル")).clicked() {
                             canceled = true;
                         }
                     });
@@ -16867,7 +16967,7 @@ impl App {
             painter.text(
                 tab_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                tab.label(),
+                tr(tab.label()),
                 egui::FontId::proportional(11.0),
                 egui::Color32::from_gray(200),
             );
@@ -17084,7 +17184,7 @@ impl App {
             let (raw_edit_target, _) = self.plan_page_edit_pivot(fs_root_idx);
             let edit_tool_disabled_reason = edit_tool_disabled_reason.or_else(|| {
                 (!self.raw_edit_target_gate(raw_edit_target))
-                    .then_some("RAW の現像が終わると編集できます")
+                    .then_some(tr("RAW の現像が終わると編集できます"))
             });
             let can_start_edit_tool = can_overlay_edit && edit_tool_disabled_reason.is_none();
             let sns_split_rotation = if can_overlay_edit {
@@ -17156,7 +17256,7 @@ impl App {
                 false,
                 &self
                     .keymap
-                    .ui_action_parenthesis_label("消しゴム", KeyAction::FsEraseMode),
+                    .ui_action_parenthesis_label(tr("消しゴム"), KeyAction::FsEraseMode),
                 edit_tool_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_eraser_icon,
             );
@@ -17165,7 +17265,7 @@ impl App {
             }
 
             let local_adjust_tooltip = self.keymap.first_chord_action_label(
-                "補正レイヤー",
+                tr("補正レイヤー"),
                 crate::keymap::KeyAction::FsLocalAdjustMode,
             );
             let local_adjust_resp = draw_header_icon_button(
@@ -17190,7 +17290,7 @@ impl App {
                 false,
                 &self
                     .keymap
-                    .ui_action_parenthesis_label("隠蔽加工", KeyAction::FsConcealMode),
+                    .ui_action_parenthesis_label(tr("隠蔽加工"), KeyAction::FsConcealMode),
                 edit_tool_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_mosaic_icon,
             );
@@ -17204,7 +17304,7 @@ impl App {
                 "adjust_panel_crop_btn",
                 can_start_edit_tool,
                 false,
-                "切り取り",
+                tr("切り取り"),
                 edit_tool_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_crop_icon,
             );
@@ -17220,7 +17320,7 @@ impl App {
                 false,
                 &self
                     .keymap
-                    .ui_action_parenthesis_label("テキスト注釈", KeyAction::FsTextMode),
+                    .ui_action_parenthesis_label(tr("テキスト注釈"), KeyAction::FsTextMode),
                 edit_tool_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_text_icon,
             );
@@ -17234,7 +17334,7 @@ impl App {
                 "adjust_panel_export_btn",
                 can_export,
                 false,
-                "エクスポート",
+                tr("エクスポート"),
                 export_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_export_icon,
             );
@@ -17248,7 +17348,7 @@ impl App {
                 "adjust_panel_sns_split_btn",
                 can_start_sns_split,
                 false,
-                "SNS 分割",
+                tr("SNS 分割"),
                 sns_split_disabled_reason,
                 crate::ui_fullscreen::draw_icons::draw_sns_split_icon,
             );
@@ -17553,15 +17653,15 @@ impl App {
                             let same = self.effective_params(left) == self.effective_params(right);
                             ui.horizontal(|ui| {
                                 let is_left = fs_idx == left;
-                                if ui.add_enabled(self.raw_edit_target_gate(left), egui::Button::selectable(is_left, "左ページ")).clicked() {
+                                if ui.add_enabled(self.raw_edit_target_gate(left), egui::Button::selectable(is_left, tr("左ページ"))).clicked() {
                                     self.adjust_spread_target = Some(AdjustSpreadTarget::Left);
                                 }
                                 let copy_l = ui
                                     .add_enabled(!same, egui::Button::new("←").small())
                                     .on_hover_text(if same {
-                                        "左右の補正値が同一です"
+                                        tr("左右の補正値が同一です")
                                     } else {
-                                        "右ページの設定を左ページへコピー"
+                                        tr("右ページの設定を左ページへコピー")
                                     });
                                 if copy_l.clicked() {
                                     self.copy_spread_adjust(right, left);
@@ -17569,14 +17669,14 @@ impl App {
                                 let copy_r = ui
                                     .add_enabled(!same, egui::Button::new("→").small())
                                     .on_hover_text(if same {
-                                        "左右の補正値が同一です"
+                                        tr("左右の補正値が同一です")
                                     } else {
-                                        "左ページの設定を右ページへコピー"
+                                        tr("左ページの設定を右ページへコピー")
                                     });
                                 if copy_r.clicked() {
                                     self.copy_spread_adjust(left, right);
                                 }
-                                if ui.add_enabled(self.raw_edit_target_gate(right), egui::Button::selectable(!is_left, "右ページ")).clicked() {
+                                if ui.add_enabled(self.raw_edit_target_gate(right), egui::Button::selectable(!is_left, tr("右ページ"))).clicked() {
                                     self.adjust_spread_target = Some(AdjustSpreadTarget::Right);
                                 }
                             });
@@ -17594,7 +17694,7 @@ impl App {
                             scope_selection_clicked = Some(AdjustScopeSelection::Standard);
                         }
                         if standard == AdjustmentStandard::BookPageFixed {
-                            standard_radio.on_hover_text("このフォルダは本棚 (環境設定 → 製本 → 本棚の保存先) のすぐ下にあるため、本のページとして扱います。本のページの標準は無補正で固定です。");
+                            standard_radio.on_hover_text(tr("このフォルダは本棚 (環境設定 → 製本 → 本棚の保存先) のすぐ下にあるため、本のページとして扱います。本のページの標準は無補正で固定です。"));
                         }
                         if let Some((_, favorite_name)) = fav_info.as_ref() {
                             let mut enabled = has_favorite_default;
@@ -17603,22 +17703,24 @@ impl App {
                                 let response = ui.add(egui::Checkbox::new(
                                     &mut enabled,
                                     egui::RichText::new(
-                                        "このお気に入り用に標準を分ける",
+                                        tr("このお気に入り用に標準を分ける"),
                                     )
                                     .size(12.0),
                                 ));
                                 if response.changed() {
                                     favorite_default_toggle = Some(enabled);
                                 }
-                                response.on_hover_text(format!(
-                                    "お気に入り「{favorite_name}」に、このお気に入り専用の標準設定を持たせます"
-                                ));
+                                response.on_hover_text(if current_language() == UiLanguage::Korean {
+                                    format!("즐겨찾기 ‘{favorite_name}’에 전용 기본 설정을 적용합니다")
+                                } else {
+                                    format!("お気に入り「{favorite_name}」に、このお気に入り専用の標準設定を持たせます")
+                                });
                             });
                         }
                         let page_radio = ui.radio_value(
                             &mut requested_scope_selection,
                             AdjustScopeSelection::Page,
-                            "このページ",
+                            tr("このページ"),
                         );
                         if page_radio.clicked() {
                             scope_selection_clicked = Some(AdjustScopeSelection::Page);
@@ -17630,39 +17732,44 @@ impl App {
                         if matches!(standard, AdjustmentStandard::Writable(AdjustmentStandardScope::Favorite(_)))
                             && ui
                                 .add(
-                                    egui::Button::new("共通の標準からコピー").min_size(wide),
+                                    egui::Button::new(tr("共通の標準からコピー")).min_size(wide),
                                 )
                                 .on_hover_text(
-                                    "共通の標準の内容を、この場所の標準へ複製します",
+                                    tr("共通の標準の内容を、この場所の標準へ複製します"),
                                 )
                                 .clicked()
                         {
                             copy_global_to_favorite_clicked = true;
                         }
 
-                        if ui.add(egui::Button::new(ADJUST_ALIGN_ALL_STANDARD_LABEL).min_size(wide))
-                            .on_hover_text(format!("このフォルダ/ZIP/PDF の全画像から個別設定を削除し、{standard_scope_label}に揃えます"))
+                        if ui.add(egui::Button::new(tr(ADJUST_ALIGN_ALL_STANDARD_LABEL)).min_size(wide))
+                            .on_hover_text(if current_language() == UiLanguage::Korean {
+                                format!("이 폴더/ZIP/PDF의 모든 이미지에서 개별 설정을 지우고 ‘{standard_scope_label}’ 값으로 맞춥니다")
+                            } else {
+                                format!("このフォルダ/ZIP/PDF の全画像から個別設定を削除し、{standard_scope_label}に揃えます")
+                            })
                             .clicked() {
                             align_all_standard_clicked = true;
                         }
                         if scope_selection_before == AdjustScopeSelection::Page {
                             if ui.add_enabled(has_override, egui::Button::new(self.keymap.clear_adjust_label(KeyAction::FsClearAdjust)).min_size(wide))
                                 .on_hover_text({
-                                    let keys = self.keymap.effective_chords(KeyAction::FsClearAdjust).iter().rev().map(|chord| chord.display_name()).collect::<Vec<_>>().join(" または ");
-                                    if keys.is_empty() { "このページの個別設定を削除し、標準値に戻す".to_owned() } else { format!("このページの個別設定を削除し、標準値に戻す ({keys})") }
+                                    let keys = self.keymap.effective_chords(KeyAction::FsClearAdjust).iter().rev().map(|chord| chord.display_name()).collect::<Vec<_>>().join(tr(" または "));
+                                    let hint = tr("このページの個別設定を削除し、標準値に戻す");
+                                    if keys.is_empty() { hint.to_owned() } else { format!("{hint} ({keys})") }
                                 })
                                 .clicked() {
                                 clear_page_clicked = true;
                             }
                             if matches!(standard, AdjustmentStandard::Writable(_))
-                                && ui.add(egui::Button::new("現在の設定値を標準に反映").min_size(wide))
-                                    .on_hover_text("現在のページに効いている補正値を、この場所の標準として保存します。このページの個別設定は標準と同じ内容になるため解除されます")
+                                && ui.add(egui::Button::new(tr("現在の設定値を標準に反映")).min_size(wide))
+                                    .on_hover_text(tr("現在のページに効いている補正値を、この場所の標準として保存します。このページの個別設定は標準と同じ内容になるため解除されます"))
                                     .clicked() {
                                 apply_current_to_standard_clicked = true;
                             }
                             ui.add_space(4.0);
-                            if ui.add(egui::Button::new(ADJUST_ALIGN_ALL_PAGE_LABEL).min_size(wide))
-                                .on_hover_text("このフォルダ/ZIP/PDF の全画像に、現在のページの補正値を適用します。各画像の標準と同じ値なら個別設定を解除し、違えば個別設定として保存します。個別設定になった画像は、その後の標準設定の変更を受けなくなります")
+                            if ui.add(egui::Button::new(tr(ADJUST_ALIGN_ALL_PAGE_LABEL)).min_size(wide))
+                                .on_hover_text(tr("このフォルダ/ZIP/PDF の全画像に、現在のページの補正値を適用します。各画像の標準と同じ値なら個別設定を解除し、違えば個別設定として保存します。個別設定になった画像は、その後の標準設定の変更を受けなくなります"))
                                 .clicked() {
                                 align_all_page_clicked = true;
                             }
@@ -17671,7 +17778,7 @@ impl App {
 
                         // ── スライダー群 ──
                         if read_only_standard {
-                            ui.label(BOOK_PAGE_STANDARD_EXPLANATION);
+                            ui.label(tr(BOOK_PAGE_STANDARD_EXPLANATION));
                         }
                         let mut slider_result = draw_sliders_for_owner(
                             &self.keymap,
@@ -17710,14 +17817,13 @@ impl App {
                         ui.add_space(4.0);
                         let reset_tooltip = match scope_selection_before {
                             AdjustScopeSelection::Standard => format!(
-                                "{standard_scope_label}のすべての補正値を初期値に戻します"
+                                "{standard_scope_label}{}", tr("のすべての補正値を初期値に戻します")
                             ),
                             AdjustScopeSelection::Page =>
-                                "このページのすべての補正値を初期値に戻します（標準に従わせるのではなく、無補正で固定します）"
-                                    .to_string(),
+                                tr_owned("このページのすべての補正値を初期値に戻します（標準に従わせるのではなく、無補正で固定します）"),
                         };
                         if ui
-                            .add_enabled(!read_only_standard, egui::Button::new("すべてリセット"))
+                            .add_enabled(!read_only_standard, egui::Button::new(tr("すべてリセット")))
                             .on_hover_text(reset_tooltip)
                             .clicked()
                         {
@@ -17731,7 +17837,7 @@ impl App {
                         ui.separator();
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new("画像補正保存スロット")
+                            egui::RichText::new(tr("画像補正保存スロット"))
                                 .size(11.0)
                                 .color(ui.visuals().text_color()),
                         );
@@ -17751,18 +17857,19 @@ impl App {
                                     name_resp.on_hover_text({
                                         let apply = [KeyAction::FsAdjustSlot1,KeyAction::FsAdjustSlot2,KeyAction::FsAdjustSlot3,KeyAction::FsAdjustSlot4,KeyAction::FsAdjustSlot5,KeyAction::FsAdjustSlot6,KeyAction::FsAdjustSlot7,KeyAction::FsAdjustSlot8,KeyAction::FsAdjustSlot9,KeyAction::FsAdjustSlot10][slot_idx];
                                         let standard = [KeyAction::FsAdjustSlotDefault1,KeyAction::FsAdjustSlotDefault2,KeyAction::FsAdjustSlotDefault3,KeyAction::FsAdjustSlotDefault4,KeyAction::FsAdjustSlotDefault5,KeyAction::FsAdjustSlotDefault6,KeyAction::FsAdjustSlotDefault7,KeyAction::FsAdjustSlotDefault8,KeyAction::FsAdjustSlotDefault9,KeyAction::FsAdjustSlotDefault10][slot_idx];
-                                        let first = self.keymap.ui_action_parenthesis_label(&format!("{} をこのページに適用", s.name), apply);
-                                        let second = self.keymap.ui_chord_label(standard).map(|key| format!("\n標準設定へ読み込む: {key}")).unwrap_or_default();
+                                        let first = self.keymap.ui_action_parenthesis_label(&format!("{} {}", s.name, tr("をこのページに適用")), apply);
+                                        let second = self.keymap.ui_chord_label(standard).map(|key| format!("\n{} {key}", tr("標準設定へ読み込む:"))).unwrap_or_default();
                                         format!("{first}{second}")
                                     });
                                 }
                                 if save_resp.clicked() {
                                     save_to_slot = Some(slot_idx);
                                 }
-                                save_resp.on_hover_text(format!(
-                                    "現在の設定をスロット{}に保存",
-                                    key_label
-                                ));
+                                save_resp.on_hover_text(if current_language() == UiLanguage::Korean {
+                                    format!("현재 설정을 슬롯 {key_label}에 저장")
+                                } else {
+                                    format!("現在の設定をスロット{}に保存", key_label)
+                                });
                             }
                         }
                         slider_result
@@ -17981,7 +18088,8 @@ impl App {
         let enter_pressed = self.dialog_enter_pressed(ctx);
         let escape_pressed = self.dialog_escape_pressed(ctx);
 
-        egui::Window::new("画像補正保存スロット名")
+        egui::Window::new(tr("画像補正保存スロット名"))
+            .id(egui::Id::unique("画像補正保存スロット名"))
             .drag_area(egui::WindowDrag::Anywhere)
             .collapsible(false)
             .resizable(false)
@@ -17989,11 +18097,15 @@ impl App {
             .open(&mut open)
             .show(ctx, |ui| {
                 let key_label = crate::adjustment::slot_key_label(slot_idx);
-                ui.label(format!("スロット {} に保存する名前を入力:", key_label));
+                ui.label(if current_language() == UiLanguage::Korean {
+                    format!("슬롯 {key_label}에 저장할 이름 입력:")
+                } else {
+                    format!("スロット {} に保存する名前を入力:", key_label)
+                });
                 ui.add_space(4.0);
                 let resp = crate::ime_focus::add_singleline(ui, &mut name_input, None, |edit| {
                     edit.desired_width(240.0)
-                        .hint_text("例: 漫画モノクロ / スキャン補正")
+                        .hint_text(tr("例: 漫画モノクロ / スキャン補正"))
                 });
                 if !resp.has_focus() && !resp.lost_focus() {
                     resp.request_focus();
@@ -18004,12 +18116,12 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(!name_input.trim().is_empty(), egui::Button::new("保存"))
+                        .add_enabled(!name_input.trim().is_empty(), egui::Button::new(tr("保存")))
                         .clicked()
                     {
                         confirmed = true;
                     }
-                    if ui.button("キャンセル").clicked() {
+                    if ui.button(tr("キャンセル")).clicked() {
                         canceled = true;
                     }
                 });

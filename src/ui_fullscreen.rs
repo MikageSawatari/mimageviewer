@@ -303,14 +303,24 @@ pub fn draw_progress_details_snapshot_fixture(ui: &mut egui::Ui) {
     egui::Frame::popup(ui.style())
         .fill(crate::ui_helpers::PROGRESS_BG_COLOR)
         .show(ui, |ui| {
-            draw_progress_prefetch_details(ui, "先読み AI", &indicator, indicator.tooltip_text());
             draw_progress_prefetch_details(
                 ui,
-                "AI 着色",
+                crate::i18n::tr("先読み AI"),
+                &indicator,
+                indicator.tooltip_text(),
+            );
+            draw_progress_prefetch_details(
+                ui,
+                crate::i18n::tr("AI 着色"),
                 &indicator,
                 ai_colorize_prefetch_tooltip(&indicator),
             );
-            draw_progress_prefetch_details(ui, "RAW 現像", &indicator, indicator.tooltip_text());
+            draw_progress_prefetch_details(
+                ui,
+                crate::i18n::tr("RAW 現像"),
+                &indicator,
+                indicator.tooltip_text(),
+            );
         });
 }
 
@@ -4951,7 +4961,7 @@ fn paint_fs_navigator_header(
         egui::Color32::from_rgba_unmultiplied(34, 38, 46, 245),
     );
     let mut title = egui::text::LayoutJob::single_section(
-        "ナビゲータ".to_owned(),
+        crate::i18n::tr_owned("ナビゲータ"),
         egui::TextFormat::simple(egui::FontId::proportional(12.0), egui::Color32::WHITE),
     );
     title.wrap =
@@ -5088,7 +5098,7 @@ fn paint_fs_page_wait_status(
     if fs_page_wait_indicator_visible(enabled, presented, holdover, idx, generation, now)
         && presentation.register(line, None)
     {
-        paint_centered_dark_status_overlay(ui, full, "読み込み中");
+        paint_centered_dark_status_overlay(ui, full, crate::i18n::tr("読み込み中"));
     }
 }
 
@@ -5112,7 +5122,7 @@ fn paint_fs_high_resolution_status(
     ui.painter().text(
         egui::pos2(image.left() + 16.0, top),
         egui::Align2::LEFT_TOP,
-        "高解像度 読込中...",
+        crate::i18n::tr("高解像度 読込中..."),
         egui::FontId::proportional(14.0),
         egui::Color32::from_rgba_unmultiplied(220, 220, 220, 180),
     );
@@ -5215,7 +5225,7 @@ pub fn draw_fs_page_wait_indicator_snapshot_fixture(ui: &mut egui::Ui) {
         egui::Stroke::new(2.0, egui::Color32::from_rgb(126, 145, 164)),
         egui::StrokeKind::Inside,
     );
-    paint_centered_dark_status_overlay(ui, full_rect, "読み込み中");
+    paint_centered_dark_status_overlay(ui, full_rect, crate::i18n::tr("読み込み中"));
 }
 
 fn compare_indicator_size(width: u32, height: u32) -> Option<(u32, u32)> {
@@ -7030,7 +7040,7 @@ fn paint_still_seek_preview_picture(
                 painter.text(
                     pane_bounds.center(),
                     egui::Align2::CENTER_CENTER,
-                    "読み込み中…",
+                    crate::i18n::tr("読み込み中…"),
                     egui::FontId::proportional(13.0),
                     egui::Color32::from_gray(170),
                 );
@@ -7041,7 +7051,7 @@ fn paint_still_seek_preview_picture(
         painter.text(
             image_bounds.center(),
             egui::Align2::CENTER_CENTER,
-            "読み込み中…",
+            crate::i18n::tr("読み込み中…"),
             egui::FontId::proportional(13.0),
             egui::Color32::from_gray(170),
         );
@@ -7279,8 +7289,8 @@ fn page_turn_animation_label(
 ) -> &'static str {
     match choice {
         None => "OFF",
-        Some(crate::settings::PageTurnAnimationStyle::Curl) => "めくる",
-        Some(crate::settings::PageTurnAnimationStyle::Slide) => "スライド",
+        Some(crate::settings::PageTurnAnimationStyle::Curl) => crate::i18n::tr("めくる"),
+        Some(crate::settings::PageTurnAnimationStyle::Slide) => crate::i18n::tr("スライド"),
     }
 }
 
@@ -7686,13 +7696,13 @@ fn draw_fs_slideshow_order(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     line.spacing_mut().item_spacing.x = 16.0;
-    line.label("順番:");
+    line.label(crate::i18n::tr("順番:"));
     let mut chosen = None;
     for order in [
         crate::settings::SlideshowOrder::List,
         crate::settings::SlideshowOrder::Random,
     ] {
-        let response = line.radio(current == order, order.label());
+        let response = line.radio(current == order, crate::i18n::tr(order.label()));
         #[cfg(test)]
         line.ctx().data_mut(|data| {
             data.insert_temp(
@@ -7743,13 +7753,13 @@ fn draw_fs_overflow_panel_surface(
         egui::Color32::from_rgba_unmultiplied(36, 36, 36, 250),
     );
     let title = match view.state {
-        FsOverflowPanelState::Root => "その他の機能",
-        FsOverflowPanelState::NavigatorPosition => "ナビゲータ位置",
-        FsOverflowPanelState::PageReadingOrder => "ページ内の読み順",
-        FsOverflowPanelState::PageTurnAnimation => "ページめくりアニメーション",
-        FsOverflowPanelState::SpreadAdjustment => "見開きの調整",
-        FsOverflowPanelState::MusicNoteColor => "音名の色",
-        FsOverflowPanelState::Slideshow => "スライドショー",
+        FsOverflowPanelState::Root => crate::i18n::tr("その他の機能"),
+        FsOverflowPanelState::NavigatorPosition => crate::i18n::tr("ナビゲータ位置"),
+        FsOverflowPanelState::PageReadingOrder => crate::i18n::tr("ページ内の読み順"),
+        FsOverflowPanelState::PageTurnAnimation => crate::i18n::tr("ページめくりアニメーション"),
+        FsOverflowPanelState::SpreadAdjustment => crate::i18n::tr("見開きの調整"),
+        FsOverflowPanelState::MusicNoteColor => crate::i18n::tr("音名の色"),
+        FsOverflowPanelState::Slideshow => crate::i18n::tr("スライドショー"),
         FsOverflowPanelState::Closed => return None,
     };
     child.painter().text(
@@ -7811,7 +7821,7 @@ fn draw_fs_overflow_panel_surface(
         let response = draw_fs_overflow_panel_row(
             &mut back,
             "slideshow_back",
-            "<  戻る",
+            crate::i18n::tr("<  戻る"),
             "",
             false,
             true,
@@ -7857,11 +7867,11 @@ fn draw_fs_overflow_panel_surface(
                         let response = draw_fs_overflow_panel_row(
                             ui,
                             "fs_overflow_composition_editor",
-                            "本の構成を編集",
-                            if view.composition_managed { "構成あり" } else { "" },
+                            crate::i18n::tr("本の構成を編集"),
+                            if view.composition_managed { crate::i18n::tr("構成あり") } else { "" },
                             false,
                             view.composition_available,
-                            (!view.composition_available).then_some("書庫・PDF・EPUB の本で使えます"),
+                            (!view.composition_available).then_some(crate::i18n::tr("書庫・PDF・EPUB の本で使えます")),
                         );
                         #[cfg(test)]
                         ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("fs_composition_editor_entry_test_rect"), response.rect));
@@ -7885,8 +7895,8 @@ fn draw_fs_overflow_panel_surface(
                         if draw_fs_overflow_panel_row(
                             ui,
                             "fs_overflow_back",
-                            "<  戻る",
-                            view.navigator_corner.label(),
+                            crate::i18n::tr("<  戻る"),
+                            crate::i18n::tr(view.navigator_corner.label()),
                             false,
                             true,
                             None,
@@ -7900,8 +7910,8 @@ fn draw_fs_overflow_panel_surface(
                             if draw_fs_overflow_panel_row(
                                 ui,
                                 ("fs_overflow_corner", corner as u8),
-                                corner.label(),
-                                if selected { "選択中" } else { "" },
+                                crate::i18n::tr(corner.label()),
+                                if selected { crate::i18n::tr("選択中") } else { "" },
                                 selected,
                                 true,
                                 None,
@@ -7913,48 +7923,48 @@ fn draw_fs_overflow_panel_surface(
                         }
                     }
                     FsOverflowPanelState::PageReadingOrder => {
-                        if draw_fs_overflow_panel_row(ui, "reading_order_back", "<  戻る", "", false, true, None).clicked() {
+                        if draw_fs_overflow_panel_row(ui, "reading_order_back", crate::i18n::tr("<  戻る"), "", false, true, None).clicked() {
                             action = Some(FsOverflowPanelAction::Back);
                         }
                         use crate::settings::FullscreenNScrollOrder;
                         for order in [FullscreenNScrollOrder::VerticalFirst, FullscreenNScrollOrder::HorizontalFirst] {
                             let selected = order == view.reading_order.normalized();
-                            if draw_fs_overflow_panel_row(ui, ("reading_order", order as u8), order.label(),
-                                if selected { "選択中" } else { "" }, selected, true, None).clicked() {
+                            if draw_fs_overflow_panel_row(ui, ("reading_order", order as u8), crate::i18n::tr(order.label()),
+                                if selected { crate::i18n::tr("選択中") } else { "" }, selected, true, None).clicked() {
                                 action = Some(FsOverflowPanelAction::SetReadingOrder(order));
                             }
                         }
                     }
                     FsOverflowPanelState::PageTurnAnimation => {
-                        if draw_fs_overflow_panel_row(ui, "page_turn_back", "<  戻る", "", false, true, None).clicked() {
+                        if draw_fs_overflow_panel_row(ui, "page_turn_back", crate::i18n::tr("<  戻る"), "", false, true, None).clicked() {
                             action = Some(FsOverflowPanelAction::Back);
                         }
                         use crate::settings::PageTurnAnimationStyle::{Curl, Slide};
                         for (index, choice) in [None, Some(Curl), Some(Slide)].into_iter().enumerate() {
                             let selected = choice == view.page_turn_animation;
                             if draw_fs_overflow_panel_row(ui, ("page_turn_animation", index), page_turn_animation_label(choice),
-                                if selected { "選択中" } else { "" }, selected, true, None).clicked() {
+                                if selected { crate::i18n::tr("選択中") } else { "" }, selected, true, None).clicked() {
                                 action = Some(FsOverflowPanelAction::SetPageTurnAnimation(choice));
                             }
                         }
                     }
                     FsOverflowPanelState::SpreadAdjustment => {
-                        if draw_fs_overflow_panel_row(ui, "shift_back", "<  戻る", "", false, true, None).clicked() {
+                        if draw_fs_overflow_panel_row(ui, "shift_back", crate::i18n::tr("<  戻る"), "", false, true, None).clicked() {
                             action = Some(FsOverflowPanelAction::Back);
                         }
                         ui.label(&view.shift.status);
                         ui.label(&view.shift.anchor);
-                        if draw_fs_overflow_panel_row(ui, "shift_jump", "基点のページへ移動", "", false,
-                            view.shift.enabled && view.shift.jump_idx.is_some(), Some("基点が一覧にない場合は絞り込みを解除してください")).clicked() {
+                        if draw_fs_overflow_panel_row(ui, "shift_jump", crate::i18n::tr("基点のページへ移動"), "", false,
+                            view.shift.enabled && view.shift.jump_idx.is_some(), Some(crate::i18n::tr("基点が一覧にない場合は絞り込みを解除してください"))).clicked() {
                             action = view.shift.jump_idx.map(FsOverflowPanelAction::JumpShiftAnchor);
                         }
-                        if draw_fs_overflow_panel_row(ui, "shift_clear", "調整を解除", "", false,
-                            view.shift.enabled && view.shift.clear_enabled, None).on_hover_text("この本の保存済み調整も解除します").clicked() {
+                        if draw_fs_overflow_panel_row(ui, "shift_clear", crate::i18n::tr("調整を解除"), "", false,
+                            view.shift.enabled && view.shift.clear_enabled, None).on_hover_text(crate::i18n::tr("この本の保存済み調整も解除します")).clicked() {
                             action = Some(FsOverflowPanelAction::ClearShift);
                         }
                         let mut memory = view.shift.memory;
-                        if ui.add_enabled(view.shift.enabled, egui::Checkbox::new(&mut memory, "見開きの調整を本ごとに記憶する"))
-                            .on_hover_text("全冊に効く設定です。OFFでも保存済み調整は保持し、次回ONの再入場で使います").changed() {
+                        if ui.add_enabled(view.shift.enabled, egui::Checkbox::new(&mut memory, crate::i18n::tr("見開きの調整を本ごとに記憶する")))
+                            .on_hover_text(crate::i18n::tr("全冊に効く設定です。OFFでも保存済み調整は保持し、次回ONの再入場で使います")).changed() {
                             action = Some(FsOverflowPanelAction::SetShiftMemory(memory));
                         }
                     }
@@ -7966,23 +7976,23 @@ fn draw_fs_overflow_panel_surface(
                             changed |= response.changed();
                             persist |= response.drag_stopped() || (response.changed() && !response.dragged());
                         };
-                        record(draw_fs_slideshow_slider(ui, "ページ送り間隔:", crate::ui_helpers::PanelSlider::new(&mut values.interval_secs, 0.5..=30.0).id_salt("fs_slideshow_interval").suffix(" 秒").fixed_decimals(1)));
+                        record(draw_fs_slideshow_slider(ui, crate::i18n::tr("ページ送り間隔:"), crate::ui_helpers::PanelSlider::new(&mut values.interval_secs, 0.5..=30.0).id_salt("fs_slideshow_interval").suffix(crate::i18n::tr(" 秒")).fixed_decimals(1)));
                         let mut order_changed = false;
                         if let Some(order) = draw_fs_slideshow_order(ui, values.order) {
                             values.order = order;
                             order_changed = true;
                         }
-                        draw_fs_slideshow_heading(ui, "連結読みスライドショー:");
-                        record(draw_fs_slideshow_slider(ui, "待機時間:", crate::ui_helpers::PanelSlider::new(&mut values.wait_secs, 0.1..=30.0).id_salt("fs_slideshow_wait").suffix(" 秒").fixed_decimals(1)));
-                        record(draw_fs_slideshow_slider(ui, "スクロール時間:", crate::ui_helpers::PanelSlider::new(&mut values.scroll_secs, 0.0..=5.0).id_salt("fs_slideshow_scroll_secs").suffix(" 秒").fixed_decimals(1)));
-                        record(draw_fs_slideshow_slider(ui, "1回のスクロール量:", crate::ui_helpers::PanelSlider::new(&mut values.scroll_percent, 1..=100).id_salt("fs_slideshow_scroll_percent").suffix(" %")));
+                        draw_fs_slideshow_heading(ui, crate::i18n::tr("連結読みスライドショー:"));
+                        record(draw_fs_slideshow_slider(ui, crate::i18n::tr("待機時間:"), crate::ui_helpers::PanelSlider::new(&mut values.wait_secs, 0.1..=30.0).id_salt("fs_slideshow_wait").suffix(crate::i18n::tr(" 秒")).fixed_decimals(1)));
+                        record(draw_fs_slideshow_slider(ui, crate::i18n::tr("スクロール時間:"), crate::ui_helpers::PanelSlider::new(&mut values.scroll_secs, 0.0..=5.0).id_salt("fs_slideshow_scroll_secs").suffix(crate::i18n::tr(" 秒")).fixed_decimals(1)));
+                        record(draw_fs_slideshow_slider(ui, crate::i18n::tr("1回のスクロール量:"), crate::ui_helpers::PanelSlider::new(&mut values.scroll_percent, 1..=100).id_salt("fs_slideshow_scroll_percent").suffix(" %")));
                         changed |= order_changed;
                         persist |= order_changed;
-                        draw_fs_slideshow_heading(ui, "フォルダの最後まで進んだら:");
+                        draw_fs_slideshow_heading(ui, crate::i18n::tr("フォルダの最後まで進んだら:"));
                         for end_action in [SlideshowEndAction::LoopFolder, SlideshowEndAction::NextFolder, SlideshowEndAction::Stop] {
                             let selected = values.end_action == end_action;
-                            if draw_fs_overflow_panel_row(ui, ("slideshow_end", end_action as u8), end_action.label(),
-                                if selected { "選択中" } else { "" }, selected, true, None).clicked() {
+                            if draw_fs_overflow_panel_row(ui, ("slideshow_end", end_action as u8), crate::i18n::tr(end_action.label()),
+                                if selected { crate::i18n::tr("選択中") } else { "" }, selected, true, None).clicked() {
                                 values.end_action = end_action;
                                 changed = true;
                                 persist = true;
@@ -7994,10 +8004,10 @@ fn draw_fs_overflow_panel_surface(
                     }
                     FsOverflowPanelState::MusicNoteColor => {
                         use crate::music_note_color::MusicNoteColorScheme;
-                        for (scheme, label) in [(MusicNoteColorScheme::Fifths, "5 度圏順"), (MusicNoteColorScheme::Chromatic, "半音順")] {
+                        for (scheme, label) in [(MusicNoteColorScheme::Fifths, crate::i18n::tr("5 度圏順")), (MusicNoteColorScheme::Chromatic, crate::i18n::tr("半音順"))] {
                             let selected = scheme == view.music_note_color_scheme;
                             if draw_fs_overflow_panel_row(ui, ("music_note_color", scheme == MusicNoteColorScheme::Fifths), label,
-                                if selected { "選択中" } else { "" }, selected, true, None).clicked() {
+                                if selected { crate::i18n::tr("選択中") } else { "" }, selected, true, None).clicked() {
                                 action = Some(FsOverflowPanelAction::SetMusicNoteColor(scheme));
                             }
                         }
@@ -8739,10 +8749,18 @@ fn draw_still_seek_strip_menu(
     let headings = labels.headings();
     let heights = crate::settings::StillSeekStripHeight::ALL;
     let previews = crate::settings::StillSeekPreviewSize::ALL;
-    let height_labels =
-        heights.map(|preset| labels.preset(preset.label(), height_values.points(preset)));
-    let preview_labels =
-        previews.map(|preset| labels.preset(preset.label(), preview_size_values.points(preset)));
+    let height_labels = heights.map(|preset| {
+        labels.preset(
+            crate::i18n::tr(preset.label()),
+            height_values.points(preset),
+        )
+    });
+    let preview_labels = previews.map(|preset| {
+        labels.preset(
+            crate::i18n::tr(preset.label()),
+            preview_size_values.points(preset),
+        )
+    });
     let (height_width, preview_width) = ui.fonts_mut(|fonts| {
         let mut width = |label: &str| {
             fonts
@@ -8866,8 +8884,16 @@ fn draw_still_seek_strip_menu(
                         response
                     };
                     for (index, (label, current, value)) in [
-                        ("非表示", !visible, StillSeekStripMenuChoice::Visible(false)),
-                        ("表示", visible, StillSeekStripMenuChoice::Visible(true)),
+                        (
+                            crate::i18n::tr("非表示"),
+                            !visible,
+                            StillSeekStripMenuChoice::Visible(false),
+                        ),
+                        (
+                            crate::i18n::tr("表示"),
+                            visible,
+                            StillSeekStripMenuChoice::Visible(true),
+                        ),
                     ]
                     .into_iter()
                     .enumerate()
@@ -8951,8 +8977,9 @@ fn draw_still_seek_strip_menu(
                             StillSeekStripMenuChoice::Height(height),
                         )
                         .on_hover_text(format!(
-                            "高さ: {} ({:.0} px)",
-                            height.label(),
+                            "{}: {} ({:.0} px)",
+                            crate::i18n::tr("高さ"),
+                            crate::i18n::tr(height.label()),
                             height_values.points(height)
                         ));
                         choice(
@@ -8964,8 +8991,9 @@ fn draw_still_seek_strip_menu(
                             StillSeekStripMenuChoice::PreviewSize(preview),
                         )
                         .on_hover_text(format!(
-                            "プレビューの大きさ: {} ({:.0} px)",
-                            preview.label(),
+                            "{}: {} ({:.0} px)",
+                            crate::i18n::tr("プレビューの大きさ"),
+                            crate::i18n::tr(preview.label()),
                             preview_size_values.points(preview)
                         ));
                     }
@@ -9833,11 +9861,11 @@ fn draw_spread_mode_rows(
             egui::pos2(item_rect.min.x + 44.0, item_rect.center().y),
             egui::Align2::LEFT_CENTER,
             if (extracted_result || composition_owned) && mode.is_spread() {
-                "見開き"
+                crate::i18n::tr("見開き")
             } else if (extracted_result || composition_owned) && mode.is_split() {
-                "横長分割"
+                crate::i18n::tr("横長分割")
             } else {
-                mode.label()
+                crate::i18n::tr(mode.label())
             },
             egui::FontId::proportional(13.0),
             egui::Color32::from_gray(220),
@@ -9889,7 +9917,8 @@ fn spread_mode_row_shortcut(
 
 fn draw_extracted_result_view_notice(ui: &mut egui::Ui) {
     ui.label(
-        egui::RichText::new("抽出一覧の表示は記憶しません").color(egui::Color32::from_gray(220)),
+        egui::RichText::new(crate::i18n::tr("抽出一覧の表示は記憶しません"))
+            .color(egui::Color32::from_gray(220)),
     );
 }
 
@@ -9901,7 +9930,7 @@ pub fn draw_fs_extracted_result_view_snapshot_fixture(ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.set_width(230.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            draw_spread_popup_heading(ui, "ページ構成");
+            draw_spread_popup_heading(ui, crate::i18n::tr("ページ構成"));
             draw_spread_mode_rows(
                 ui,
                 &Keymap::default(),
@@ -9931,7 +9960,7 @@ pub fn draw_fs_composed_view_snapshot_fixture(ui: &mut egui::Ui, rtl: bool, cove
         .show(ui, |ui| {
             ui.set_width(230.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            draw_spread_popup_heading(ui, "ページ構成");
+            draw_spread_popup_heading(ui, crate::i18n::tr("ページ構成"));
             draw_spread_mode_rows(
                 ui,
                 &Keymap::default(),
@@ -9942,8 +9971,8 @@ pub fn draw_fs_composed_view_snapshot_fixture(ui: &mut egui::Ui, rtl: bool, cove
                 true,
                 Some(expected),
             );
-            ui.label("構成あり");
-            ui.label("読む方向と表紙は構成を編集してください");
+            ui.label(crate::i18n::tr("構成あり"));
+            ui.label(crate::i18n::tr("読む方向と表紙は構成を編集してください"));
         });
 }
 
@@ -9973,9 +10002,9 @@ fn draw_singleton_spread_endpoint_popup(
     use crate::settings::SingletonSpreadPlacementPreference;
     if animation_forces_sides {
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(crate::i18n::tr(
                 "ページめくりアニメーションが ON の間は先頭・末尾を本来の側に置きます。",
-            )
+            ))
             .color(egui::Color32::from_gray(220)),
         );
     }
@@ -9985,9 +10014,9 @@ fn draw_singleton_spread_endpoint_popup(
             draw_spread_popup_heading(
                 ui,
                 if endpoint == 0 {
-                    "先頭の単ページ配置"
+                    crate::i18n::tr("先頭の単ページ配置")
                 } else {
-                    "末尾の単ページ配置"
+                    crate::i18n::tr("末尾の単ページ配置")
                 },
             );
             let saved_value = if endpoint == 0 {
@@ -12581,7 +12610,7 @@ fn draw_music_top_chrome_surface(
                 ui.scope_id().with(("music_top_close", fs_idx)),
                 egui::Sense::click(),
             )
-            .hover_tip_dark("閉じる".to_string());
+            .hover_tip_dark(crate::i18n::tr("閉じる"));
         painter.rect_filled(rect, 4.0, top_btn_bg(resp.hovered()));
         draw_overlay_close_icon(&painter, rect);
         App::paint_music_chrome_button_dim(&painter, rect, interactive);
@@ -12601,7 +12630,7 @@ fn draw_music_top_chrome_surface(
                 ui.scope_id().with(("music_top_overflow", fs_idx)),
                 sense,
             )
-            .hover_tip_dark("音名の色".to_string());
+            .hover_tip_dark(crate::i18n::tr("音名の色"));
         painter.rect_filled(
             rect,
             4.0,
@@ -12638,7 +12667,7 @@ fn draw_music_top_chrome_surface(
                 ui.scope_id().with(("music_top_window", fs_idx)),
                 sense,
             )
-            .hover_tip_dark("ウィンドウ / 全画面 切り替え".to_string());
+            .hover_tip_dark(crate::i18n::tr("ウィンドウ / 全画面 切り替え"));
         painter.rect_filled(rect, 4.0, top_btn_bg(resp.hovered()));
         draw_overlay_window_toggle_icon(&painter, rect);
         App::paint_music_chrome_button_dim(&painter, rect, interactive);
@@ -12657,9 +12686,12 @@ fn draw_music_top_chrome_surface(
         let side_panel_mode = side_panel_mode.normalized();
         let click_to_show = side_panel_mode == crate::settings::FsSidePanelMode::ClickToShow;
         let tip = format!(
-            "パネル表示: {}\nクリックで「{}」に切り替え",
-            side_panel_mode.label(),
-            side_panel_mode.toggled().label()
+            "{}: {}\n{}「{}」{}",
+            crate::i18n::tr("パネル表示"),
+            crate::i18n::tr(side_panel_mode.label()),
+            crate::i18n::tr("クリックで"),
+            crate::i18n::tr(side_panel_mode.toggled().label()),
+            crate::i18n::tr("に切り替え")
         );
         let resp = ui
             .interact(
@@ -12691,8 +12723,8 @@ fn draw_music_top_chrome_surface(
         first_right_control_left = first_right_control_left.min(rect.left());
         top_rx -= button_size + button_gap;
         let back_tip = match keymap.first_chord_label(KeyAction::VideoToggleAudioMode) {
-            Some(chord) => format!("動画表示に戻る ({chord})"),
-            None => "動画表示に戻る".to_string(),
+            Some(chord) => format!("{} ({chord})", crate::i18n::tr("動画表示に戻る")),
+            None => crate::i18n::tr_owned("動画表示に戻る"),
         };
         let resp = ui
             .interact(
@@ -12716,7 +12748,7 @@ fn draw_music_top_chrome_surface(
         top_rx -= button_size + button_gap;
         let resp = ui
             .interact(rect, ui.scope_id().with(("music_top_vst", fs_idx)), sense)
-            .hover_tip_dark("VST プラグイン画面を開く".to_string());
+            .hover_tip_dark(crate::i18n::tr("VST プラグイン画面を開く"));
         painter.rect_filled(rect, 4.0, top_btn_bg(resp.hovered()));
         draw_overlay_vst3_top_icon(&painter, rect);
         App::paint_music_chrome_button_dim(&painter, rect, interactive);
@@ -12857,8 +12889,8 @@ pub(crate) enum FsBoundaryEdgeScope {
 impl FsBoundaryEdgeScope {
     pub(crate) fn title(self, at_end: bool) -> &'static str {
         match (self, at_end) {
-            (Self::ListOrder, true) => "一覧の末尾です",
-            (Self::ListOrder, false) => "一覧の先頭です",
+            (Self::ListOrder, true) => crate::i18n::tr("一覧の末尾です"),
+            (Self::ListOrder, false) => crate::i18n::tr("一覧の先頭です"),
             (Self::Page, _) => fullscreen_boundary_edge_title(at_end),
         }
     }
@@ -12989,9 +13021,9 @@ impl FsBoundaryHint {
 
 pub(crate) fn fullscreen_boundary_edge_title(at_end: bool) -> &'static str {
     if at_end {
-        "末尾です"
+        crate::i18n::tr("末尾です")
     } else {
-        "先頭です"
+        crate::i18n::tr("先頭です")
     }
 }
 
@@ -16592,9 +16624,9 @@ impl App {
                 true,
                 FsContinuousReadingUnavailableFeature::Zoom,
             ) {
-                self.show_feedback_warning(
-                    "この表示では全画面ズームモードを使えません".to_string(),
-                );
+                self.show_feedback_warning(crate::i18n::tr_owned(
+                    "この表示では全画面ズームモードを使えません",
+                ));
             }
             ctx.request_repaint();
             return;
@@ -22480,7 +22512,9 @@ fn draw_music_touch_panel_handle(
         let hit_id = ui.scope_id().with(("music_touch_panel_handle_hit", edge));
         let response = interact_touch_panel_handle(ui, rect, hit_id);
         paint_panel_callout_chrome(ui, rect, edge, false, response.hovered());
-        response.on_hover_text("パネルを開く").clicked()
+        response
+            .on_hover_text(crate::i18n::tr("パネルを開く"))
+            .clicked()
     })
     .inner
 }
@@ -22524,8 +22558,8 @@ struct StillTouchPageLabels {
 
 fn still_touch_page_labels() -> StillTouchPageLabels {
     StillTouchPageLabels {
-        left: "左のページへ",
-        right: "右のページへ",
+        left: crate::i18n::tr("左のページへ"),
+        right: crate::i18n::tr("右のページへ"),
     }
 }
 
@@ -22571,14 +22605,14 @@ fn paint_still_touch_first_run_help_overlay(
     painter.text(
         center - egui::vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
-        "中央をタップ",
+        crate::i18n::tr("中央をタップ"),
         main_font.clone(),
         egui::Color32::WHITE,
     );
     painter.text(
         center + egui::vec2(0.0, 14.0),
         egui::Align2::CENTER_CENTER,
-        "メニューを表示",
+        crate::i18n::tr("メニューを表示"),
         sub_font.clone(),
         egui::Color32::from_gray(224),
     );
@@ -22602,7 +22636,7 @@ fn paint_still_touch_first_run_help_overlay(
         painter.text(
             full_rect.center_bottom() - egui::vec2(0.0, 16.0),
             egui::Align2::CENTER_BOTTOM,
-            "UI が小さい場合はメニューの「スケーリング」から変更できます",
+            crate::i18n::tr("UI が小さい場合はメニューの「スケーリング」から変更できます"),
             egui::FontId::proportional(12.0),
             egui::Color32::from_gray(198),
         );
@@ -24509,7 +24543,10 @@ impl App {
             );
             let action = still_side_panel_action_for_handle_edge(edge);
             paint_panel_callout_chrome(ui, rect, edge, false, response.hovered());
-            if response.on_hover_text("パネルを開く").clicked() {
+            if response
+                .on_hover_text(crate::i18n::tr("パネルを開く"))
+                .clicked()
+            {
                 self.open_still_side_panel_by_touch(action);
             }
         }
@@ -24577,9 +24614,9 @@ impl App {
                 egui::Color32::WHITE,
             );
             let tip = if open {
-                "パネルを閉じる"
+                crate::i18n::tr("パネルを閉じる")
             } else {
-                "パネルを開く"
+                crate::i18n::tr("パネルを開く")
             };
             if response.on_hover_text(tip).clicked() {
                 match edge {
@@ -24804,9 +24841,9 @@ impl App {
                     );
                     response
                         .hover_tip_dark(if open {
-                            "パネルを閉じる"
+                            crate::i18n::tr("パネルを閉じる")
                         } else {
-                            "パネルを開く"
+                            crate::i18n::tr("パネルを開く")
                         })
                         .clicked()
                 })
@@ -26400,9 +26437,9 @@ impl App {
             );
             crate::ui_helpers::draw_music_icon(&painter, icon_rect, false);
             let activation_hint = if info.video_audio_mode {
-                "クリックで動画の音声操作に戻る"
+                crate::i18n::tr("クリックで動画の音声操作に戻る")
             } else {
-                "クリックで操作に戻る"
+                crate::i18n::tr("クリックで操作に戻る")
             };
             painter.text(
                 egui::pos2(central_rect.center().x, icon_rect.bottom() + 28.0),
@@ -26480,7 +26517,7 @@ impl App {
             false,
             |p, c, r| draw_close_icon(p, c, r),
         )
-        .hover_tip_dark("閉じる");
+        .hover_tip_dark(crate::i18n::tr("閉じる"));
         // The callback's canonical gesture owner consumes pointer close. Keep
         // the existing keyboard/accessibility fact independent of pointer input.
         if if pointer_close_owned_by_gesture {
@@ -28434,7 +28471,12 @@ impl App {
         if let Some(unit) = unit {
             self.draw_fs_display_unit_holdover(ui, ctx, layout.media_rect, unit);
         } else {
-            paint_fullscreen_loading_placeholder(ui, layout.media_rect, "読込中...", "");
+            paint_fullscreen_loading_placeholder(
+                ui,
+                layout.media_rect,
+                crate::i18n::tr("読込中..."),
+                "",
+            );
         }
         if let Some(rect) = layout.left_panel {
             self.draw_adjustment_panel_navigation_shell(ui, rect);
@@ -29008,7 +29050,7 @@ impl App {
             strip_visible,
             draw_still_seek_strip_icon,
         )
-        .hover_tip_dark("サムネイル列の表示と高さ");
+        .hover_tip_dark(crate::i18n::tr("サムネイル列の表示と高さ"));
         if let Some(choice) = draw_still_seek_strip_popup(
             &strip_resp,
             strip_visible,
@@ -29182,9 +29224,9 @@ impl App {
             );
             let lock_resp = lock_resp.hover_tip_dark(crate::ui_helpers::chrome_lock_hint(
                 if raw_locked {
-                    "シークバー固定を解除"
+                    crate::i18n::tr("シークバー固定を解除")
                 } else {
-                    "シークバーを固定表示"
+                    crate::i18n::tr("シークバーを固定表示")
                 },
                 raw_locked && !locked,
             ));
@@ -29246,7 +29288,7 @@ impl App {
                 panel_painter.text(
                     content_rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    "読み込み中…",
+                    crate::i18n::tr("読み込み中…"),
                     egui::FontId::proportional(13.0 * content_scale),
                     egui::Color32::from_gray(170),
                 );
@@ -29561,9 +29603,9 @@ impl App {
             let strip_lock_response =
                 strip_lock_response.hover_tip_dark(crate::ui_helpers::chrome_lock_hint(
                     if strip_locked {
-                        "サムネイル列の固定を解除"
+                        crate::i18n::tr("サムネイル列の固定を解除")
                     } else {
-                        "サムネイル列を固定表示"
+                        crate::i18n::tr("サムネイル列を固定表示")
                     },
                     strip_locked && !self.resolved_still_chrome().bottom_lock.strip_locked(),
                 ));
@@ -30048,7 +30090,7 @@ impl App {
                         paint_fullscreen_loading_placeholder(
                             ui,
                             ui.max_rect(),
-                            "読込中...",
+                            crate::i18n::tr("読込中..."),
                             &loading_location,
                         );
                     });
@@ -32719,7 +32761,7 @@ impl App {
                         let has_any_tex = state.tex.is_some() || state.thumb_tex.is_some();
                         let pdf_rerendering = self.fs_pending.contains_key(&fs_idx);
                         let raw_status = self.raw_loading_status(fs_idx);
-                        let raw_label = raw_status.map(|status| status.label());
+                        let raw_label = raw_status.map(|status| crate::i18n::tr_owned(&status.label()));
                         if self.raw_current_developing(fs_idx) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
                         let high_resolution_progress_visible = similar_preview_presentation.is_none()
                             && fullscreen_processing_status_visible(
@@ -32736,7 +32778,7 @@ impl App {
                         if progress_presentation == FsProgressStyle::Standard {
                             paint_fs_high_resolution_status(ui, full_rect, image_rect, high_resolution_progress_visible, progress_presentation, &mut progress_line, None);
                             if loading_status_visible {
-                                let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { "PDF 再レンダリング中..." } else { "読込中..." };
+                                let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { crate::i18n::tr("PDF 再レンダリング中...") } else { crate::i18n::tr("読込中...") };
                                 let bg = crate::ui_raw::paint_processing_status_overlay(ui.painter(), image_rect, raw_label.as_deref().unwrap_or(label));
                                 self.fs_loading_label_top = Some(bg.top());
                             }
@@ -33407,7 +33449,7 @@ impl App {
                             paint_fs_high_resolution_status(ui, full_rect, image_rect, high_resolution_progress_visible, progress_presentation, &mut progress_line, progress_top_bar);
                         }
                         if progress_presentation != FsProgressStyle::Standard && loading_status_visible {
-                            let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { "PDF 再レンダリング中..." } else { "読込中..." };
+                            let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { crate::i18n::tr("PDF 再レンダリング中...") } else { crate::i18n::tr("読込中...") };
                             self.fs_loading_label_top = crate::ui_raw::paint_progress_status_overlay(
                                 ui.painter(), image_rect, raw_status, label, progress_presentation, &mut progress_line,
                                 visible_seek_overlay.map(|(rect, geometry)| geometry.panel_rect(rect).top()),
@@ -43647,9 +43689,9 @@ impl App {
         self.settings.fullscreen_navigator_visible = visible;
         self.settings.save();
         self.show_feedback_toast(if visible {
-            "[ナビゲータ ON（拡大中に表示）]".to_string()
+            crate::i18n::tr_owned("[ナビゲータ ON（拡大中に表示）]")
         } else {
-            "[ナビゲータ OFF]".to_string()
+            crate::i18n::tr_owned("[ナビゲータ OFF]")
         });
     }
 
@@ -43695,7 +43737,8 @@ impl App {
         // Same established persistence route as the navigator overflow toggles.
         self.settings.save();
         self.show_feedback_toast(format!(
-            "[ページめくりアニメーション {}]",
+            "[{} {}]",
+            crate::i18n::tr("ページめくりアニメーション"),
             page_turn_animation_label(choice)
         ));
     }
@@ -43703,44 +43746,43 @@ impl App {
     fn toggle_fs_pixel_grid(&mut self) {
         self.fs_pixel_grid_enabled = !self.fs_pixel_grid_enabled;
         self.show_feedback_toast(if self.fs_pixel_grid_enabled {
-            "[ピクセルグリッド ON]".to_string()
+            crate::i18n::tr_owned("[ピクセルグリッド ON]")
         } else {
-            "[ピクセルグリッド OFF]".to_string()
+            crate::i18n::tr_owned("[ピクセルグリッド OFF]")
         });
     }
 
     fn toggle_fs_loupe_lock(&mut self) {
         self.fs_loupe_locked = !self.fs_loupe_locked;
         self.show_feedback_toast(if self.fs_loupe_locked {
-            "[ルーペ ON]".to_string()
+            crate::i18n::tr_owned("[ルーペ ON]")
         } else {
-            "[ルーペ OFF]".to_string()
+            crate::i18n::tr_owned("[ルーペ OFF]")
         });
     }
 
     fn fullscreen_overflow_panel_view(&mut self, is_spread_double: bool) -> FsOverflowPanelView {
         let mut root_rows = Vec::new();
         for &item in FullscreenOverflowItemId::fixed_order() {
+            let item_label = crate::i18n::tr(item.label());
             let (label, status, enabled, disabled_reason) = match item {
                 FullscreenOverflowItemId::PageOverview => {
                     let reason = self.page_overview_unavailable_reason();
                     let enabled = self.page_overview_available();
                     (
-                        self.keymap.first_chord_bracket_label(
-                            item.label(),
-                            KeyAction::FsPageOverviewToggle,
-                        ),
+                        self.keymap
+                            .first_chord_bracket_label(item_label, KeyAction::FsPageOverviewToggle),
                         String::new(),
                         enabled,
                         reason,
                     )
                 }
                 FullscreenOverflowItemId::SpreadAdjustment => (
-                    item.label().into(),
+                    item_label.into(),
                     if self.spread_shift_anchor_idx().is_some() {
-                        "調整あり  >"
+                        crate::i18n::tr("調整あり  >")
                     } else {
-                        "確認  >"
+                        crate::i18n::tr("確認  >")
                     }
                     .into(),
                     true,
@@ -43748,7 +43790,7 @@ impl App {
                 ),
                 FullscreenOverflowItemId::NavigatorToggle => (
                     self.keymap
-                        .first_chord_bracket_label(item.label(), KeyAction::FsNavigatorToggle),
+                        .first_chord_bracket_label(item_label, KeyAction::FsNavigatorToggle),
                     if self.settings.fullscreen_navigator_visible {
                         "ON".to_string()
                     } else {
@@ -43758,23 +43800,28 @@ impl App {
                     None,
                 ),
                 FullscreenOverflowItemId::NavigatorPosition => (
-                    item.label().to_string(),
-                    format!("{}  >", self.settings.fullscreen_navigator_corner.label()),
+                    item_label.to_string(),
+                    format!(
+                        "{}  >",
+                        crate::i18n::tr(self.settings.fullscreen_navigator_corner.label())
+                    ),
                     true,
                     None,
                 ),
                 FullscreenOverflowItemId::PageReadingOrder => (
-                    item.label().into(),
+                    item_label.into(),
                     format!(
                         "{}  >",
-                        self.settings.fullscreen_n_scroll_order.normalized().label()
+                        crate::i18n::tr(
+                            self.settings.fullscreen_n_scroll_order.normalized().label()
+                        )
                     ),
                     true,
                     None,
                 ),
                 FullscreenOverflowItemId::PageTurnAnimationToggle => (
                     self.keymap.first_chord_bracket_label(
-                        item.label(),
+                        item_label,
                         KeyAction::FsPageTurnAnimationToggle,
                     ),
                     format!(
@@ -43789,8 +43836,12 @@ impl App {
                     None,
                 ),
                 FullscreenOverflowItemId::SlideshowSettings => (
-                    item.label().into(),
-                    format!("{:.1} 秒  >", self.settings.slideshow_interval_secs),
+                    item_label.into(),
+                    format!(
+                        "{:.1}{}  >",
+                        self.settings.slideshow_interval_secs,
+                        crate::i18n::tr(" 秒")
+                    ),
                     true,
                     None,
                 ),
@@ -43800,13 +43851,15 @@ impl App {
                     let reason = if enabled {
                         None
                     } else if is_spread_double {
-                        Some("分析ツールは見開きの2ページ表示中は使えません")
+                        Some(crate::i18n::tr(
+                            "分析ツールは見開きの2ページ表示中は使えません",
+                        ))
                     } else {
-                        Some("分析ツールはページ単位表示で使えます")
+                        Some(crate::i18n::tr("分析ツールはページ単位表示で使えます"))
                     };
                     (
                         self.keymap
-                            .first_chord_bracket_label(item.label(), KeyAction::FsImageAnalysis),
+                            .first_chord_bracket_label(item_label, KeyAction::FsImageAnalysis),
                         if self.analysis_mode {
                             "ON".to_string()
                         } else {
@@ -43818,7 +43871,7 @@ impl App {
                 }
                 FullscreenOverflowItemId::PixelGrid => (
                     self.keymap
-                        .first_chord_bracket_label(item.label(), KeyAction::FsPixelGrid),
+                        .first_chord_bracket_label(item_label, KeyAction::FsPixelGrid),
                     if self.fs_pixel_grid_enabled {
                         "ON".to_string()
                     } else {
@@ -43829,7 +43882,7 @@ impl App {
                 ),
                 FullscreenOverflowItemId::LoupeLock => (
                     self.keymap
-                        .first_chord_bracket_label(item.label(), KeyAction::FsLoupeLockToggle),
+                        .first_chord_bracket_label(item_label, KeyAction::FsLoupeLockToggle),
                     if self.fs_loupe_locked {
                         "ON".to_string()
                     } else {
@@ -43840,7 +43893,7 @@ impl App {
                 ),
                 FullscreenOverflowItemId::DisplayMirror => (
                     self.keymap
-                        .first_chord_bracket_label(item.label(), KeyAction::FsDisplayMirrorToggle),
+                        .first_chord_bracket_label(item_label, KeyAction::FsDisplayMirrorToggle),
                     if self.display_mirror.is_enabled() {
                         "ON".to_string()
                     } else {
@@ -43853,7 +43906,7 @@ impl App {
                     let state = self.detached_toggle_row_state();
                     (
                         self.keymap.first_chord_bracket_label(
-                            item.label(),
+                            item_label,
                             KeyAction::ToggleDetachedViewerMode,
                         ),
                         if state.on { "ON" } else { "OFF" }.into(),
@@ -43891,7 +43944,7 @@ impl App {
     fn spread_shift_hud_view(&self) -> SpreadShiftHudView {
         if self.slideshow_shuffle_active() {
             return SpreadShiftHudView {
-                status: "ランダム再生中は使えません".into(),
+                status: crate::i18n::tr_owned("ランダム再生中は使えません"),
                 anchor: String::new(),
                 jump_idx: None,
                 clear_enabled: false,
@@ -43918,13 +43971,15 @@ impl App {
                     _ => None,
                 };
                 let status = if resolved.is_none() {
-                    "保存した基点が現在の一覧にありません"
+                    crate::i18n::tr("保存した基点が現在の一覧にありません")
                 } else {
                     match persistence {
-                        ShiftPersistence::SessionOnly => "調整あり（この閲覧中のみ）",
-                        ShiftPersistence::Saving(_) => "調整あり（保存中）",
-                        ShiftPersistence::Saved(_) => "調整あり（記憶済み）",
-                        ShiftPersistence::SaveFailed => "保存できませんでした",
+                        ShiftPersistence::SessionOnly => {
+                            crate::i18n::tr("調整あり（この閲覧中のみ）")
+                        }
+                        ShiftPersistence::Saving(_) => crate::i18n::tr("調整あり（保存中）"),
+                        ShiftPersistence::Saved(_) => crate::i18n::tr("調整あり（記憶済み）"),
+                        ShiftPersistence::SaveFailed => crate::i18n::tr("保存できませんでした"),
                     }
                 };
                 (
@@ -43935,18 +43990,20 @@ impl App {
                 )
             }
             ViewerShift::Ordinary(idx) => (
-                "調整あり（この閲覧中のみ）".into(),
+                crate::i18n::tr_owned("調整あり（この閲覧中のみ）"),
                 None,
                 Some(*idx),
                 enabled.then_some(true),
             ),
             _ => (
                 if !enabled {
-                    "本の構成で設定されています。組を変えるには本の構成を編集してください"
+                    crate::i18n::tr(
+                        "本の構成で設定されています。組を変えるには本の構成を編集してください",
+                    )
                 } else if !self.settings.remember_spread_shift_per_book && saved.is_some() {
-                    "保存済み調整あり（記憶 OFF・現在は未適用）"
+                    crate::i18n::tr("保存済み調整あり（記憶 OFF・現在は未適用）")
                 } else {
-                    "調整なし"
+                    crate::i18n::tr("調整なし")
                 }
                 .into(),
                 saved.clone(),
@@ -43961,7 +44018,12 @@ impl App {
                     path.clone()
                 }
                 SpreadShiftPageRef::DocumentPageIdentity(page) => {
-                    format!("文書の {} ページ目", *page as u64 + 1)
+                    format!(
+                        "{} {} {}",
+                        crate::i18n::tr("文書の"),
+                        *page as u64 + 1,
+                        crate::i18n::tr("ページ目")
+                    )
                 }
             })
             .or_else(|| {
@@ -43982,10 +44044,17 @@ impl App {
                 if name.is_empty() {
                     String::new()
                 } else {
-                    format!("基点: {name}")
+                    format!("{}: {name}", crate::i18n::tr("基点"))
                 }
             },
-            |ordinal| format!("基点: {} ページ目 / {name}", ordinal + 1),
+            |ordinal| {
+                format!(
+                    "{}: {} {} / {name}",
+                    crate::i18n::tr("基点"),
+                    ordinal + 1,
+                    crate::i18n::tr("ページ目")
+                )
+            },
         );
         SpreadShiftHudView {
             status,
@@ -44560,10 +44629,10 @@ impl App {
         for (index, &corner) in FullscreenNavigatorCorner::ALL.iter().enumerate() {
             let rect = fs_navigator_corner_button_rect(layout.header_rect, index);
             let tooltip = match corner {
-                FullscreenNavigatorCorner::TopLeft => "左上に移動",
-                FullscreenNavigatorCorner::TopRight => "右上に移動",
-                FullscreenNavigatorCorner::BottomLeft => "左下に移動",
-                FullscreenNavigatorCorner::BottomRight => "右下に移動",
+                FullscreenNavigatorCorner::TopLeft => crate::i18n::tr("左上に移動"),
+                FullscreenNavigatorCorner::TopRight => crate::i18n::tr("右上に移動"),
+                FullscreenNavigatorCorner::BottomLeft => crate::i18n::tr("左下に移動"),
+                FullscreenNavigatorCorner::BottomRight => crate::i18n::tr("右下に移動"),
                 FullscreenNavigatorCorner::Unknown => unreachable!("known navigator corner"),
             };
             let _ = ui
@@ -44581,7 +44650,7 @@ impl App {
                     egui::Id::unique("fs_navigator_close").with("panorama"),
                     egui::Sense::click(),
                 )
-                .on_hover_text("ナビゲータを閉じる");
+                .on_hover_text(crate::i18n::tr("ナビゲータを閉じる"));
         }
         let _ = ui
             .interact(
@@ -44590,7 +44659,7 @@ impl App {
                 egui::Sense::click_and_drag(),
             )
             .on_hover_text(
-                "左ドラッグ: 表示位置を移動 / 右ドラッグ: 範囲を拡大 / ダブルクリック: 中央へ移動 / ホイール: サイズ変更",
+                crate::i18n::tr("左ドラッグ: 表示位置を移動 / 右ドラッグ: 範囲を拡大 / ダブルクリック: 中央へ移動 / ホイール: サイズ変更"),
             );
         let clamp_to_canvas = |pos: egui::Pos2| {
             egui::pos2(
@@ -44953,10 +45022,10 @@ impl App {
         for (index, &corner) in FullscreenNavigatorCorner::ALL.iter().enumerate() {
             let rect = fs_navigator_corner_button_rect(layout.header_rect, index);
             let tooltip = match corner {
-                FullscreenNavigatorCorner::TopLeft => "左上に移動",
-                FullscreenNavigatorCorner::TopRight => "右上に移動",
-                FullscreenNavigatorCorner::BottomLeft => "左下に移動",
-                FullscreenNavigatorCorner::BottomRight => "右下に移動",
+                FullscreenNavigatorCorner::TopLeft => crate::i18n::tr("左上に移動"),
+                FullscreenNavigatorCorner::TopRight => crate::i18n::tr("右上に移動"),
+                FullscreenNavigatorCorner::BottomLeft => crate::i18n::tr("左下に移動"),
+                FullscreenNavigatorCorner::BottomRight => crate::i18n::tr("右下に移動"),
                 FullscreenNavigatorCorner::Unknown => unreachable!("known navigator corner"),
             };
             let _ = ui
@@ -44974,7 +45043,7 @@ impl App {
                     egui::Id::unique("fs_navigator_close").with("flat"),
                     egui::Sense::click(),
                 )
-                .on_hover_text("ナビゲータを閉じる");
+                .on_hover_text(crate::i18n::tr("ナビゲータを閉じる"));
         }
 
         let _ = ui
@@ -44984,7 +45053,7 @@ impl App {
                 egui::Sense::click_and_drag(),
             )
             .on_hover_text(
-                "左ドラッグ: 表示位置を移動 / 右ドラッグ: 範囲を拡大 / ダブルクリック: 中央へ移動 / ホイール: サイズ変更",
+                crate::i18n::tr("左ドラッグ: 表示位置を移動 / 右ドラッグ: 範囲を拡大 / ダブルクリック: 中央へ移動 / ホイール: サイズ変更"),
             );
         let clamp_to_canvas = |pos: egui::Pos2| {
             egui::pos2(
@@ -53962,14 +54031,14 @@ impl App {
             ui.painter().text(
                 full_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "読込失敗",
+                crate::i18n::tr("読込失敗"),
                 egui::FontId::proportional(32.0),
                 egui::Color32::from_rgb(255, 140, 140),
             );
             ui.painter().text(
                 full_rect.center() + egui::vec2(0.0, 40.0),
                 egui::Align2::CENTER_CENTER,
-                "このファイルはデコードできませんでした",
+                crate::i18n::tr("このファイルはデコードできませんでした"),
                 egui::FontId::proportional(16.0),
                 egui::Color32::from_gray(180),
             );
@@ -53980,9 +54049,9 @@ impl App {
             // 分岐で専用表示する)。
         } else {
             let loading_label = if vst3_waiting_for_video {
-                "VST3 プラグインを初期化中..."
+                crate::i18n::tr("VST3 プラグインを初期化中...")
             } else {
-                "読込中..."
+                crate::i18n::tr("読込中...")
             };
             let raw_label = self.raw_loading_label(page_idx);
             paint_fullscreen_loading_placeholder(
@@ -57479,7 +57548,7 @@ impl App {
                 painter.text(
                     page.rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    "読込失敗",
+                    crate::i18n::tr("読込失敗"),
                     egui::FontId::proportional(18.0),
                     egui::Color32::from_rgb(255, 140, 140),
                 );
@@ -58515,40 +58584,52 @@ impl App {
         let gray = egui::Color32::from_rgb(180, 180, 180);
         let (mark, label, color) = if overlay_drawn {
             if overlay_alpha >= 0.999 {
-                ("●", "高画質 ON".to_string(), green)
+                ("●", crate::i18n::tr_owned("高画質 ON"), green)
             } else {
                 (
                     "●",
-                    format!("高画質 適用中… {:>3.0}%", overlay_alpha * 100.0),
+                    format!(
+                        "{} {:>3.0}%",
+                        crate::i18n::tr("高画質 適用中…"),
+                        overlay_alpha * 100.0
+                    ),
                     yellow,
                 )
             }
         } else if rendering {
-            ("●", "高画質 描画中…".to_string(), yellow)
+            ("●", crate::i18n::tr_owned("高画質 描画中…"), yellow)
         } else if state_allows_settle && policy_enabled && high_res_loaded {
-            ("○", "高画質 待機中 (静止 500ms で発動)".to_string(), gray)
+            (
+                "○",
+                crate::i18n::tr_owned("高画質 待機中 (静止 500ms で発動)"),
+                gray,
+            )
         } else if state_allows_settle && policy_enabled && !high_res_loaded {
-            ("●", "高画質 ロード中…".to_string(), yellow)
+            ("●", crate::i18n::tr_owned("高画質 ロード中…"), yellow)
         } else if matches!(state, Some(PanoramaQualityState::BaseOnly)) {
-            ("○", "最大 8K 表示 (軽量)".to_string(), gray)
+            ("○", crate::i18n::tr_owned("最大 8K 表示 (軽量)"), gray)
         } else if matches!(
             state,
             Some(PanoramaQualityState::NeedsUserConfirmation { .. })
         ) {
             (
                 "⚠",
-                "高画質モード 確認待ち (バナー参照)".to_string(),
+                crate::i18n::tr_owned("高画質モード 確認待ち (バナー参照)"),
                 yellow,
             )
         } else if !policy_enabled {
             let reason = resolution
                 .settle_policy
                 .disabled_reason()
-                .map(|reason| reason.label())
-                .unwrap_or("不明");
-            ("○", format!("高画質 OFF ({reason})"), gray)
+                .map(|reason| crate::i18n::tr(reason.label()))
+                .unwrap_or_else(|| crate::i18n::tr("不明"));
+            (
+                "○",
+                format!("{} ({reason})", crate::i18n::tr("高画質 OFF")),
+                gray,
+            )
         } else {
-            ("○", "8K 表示".to_string(), gray)
+            ("○", crate::i18n::tr_owned("8K 表示"), gray)
         };
 
         // 源解像度補足 (例: " (11968×5984)")
@@ -58557,7 +58638,7 @@ impl App {
             None => String::new(),
         };
         let full_text = format!("{mark} {label}{dims_str}");
-        let warning_text = "高画質化には編集は反映されません";
+        let warning_text = crate::i18n::tr("高画質化には編集は反映されません");
 
         // 切替ボタン情報を決定 (action / 表示文言 / ホバー)
         #[derive(Clone, Copy)]
@@ -58593,11 +58674,15 @@ impl App {
                         est_gb
                     )
                 }
-                None => {
-                    "高画質モードに切り替えます。\nフル RGBA をメモリに保持します。".to_string()
-                }
+                None => crate::i18n::tr_owned(
+                    "高画質モードに切り替えます。\nフル RGBA をメモリに保持します。",
+                ),
             };
-            Some((ToggleAction::ToHighQuality, "高画質に切替", hover))
+            Some((
+                ToggleAction::ToHighQuality,
+                crate::i18n::tr("高画質に切替"),
+                hover,
+            ))
         } else if state_allows_settle && policy_enabled {
             // SettleReady/SettleApproved → BaseOnly。
             // ホバーに「解放される RAM の見込み」を出す (= 現在保持中の HighResSource
@@ -58611,12 +58696,15 @@ impl App {
                         est_gb
                     )
                 }
-                None => {
-                    "8K 表示に切り替えます (高画質モード OFF)。\nフル RGBA メモリを解放します。"
-                        .to_string()
-                }
+                None => crate::i18n::tr_owned(
+                    "8K 表示に切り替えます (高画質モード OFF)。\nフル RGBA メモリを解放します。",
+                ),
             };
-            Some((ToggleAction::ToBaseOnly, "8K 軽量に切替", hover))
+            Some((
+                ToggleAction::ToBaseOnly,
+                crate::i18n::tr("8K 軽量に切替"),
+                hover,
+            ))
         } else {
             None
         };
@@ -58872,12 +58960,12 @@ impl App {
                     .add_sized(
                         egui::vec2(200.0, 32.0),
                         egui::Button::new(
-                            egui::RichText::new("フル解像度(高画質)").size(14.0).strong(),
+                            egui::RichText::new(crate::i18n::tr("フル解像度(高画質)")).size(14.0).strong(),
                         )
                         .fill(egui::Color32::from_rgb(120, 180, 80)),
                     )
                     .on_hover_text(
-                        "フル RGBA をメモリに保持し、静止時に画面解像度ぶんだけ\nCPU で再サンプリングして高画質オーバーレイを表示します。",
+                        crate::i18n::tr("フル RGBA をメモリに保持し、静止時に画面解像度ぶんだけ\nCPU で再サンプリングして高画質オーバーレイを表示します。"),
                     )
                     .clicked()
                 {
@@ -58887,10 +58975,10 @@ impl App {
                 if child_ui
                     .add_sized(
                         egui::vec2(160.0, 32.0),
-                        egui::Button::new(egui::RichText::new("最大 8K(軽量)").size(14.0)),
+                        egui::Button::new(egui::RichText::new(crate::i18n::tr("最大 8K(軽量)")).size(14.0)),
                     )
                     .on_hover_text(
-                        "8K に縮小した表示のみ使用します。メモリ消費は抑えられますが、\n拡大時の精細さは下がります (= 通常画面と同じ品質)。",
+                        crate::i18n::tr("8K に縮小した表示のみ使用します。メモリ消費は抑えられますが、\n拡大時の精細さは下がります (= 通常画面と同じ品質)。"),
                     )
                     .clicked()
                 {
@@ -58905,7 +58993,7 @@ impl App {
                 // (`from_white_alpha(230)`) と揃えて明示的に色とサイズを指定する。
                 child_ui.checkbox(
                     &mut self.pano_banner_remember_session,
-                    egui::RichText::new("今後も高画質モードで開く")
+                    egui::RichText::new(crate::i18n::tr("今後も高画質モードで開く"))
                         .color(egui::Color32::from_white_alpha(230))
                         .size(13.0),
                 );
@@ -59223,9 +59311,9 @@ impl App {
         let label = if display_name.chars().count() > max_label_chars {
             let mut s: String = display_name.chars().take(max_label_chars).collect();
             s.push('…');
-            format!("比較中: {s}")
+            format!("{}: {s}", crate::i18n::tr("比較中"))
         } else {
-            format!("比較中: {display_name}")
+            format!("{}: {display_name}", crate::i18n::tr("比較中"))
         };
         let font = egui::FontId::proportional(13.0);
         let galley = ui
@@ -59308,7 +59396,7 @@ impl App {
             .keymap
             .chord_labels(KeyAction::FsOriginalPreviewHold)
             .join(" / ");
-        let label = format!("元画像表示中: {shortcut}");
+        let label = format!("{}: {shortcut}", crate::i18n::tr("元画像表示中"));
         let painter = ui.painter();
         let font = egui::FontId::proportional(14.0);
         let galley = painter.layout_no_wrap(label, font, egui::Color32::WHITE);
@@ -61639,7 +61727,7 @@ impl App {
         }
         let label = self
             .raw_loading_label(idx)
-            .unwrap_or_else(|| "読込中...".into());
+            .unwrap_or_else(|| crate::i18n::tr("読込中...").into());
         crate::ui_raw::paint_loading_label(painter, rect, &label);
         crate::ui_helpers::draw_centered_elided_label(
             painter,
@@ -62017,11 +62105,11 @@ impl App {
             .as_ref()
             .is_some_and(|controls| controls.active);
         let close_tooltip = if depth_active {
-            "3D 写真を終了 (フルスクリーンを閉じるには Esc)"
+            crate::i18n::tr("3D 写真を終了 (フルスクリーンを閉じるには Esc)")
         } else if panorama_active {
-            "360° モードを抜ける (フルスクリーンを閉じるには Esc)"
+            crate::i18n::tr("360° モードを抜ける (フルスクリーンを閉じるには Esc)")
         } else {
-            "閉じる [Esc]"
+            crate::i18n::tr("閉じる [Esc]")
         };
         let close_resp = close_resp.hover_tip_dark(close_tooltip);
         if close_resp.clicked() {
@@ -62053,7 +62141,7 @@ impl App {
                 overflow_panel_open,
                 draw_more_icon,
             );
-            let overflow_resp = overflow_resp.hover_tip_dark("その他の機能");
+            let overflow_resp = overflow_resp.hover_tip_dark(crate::i18n::tr("その他の機能"));
             if overflow_resp.clicked() {
                 *overflow_request = Some(FsOverflowOpenRequest::Root);
             }
@@ -62076,9 +62164,9 @@ impl App {
             );
             let lock_resp = lock_resp.hover_tip_dark(crate::ui_helpers::chrome_lock_hint(
                 if top_bar_locked {
-                    "上部情報バー固定を解除"
+                    crate::i18n::tr("上部情報バー固定を解除")
                 } else {
-                    "上部情報バーを固定表示"
+                    crate::i18n::tr("上部情報バーを固定表示")
                 },
                 top_bar_locked && !effective_top_bar_locked,
             ));
@@ -62106,12 +62194,12 @@ impl App {
             );
             let wm_tip = if in_window_mode {
                 keymap.first_chord_bracket_label(
-                    "全画面表示に切り替え",
+                    crate::i18n::tr("全画面表示に切り替え"),
                     KeyAction::FsToggleWindowMode,
                 )
             } else {
                 keymap.first_chord_bracket_label(
-                    "ウィンドウ内表示に切り替え",
+                    crate::i18n::tr("ウィンドウ内表示に切り替え"),
                     KeyAction::FsToggleWindowMode,
                 )
             };
@@ -62137,10 +62225,14 @@ impl App {
                 false,
                 |p, c, r| draw_camera_icon(p, c, r),
             );
-            let mut camera_tip =
-                "クリック: クリップボードにコピー\nCtrl+クリック: 範囲を選んでコピー".to_owned();
+            let mut camera_tip = crate::i18n::tr_owned(
+                "クリック: クリップボードにコピー\nCtrl+クリック: 範囲を選んでコピー",
+            );
             if let Some(save_label) = keymap.first_chord_label(KeyAction::FsCapture) {
-                camera_tip.push_str(&format!("\n{save_label}: ファイル保存"));
+                camera_tip.push_str(&format!(
+                    "\n{save_label}: {}",
+                    crate::i18n::tr("ファイル保存")
+                ));
             }
             let camera_resp = camera_resp.hover_tip_dark(camera_tip);
             if camera_resp.clicked() {
@@ -62173,9 +62265,9 @@ impl App {
                 |p, c, _r| draw_vst_text_label(p, c),
             );
             let vst_resp = vst_resp.hover_tip_dark(if vst3_panel_open {
-                "VST3 プラグイン管理を閉じる"
+                crate::i18n::tr("VST3 プラグイン管理を閉じる")
             } else {
-                "VST3 プラグイン管理を開く"
+                crate::i18n::tr("VST3 プラグイン管理を開く")
             });
             if vst_resp.clicked() {
                 *vst3_pressed = true;
@@ -62201,9 +62293,15 @@ impl App {
                 |p, c, r| draw_tile_grid_icon(p, c, r),
             );
             let tile_resp = tile_resp.hover_tip_dark(if tile_active {
-                keymap.first_chord_bracket_label("タイルモード解除", KeyAction::VideoTileMode)
+                keymap.first_chord_bracket_label(
+                    crate::i18n::tr("タイルモード解除"),
+                    KeyAction::VideoTileMode,
+                )
             } else {
-                keymap.first_chord_bracket_label("タイルモード", KeyAction::VideoTileMode)
+                keymap.first_chord_bracket_label(
+                    crate::i18n::tr("タイルモード"),
+                    KeyAction::VideoTileMode,
+                )
             });
             if tile_resp.clicked() {
                 *tile_pressed = true;
@@ -62236,13 +62334,15 @@ impl App {
                 },
             );
             let play_resp = if slideshow_playing {
-                play_resp.hover_tip_dark(
-                    keymap.first_chord_bracket_label("スライドショー停止", KeyAction::FsSlideshow),
-                )
+                play_resp.hover_tip_dark(keymap.first_chord_bracket_label(
+                    crate::i18n::tr("スライドショー停止"),
+                    KeyAction::FsSlideshow,
+                ))
             } else {
-                play_resp.hover_tip_dark(
-                    keymap.first_chord_bracket_label("スライドショー", KeyAction::FsSlideshow),
-                )
+                play_resp.hover_tip_dark(keymap.first_chord_bracket_label(
+                    crate::i18n::tr("スライドショー"),
+                    KeyAction::FsSlideshow,
+                ))
             };
             if play_resp.clicked() {
                 *slideshow_pressed = true;
@@ -62268,10 +62368,11 @@ impl App {
                 |p, c, r| draw_rotate_icon(p, c, r, true),
             );
             let rotate_resp = rotate_resp.hover_tip_dark(format!(
-                "回転角度: {}°\n{} / {}",
+                "{}: {}°\n{} / {}",
+                crate::i18n::tr("回転角度"),
                 current_rotation.degrees(),
-                keymap.first_chord_bracket_label("右回転", KeyAction::FsRotateCw),
-                keymap.first_chord_bracket_label("左回転", KeyAction::FsRotateCcw)
+                keymap.first_chord_bracket_label(crate::i18n::tr("右回転"), KeyAction::FsRotateCw),
+                keymap.first_chord_bracket_label(crate::i18n::tr("左回転"), KeyAction::FsRotateCcw)
             ));
             if rotate_resp.hovered() {
                 *page_nav = FsPageNavRequest::default();
@@ -62319,9 +62420,12 @@ impl App {
                 },
             );
             let tip = format!(
-                "パネル表示: {}\nクリックで「{}」に切り替え",
-                side_panel_mode.label(),
-                side_panel_mode.toggled().label()
+                "{}: {}\n{}「{}」{}",
+                crate::i18n::tr("パネル表示"),
+                crate::i18n::tr(side_panel_mode.label()),
+                crate::i18n::tr("クリックで"),
+                crate::i18n::tr(side_panel_mode.toggled().label()),
+                crate::i18n::tr("に切り替え")
             );
             let info_resp = info_resp
                 .hover_tip_dark(keymap.chord_list_bracket_label(&tip, KeyAction::FsToggleMetadata));
@@ -62343,8 +62447,10 @@ impl App {
         if menu_eligibility.panorama {
             let tooltip = keymap.chord_list_bracket_label(
                 &format!(
-                    "投影方式: {}\nクリックで一覧から選択",
-                    panorama_projection.label()
+                    "{}: {}\n{}",
+                    crate::i18n::tr("投影方式"),
+                    crate::i18n::tr(panorama_projection.label()),
+                    crate::i18n::tr("クリックで一覧から選択")
                 ),
                 KeyAction::FsPanoramaProjection,
             );
@@ -62381,7 +62487,7 @@ impl App {
             let mut content_w = 0.0_f32;
             for &mode in crate::panorama::PanoProjection::all() {
                 for (text, font) in [
-                    (mode.label(), &label_font),
+                    (crate::i18n::tr(mode.label()), &label_font),
                     (mode.short_description(), &desc_font),
                 ] {
                     let w = ui
@@ -62422,7 +62528,7 @@ impl App {
             ui.painter().text(
                 egui::pos2(popup_rect.min.x + 12.0, item_y + 12.0),
                 egui::Align2::LEFT_CENTER,
-                "投影方式",
+                crate::i18n::tr("投影方式"),
                 egui::FontId::proportional(11.0),
                 egui::Color32::from_gray(150),
             );
@@ -62457,7 +62563,7 @@ impl App {
                         item_rect.center().y - 7.0,
                     ),
                     egui::Align2::LEFT_CENTER,
-                    mode.label(),
+                    crate::i18n::tr(mode.label()),
                     label_font.clone(),
                     egui::Color32::from_gray(220),
                 );
@@ -62493,19 +62599,22 @@ impl App {
         // 元設計 (常時表示 + 強調背景) はユーザーフィードバックで取り下げ。
         if !is_video && !panorama_active {
             let tooltip = if !reading_flow.is_paged() {
-                "360° ビューワーはページ単位表示で使えます".to_owned()
+                crate::i18n::tr_owned("360° ビューワーはページ単位表示で使えます")
             } else if is_spread_double {
-                "360° ビューワーは見開きの2ページ表示中は使えません".to_owned()
+                crate::i18n::tr_owned("360° ビューワーは見開きの2ページ表示中は使えません")
             } else {
                 match panorama_trigger {
                     Some(crate::panorama::PanoramaTrigger::Auto) => keymap
-                        .first_chord_bracket_label("360° 画像 (XMP 検出)", KeyAction::FsPanorama),
-                    Some(crate::panorama::PanoramaTrigger::Hint) => keymap
                         .first_chord_bracket_label(
-                            "360° ビューワーで開く (アスペクト比から推定)",
+                            crate::i18n::tr("360° 画像 (XMP 検出)"),
                             KeyAction::FsPanorama,
                         ),
-                    None => "360° 画像ではありません".to_owned(),
+                    Some(crate::panorama::PanoramaTrigger::Hint) => keymap
+                        .first_chord_bracket_label(
+                            crate::i18n::tr("360° ビューワーで開く (アスペクト比から推定)"),
+                            KeyAction::FsPanorama,
+                        ),
+                    None => crate::i18n::tr_owned("360° 画像ではありません"),
                 }
             };
             // 入れるかの判断は V キー / 復帰と同じ関数が持つ。理由文は上の分岐が選ぶ。
@@ -62574,7 +62683,7 @@ impl App {
             );
             let shortcut = keymap.chord_labels(KeyAction::FsDepthParallax).join(" / ");
             let response = response.hover_tip_dark(crate::keymap::format_shortcut_label(
-                "3D 写真",
+                crate::i18n::tr("3D 写真"),
                 Some(&shortcut),
             ));
             if response.clicked() && (controls.allowed || controls.active) {
@@ -62595,9 +62704,9 @@ impl App {
                     draw_depth_panel_icon,
                 );
                 let label = if controls.panel_visible {
-                    "3D 写真の設定パネルを隠す"
+                    crate::i18n::tr("3D 写真の設定パネルを隠す")
                 } else {
-                    "3D 写真の設定パネルを表示"
+                    crate::i18n::tr("3D 写真の設定パネルを表示")
                 };
                 let keys = keymap.chord_labels(KeyAction::FsToggleMetadata).join(" / ");
                 let response = response
@@ -62648,28 +62757,28 @@ impl App {
                 .collect::<Vec<_>>();
             let mut spread_tip_parts = Vec::new();
             spread_tip_parts.push(crate::keymap::format_shortcut_label(
-                "表示モード",
+                crate::i18n::tr("表示モード"),
                 Some(&spread_keys.join(" / ")),
             ));
             if let Some(key_label) = keymap.first_chord_label(KeyAction::FsReadingFlowCycle) {
                 spread_tip_parts.push(crate::keymap::format_shortcut_label(
-                    "連結方式",
+                    crate::i18n::tr("連結方式"),
                     Some(&key_label),
                 ));
             } else {
-                spread_tip_parts.push("連結方式".to_owned());
+                spread_tip_parts.push(crate::i18n::tr_owned("連結方式"));
             }
             if composition_owned {
-                spread_tip_parts.push("読む方向と表紙は構成を編集".to_owned());
+                spread_tip_parts.push(crate::i18n::tr_owned("読む方向と表紙は構成を編集"));
             } else if let Some(key_label) =
                 keymap.first_chord_label(KeyAction::FsReadingDirectionToggle)
             {
                 spread_tip_parts.push(crate::keymap::format_shortcut_label(
-                    "横方向",
+                    crate::i18n::tr("横方向"),
                     Some(&key_label),
                 ));
             } else {
-                spread_tip_parts.push("横方向".to_owned());
+                spread_tip_parts.push(crate::i18n::tr_owned("横方向"));
             }
             let spread_resp = spread_resp.hover_tip_dark(spread_tip_parts.join(" / "));
             spread_resp_rect = spread_resp.rect;
@@ -62748,7 +62857,7 @@ impl App {
                         .auto_shrink([false, false])
                         .show_viewport(popup_ui, |scroll_ui, _viewport| {
                             scroll_ui.spacing_mut().item_spacing.y = 0.0;
-                            draw_spread_popup_heading(scroll_ui, "ページ構成");
+                            draw_spread_popup_heading(scroll_ui, crate::i18n::tr("ページ構成"));
                             draw_spread_mode_rows(
                                 scroll_ui,
                                 keymap,
@@ -62760,7 +62869,7 @@ impl App {
                                 composition_spread_mode,
                             );
 
-                            draw_spread_popup_heading(scroll_ui, "連結方式");
+                            draw_spread_popup_heading(scroll_ui, crate::i18n::tr("連結方式"));
                             for &flow in ReadingFlow::all() {
                                 let item_rect = allocate_spread_popup_row(scroll_ui);
                                 let item_resp = scroll_ui.interact(
@@ -62783,7 +62892,7 @@ impl App {
                                 scroll_ui.painter().text(
                                     egui::pos2(item_rect.min.x + 16.0, item_rect.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    flow.label(),
+                                    crate::i18n::tr(flow.label()),
                                     egui::FontId::proportional(13.0),
                                     egui::Color32::from_gray(220),
                                 );
@@ -62793,7 +62902,7 @@ impl App {
                                     let suffix = if flow == ReadingFlow::Paged {
                                         ""
                                     } else {
-                                        "循環"
+                                        crate::i18n::tr("循環")
                                     };
                                     let key_hint = if !suffix.is_empty()
                                         && (shortcut_label.contains('[')
@@ -62824,15 +62933,17 @@ impl App {
                                 draw_extracted_result_view_notice(scroll_ui);
                             }
                             if composition_owned {
-                                scroll_ui
-                                    .label("構成あり")
-                                    .on_hover_text("読む方向と表紙は本の構成で設定されています");
-                                scroll_ui.label("読む方向と表紙は構成を編集してください");
+                                scroll_ui.label(crate::i18n::tr("構成あり")).on_hover_text(
+                                    crate::i18n::tr("読む方向と表紙は本の構成で設定されています"),
+                                );
+                                scroll_ui.label(crate::i18n::tr(
+                                    "読む方向と表紙は構成を編集してください",
+                                ));
                             }
                             scroll_ui.add_enabled_ui(
                                 !extracted_result && !composition_owned,
                                 |scroll_ui| {
-                                    draw_spread_popup_heading(scroll_ui, "横方向");
+                                    draw_spread_popup_heading(scroll_ui, crate::i18n::tr("横方向"));
                                     for &direction in
                                         &[ReadingDirection::Ltr, ReadingDirection::Rtl]
                                     {
@@ -62860,7 +62971,7 @@ impl App {
                                                 item_rect.center().y,
                                             ),
                                             egui::Align2::LEFT_CENTER,
-                                            direction.label(),
+                                            crate::i18n::tr(direction.label()),
                                             egui::FontId::proportional(13.0),
                                             egui::Color32::from_gray(220),
                                         );
@@ -62893,7 +63004,10 @@ impl App {
                             scroll_ui.add_enabled_ui(
                                 !extracted_result && automatic_rules_allowed,
                                 |scroll_ui| {
-                                    draw_spread_popup_heading(scroll_ui, "末尾に表紙を添える");
+                                    draw_spread_popup_heading(
+                                        scroll_ui,
+                                        crate::i18n::tr("末尾に表紙を添える"),
+                                    );
                                     for &preference in
                                         crate::settings::FinalCoverSpreadPreference::all()
                                     {
@@ -62943,9 +63057,9 @@ impl App {
                                         draw_spread_popup_heading(
                                             scroll_ui,
                                             if endpoint == 0 {
-                                                "表紙の次のページを単独で表示"
+                                                crate::i18n::tr("表紙の次のページを単独で表示")
                                             } else {
-                                                "最終ページを単独で表示"
+                                                crate::i18n::tr("最終ページを単独で表示")
                                             },
                                         );
                                         for &preference in
@@ -63043,21 +63157,28 @@ impl App {
                 draw_margin_fit_icon,
             );
             let limit_tip = format!(
-                "拡大しない: {}\n縮小しない: {}",
+                "{}: {}\n{}: {}",
+                crate::i18n::tr("拡大しない"),
                 if fit_no_upscale { "ON" } else { "OFF" },
+                crate::i18n::tr("縮小しない"),
                 if fit_no_downscale { "ON" } else { "OFF" }
             );
             let fit_tip =
                 if let Some(cycle_label) = keymap.first_chord_label(KeyAction::FsFitModeCycle) {
                     format!(
-                        "ズーム/フィット: {} [クリックで選択 / {cycle_label}で循環]\n{}",
-                        fit_mode.label(),
+                        "{}: {} [{} / {cycle_label}{}]\n{}",
+                        crate::i18n::tr("ズーム/フィット"),
+                        crate::i18n::tr(fit_mode.label()),
+                        crate::i18n::tr("クリックで選択"),
+                        crate::i18n::tr("で循環"),
                         limit_tip
                     )
                 } else {
                     format!(
-                        "ズーム/フィット: {} [クリックで選択]\n{}",
-                        fit_mode.label(),
+                        "{}: {} [{}]\n{}",
+                        crate::i18n::tr("ズーム/フィット"),
+                        crate::i18n::tr(fit_mode.label()),
+                        crate::i18n::tr("クリックで選択"),
                         limit_tip
                     )
                 };
@@ -63501,8 +63622,14 @@ fn draw_fs_prefetch_indicator_with_tooltip(
 
 fn ai_colorize_prefetch_tooltip(indicator: &FsPrefetchIndicator) -> String {
     format!(
-        "AI 着色の先読み: 済み {} / 処理中 {} / 未処理 {}",
-        indicator.ready_count, indicator.active_count, indicator.missing_count
+        "{}: {} {} / {} {} / {} {}",
+        crate::i18n::tr("AI 着色の先読み"),
+        crate::i18n::tr("済み"),
+        indicator.ready_count,
+        crate::i18n::tr("処理中"),
+        indicator.active_count,
+        crate::i18n::tr("未処理"),
+        indicator.missing_count
     )
 }
 
@@ -63510,7 +63637,7 @@ fn draw_ai_colorize_prefetch_status_row(ui: &mut egui::Ui, indicator: &FsPrefetc
     ui.horizontal(|ui| {
         ui.add(
             egui::Label::new(
-                egui::RichText::new("AI 着色")
+                egui::RichText::new(crate::i18n::tr("AI 着色"))
                     .monospace()
                     .color(crate::ui_helpers::PROGRESS_LABEL_COLOR),
             )
@@ -63528,7 +63655,7 @@ fn draw_fs_prefetch_status_row(ui: &mut egui::Ui, indicator: &FsPrefetchIndicato
     ui.horizontal(|ui| {
         ui.add(
             egui::Label::new(
-                egui::RichText::new("先読み AI")
+                egui::RichText::new(crate::i18n::tr("先読み AI"))
                     .monospace()
                     .color(crate::ui_helpers::PROGRESS_LABEL_COLOR),
             )
@@ -63669,7 +63796,7 @@ fn fs_fit_popup_axis(
     axis: &mut crate::settings::SpecifiedScaleAxisSetting,
 ) -> Option<egui::Rect> {
     ui.push_id(label, |ui| {
-        let row = fs_fit_popup_row(ui, "enabled", label, axis.enabled, true);
+        let row = fs_fit_popup_row(ui, "enabled", crate::i18n::tr(label), axis.enabled, true);
         if row.clicked() {
             axis.enabled = !axis.enabled;
         }
@@ -63680,7 +63807,9 @@ fn fs_fit_popup_axis(
             ui.style_mut().override_font_id = Some(egui::FontId::proportional(13.0));
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
             crate::ui_dialogs::preferences::draw_fullscreen_specified_scale_axis_controls(
-                ui, axis, label,
+                ui,
+                axis,
+                crate::i18n::tr(label),
             )
         };
         if row.rect.width() >= 240.0 {
@@ -63709,7 +63838,13 @@ fn fs_fit_popup_axis(
 
 fn fs_fit_popup_max_scale(ui: &mut egui::Ui, max_tenths: &mut u32) {
     ui.push_id("max_scale", |ui| {
-        let row = fs_fit_popup_row(ui, "max_scale_row", "最大倍率（共通）", false, false);
+        let row = fs_fit_popup_row(
+            ui,
+            "max_scale_row",
+            crate::i18n::tr("最大倍率（共通）"),
+            false,
+            false,
+        );
         let mut controls = |ui: &mut egui::Ui| {
             ui.style_mut().override_font_id = Some(egui::FontId::proportional(13.0));
             crate::ui_dialogs::preferences::draw_fullscreen_specified_scale_max_controls(
@@ -63745,16 +63880,16 @@ fn fs_fit_popup_specified_editor(
     fs_fit_popup_header(
         ui,
         if favorite {
-            "指定サイズ（お気に入り用）"
+            crate::i18n::tr("指定サイズ（お気に入り用）")
         } else {
-            "指定サイズ（共通）"
+            crate::i18n::tr("指定サイズ（共通）")
         },
     );
     child_popups.extend(fs_fit_popup_axis(ui, "幅", &mut value.width));
     child_popups.extend(fs_fit_popup_axis(ui, "高さ", &mut value.height));
     fs_fit_popup_max_scale(ui, max_tenths);
     ui.add(egui::Label::new(egui::RichText::new(
-        "％は画像表示領域が基準。pxは画面の表示倍率に追従。幅・高さの枠に収めます。\n「縮小しない」は枠より優先。最大倍率は共通設定。AI拡大前の元画像サイズが基準。手動ズーム・Zは上限の対象外。",
+        crate::i18n::tr("％は画像表示領域が基準。pxは画面の表示倍率に追従。幅・高さの枠に収めます。\n「縮小しない」は枠より優先。最大倍率は共通設定。AI拡大前の元画像サイズが基準。手動ズーム・Zは上限の対象外。"),
     ).size(11.0).color(egui::Color32::from_gray(150))).wrap());
     (*value, *max_tenths) != before
 }
@@ -63831,20 +63966,21 @@ fn draw_fs_fit_popup(
                                 .first_chord_label(KeyAction::FsFitModeCycle)
                                 .map(|label| {
                                     format!(
-                                        "ズーム/フィット  {}",
+                                        "{}  {}",
+                                        crate::i18n::tr("ズーム/フィット"),
                                         crate::keymap::format_shortcut_key_token_with(
                                             &label,
-                                            &format!("{label}で循環")
+                                            &format!("{label}{}", crate::i18n::tr("で循環"))
                                         )
                                     )
                                 })
-                                .unwrap_or_else(|| "ズーム/フィット".to_owned());
+                                .unwrap_or_else(|| crate::i18n::tr_owned("ズーム/フィット"));
                             fs_fit_popup_header(ui, &header);
                             for &candidate in FullscreenFitMode::selectable_for_flow(flow) {
                                 if fs_fit_popup_row(
                                     ui,
                                     candidate.cycle_id(),
-                                    candidate.label(),
+                                    crate::i18n::tr(candidate.label()),
                                     candidate == mode,
                                     false,
                                 )
@@ -63854,16 +63990,22 @@ fn draw_fs_fit_popup(
                                 }
                             }
                             fs_fit_popup_separator(ui);
-                            fs_fit_popup_header(ui, "倍率制限");
-                            if fs_fit_popup_row(ui, "no_upscale", "拡大しない", no_upscale, true)
-                                .clicked()
+                            fs_fit_popup_header(ui, crate::i18n::tr("倍率制限"));
+                            if fs_fit_popup_row(
+                                ui,
+                                "no_upscale",
+                                crate::i18n::tr("拡大しない"),
+                                no_upscale,
+                                true,
+                            )
+                            .clicked()
                             {
                                 choice.no_upscale = Some(!no_upscale);
                             }
                             if fs_fit_popup_row(
                                 ui,
                                 "no_downscale",
-                                "縮小しない",
+                                crate::i18n::tr("縮小しない"),
                                 no_downscale,
                                 true,
                             )
@@ -63931,7 +64073,7 @@ pub fn draw_fs_fit_popup_snapshot_fixture(ui: &mut egui::Ui, favorite: bool) {
 fn draw_raw_prefetch_status_row(ui: &mut egui::Ui, indicator: &FsPrefetchIndicator) {
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("RAW 現像")
+            egui::RichText::new(crate::i18n::tr("RAW 現像"))
                 .monospace()
                 .color(crate::ui_helpers::PROGRESS_LABEL_COLOR),
         );
@@ -64240,15 +64382,15 @@ impl App {
             let label = self.ai_model_label(fs_idx, true);
             lines.push((
                 if label.is_empty() {
-                    "AI 処理中".to_owned()
+                    crate::i18n::tr_owned("AI 処理中")
                 } else {
-                    format!("AI 処理中 ({})", label)
+                    format!("{} ({label})", crate::i18n::tr("AI 処理中"))
                 },
                 egui::Color32::from_rgb(255, 200, 80),
             ));
         } else if content.lines.contains(&FsAiStatusLine::Prefetching) {
             lines.push((
-                "AI 先読み中".to_string(),
+                crate::i18n::tr_owned("AI 先読み中"),
                 egui::Color32::from_rgb(180, 210, 255),
             ));
         } else if content.lines.contains(&FsAiStatusLine::Complete) {
@@ -64257,9 +64399,9 @@ impl App {
                 .map_or_else(|| self.ai_model_label(fs_idx, false), |(label, _)| label);
             lines.push((
                 if label.is_empty() {
-                    "AI 処理完了".to_owned()
+                    crate::i18n::tr_owned("AI 処理完了")
                 } else {
-                    format!("AI 処理完了 ({})", label)
+                    format!("{} ({label})", crate::i18n::tr("AI 処理完了"))
                 },
                 egui::Color32::from_rgb(80, 220, 80),
             ));
@@ -64267,7 +64409,7 @@ impl App {
 
         if content.lines.contains(&FsAiStatusLine::EraseComplete) {
             lines.push((
-                "消去補完済み".to_string(),
+                crate::i18n::tr_owned("消去補完済み"),
                 egui::Color32::from_rgb(180, 140, 255),
             ));
         }
@@ -64353,7 +64495,7 @@ impl App {
                             if presentation == FsProgressStyle::LineAndDetails {
                                 draw_progress_prefetch_details(
                                     ui,
-                                    "先読み AI",
+                                    crate::i18n::tr("先読み AI"),
                                     indicator,
                                     indicator.tooltip_text(),
                                 );
@@ -64365,7 +64507,7 @@ impl App {
                             if presentation == FsProgressStyle::LineAndDetails {
                                 draw_progress_prefetch_details(
                                     ui,
-                                    "AI 着色",
+                                    crate::i18n::tr("AI 着色"),
                                     indicator,
                                     ai_colorize_prefetch_tooltip(indicator),
                                 );
@@ -64377,7 +64519,7 @@ impl App {
                             if presentation == FsProgressStyle::LineAndDetails {
                                 draw_progress_prefetch_details(
                                     ui,
-                                    "RAW 現像",
+                                    crate::i18n::tr("RAW 現像"),
                                     indicator,
                                     indicator.tooltip_text(),
                                 );
@@ -64448,7 +64590,7 @@ impl App {
             );
         }
         if presentation.register(line, None) {
-            paint_centered_dark_status_overlay(ui, full_rect, "カラー化中…");
+            paint_centered_dark_status_overlay(ui, full_rect, crate::i18n::tr("カラー化中…"));
         }
     }
 
@@ -64469,7 +64611,11 @@ impl App {
             return;
         }
         if presentation.register(line, None) {
-            paint_centered_dark_status_overlay(ui, full_rect, "スタンプ読み込み中…");
+            paint_centered_dark_status_overlay(
+                ui,
+                full_rect,
+                crate::i18n::tr("スタンプ読み込み中…"),
+            );
         }
         // worker 完了を取りこぼさないよう毎フレーム再描画。
         ctx.request_repaint();
@@ -64609,7 +64755,7 @@ impl App {
         }
         let show_details = presentation.register(line, None);
         if show_details {
-            let text = "テキスト処理中…";
+            let text = crate::i18n::tr("テキスト処理中…");
             let font = egui::FontId::proportional(20.0);
             let galley =
                 ui.painter()
@@ -64906,10 +65052,16 @@ impl App {
         if show_details {
             let text = match (progress.frames, progress.total_frames) {
                 (Some(frames), Some(total)) => {
-                    format!("アニメーションを読み込み中… {frames} / {total}")
+                    format!(
+                        "{} {frames} / {total}",
+                        crate::i18n::tr("アニメーションを読み込み中…")
+                    )
                 }
-                (Some(frames), None) => format!("アニメーションを読み込み中… {frames}"),
-                (None, _) => "アニメーションを読み込み中…".to_owned(),
+                (Some(frames), None) => format!(
+                    "{} {frames}",
+                    crate::i18n::tr("アニメーションを読み込み中…")
+                ),
+                (None, _) => crate::i18n::tr_owned("アニメーションを読み込み中…"),
             };
             let font = egui::FontId::proportional(17.0);
             let galley =
@@ -65032,13 +65184,14 @@ impl App {
                         .ui_chord_label(KeyAction::FsJumpFirst)
                         .map(|key| {
                             format!(
-                                "{} 最初に戻る",
-                                crate::keymap::format_shortcut_key_token(&key)
+                                "{} {}",
+                                crate::keymap::format_shortcut_key_token(&key),
+                                crate::i18n::tr("最初に戻る")
                             )
                         }),
                     self.keymap
                         .ui_key_parts(KeyAction::FsCtrlNavNext)
-                        .map(|key| format!("{key} ツリー順で次へ")),
+                        .map(|key| format!("{key} {}", crate::i18n::tr("ツリー順で次へ"))),
                 ]
                 .into_iter()
                 .flatten()
@@ -65051,71 +65204,72 @@ impl App {
                         .ui_chord_label(KeyAction::FsJumpLast)
                         .map(|key| {
                             format!(
-                                "{} 最後に移動",
-                                crate::keymap::format_shortcut_key_token(&key)
+                                "{} {}",
+                                crate::keymap::format_shortcut_key_token(&key),
+                                crate::i18n::tr("最後に移動")
                             )
                         }),
                     self.keymap
                         .ui_key_parts(KeyAction::FsCtrlNavPrev)
-                        .map(|key| format!("{key} ツリー順で前へ")),
+                        .map(|key| format!("{key} {}", crate::i18n::tr("ツリー順で前へ"))),
                 ]
                 .into_iter()
                 .flatten()
                 .collect(),
             ),
             FsBoundaryHint::NoImageFolder { forward: true, .. } => (
-                "次のフォルダに画像・動画が見つかりません",
+                crate::i18n::tr("次のフォルダに画像・動画が見つかりません"),
                 self.keymap
                     .empty_folder_hint_lines(KeyAction::GridTreeFolderNext),
             ),
             FsBoundaryHint::NoImageFolder { forward: false, .. } => (
-                "前のフォルダに画像・動画が見つかりません",
+                crate::i18n::tr("前のフォルダに画像・動画が見つかりません"),
                 self.keymap
                     .empty_folder_hint_lines(KeyAction::GridTreeFolderPrev),
             ),
             FsBoundaryHint::NoSiblingFolder { forward: true, .. } => (
-                "次の兄弟フォルダはありません",
+                crate::i18n::tr("次の兄弟フォルダはありません"),
                 vec![
                     self.keymap
                         .ui_key_parts(KeyAction::GridParentFolder)
                         .map(|key| format!("[Esc] で一覧に戻り {key} で親フォルダへ")),
                     self.keymap
                         .ui_key_parts(KeyAction::FsCtrlNavNext)
-                        .map(|key| format!("{key} ツリー順で次へ")),
+                        .map(|key| format!("{key} {}", crate::i18n::tr("ツリー順で次へ"))),
                 ]
                 .into_iter()
                 .flatten()
                 .collect(),
             ),
             FsBoundaryHint::NoSiblingFolder { forward: false, .. } => (
-                "前の兄弟フォルダはありません",
+                crate::i18n::tr("前の兄弟フォルダはありません"),
                 vec![
                     self.keymap
                         .ui_key_parts(KeyAction::GridParentFolder)
                         .map(|key| format!("[Esc] で一覧に戻り {key} で親フォルダへ")),
                     self.keymap
                         .ui_key_parts(KeyAction::FsCtrlNavPrev)
-                        .map(|key| format!("{key} ツリー順で前へ")),
+                        .map(|key| format!("{key} {}", crate::i18n::tr("ツリー順で前へ"))),
                 ]
                 .into_iter()
                 .flatten()
                 .collect(),
             ),
             FsBoundaryHint::SearchEnd { forward: true, .. } => (
-                "最後の検索結果です",
+                crate::i18n::tr("最後の検索結果です"),
                 vec![
-                    Some("[Esc] で検索を閉じると".to_owned()),
-                    Some("通常のフォルダ移動に戻ります".to_owned()),
+                    Some(crate::i18n::tr_owned("[Esc] で検索を閉じると")),
+                    Some(crate::i18n::tr_owned("通常のフォルダ移動に戻ります")),
                 ]
                 .into_iter()
                 .flatten()
                 .collect(),
             ),
             FsBoundaryHint::SearchEnd { forward: false, .. } => (
-                "最初の検索結果です",
+                crate::i18n::tr("最初の検索結果です"),
                 vec![
-                    Some("[Esc] で検索を閉じると".to_owned()),
-                    Some("通常のフォルダ移動に戻ります".to_owned()),
+                    Some(crate::i18n::tr_owned("[Esc] で検索を閉じると")),
+                    Some(crate::i18n::tr_owned("通常のフォルダ移動に戻ります")),
                 ]
                 .into_iter()
                 .flatten()
@@ -69435,10 +69589,10 @@ impl App {
         // (player 借用が終わってから self を触る)。
         match seek_outcome {
             Some(crate::video::RelativeSeekOutcome::AtStart) => {
-                self.show_feedback_toast("動画先頭です".to_string());
+                self.show_feedback_toast(crate::i18n::tr_owned("動画先頭です"));
             }
             Some(crate::video::RelativeSeekOutcome::AtEnd) => {
-                self.show_feedback_toast("動画末尾です".to_string());
+                self.show_feedback_toast(crate::i18n::tr_owned("動画末尾です"));
             }
             Some(crate::video::RelativeSeekOutcome::Seeked) | None => {}
         }
@@ -69660,8 +69814,9 @@ impl App {
                     #[cfg(windows)]
                     self.apply_loop_mode_to_player(fs_idx);
                     self.show_feedback_toast(format!(
-                        "{} 動画先頭",
-                        crate::ui_helpers::format_hms(0.0)
+                        "{} {}",
+                        crate::ui_helpers::format_hms(0.0),
+                        crate::i18n::tr("動画先頭")
                     ));
                 }
                 None => {
@@ -69707,7 +69862,7 @@ impl App {
         if let Some(err) = has_error {
             let painter = ui.painter();
             let galley = painter.layout_no_wrap(
-                format!("動画を再生できません: {err}"),
+                format!("{}: {err}", crate::i18n::tr("動画を再生できません")),
                 egui::FontId::proportional(20.0),
                 egui::Color32::from_rgb(255, 120, 120),
             );
@@ -70058,7 +70213,7 @@ impl App {
             painter.text(
                 content_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                format!("音声を再生できません: {e}"),
+                format!("{}: {e}", crate::i18n::tr("音声を再生できません")),
                 egui::FontId::proportional(20.0),
                 egui::Color32::from_rgb(255, 120, 120),
             );
@@ -70594,11 +70749,11 @@ impl App {
             );
             let status = if let Some(e) = self.music_analysis_error.as_deref() {
                 Some((
-                    format!("解析に失敗しました: {e}"),
+                    format!("{}: {e}", crate::i18n::tr("解析に失敗しました")),
                     egui::Color32::from_rgb(230, 140, 140),
                 ))
             } else if self.music_analysis_pending.is_some() || self.music_analysis.is_none() {
-                Some(("波形を解析しています…".to_string(), fg))
+                Some((crate::i18n::tr_owned("波形を解析しています…"), fg))
             } else {
                 None
             };

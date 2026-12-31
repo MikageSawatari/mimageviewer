@@ -123,14 +123,14 @@ fn folder_tree_sort_combo(
     let mut next = current;
     egui::ComboBox::from_id_salt("folder_pane_sort_combo")
         .width(72.0)
-        .selected_text(current.short_label())
+        .selected_text(crate::i18n::tr(current.short_label()))
         .show_ui(ui, |ui| {
             for option in crate::settings::FolderTreeSortOrder::ALL {
-                ui.selectable_value(&mut next, option, option.label());
+                ui.selectable_value(&mut next, option, crate::i18n::tr(option.label()));
             }
         })
         .response
-        .on_hover_text("フォルダツリーの並び順");
+        .on_hover_text(crate::i18n::tr("フォルダツリーの並び順"));
     next
 }
 
@@ -435,7 +435,9 @@ fn folder_pane_paste_enabled(
     if files_available {
         Ok(())
     } else {
-        Err("クリップボードにファイルがありません".to_owned())
+        Err(crate::i18n::tr_owned(
+            "クリップボードにファイルがありません",
+        ))
     }
 }
 
@@ -458,7 +460,10 @@ fn show_folder_pane_paste_menu(
         .frame(frame)
         .open_memory(None)
         .show(|ui| {
-            let response = ui.add_enabled(enabled.is_ok(), egui::Button::new("貼り付け"));
+            let response = ui.add_enabled(
+                enabled.is_ok(),
+                egui::Button::new(crate::i18n::tr("貼り付け")),
+            );
             #[cfg(test)]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
@@ -1214,7 +1219,7 @@ impl App {
 
             let reload = ui
                 .small_button("↻")
-                .on_hover_text("フォルダツリーを再読み込み");
+                .on_hover_text(crate::i18n::tr("フォルダツリーを再読み込み"));
             if reload.clicked() {
                 let active = self.effective_folder();
                 self.folder_pane.reload_for_active(
@@ -1336,7 +1341,7 @@ impl App {
         if rows.is_empty() {
             close_folder_pane_paste_menu(ui.ctx());
             ui.centered_and_justified(|ui| {
-                ui.label("ドライブが見つかりません");
+                ui.label(crate::i18n::tr("ドライブが見つかりません"));
             });
             return None;
         }
@@ -1714,7 +1719,7 @@ impl FolderPaneScrollMemory {
 
 #[doc(hidden)]
 pub fn draw_drop_hover_snapshot_fixture(ui: &mut egui::Ui) {
-    ui.label("外からのドラッグの落とし先");
+    ui.label(crate::i18n::tr("外からのドラッグの落とし先"));
     for (path, drop_target) in [("通常のフォルダ", false), ("落とし先のフォルダ", true)]
     {
         let row = folder_pane::FolderPaneRow {
@@ -1776,7 +1781,7 @@ pub fn draw_folder_pane_location_snapshot_fixture(ui: &mut egui::Ui) {
         ("同じ行（フォーカスあり）", true, 1),
     ] {
         ui.push_id(title, |ui| {
-            ui.label(title);
+            ui.label(crate::i18n::tr(title));
             for (index, path) in [
                 r"C:\Pictures",
                 r"C:\Pictures\現在のフォルダ",
