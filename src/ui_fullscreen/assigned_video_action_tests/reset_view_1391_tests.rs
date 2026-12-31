@@ -142,6 +142,7 @@ fn reset_view_1391_egui_video_normalize_modal_blocks_until_provisional_gain() {
             .as_mut()
             .unwrap()
             .normalize_mut()
+            .unwrap()
             .provisional_result = (provisional_applied).then(prep::test_provisional_result);
         assert_eq!(app.preparation_blocks_input(1), !provisional_applied);
 

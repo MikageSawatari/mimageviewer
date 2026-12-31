@@ -36,7 +36,7 @@ fn mode_id(mode: StemMode) -> u32 {
 }
 
 impl StemKey {
-    fn capture(
+    pub(super) fn capture(
         path: &Path,
         stream_index: usize,
         mode: StemMode,

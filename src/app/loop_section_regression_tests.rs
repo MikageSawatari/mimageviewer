@@ -150,6 +150,41 @@ fn stem_1406_loop_preparation_seek_keeps_crossing_in_new_epoch() {
 }
 
 #[test]
+fn stem_1406_prep_second_seek_keeps_loop_target_after_early_picture() {
+    for route in [Route::VideoChapter, Route::VideoBookmark, Route::VideoAudio] {
+        for ab in [false, true] {
+            for speed in [0.5, 0.8, 4.0] {
+                let (mut app, idx) = stem_loop_fixture(route, ab);
+                let player = app.fs_video_player(idx).unwrap();
+                player.set_playback_speed(speed);
+                player.set_frozen_position_for_test(19.95);
+                app.resume_after_stem_preparation(idx, true);
+                let player = app.fs_video_player(idx).unwrap();
+                let serial = player.current_seek_serial();
+                player.land_seek_picture_before_audio_for_test(19.95, 20.01);
+                stem_loop_tick(&mut app, idx);
+                let player = app.fs_video_player(idx).unwrap();
+                let position = player.begin_stem_preparation_position();
+                assert_eq!(position, (19.95, serial));
+                player.set_playing_internal(false, crate::video::InternalContinuation::Normalize);
+                stem_loop_tick(&mut app, idx);
+                app.resume_after_stem_preparation_at(idx, true, Some(position));
+                assert_eq!(app.last_loop_pos[&idx], (19.95, serial + 1));
+                land(&app, idx, 20.0 + speed * 0.005);
+                stem_loop_tick(&mut app, idx);
+                let player = app.fs_video_player(idx).unwrap();
+                assert_eq!(
+                    player.current_seek_serial(),
+                    serial + 2,
+                    "{route:?}, ab={ab}, speed={speed}"
+                );
+                assert_eq!(player.position_secs(), 10.0);
+            }
+        }
+    }
+}
+
+#[test]
 fn stem_1406_loop_picture_lands_beyond_boundary_before_audio_ready() {
     for route in [Route::VideoChapter, Route::VideoBookmark, Route::VideoAudio] {
         for ab in [false, true] {

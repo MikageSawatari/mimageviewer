@@ -7303,7 +7303,8 @@ impl App {
         // A fork may move a live player. The scan and unresolved lookup then
         // follow that exact player into the new viewer, regardless of fork policy.
         let norm_enabled = self.settings.audio_normalize_enabled;
-        if norm_enabled || scan_candidate.is_some() {
+        let stem_enabled = self.stem_control.configuration.enabled;
+        if norm_enabled || stem_enabled || scan_candidate.is_some() {
             let scan_moved = self
                 .with_viewer_context(id, |owner| {
                     let scan_moved = scan_candidate.as_ref().is_some_and(|(idx, path)| {
@@ -7328,6 +7329,9 @@ impl App {
                         for (idx, stream) in pending {
                             owner.start_normalize_lookup_for_stream(idx, stream);
                         }
+                    }
+                    if stem_enabled {
+                        owner.rearm_stem_lookups_after_transfer();
                     }
                     scan_moved
                 })

@@ -21646,6 +21646,7 @@ fn draw_native_bottom_snapshot_with_popup_background(
                 pts_processed_ms: 5_000,
                 duration_ms: 30_000,
                 indeterminate: false,
+                stem: false,
             },
             Some(layout.navigation()),
             &mut commands,

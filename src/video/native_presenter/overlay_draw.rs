@@ -4550,7 +4550,11 @@ pub(super) fn draw_native_normalize_progress(
             painter.text(
                 egui::pos2(panel_rect.center().x, panel_rect.min.y + 22.0),
                 egui::Align2::CENTER_CENTER,
-                "音量ノーマライズ中…",
+                if progress.stem {
+                    "パート別の音量を準備中…"
+                } else {
+                    "音量ノーマライズ中…"
+                },
                 egui::FontId::proportional(16.0),
                 egui::Color32::from_rgb(238, 238, 238),
             );

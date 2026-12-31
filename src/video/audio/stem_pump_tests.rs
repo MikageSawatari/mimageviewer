@@ -694,6 +694,155 @@ fn stem_1406_gate_paused_play_keeps_original_preroll_and_outputs_silence() {
 }
 
 #[test]
+fn stem_1406_prep_ready_publication_keeps_old_preroll_silent_until_new_seek() {
+    use crate::video::engine::{
+        actor::{EngineActor, OpenOptions, TransportCommand},
+        state::DecoderEvent,
+    };
+    let data = data();
+    for was_playing in [false, true] {
+        let levels = Arc::new(StemMixLevels::default());
+        let clock = Arc::new(AvClock::new_with_audio_levels(
+            1.0,
+            Arc::new(AtomicU64::new(0)),
+            false,
+            1.0,
+            Default::default(),
+            levels,
+        ));
+        clock.notify_audio_active();
+        assert!(
+            clock
+                .audio_track_selection
+                .set(Arc::new(
+                    crate::video::audio_track_selection::AudioTrackSelection::new(0)
+                ))
+                .is_ok()
+        );
+        let mut actor = EngineActor::new(
+            OpenOptions {
+                autoplay: was_playing,
+                ..Default::default()
+            },
+            clock.seek_serial_for_test(),
+            clock.clone(),
+        );
+        let pump = Pump::with_clock_and_state(
+            RATE,
+            clock,
+            actor.published_state_handle(),
+            Box::new(|_| {}),
+            None,
+        );
+        actor.begin_loading();
+        actor.handle_decoder_event(DecoderEvent::InfoReceived {
+            epoch: 0,
+            duration_secs: 30.0,
+            has_audio: true,
+            has_video: true,
+        });
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch: 0, pts: 0.0 });
+        for i in 0..8 {
+            pump.send(i as f64 * 0.1, 0, vec![0.25; 9600]);
+        }
+        actor.handle_audio_event(pump.wait_ready());
+        assert_eq!(
+            actor.published_state_code(),
+            if was_playing {
+                state_code::PLAYING
+            } else {
+                state_code::PAUSED
+            }
+        );
+        assert!(
+            pump.buffer
+                .lock()
+                .unwrap()
+                .processed
+                .front()
+                .unwrap()
+                .samples
+                .iter()
+                .any(|&s| s != 0.0)
+        );
+        pump.clock.set_audio_preroll_suspended(true);
+        pump.source(0, StemTrackSource::Lookup(None));
+        pump.levels(true, [0.0; 4]);
+        actor.apply_command(TransportCommand::SeekAbsolute { target_secs: 0.0 });
+        let epoch = actor.current_seek_epoch();
+        pump.clock.set_audio_preroll_suspended(false);
+        actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: 0.0,
+        });
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 0.0 });
+        pump.send(0.0, 0, vec![0.25; 9600]);
+        wait(|| pump.buffer.lock().unwrap().pump_seek_serial == epoch);
+        pump.wait_pending(1);
+        assert!(pump.buffer.lock().unwrap().processed.is_empty());
+        pump.source(0, StemTrackSource::Original(StemOriginalReason::Unprepared));
+        actor.recheck_stem_playback_readiness();
+        for i in 1..8 {
+            pump.send(i as f64 * 0.1, 0, vec![0.25; 9600]);
+        }
+        actor.handle_audio_event(pump.wait_ready());
+        if !was_playing {
+            actor.apply_command(TransportCommand::Play);
+        }
+        assert_ne!(actor.published_state_code(), state_code::PLAYING);
+        pump.clock.set_audio_preroll_suspended(true);
+        actor.apply_command(TransportCommand::Pause);
+        pump.source(0, ready(&data));
+        let mut output = vec![1.0; BLOCK * 2];
+        fill_output(
+            &mut output,
+            &pump.buffer,
+            &pump.clock,
+            &pump.state,
+            &pump.diag,
+            None,
+        );
+        assert!(output.iter().all(|&sample| sample == 0.0));
+        assert_eq!(actor.current_seek_epoch(), epoch);
+        actor.apply_command(TransportCommand::SeekAbsolute { target_secs: 0.0 });
+        actor.apply_command(TransportCommand::Play);
+        let epoch = actor.current_seek_epoch();
+        pump.clock.set_audio_preroll_suspended(false);
+        actor.handle_decoder_event(DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: 0.0,
+        });
+        actor.handle_decoder_event(DecoderEvent::FirstFrameReady { epoch, pts: 0.0 });
+        for i in 0..8 {
+            pump.send(i as f64 * 0.1, 0, vec![0.25; 9600]);
+        }
+        actor.handle_audio_event(pump.wait_ready());
+        assert_eq!(actor.published_state_code(), state_code::PLAYING);
+        assert!(
+            pump.buffer
+                .lock()
+                .unwrap()
+                .processed
+                .front()
+                .unwrap()
+                .samples
+                .iter()
+                .all(|&s| s == 0.0)
+        );
+        output.fill(1.0);
+        fill_output(
+            &mut output,
+            &pump.buffer,
+            &pump.clock,
+            &pump.state,
+            &pump.diag,
+            None,
+        );
+        assert!(output.iter().all(|&sample| sample == 0.0));
+    }
+}
+
+#[test]
 fn stem_1406_gate_shared_actor_pump_lookup_waits_for_audio_after_picture() {
     use crate::video::engine::{
         actor::{EngineActor, OpenOptions},

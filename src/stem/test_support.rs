@@ -2,6 +2,34 @@ use super::{StemData, StemMode, opus::OpusEncoder};
 use music_core::stem::{RATE, Stereo};
 use std::sync::Arc;
 
+pub(crate) struct FakeModel(pub(crate) StemMode);
+
+impl super::model::StemModel for FakeModel {
+    fn mode(&self) -> StemMode {
+        self.0
+    }
+    fn drop_dc(&self) -> bool {
+        false
+    }
+    fn masks(
+        &mut self,
+        chunk: &[Stereo],
+        _: &[music_core::stem::Complex32],
+        masks: &mut [Vec<music_core::stem::Complex32>],
+    ) -> Result<(), super::StemError> {
+        assert_eq!(chunk.len(), music_core::stem::CHUNK);
+        let gains: &[f32] = match self.0 {
+            StemMode::Vocals => &[0.5],
+            StemMode::Four => &[0.4, 0.3, 0.2],
+        };
+        assert_eq!(masks.len(), gains.len());
+        for (mask, &gain) in masks.iter_mut().zip(gains) {
+            mask.fill(music_core::stem::Complex32::new(gain, 0.0));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn tone(part: usize, time: f64) -> Stereo {
     let tau = std::f64::consts::TAU;
     let frequencies = [311.0, 1913.0, 733.7, 2701.0];

@@ -15,29 +15,22 @@ pub(crate) struct StemLookupRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StemOriginalReason {
     Unprepared,
-    #[allow(dead_code)] // Published by the stage 1c control side.
     Cancelled,
-    #[allow(dead_code)] // Published by the stage 1c control side.
     Yielded,
     Failed,
-    #[allow(dead_code)] // Published by the stage 1c control side.
     LongerThanTenMinutes,
-    #[allow(dead_code)] // Published by the stage 1c control side.
     Unavailable,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum StemTrackSource {
-    Lookup(#[allow(dead_code)] Option<StemLookupRequest>),
-    #[allow(dead_code)] // Ready is published by the stage 1c control side.
+    Lookup(Option<StemLookupRequest>),
     Ready(Arc<StemData>),
-    Original(#[allow(dead_code)] StemOriginalReason),
+    Original(StemOriginalReason),
 }
 
 struct Inner {
-    #[allow(dead_code)] // Lookup requests are issued by stage 1c.
     epoch: u64,
-    #[allow(dead_code)] // Lookup requests are issued by stage 1c.
     next_request_seq: u64,
     default: StemTrackSource,
     explicit: HashMap<usize, StemTrackSource>,
@@ -63,7 +56,19 @@ impl StemSourceTable {
             explicit: HashMap::new(),
         }))
     }
-    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
+
+    pub(crate) fn restart_lookup(&self, mode: crate::stem::StemMode) {
+        let mut inner = self.0.lock().unwrap();
+        inner.epoch = NEXT_TABLE_EPOCH.fetch_add(1, SeqCst);
+        let old_default = std::mem::replace(&mut inner.default, StemTrackSource::Lookup(None));
+        let mut old = std::mem::take(&mut inner.explicit);
+        inner.explicit.extend(old.extract_if(
+            |_, source| matches!(source, StemTrackSource::Ready(data) if data.mode == mode),
+        ));
+        drop(inner);
+        drop((old_default, old));
+    }
+    #[cfg(test)]
     pub fn reset(&self, enabled: bool) {
         let mut inner = self.0.lock().unwrap();
         inner.epoch = NEXT_TABLE_EPOCH.fetch_add(1, SeqCst);
@@ -88,7 +93,6 @@ impl StemSourceTable {
         true
     }
 
-    #[allow(dead_code)] // Control-side observation is wired in stage 1c.
     pub fn get(&self, stream_index: usize) -> StemTrackSource {
         let inner = self.0.lock().unwrap();
         inner
@@ -97,7 +101,6 @@ impl StemSourceTable {
             .unwrap_or(&inner.default)
             .clone()
     }
-    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn begin_lookup(&self, stream_index: usize) -> Option<StemLookupRequest> {
         let mut inner = self.0.lock().unwrap();
         if !matches!(
@@ -117,7 +120,6 @@ impl StemSourceTable {
             .insert(stream_index, StemTrackSource::Lookup(Some(request)));
         Some(request)
     }
-    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn resolve(&self, request: StemLookupRequest, value: StemTrackSource) -> bool {
         assert!(!matches!(value, StemTrackSource::Lookup(_)));
         let mut inner = self.0.lock().unwrap();
@@ -131,7 +133,6 @@ impl StemSourceTable {
         drop(old);
         true
     }
-    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn set(&self, stream_index: usize, value: StemTrackSource) {
         assert!(!matches!(value, StemTrackSource::Lookup(Some(_))));
         let mut inner = self.0.lock().unwrap();
@@ -139,7 +140,6 @@ impl StemSourceTable {
         drop(inner);
         drop(old);
     }
-    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn rearm_pending_after_context_transfer(&self) -> Vec<usize> {
         let mut inner = self.0.lock().unwrap();
         let streams = inner
@@ -175,7 +175,6 @@ fn clamp_gain(value: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Part controls are wired in stage 1c.
 pub(crate) enum StemPartState {
     Normal,
     Mute,
@@ -183,7 +182,6 @@ pub(crate) enum StemPartState {
 }
 
 /// Solo keeps the selected parts' knob values; otherwise mute suppresses its part.
-#[allow(dead_code)] // Part controls are wired in stage 1c.
 pub(crate) fn effective_levels(knobs: [f32; 4], states: [StemPartState; 4]) -> [f32; 4] {
     let any = states.contains(&StemPartState::Solo);
     std::array::from_fn(|i| {
@@ -209,7 +207,6 @@ impl Default for StemMixLevels {
 }
 
 impl StemMixLevels {
-    #[allow(dead_code)] // Control-side publication is wired in stage 1c.
     pub fn set(&self, enabled: bool, gains: [f32; 4]) {
         let mut packed = if enabled { ENABLED_BIT } else { 0 };
         for (i, gain) in gains.into_iter().enumerate() {

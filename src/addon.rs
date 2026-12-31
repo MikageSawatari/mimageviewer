@@ -872,6 +872,7 @@ pub struct ModelAddon {
     state: WorkerState,
     progress: InstallProgress,
     scanned: bool,
+    completion_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for ModelAddon {
@@ -946,11 +947,21 @@ impl ModelAddon {
             state: WorkerState::Idle,
             progress: InstallProgress::Idle,
             scanned: false,
+            completion_wake: None,
         }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn bind_completion_wake(&mut self, ctx: &egui::Context) {
+        if self.completion_wake.is_none() {
+            let ctx = ctx.clone();
+            self.completion_wake = Some(Arc::new(move || {
+                ctx.request_repaint_of(egui::ViewportId::ROOT)
+            }));
+        }
     }
     pub fn status(&self) -> &AddonStatus {
         &self.status
@@ -1077,12 +1088,16 @@ impl ModelAddon {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let root = self.root.clone();
+        let wake = self.completion_wake.clone();
         std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
                 let (status, event) = work(root, worker_cancel, &tx);
                 // No filesystem work after this message: receipt is the completion barrier.
                 let _ = tx.send(WorkerMessage::Complete { status, event });
+                if let Some(wake) = wake {
+                    wake();
+                }
             })
             .map_err(|e| format!("Start {} worker: {e}", self.kind.label()))?;
         Ok(Running { rx, cancel })
@@ -1323,7 +1338,13 @@ fn scan_inner(
     root: &Path,
     cancel: &AtomicBool,
 ) -> Result<Option<AddonStatus>, String> {
-    let Some((index, pack)) = scan_verified_pack(kind, root, cancel)? else {
+    let result = match kind {
+        AddonKind::StemVocal | AddonKind::StemFour => {
+            scan_pack(kind, root, cancel, PackVerification::FileSizes)
+        }
+        _ => scan_verified_pack(kind, root, cancel),
+    };
+    let Some((index, pack)) = result? else {
         return Ok(None);
     };
     Ok(Some(AddonStatus::Valid {
@@ -1838,6 +1859,12 @@ mod tests {
                     matches!(status, AddonStatus::Valid { model_id, .. } if model_id == kind.model_id())
                 );
                 let pack = root.join("packs").join(kind.model_id());
+                fs::write(pack.join(kind.filename()), b"Fake model").unwrap();
+                assert!(matches!(
+                    scan_for_kind(kind.addon(), &root, &cancel),
+                    AddonStatus::Valid { .. }
+                ));
+                assert!(scan_verified_pack(kind.addon(), &root, &cancel).is_err());
                 fs::write(pack.join("NOTICE"), b"broken").unwrap();
                 assert!(matches!(
                     scan_for_kind(kind.addon(), &root, &cancel),

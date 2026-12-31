@@ -829,6 +829,7 @@ pub(crate) use book_composition_editor::CompositionEditorCloseReason;
 pub(crate) mod canvas_gesture;
 pub(crate) mod normalize;
 pub(crate) mod playback_preparation;
+pub(crate) mod stem_preparation;
 use playback_preparation::PreparationFinishReason;
 pub(crate) mod page_edit_admission;
 #[cfg(test)]
@@ -21294,6 +21295,7 @@ pub struct App {
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
     pub(crate) stem_setup: crate::ui_dialogs::stem_addon::StemSetup,
     pub(crate) stem_store: crate::stem::store::StemStore,
+    pub(crate) stem_control: stem_preparation::StemControl,
     pub(crate) stem_cache_ui: crate::ui_dialogs::stem_cache_manager::StemCacheUi,
     pub(crate) hq_setup: crate::ui_dialogs::hq_model_addon::HqSetup,
     pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
@@ -24245,6 +24247,7 @@ impl App {
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
             stem_setup: Default::default(),
+            stem_control: Default::default(),
             stem_store: crate::stem::store::StemStore::new(crate::data_dir::get(), move || {
                 stem_wake()
             }),
@@ -75704,6 +75707,7 @@ impl App {
             || detached
             || eof_resolution
             || eof_handoff
+            || self.stem_resident_updates_needed()
             || self.settings_family_deferred_close_needs_hidden_wake()
     }
 
@@ -90425,6 +90429,7 @@ impl App {
             1.0,
             self.settings.audio_normalize_enabled,
             self.normalize_boost_level.clone(),
+            self.stem_control.levels.clone(),
             false,
             autoplay,
             resume,
@@ -91013,6 +91018,7 @@ impl App {
             1.0,
             self.settings.audio_normalize_enabled,
             self.normalize_boost_level.clone(),
+            self.stem_control.levels.clone(),
             false,
             autoplay,
             resume, // 音声 resume 設定に従う (既定=最初から)
@@ -113340,12 +113346,26 @@ impl App {
     }
 
     /// Re-seek after stem preparation and retain the existing loop baseline in the new epoch.
-    #[allow(dead_code)] // Called by the stem preparation control side in stage 1c-2.
     pub(crate) fn resume_after_stem_preparation(&mut self, fs_idx: usize, should_play: bool) {
+        self.resume_after_stem_preparation_at(fs_idx, should_play, None);
+    }
+
+    pub(crate) fn resume_after_stem_preparation_at(
+        &mut self,
+        fs_idx: usize,
+        should_play: bool,
+        position: Option<(f64, u64)>,
+    ) {
         let Some(player) = self.fs_video_player(fs_idx) else {
             return;
         };
-        let Some(target) = player.seek_after_stem_preparation(should_play) else {
+        let target = match position {
+            Some((target, serial)) if serial == player.current_seek_serial() => {
+                player.seek_after_stem_preparation_at(target, should_play)
+            }
+            _ => player.seek_after_stem_preparation(should_play),
+        };
+        let Some(target) = target else {
             return;
         };
         let serial = player.current_seek_serial();
@@ -114106,6 +114126,16 @@ impl App {
 
         #[cfg(windows)]
         for idx in &active_video_indices {
+            if self.preparation_belongs_to_current_context(*idx)
+                && self.playback_preparation.as_ref().is_some_and(|p| {
+                    matches!(p.step, playback_preparation::PreparationStep::Stem(_))
+                })
+                && self
+                    .fs_video_player(*idx)
+                    .is_some_and(|player| player.stem_active_stream().is_none())
+            {
+                self.finish_preparation(PreparationFinishReason::TrackChanged);
+            }
             if let Some(stream_index) = self.fs_cache.get(idx).and_then(|entry| match entry {
                 FsCacheEntry::Video { player, .. } => player.applied_audio_stream_index(),
                 _ => None,
@@ -114115,8 +114145,11 @@ impl App {
         }
         for idx in &active_video_indices {
             self.start_normalize_lookups_for_selected_tracks(*idx);
+            self.start_stem_lookup(*idx);
         }
         self.poll_normalize_lookups();
+        self.poll_stem_model_for_lookups(ctx);
+        self.poll_stem_lookups();
         #[cfg(windows)]
         for idx in &active_video_indices {
             self.maybe_start_normalize_scan_for_play_intent(*idx);

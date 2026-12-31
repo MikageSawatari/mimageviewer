@@ -72156,6 +72156,7 @@ mod music_full_width_hud_tests {
             .as_ref()
             .unwrap()
             .normalize()
+            .unwrap()
             .cancel
             .clone();
         frame(

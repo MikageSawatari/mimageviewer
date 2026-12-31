@@ -154,6 +154,32 @@ impl StemSetup {
         self.model(StemModelKind::from_mode(mode)).installed_model()
     }
 
+    /// None while the asynchronous addon/adapter checks are pending.
+    pub(crate) fn preparation_model(
+        &mut self,
+        mode: StemMode,
+    ) -> Option<Option<(PathBuf, String)>> {
+        let kind = StemModelKind::from_mode(mode);
+        let owner = &mut self.model_mut(kind).owner;
+        if !owner.has_scanned() {
+            owner.request_scan();
+            return None;
+        }
+        if owner.is_scanning() {
+            return None;
+        }
+        let gpu = gpu_availability(kind, &self.adapter());
+        if gpu == StemGpuAvailability::Checking {
+            return None;
+        }
+        Some(if gpu.can_download() {
+            self.installed_model(mode)
+                .map(|(path, version)| (path.to_owned(), version.to_owned()))
+        } else {
+            None
+        })
+    }
+
     pub(crate) fn modal_open(&self) -> bool {
         matches!(
             self.dialog,
@@ -329,6 +355,17 @@ impl App {
     }
 
     pub(crate) fn poll_stem_setup(&mut self, ctx: &egui::Context) {
+        if self.stem_control.configuration.enabled {
+            for kind in StemModelKind::ALL {
+                self.stem_setup
+                    .model_mut(kind)
+                    .owner
+                    .bind_completion_wake(ctx);
+            }
+            if matches!(self.stem_setup.adapter(), AdapterDisplayState::Checking) {
+                request_adapter_display(ctx);
+            }
+        }
         self.stem_setup.poll(ctx);
     }
 

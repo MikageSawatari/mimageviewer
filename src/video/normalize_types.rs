@@ -68,6 +68,7 @@ pub struct NormalizeProgressSnapshot {
     pub duration_ms: u64,
     /// ライブストリーム / duration 不明動画では true (= 進捗バーではなくスピナー表示)。
     pub indeterminate: bool,
+    pub stem: bool,
 }
 
 /// native overlay にまとめて渡す状態。`SetNormalizeOverlayState` command で送る。

@@ -1717,12 +1717,13 @@ impl App {
             return NormTrackState::Missing;
         };
         let scan_active = self.playback_preparation.as_ref().is_some_and(|scan| {
-            scan.matches_target(
-                self.projected_viewer_context_id(),
-                key.fs_idx,
-                &key.file_path,
-                key.stream_index,
-            )
+            scan.normalize().is_some()
+                && scan.matches_target(
+                    self.projected_viewer_context_id(),
+                    key.fs_idx,
+                    &key.file_path,
+                    key.stream_index,
+                )
         });
         let fill_active = self.range_fill.as_ref().is_some_and(|fill| {
             fill.request.path == key.file_path && fill.request.stream_index == key.stream_index
@@ -2179,7 +2180,15 @@ impl App {
                 }
             }
         }
-        self.cancel_blocking_normalize_scan_for_other_track(fs_idx, stream_index);
+        // A Stem job still owns the applied track until the switch is confirmed.
+        // The existing Norm request-time cancellation is unchanged.
+        if !self
+            .playback_preparation
+            .as_ref()
+            .is_some_and(|preparation| matches!(preparation.step, PreparationStep::Stem(_)))
+        {
+            self.cancel_blocking_normalize_scan_for_other_track(fs_idx, stream_index);
+        }
         if result.normalize_unresolved {
             self.start_normalize_lookup_for_stream(fs_idx, stream_index);
         }
@@ -8935,6 +8944,15 @@ impl App {
             _ => false,
         };
         if !should_scan {
+            // DSP handoff can own a play request while the engine is paused.
+            // Keep the existing Norm admission policy and settle a Stem request
+            // only after Norm has no stage to run.
+            if self.stem_control.configuration.enabled
+                && !self.normalize_auto_scan_target_ready(fs_idx)
+                && self.stem_preparation_needed(fs_idx, false)
+            {
+                return self.start_stem_preparation(fs_idx, None);
+            }
             return false;
         }
         self.start_normalize_scan_for_deferred_play_intent(fs_idx)
@@ -8948,11 +8966,12 @@ impl App {
         if self.mark_existing_normalize_scan_for_deferred_play(fs_idx) {
             return true;
         }
-        match self.next_preparation_step(fs_idx) {
+        match self.next_preparation_step(fs_idx, true) {
             Some(PreparationStepKind::Normalize) => {
                 self.start_normalize_scan_inner(fs_idx, Some(true));
                 true
             }
+            Some(PreparationStepKind::Stem) => self.start_stem_preparation(fs_idx, Some(true)),
             None => false,
         }
     }
@@ -9142,20 +9161,37 @@ impl App {
         if preparation.owner_context_id != self.projected_viewer_context_id() {
             return;
         }
-        let reason = match preparation.normalize().rx.try_recv() {
-            Ok(NormalizeMessage::Provisional(result)) => {
-                PreparationFinishReason::Provisional(result)
+        let reason = if let Some(scan) = preparation.normalize() {
+            match scan.rx.try_recv() {
+                Ok(NormalizeMessage::Provisional(result)) => {
+                    PreparationFinishReason::Provisional(result)
+                }
+                Ok(NormalizeMessage::Done(result)) => PreparationFinishReason::Done(result),
+                Ok(NormalizeMessage::Cancelled) => PreparationFinishReason::Failed("cancelled"),
+                Ok(NormalizeMessage::Error(message)) => {
+                    crate::logger::log(format!("normalize-scan error: {message}"));
+                    PreparationFinishReason::Failed("error")
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    PreparationFinishReason::Failed("disconnected")
+                }
             }
-            Ok(NormalizeMessage::Done(result)) => PreparationFinishReason::Done(result),
-            Ok(NormalizeMessage::Cancelled) => PreparationFinishReason::Failed("cancelled"),
-            Ok(NormalizeMessage::Error(message)) => {
-                crate::logger::log(format!("normalize-scan error: {message}"));
-                PreparationFinishReason::Failed("error")
+        } else if let PreparationStep::Stem(job) = &preparation.step {
+            match job.work.rx.try_recv() {
+                Ok((id, Ok((key, data)))) if id == job.work.id => {
+                    PreparationFinishReason::StemDone(key, data)
+                }
+                Ok((id, Err(error))) if id == job.work.id => {
+                    crate::logger::log(format!("stem preparation failed: {error:?}"));
+                    PreparationFinishReason::StemFailed
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(_) => return,
+                Err(mpsc::TryRecvError::Disconnected) => PreparationFinishReason::StemFailed,
             }
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                PreparationFinishReason::Failed("disconnected")
-            }
+        } else {
+            return;
         };
         let fs_idx = preparation.fs_idx;
         let was_blocking = preparation.blocks_input();
@@ -13852,6 +13888,9 @@ impl App {
         let accepted = |action| (VideoKeyActionResult::Accepted(action), None);
         let rejected = || (VideoKeyActionResult::Rejected, None);
         if self.fullscreen_idx != Some(fs_idx) {
+            return rejected();
+        }
+        if action == KeyAction::VideoAudioEffectsToggle && self.preparation_blocks_input(fs_idx) {
             return rejected();
         }
         // The music key path has neither frame capture nor the video seek strip.
@@ -24092,7 +24131,7 @@ mod configurable_video_seek_dispatch_tests {
         app.settings.audio_normalize_enabled = true;
         let (tx, rx) = mpsc::channel();
         let state = app.playback_preparation.as_mut().unwrap();
-        state.normalize_mut().rx = rx;
+        state.normalize_mut().unwrap().rx = rx;
         state.resume_owed = true;
         let player = app.fs_video_player(idx).unwrap();
         player.set_playing(false);
@@ -24153,6 +24192,7 @@ mod configurable_video_seek_dispatch_tests {
                         .as_ref()
                         .unwrap()
                         .normalize()
+                        .unwrap()
                         .cancel
                         .clone();
                     take_preparation_resume_calls();
@@ -24220,7 +24260,7 @@ mod configurable_video_seek_dispatch_tests {
                     let expect_resume = initial_debt
                         && !after_provisional
                         && !matches!(reason, RemoteStarted | DiscardPlayer);
-                    app.finish_preparation(reason);
+                    app.finish_preparation(reason.clone());
                     assert!(cancel.load(Ordering::Acquire));
                     assert!(app.playback_preparation.is_none());
                     assert_eq!(take_preparation_resume_calls(), usize::from(expect_resume));
@@ -24552,6 +24592,7 @@ mod configurable_video_seek_dispatch_tests {
                 .as_mut()
                 .unwrap()
                 .normalize_mut()
+                .unwrap()
                 .provisional_result = (true).then(prep::test_provisional_result);
             app.handle_native_video_output_event(
                 &ctx,

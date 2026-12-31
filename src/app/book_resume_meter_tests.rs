@@ -717,6 +717,7 @@ fn saved_position_clear_music_normalize_modal_blocks_both_commands_like_native()
                     .as_mut()
                     .unwrap()
                     .normalize_mut()
+                    .unwrap()
                     .provisional_result = (provisional).then(prep::test_provisional_result);
                 let ctx = egui::Context::default();
                 ctx.begin_pass(egui::RawInput {

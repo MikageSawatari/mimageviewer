@@ -253,6 +253,16 @@ pub(crate) enum VideoOutputConsumer {
     RemoteHeadless,
 }
 
+fn stem_levels_for_output(
+    consumer: VideoOutputConsumer,
+    shared: Arc<stem_source::StemMixLevels>,
+) -> Arc<stem_source::StemMixLevels> {
+    match consumer {
+        VideoOutputConsumer::Presentation => shared,
+        VideoOutputConsumer::RemoteHeadless => Arc::new(stem_source::StemMixLevels::default()),
+    }
+}
+
 /// Inputs frozen at the boundary between the paused remote metadata player and a clockless
 /// streaming generation.
 ///
@@ -12808,7 +12818,12 @@ impl VideoPlayer {
     /// ParkedLive teardown の resume 保存テスト用。worker / native HWND を起動しない。
     #[cfg(test)]
     pub(crate) fn disconnected_for_test(path: PathBuf, position_secs: f64) -> Self {
-        Self::disconnected_with_boost_for_test(path, position_secs, Default::default())
+        Self::disconnected_with_boost_for_test(
+            path,
+            position_secs,
+            Default::default(),
+            Arc::new(stem_source::StemMixLevels::default()),
+        )
     }
 
     #[cfg(test)]
@@ -12816,14 +12831,16 @@ impl VideoPlayer {
         path: PathBuf,
         position_secs: f64,
         boost: normalize_gain::NormalizeBoostLevel,
+        stem_levels: Arc<stem_source::StemMixLevels>,
     ) -> Self {
         let seek_serial = Arc::new(AtomicU64::new(0));
-        let clock = Arc::new(AvClock::new_with_normalize_boost(
+        let clock = Arc::new(AvClock::new_with_audio_levels(
             1.0,
             seek_serial.clone(),
             false,
             1.0,
             boost,
+            stem_levels,
         ));
         clock.set_paused_position(position_secs);
         let engine = Arc::new(Mutex::new(EngineActor::new(
@@ -12907,15 +12924,72 @@ impl VideoPlayer {
 
     #[cfg(test)]
     pub(crate) fn stream_ready_disconnected_for_test(path: PathBuf) -> Self {
-        Self::stream_ready_with_boost_for_test(path, Default::default())
+        Self::stream_ready_with_boost_for_test(
+            path,
+            Default::default(),
+            Arc::new(stem_source::StemMixLevels::default()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stem_ready_disconnected_for_test(
+        path: PathBuf,
+        levels: Arc<stem_source::StemMixLevels>,
+    ) -> Self {
+        let mut player = Self::stream_ready_with_boost_for_test(path, Default::default(), levels);
+        player.set_opened_audio_stream_for_test(1, 1);
+        assert!(
+            player
+                .clock
+                .audio_track_selection
+                .set(player.audio_track_selection.as_ref().unwrap().clone())
+                .is_ok()
+        );
+        {
+            let mut actor = player.engine.lock().unwrap();
+            actor.begin_loading();
+            actor.handle_decoder_event(engine::state::DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: 30.0,
+                has_audio: true,
+                has_video: true,
+            });
+            actor.handle_decoder_event(engine::state::DecoderEvent::FirstFrameReady {
+                epoch: 0,
+                pts: 0.0,
+            });
+            actor.handle_audio_event(engine::state::AudioEvent::BufferReady {
+                epoch: 0,
+                pts: 0.0,
+                wall_now: std::time::Instant::now(),
+            });
+        }
+        player
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stem_remote_disconnected_for_test(
+        path: PathBuf,
+        shared: Arc<stem_source::StemMixLevels>,
+    ) -> Self {
+        let mut player = Self::stem_ready_disconnected_for_test(
+            path,
+            stem_levels_for_output(VideoOutputConsumer::RemoteHeadless, shared),
+        );
+        player.video_output = VideoOutputState::RemoteHeadless(HeadlessVideoOutput {
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        });
+        player
     }
 
     #[cfg(test)]
     fn stream_ready_with_boost_for_test(
         path: PathBuf,
         boost: normalize_gain::NormalizeBoostLevel,
+        stem_levels: Arc<stem_source::StemMixLevels>,
     ) -> Self {
-        let mut player = Self::disconnected_with_boost_for_test(path, 0.0, boost);
+        let mut player = Self::disconnected_with_boost_for_test(path, 0.0, boost, stem_levels);
         player.decode.video_tap =
             crate::video::stream::video_tap::VideoTapController::connected_without_frames_for_test(
             );
@@ -12994,11 +13068,38 @@ impl VideoPlayer {
         crossbeam_channel::Sender<Result<VideoInfo, String>>,
         VideoInfo,
     ) {
-        let mut player = Self::stream_ready_disconnected_for_test(path);
+        Self::loading_resume_with_stem_levels_for_test(
+            path,
+            resume,
+            autoplay,
+            Arc::new(stem_source::StemMixLevels::default()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loading_resume_with_stem_levels_for_test(
+        path: PathBuf,
+        resume: crate::settings::VideoResumePosition,
+        autoplay: bool,
+        levels: Arc<stem_source::StemMixLevels>,
+    ) -> (
+        Self,
+        crossbeam_channel::Sender<Result<VideoInfo, String>>,
+        VideoInfo,
+    ) {
+        let mut player =
+            Self::stream_ready_with_boost_for_test(path, Default::default(), levels.clone());
         let info = player.info.take().unwrap();
         player.set_last_displayed_pts_for_test(f64::NAN);
         let serial = Arc::new(AtomicU64::new(0));
-        player.clock = Arc::new(AvClock::new(1.0, Arc::clone(&serial)));
+        player.clock = Arc::new(AvClock::new_with_audio_levels(
+            1.0,
+            Arc::clone(&serial),
+            false,
+            1.0,
+            Default::default(),
+            levels,
+        ));
         player.engine = Arc::new(Mutex::new(EngineActor::new(
             OpenOptions {
                 autoplay,
@@ -13526,6 +13627,7 @@ impl VideoPlayer {
             initial_normalize_gain,
             false,
             normalize_gain::NormalizeBoostLevel::default(),
+            Arc::new(stem_source::StemMixLevels::default()),
             initial_audio_preroll_suspended,
             autoplay,
             resume_secs,
@@ -13572,6 +13674,7 @@ impl VideoPlayer {
         initial_normalize_gain: f64,
         normalize_enabled: bool,
         normalize_boost_level: normalize_gain::NormalizeBoostLevel,
+        stem_levels: Arc<stem_source::StemMixLevels>,
         initial_audio_preroll_suspended: bool,
         autoplay: bool,
         resume_secs: Option<crate::settings::VideoResumePosition>,
@@ -13586,6 +13689,7 @@ impl VideoPlayer {
         output_selection: audio_device::OutputSelection,
         #[cfg(windows)] native_output_config: Option<NativeVideoOutputConfig>,
     ) -> Self {
+        let stem_levels = stem_levels_for_output(output_consumer, stem_levels);
         #[cfg(windows)]
         let native_output_config = match output_consumer {
             VideoOutputConsumer::Presentation => native_output_config,
@@ -13598,6 +13702,7 @@ impl VideoPlayer {
                 let mut player = Self::stream_ready_with_boost_for_test(
                     path.clone(),
                     normalize_boost_level.clone(),
+                    stem_levels.clone(),
                 );
                 player.deinterlace_control = Arc::new(DeinterlaceControl::new(deinterlace));
                 let native_probe = if native_output_config.is_some() {
@@ -13633,12 +13738,13 @@ impl VideoPlayer {
             // begin_loading は呼ばない (= Phase 3+ で resume 適用も走らない)。
             // 共有 seek_serial を 1 個作り、AvClock と EngineActor 双方に clone を渡す。
             let seek_serial = Arc::new(AtomicU64::new(0));
-            let dummy_clock = Arc::new(AvClock::new_with_normalize_boost(
+            let dummy_clock = Arc::new(AvClock::new_with_audio_levels(
                 initial_volume,
                 seek_serial.clone(),
                 normalize_enabled,
                 initial_normalize_gain,
                 normalize_boost_level.clone(),
+                stem_levels.clone(),
             ));
             dummy_clock.set_audio_preroll_suspended(initial_audio_preroll_suspended);
             let engine = Arc::new(Mutex::new(EngineActor::new(
@@ -13734,12 +13840,13 @@ impl VideoPlayer {
         // 渡す。これで両者の seek 世代が構造的に常に一致する (= 旧版の「2 つのカウンタを
         // 規律で同期」設計を撤去)。詳細は EngineActor.seek_serial の doc コメント参照。
         let seek_serial = Arc::new(AtomicU64::new(0));
-        let clock = Arc::new(AvClock::new_with_normalize_boost(
+        let clock = Arc::new(AvClock::new_with_audio_levels(
             initial_volume,
             seek_serial.clone(),
             normalize_enabled,
             initial_normalize_gain,
             normalize_boost_level,
+            stem_levels,
         ));
         // DB hit 済みの Norm gain は audio pump 起動前に入れる。open / source-swap 直後の
         // 最初の processed chunk から反映されるので、旧 gain の一瞬の鳴りを避けられる。
@@ -14613,12 +14720,111 @@ impl VideoPlayer {
         self.engine.lock().unwrap().set_media_visual_mode(mode);
     }
 
-    #[allow(dead_code)] // Called by the stem preparation control side in stage 1c-2.
     pub(crate) fn recheck_stem_playback_readiness(&self) {
         self.engine
             .lock()
             .unwrap()
             .recheck_stem_playback_readiness();
+    }
+
+    pub(crate) fn stem_table(&self) -> &stem_source::StemSourceTable {
+        &self.clock.stem_playback.table
+    }
+
+    pub(crate) fn stem_clock(&self) -> std::sync::Weak<AvClock> {
+        Arc::downgrade(&self.clock)
+    }
+
+    pub(crate) fn uses_stem_levels(&self, levels: &Arc<stem_source::StemMixLevels>) -> bool {
+        Arc::ptr_eq(&self.clock.stem_playback.levels, levels)
+    }
+
+    pub(crate) fn stem_applied_stream(&self) -> Option<usize> {
+        let selection = self.stem_selection()?;
+        if selection.display_state(self.is_at_eof()) == AudioTrackSelectionDisplayState::Switching {
+            return None;
+        }
+        Some(selection.applied.stream_index)
+    }
+
+    pub(crate) fn stem_active_stream(&self) -> Option<usize> {
+        self.stem_selection()
+            .map(|selection| selection.applied.stream_index)
+    }
+
+    fn stem_selection(&self) -> Option<AudioTrackSelectionSnapshot> {
+        if matches!(self.video_output, VideoOutputState::RemoteHeadless(_))
+            || !self.info.as_ref().is_some_and(|info| info.has_audio)
+            || self.clock.audio_lane_lost()
+        {
+            return None;
+        }
+        self.audio_track_selection()
+    }
+
+    pub(crate) fn stem_requested_playback(&self) -> bool {
+        #[cfg(windows)]
+        if self.dsp_requested_position().is_some() {
+            return true;
+        }
+        self.intent_playing()
+    }
+
+    /// Settle an outstanding user request before a loop tick can replace it.
+    pub(crate) fn settle_pending_stem_preparation_seek(&self) -> Option<(f64, u64)> {
+        let pending = self
+            .user_seek_coalesce
+            .lock()
+            .unwrap()
+            .pending_target_secs
+            .take();
+        #[cfg(windows)]
+        let pending = pending.or_else(|| match self.dsp_requested_position() {
+            Some(LocalDspPosition::Exact(target)) => Some(target),
+            _ => None,
+        });
+        if let Some(target) = pending {
+            let target = self.clamp_seek_target(target);
+            self.seek_with_play_state(
+                target,
+                false,
+                SeekOrigin::Internal(InternalContinuation::Normalize),
+            );
+            return Some((target, self.current_seek_serial()));
+        }
+        None
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn stage_stem_pending_seek_for_test(&self, target: f64, dsp: bool) {
+        if dsp {
+            self.set_playing(false);
+            *self.dsp_handoff.lock().unwrap() =
+                LocalDspAcquisition::AwaitingMetadata(LocalDspPosition::Exact(target));
+        } else {
+            self.set_playing(true);
+            self.user_seek_coalesce.lock().unwrap().pending_target_secs = Some(target);
+        }
+    }
+
+    /// Keep an outstanding request, or capture the preparation continuation position.
+    pub(crate) fn begin_stem_preparation_position(&self) -> (f64, u64) {
+        if let Some(position) = self.settle_pending_stem_preparation_seek() {
+            return position;
+        }
+        let inherited = if self.preserves_preparation_loop_baseline() {
+            self.user_seek_coalesce
+                .lock()
+                .unwrap()
+                .last_issued
+                .map(|issued| issued.target_secs)
+        } else {
+            None
+        };
+        (
+            inherited.unwrap_or_else(|| self.take_stem_preparation_seek_position()),
+            self.current_seek_serial(),
+        )
     }
 
     pub fn playback_speed(&self) -> f64 {
@@ -15639,12 +15845,22 @@ impl VideoPlayer {
 
     /// Replace the preroll after publishing Ready or Lookup. Return the actual
     /// target only when a new seek was issued now (DSP may defer issuance).
-    #[allow(dead_code)] // Called by the stem preparation control side in stage 1c-2.
     pub(crate) fn seek_after_stem_preparation(&self, should_play: bool) -> Option<f64> {
         if self.is_at_eof() {
             return None;
         }
-        let target = self.clamp_seek_target(self.take_stem_preparation_seek_position());
+        self.seek_after_stem_preparation_at(self.take_stem_preparation_seek_position(), should_play)
+    }
+
+    pub(crate) fn seek_after_stem_preparation_at(
+        &self,
+        target: f64,
+        should_play: bool,
+    ) -> Option<f64> {
+        if self.is_at_eof() {
+            return None;
+        }
+        let target = self.clamp_seek_target(target);
         let previous_serial = self.current_seek_serial();
         self.seek_with_play_state(
             target,
@@ -18705,6 +18921,101 @@ mod tests {
             assert_eq!(player.current_seek_serial(), serial);
             assert!(!player.preserves_preparation_loop_baseline());
         }
+    }
+
+    #[test]
+    fn stem_1406_prep_remote_levels_are_isolated_and_not_a_lookup_target() {
+        use super::{VideoOutputConsumer, stem_levels_for_output};
+        let shared = std::sync::Arc::new(super::stem_source::StemMixLevels::default());
+        shared.set(true, [0.5; 4]);
+        let local = stem_levels_for_output(VideoOutputConsumer::Presentation, shared.clone());
+        let remote = stem_levels_for_output(VideoOutputConsumer::RemoteHeadless, shared.clone());
+        assert!(std::sync::Arc::ptr_eq(&shared, &local));
+        assert!(!std::sync::Arc::ptr_eq(&shared, &remote));
+        assert!(!remote.snapshot().enabled);
+        let mut player =
+            super::VideoPlayer::stem_ready_disconnected_for_test("remote.mkv".into(), remote);
+        assert_eq!(player.stem_applied_stream(), Some(1));
+        player.video_output = super::VideoOutputState::RemoteHeadless(super::HeadlessVideoOutput {
+            stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            worker: None,
+        });
+        assert_eq!(player.stem_applied_stream(), None);
+        assert!(!player.uses_stem_levels(&shared));
+    }
+
+    #[test]
+    fn stem_1406_prep_deferred_and_failed_selection_use_applied_track() {
+        let player = selection_player(true);
+        let selection = player.audio_track_selection.as_ref().unwrap();
+        let (_, choice) = selection.request_with_choice(2);
+        let choice = choice.unwrap();
+        assert_eq!(player.stem_applied_stream(), None);
+        selection.defer_if_current(choice);
+        assert_eq!(player.stem_applied_stream(), Some(1));
+        selection.fail(
+            choice,
+            super::audio_track_selection::AudioTrackSwitchFailureReason::SeekFailed,
+        );
+        assert_eq!(player.stem_applied_stream(), Some(1));
+        player.clock.mark_audio_lane_lost();
+        assert_eq!(player.stem_applied_stream(), None);
+    }
+
+    #[test]
+    fn stem_1406_prep_pending_user_seek_is_issued_before_stopping() {
+        let player = selection_player(true);
+        player.seek_with_play_state(8.0, true, super::SeekOrigin::User);
+        player
+            .user_seek_coalesce
+            .lock()
+            .unwrap()
+            .pending_target_secs = Some(10.0);
+        assert!(player.stem_requested_playback());
+        let before = player.current_seek_serial();
+        let moves = player.playback_moves();
+        let position = player.begin_stem_preparation_position();
+        assert_eq!(position, (10.0, before + 1));
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 10.0);
+        assert!(!player.intent_playing());
+        assert_eq!(player.playback_moves(), moves);
+        player.complete_seek_for_test(10.0);
+        player.set_playing_internal(true, super::InternalContinuation::Normalize);
+        assert_eq!(player.current_seek_serial(), before + 1);
+        assert!(player.intent_playing());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stem_1406_prep_dsp_request_is_settled_before_internal_stop() {
+        let player = selection_player(false);
+        *player.dsp_handoff.lock().unwrap() =
+            super::LocalDspAcquisition::AwaitingMetadata(super::LocalDspPosition::Exact(10.0));
+        assert!(!player.intent_playing());
+        assert!(player.stem_requested_playback());
+        let before = player.current_seek_serial();
+        assert_eq!(player.begin_stem_preparation_position(), (10.0, before + 1));
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 10.0);
+        assert!(!player.intent_playing());
+        assert!(player.dsp_requested_position().is_none());
+    }
+
+    #[test]
+    fn stem_1406_prep_second_preparation_keeps_first_target_after_picture_landing() {
+        let player = selection_player(true);
+        player.set_frozen_position_for_test(19.95);
+        assert_eq!(player.seek_after_stem_preparation(true), Some(19.95));
+        let serial = player.current_seek_serial();
+        player.land_seek_picture_before_audio_for_test(19.95, 20.01);
+        assert_eq!(player.position_secs(), 20.01);
+        assert_eq!(player.begin_stem_preparation_position(), (19.95, serial));
+        player.set_playing_internal(false, super::InternalContinuation::Normalize);
+        assert_eq!(
+            player.seek_after_stem_preparation_at(19.95, true),
+            Some(19.95)
+        );
+        assert_eq!(player.current_seek_serial(), serial + 1);
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 19.95);
     }
 
     fn loading_resume_player(

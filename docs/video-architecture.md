@@ -2869,6 +2869,8 @@ fixtureの制御時計は単調に進めるが、実GPU出力・USER32配送や�
 
 #### シークの再生意図（§1.791）
 
+§1.1406 の App 側の準備は `PlaybackPreparation` が所有する。Stem の段を始める時、保留の利用者シークや DSP が預かる位置を停止シークで先に確定し、準備継続のシークがまだ有効ならその行き先を読む。段は位置と世代を保持し、成功後は `Internal(Normalize)` で同じ位置へシークする。DSP がシークを後から発行する場合は、既存の引き継ぎ経路を通る。モデルの照会と準備の結果はエンジンの外で表に反映し、再判定は表のロックを放してから行う。
+
 `seek` / `seek_relative` / strip 確定用 `seek_immediate` は必須の
 `SeekPlayback::PreserveIntent` / `StartPlayback` と `SeekOrigin` を受ける。
 位置変更は操作時点の意図を引き継ぎ、一時停止中は移動先のフレームを表示して停止を維持する。

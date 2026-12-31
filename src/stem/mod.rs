@@ -1,10 +1,8 @@
-#![allow(dead_code)]
-// Connected to playback and storage in stage 1b.
-
 mod extract;
 pub(crate) mod model;
 pub(crate) mod opus;
 pub(crate) mod store;
+pub(crate) mod worker;
 
 use music_core::stem::{Complex32, PLANE, RATE, Separator, Stereo, Stft};
 use std::cell::Cell;
@@ -61,6 +59,7 @@ pub(crate) struct StemProgress {
 }
 
 impl StemProgress {
+    #[cfg(test)]
     pub(crate) fn fraction(self) -> Option<f64> {
         self.total_secs
             .map(|total| (self.processed_secs / total).min(1.0))
@@ -91,7 +90,7 @@ fn log_error(error: &StemError) {
 pub(crate) fn separate_file(
     path: &Path,
     stream_index: usize,
-    model: &mut impl StemModel,
+    model: &mut (impl StemModel + ?Sized),
     cancel: &AtomicBool,
     mut progress: impl FnMut(StemProgress),
 ) -> Result<StemData, StemError> {

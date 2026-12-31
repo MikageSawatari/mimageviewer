@@ -446,6 +446,7 @@ fn video_media_modals_reject_even_empty_and_runtime_error_scripts_before_evaluat
                 .as_mut()
                 .unwrap()
                 .normalize_mut()
+                .unwrap()
                 .provisional_result = (true).then(prep::test_provisional_result);
             assert_eq!(
                 app.operation_script_eligibility(

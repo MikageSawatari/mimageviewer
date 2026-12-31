@@ -1,4 +1,5 @@
 use super::opus::{INITIAL_PADDING, OPUS_RATE, OpusReader, PACKET_FRAMES};
+use super::test_support::FakeModel;
 use super::*;
 use ffmpeg_the_third as ffmpeg;
 
@@ -388,31 +389,98 @@ fn stem_1406_opus_bitrate_unclipped_and_seek() {
     assert!(peak > 1.2, "peak={peak}");
 }
 
-struct FakeModel(StemMode);
-impl StemModel for FakeModel {
-    fn mode(&self) -> StemMode {
-        self.0
-    }
-    fn drop_dc(&self) -> bool {
-        false
-    }
-    fn masks(
-        &mut self,
-        chunk: &[Stereo],
-        _: &[Complex32],
-        masks: &mut [Vec<Complex32>],
-    ) -> Result<(), StemError> {
-        assert_eq!(chunk.len(), music_core::stem::CHUNK);
-        let gains: &[f32] = match self.0 {
-            StemMode::Vocals => &[0.5],
-            StemMode::Four => &[0.4, 0.3, 0.2],
-        };
-        assert_eq!(masks.len(), gains.len());
-        for (mask, &gain) in masks.iter_mut().zip(gains) {
-            mask.fill(Complex32::new(gain, 0.0));
+#[test]
+fn stem_1406_prep_worker_reuses_fake_model_and_releases_activity() {
+    use super::worker::{StemWorkRequest, StemWorker};
+    use std::sync::{Arc, atomic::AtomicUsize};
+    struct TrackedModel(FakeModel, std::sync::mpsc::Sender<StemMode>);
+    impl StemModel for TrackedModel {
+        fn mode(&self) -> StemMode {
+            self.0.mode()
         }
-        Ok(())
+        fn drop_dc(&self) -> bool {
+            self.0.drop_dc()
+        }
+        fn masks(
+            &mut self,
+            chunk: &[Stereo],
+            spectrum: &[Complex32],
+            masks: &mut [Vec<Complex32>],
+        ) -> Result<(), StemError> {
+            self.0.masks(chunk, spectrum, masks)
+        }
     }
+    impl Drop for TrackedModel {
+        fn drop(&mut self) {
+            let _ = self.1.send(self.0.mode());
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.wav");
+    let pcm: Vec<_> = signal(RATE / 10, RATE as u32)
+        .iter()
+        .flatten()
+        .map(|s| (s * 32768.0) as i16)
+        .collect();
+    wav(&path, RATE as u32, 2, &pcm);
+    let loads = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let mut worker = StemWorker::default();
+    let count = loads.clone();
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+    worker
+        .spawn(
+            Box::new(move |_, mode| {
+                count.fetch_add(1, Ordering::AcqRel);
+                Ok(Box::new(TrackedModel(FakeModel(mode), dropped_tx.clone())))
+            }),
+            std::time::Duration::from_secs(3),
+        )
+        .unwrap();
+    for (expected_id, mode) in [
+        (1, StemMode::Vocals),
+        (2, StemMode::Vocals),
+        (3, StemMode::Four),
+    ] {
+        let counter = active.clone();
+        let job = worker
+            .start(StemWorkRequest {
+                source: path.clone(),
+                stream: 0,
+                mode,
+                model_path: dir.path().join("fake.onnx"),
+                version: "fixture".into(),
+                wake: Arc::new(crate::video::VideoUiWake::default()),
+                activity: Box::new(move || crate::app::LocalAiActivityLease::new(counter)),
+            })
+            .unwrap();
+        let (id, result) = job
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        assert_eq!(id, expected_id);
+        let (key, data) = result.unwrap();
+        assert_eq!(key.model_version, "fixture");
+        assert_eq!(data.mode, mode);
+        assert_eq!(
+            loads.load(Ordering::Acquire),
+            if expected_id == 3 { 2 } else { 1 }
+        );
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+    assert_eq!(loads.load(Ordering::Acquire), 2);
+    assert_eq!(
+        dropped_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap(),
+        StemMode::Vocals
+    );
+    assert_eq!(
+        dropped_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap(),
+        StemMode::Four
+    );
 }
 
 #[test]

@@ -20,10 +20,17 @@ pub(crate) struct PlaybackPreparation {
 
 pub(crate) enum PreparationStep {
     Normalize(NormalizeScan),
+    Stem(StemJob),
 }
 
 pub(super) enum PreparationStepKind {
     Normalize,
+    Stem,
+}
+
+pub(crate) struct StemJob {
+    pub work: crate::stem::worker::StemWork,
+    pub position: (f64, u64),
 }
 
 pub(crate) struct NormalizeScan {
@@ -36,15 +43,17 @@ pub(crate) struct NormalizeScan {
 }
 
 impl PlaybackPreparation {
-    pub(crate) fn normalize(&self) -> &NormalizeScan {
+    pub(crate) fn normalize(&self) -> Option<&NormalizeScan> {
         match &self.step {
-            PreparationStep::Normalize(scan) => scan,
+            PreparationStep::Normalize(scan) => Some(scan),
+            PreparationStep::Stem(_) => None,
         }
     }
 
-    pub(crate) fn normalize_mut(&mut self) -> &mut NormalizeScan {
+    pub(crate) fn normalize_mut(&mut self) -> Option<&mut NormalizeScan> {
         match &mut self.step {
-            PreparationStep::Normalize(scan) => scan,
+            PreparationStep::Normalize(scan) => Some(scan),
+            PreparationStep::Stem(_) => None,
         }
     }
 
@@ -64,6 +73,7 @@ impl PlaybackPreparation {
     pub(crate) fn blocks_input(&self) -> bool {
         match &self.step {
             PreparationStep::Normalize(scan) => scan.provisional_result.is_none(),
+            PreparationStep::Stem(_) => true,
         }
     }
 
@@ -74,17 +84,22 @@ impl PlaybackPreparation {
     fn cancel(&self) {
         match &self.step {
             PreparationStep::Normalize(scan) => scan.cancel.store(true, Ordering::Release),
+            PreparationStep::Stem(job) => job.work.cancel.store(true, Ordering::Release),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum PreparationFinishReason {
     Provisional(NormalizeResult),
     Done(NormalizeMeasurement),
     Failed(&'static str),
     Cancelled,
     NormalizeDisabled,
+    StemDisabled,
+    StemModeChanged,
+    StemDone(crate::stem::store::StemKey, Arc<crate::stem::StemData>),
+    StemFailed,
     SupersededByOtherContext,
     SupersededInSameContext,
     TrackChanged,
@@ -163,11 +178,15 @@ impl App {
         if !self.preparation_blocks_input(fs_idx) {
             return None;
         }
-        let progress = &self.playback_preparation.as_ref()?.normalize().progress;
+        let (progress, stem) = match &self.playback_preparation.as_ref()?.step {
+            PreparationStep::Normalize(scan) => (&scan.progress, false),
+            PreparationStep::Stem(job) => (&job.work.progress, true),
+        };
         Some(NormalizeProgressSnapshot {
             pts_processed_ms: progress.pts_processed_ms.load(Ordering::Acquire),
             duration_ms: progress.duration_ms.load(Ordering::Acquire),
             indeterminate: progress.indeterminate.load(Ordering::Acquire),
+            stem,
         })
     }
 
@@ -178,9 +197,18 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn next_preparation_step(&self, fs_idx: usize) -> Option<PreparationStepKind> {
-        self.normalize_auto_scan_target_ready(fs_idx)
-            .then_some(PreparationStepKind::Normalize)
+    pub(super) fn next_preparation_step(
+        &self,
+        fs_idx: usize,
+        resume_owed: bool,
+    ) -> Option<PreparationStepKind> {
+        if self.normalize_auto_scan_target_ready(fs_idx) {
+            Some(PreparationStepKind::Normalize)
+        } else if self.stem_preparation_needed(fs_idx, resume_owed) {
+            Some(PreparationStepKind::Stem)
+        } else {
+            None
+        }
     }
 
     #[cfg(windows)]
@@ -217,6 +245,22 @@ impl App {
     /// The only terminal boundary. Cancel even if the owner was already retired;
     /// dropping the handle detaches the worker and never waits on the UI thread.
     pub(crate) fn finish_preparation(&mut self, reason: PreparationFinishReason) {
+        if self
+            .playback_preparation
+            .as_ref()
+            .is_some_and(|p| match &p.step {
+                PreparationStep::Normalize(_) => matches!(
+                    reason,
+                    PreparationFinishReason::StemDisabled
+                        | PreparationFinishReason::StemModeChanged
+                ),
+                PreparationStep::Stem(_) => {
+                    matches!(reason, PreparationFinishReason::NormalizeDisabled)
+                }
+            })
+        {
+            return;
+        }
         #[cfg(windows)]
         {
             let Some(owner) = self
@@ -254,6 +298,7 @@ impl App {
                 PreparationStep::Normalize(_) => {
                     self.finish_normalize_preparation(preparation, reason)
                 }
+                PreparationStep::Stem(_) => self.finish_stem_preparation(preparation, reason),
             }
         } else {
             crate::logger::log(format!(
@@ -273,10 +318,16 @@ impl App {
         let preparation = self.playback_preparation.as_ref().unwrap();
         let fs_idx = preparation.fs_idx;
         let stream = preparation.stream_index;
-        let target_lufs_milli = preparation.normalize().target_lufs_milli;
+        let target_lufs_milli = preparation.normalize().unwrap().target_lufs_milli;
         let path = preparation.file_path.clone();
+        let resume_owed = preparation.resume_owed;
         let valid = self.preparation_owned_by_current_player(fs_idx);
         if valid {
+            self.stem_note_lookup_miss(
+                fs_idx,
+                stream,
+                crate::video::stem_source::StemOriginalReason::LongerThanTenMinutes,
+            );
             let player = self.fs_video_player(fs_idx).unwrap();
             apply_normalize_gain_with_perf(
                 player,
@@ -288,14 +339,14 @@ impl App {
                 "scan_provisional",
             );
             let selected = player.applied_audio_stream_index() == Some(stream);
-            if selected || !preparation.resume_owed {
-                release_preparation_playback(player, preparation.resume_owed);
+            if selected || !resume_owed {
+                release_preparation_playback(player, resume_owed);
             }
             let preparation = self.playback_preparation.as_mut().unwrap();
             if selected {
                 preparation.resume_owed = false;
             }
-            preparation.normalize_mut().provisional_result = Some(result);
+            preparation.normalize_mut().unwrap().provisional_result = Some(result);
             self.normalize_ui_states.insert(
                 NormalizeTargetKey::new(fs_idx, path.clone(), stream),
                 NormalizeUiState::ProvisionalApplied {
@@ -329,8 +380,8 @@ impl App {
         let stream = preparation.stream_index;
         let path = &preparation.file_path;
         let key = NormalizeTargetKey::new(fs_idx, path.clone(), stream);
-        let provisional = preparation.normalize().provisional_result;
-        let target_lufs_milli = preparation.normalize().target_lufs_milli;
+        let provisional = preparation.normalize().unwrap().provisional_result;
+        let target_lufs_milli = preparation.normalize().unwrap().target_lufs_milli;
         let mut gain_db = provisional.map(|result| result.gain_db);
         let mut status = match reason {
             Provisional(_) => unreachable!("provisional keeps the preparation"),
@@ -342,6 +393,9 @@ impl App {
             TrackChanged => "track_changed",
             RemoteStarted => "remote_started",
             DiscardPlayer => "owner_cleanup",
+            StemDisabled | StemModeChanged | StemDone(..) | StemFailed => {
+                unreachable!("stem result on normalize preparation")
+            }
         };
         if matches!(reason, DiscardPlayer) {
             self.emit_normalize_scan_diagnostic(
@@ -383,6 +437,19 @@ impl App {
             None
         };
         let mut release = None;
+        if self.stem_control.configuration.enabled
+            && let Some(player) = self.fs_video_player(fs_idx).filter(|_| valid)
+        {
+            use crate::video::stem_source::StemOriginalReason as Reason;
+            let yielded = matches!(reason, SupersededByOtherContext)
+                && player.applied_audio_stream_index() == Some(stream)
+                && (preparation.resume_owed || player.intent_playing());
+            if matches!(reason, Cancelled) {
+                self.stem_note_lookup_miss(fs_idx, stream, Reason::Cancelled);
+            } else if yielded {
+                self.stem_note_lookup_miss(fs_idx, stream, Reason::Yielded);
+            }
+        }
         if let Some(player) = self.fs_video_player(fs_idx).filter(|_| valid) {
             let selected = player.applied_audio_stream_index() == Some(stream);
             let yielded = matches!(reason, SupersededByOtherContext) && selected;
@@ -462,17 +529,127 @@ impl App {
             // A terminal stage can advance only on its still-applied stream.
             // The normal track-change poll admits other streams.
             if selected && matches!(reason, Done(_) | Failed(_) | NormalizeDisabled) {
-                match self.next_preparation_step(fs_idx) {
+                match self.next_preparation_step(fs_idx, resume) {
                     Some(PreparationStepKind::Normalize) => {
                         self.start_normalize_scan_inner(fs_idx, Some(preparation.resume_owed));
                         return;
                     }
-                    None => {}
+                    Some(PreparationStepKind::Stem) if provisional.is_none() => {
+                        if self.start_stem_preparation(fs_idx, Some(preparation.resume_owed)) {
+                            return;
+                        }
+                    }
+                    _ => {}
                 }
             }
             if let Some(player) = self.fs_video_player(fs_idx) {
                 release_preparation_playback(player, resume);
+                if self.stem_control.configuration.enabled {
+                    player.recheck_stem_playback_readiness();
+                }
             }
+        }
+    }
+
+    #[cfg(windows)]
+    fn finish_stem_preparation(
+        &mut self,
+        preparation: PlaybackPreparation,
+        reason: PreparationFinishReason,
+    ) {
+        use crate::video::stem_source::{StemOriginalReason as Reason, StemTrackSource as Source};
+        use PreparationFinishReason::*;
+        if matches!(reason, DiscardPlayer) {
+            return;
+        }
+        let idx = preparation.fs_idx;
+        let stream = preparation.stream_index;
+        let PreparationStep::Stem(job) = preparation.step else {
+            unreachable!()
+        };
+        let Some(player) = self
+            .fs_video_player(idx)
+            .filter(|player| player.path() == &preparation.file_path)
+        else {
+            return;
+        };
+        let reason = if matches!(reason, StemDone(..) | StemFailed)
+            && player.stem_active_stream() != Some(stream)
+        {
+            TrackChanged
+        } else {
+            reason
+        };
+        let resume = preparation.resume_owed && !matches!(reason, RemoteStarted);
+        let mode_changed = matches!(reason, StemModeChanged);
+        let save = match reason {
+            StemDone(key, data) => {
+                player.stem_table().set(stream, Source::Ready(data.clone()));
+                Some((key, data))
+            }
+            StemModeChanged => {
+                player.stem_table().set(stream, Source::Lookup(None));
+                None
+            }
+            Cancelled => {
+                player
+                    .stem_table()
+                    .set(stream, Source::Original(Reason::Cancelled));
+                None
+            }
+            StemFailed | Failed(_) => {
+                player
+                    .stem_table()
+                    .set(stream, Source::Original(Reason::Failed));
+                None
+            }
+            SupersededByOtherContext if resume => {
+                player
+                    .stem_table()
+                    .set(stream, Source::Original(Reason::Yielded));
+                None
+            }
+            _ => {
+                player
+                    .stem_table()
+                    .set(stream, Source::Original(Reason::Unprepared));
+                None
+            }
+        };
+        let reseek = save.is_some() || mode_changed;
+        if reseek {
+            self.tick_stem_boundary(idx);
+            self.resume_after_stem_preparation_at(idx, resume, Some(job.position));
+            let changed = if let Some(player) = self.fs_video_player(idx) {
+                player.set_audio_preroll_suspended(false);
+                player
+                    .stem_applied_stream()
+                    .is_some_and(|applied| applied != stream)
+            } else {
+                false
+            };
+            if changed && !mode_changed {
+                self.start_normalize_lookups_for_selected_tracks(idx);
+                self.start_stem_lookup(idx);
+            }
+        } else {
+            player.set_audio_preroll_suspended(false);
+            if resume {
+                player.set_playing_internal(true, crate::video::InternalContinuation::Normalize);
+            }
+            player.recheck_stem_playback_readiness();
+        }
+        if let Some((key, data)) = save {
+            let _ = self.stem_store.save(
+                key,
+                preparation.file_path,
+                data,
+                self.settings.stem_cache_limit(),
+            );
+        }
+        #[cfg(test)]
+        if resume {
+            PREPARATION_RESUME_CALLS.with(|calls| calls.set(calls.get() + 1));
         }
     }
 }
