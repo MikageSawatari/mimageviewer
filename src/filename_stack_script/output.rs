@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 const MAX_BYTES: usize = 1024 * 1024;
@@ -164,6 +164,7 @@ fn write_line(
 mod tests {
     use super::*;
     use crate::filename_stack_script::CompiledStackScript;
+    use std::path::Path;
     use std::sync::{Arc, atomic::AtomicBool};
 
     fn output_at(data: &Path) -> Arc<StackOutput> {
