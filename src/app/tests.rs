@@ -43779,7 +43779,7 @@ mod favorite_adjustment_defaults_tests {
             )
             .unwrap();
         app.view_trim_book_preference = P::FollowGlobal;
-        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+        app.mark_current_view_trim_pending_for_test();
         let pending = app.take_pending_view_trim_transfer().unwrap();
         assert_eq!(
             pending
@@ -43870,7 +43870,8 @@ mod favorite_adjustment_defaults_tests {
         // 保存した手動余白も、FollowGlobal への切替で保持する。
         app.view_trim_book_settings.single.left = 0.08;
         app.view_trim_book_settings.spread_linked.outer = 0.06;
-        app.persist_current_view_trim_book_state();
+        app.mark_current_view_trim_pending_for_test();
+        app.persist_pending_view_trim_state();
         let book = app.view_trim_book_settings;
         select_mode(&mut app, "全体設定に従う（現在: トリムなし）");
         let ViewTrimBookLoad::Stored(inherited, _) = app
@@ -113834,7 +113835,7 @@ fn continuous_reanchor_preserves_pointer_panels_and_page_trim_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(first, page_override);
-    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    app.mark_current_view_trim_pending_for_test();
     app.fs_vertical_scroll = 125.0;
 
     app.reanchor_continuous_reading_viewer(
@@ -113896,7 +113897,7 @@ fn file_change_persists_trim_when_panel_is_hidden_and_keeps_page_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(idx, page_override);
-    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    app.mark_current_view_trim_pending_for_test();
 
     app.reset_fs_side_panel_runtime_for_file_change();
 

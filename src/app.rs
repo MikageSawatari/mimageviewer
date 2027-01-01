@@ -32595,25 +32595,19 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
-        let book = self.pending_view_trim_book().or_else(|| {
-            if self.view_trim_save_pending.is_pending() || self.view_trim_uses_source_books() {
-                return None;
-            }
-            Some((
-                self.spread_container_key_with_fallback()?,
-                self.view_trim_current_book_state(),
-            ))
-        });
-        let Some((key, state)) = book else {
+        let Some((key, state)) = self.pending_view_trim_book() else {
             return;
         };
         let Some(db) = &self.view_trim_db else {
             return;
         };
-        let source_book = matches!(
-            &self.view_trim_save_pending,
-            view_trim_books::PendingViewTrimSave::SourceBook { .. }
-        );
+        let current_book = !self.view_trim_uses_source_books()
+            && self
+                .spread_container_key_with_fallback()
+                .is_some_and(|current| {
+                    crate::path_key::normalize(&current.exact)
+                        == crate::path_key::normalize(&key.exact)
+                });
         let identity_path = key.fallback.as_ref().unwrap_or(&key.exact).clone();
         if let Some(service) = &self.book_composition_service {
             let receipt = service.save_view_trim(crate::view_trim_db::ViewTrimWriteBatch {
@@ -32623,7 +32617,7 @@ impl App {
             if let Ok(Err(error)) = receipt.try_recv() {
                 crate::log!("view_trim: failed to enqueue book state: {error}");
             } else {
-                if source_book {
+                if !current_book {
                     self.record_view_trim_source_book_identity(&identity_path);
                 } else {
                     self.record_current_container_content_identity(
@@ -32636,7 +32630,7 @@ impl App {
         if let Err(err) = db.set_book_state(&key.exact, key.fallback.as_deref(), state) {
             crate::log!("view_trim: failed to save book state: {err}");
         } else {
-            if source_book {
+            if !current_book {
                 self.record_view_trim_source_book_identity(&identity_path);
             } else {
                 self.record_current_container_content_identity(
@@ -57553,8 +57547,7 @@ impl App {
             self.page_alone_preferences = container.page_alone_preferences;
             self.notify_view_trim_load_failure(&container.view_trim);
             let trim = container.view_trim.state_or_default();
-            self.view_trim_book_preference = trim.preference;
-            self.view_trim_book_settings = trim.book_settings;
+            self.update_ordinary_view_trim_book_state(trim);
             self.view_trim_page_apply_root_idx = None;
             self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
         }

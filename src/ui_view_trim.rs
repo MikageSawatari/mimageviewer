@@ -236,8 +236,7 @@ mod tests {
             });
             app.view_trim_page_overrides.insert(0, override_value);
             app.view_trim_dirty_page_overrides.insert(0);
-            app.view_trim_save_pending =
-                crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+            app.mark_current_view_trim_pending_for_test();
             let (_tx, rx) = std::sync::mpsc::channel();
             app.book_op_pending = Some(crate::books::BookOpPending {
                 shelf_scope: None,
@@ -1534,23 +1533,23 @@ impl App {
             .extend(pending.dirty_page_indices);
         self.view_trim_save_pending = match pending.batch.book {
             Some((exact, fallback, state)) => {
-                if !self.view_trim_uses_source_books()
+                let state = if !self.view_trim_uses_source_books()
                     && self
                         .spread_container_key_with_fallback()
                         .is_some_and(|current| {
                             crate::path_key::normalize(&current.exact)
                                 == crate::path_key::normalize(&exact)
-                        })
-                {
-                    PendingViewTrimSave::CurrentBook
+                        }) {
+                    self.view_trim_current_book_state()
                 } else {
-                    PendingViewTrimSave::source_book(
-                        crate::spread_db::SpreadContainerKey { exact, fallback },
-                        state,
-                    )
-                }
+                    state
+                };
+                PendingViewTrimSave::book(
+                    crate::spread_db::SpreadContainerKey { exact, fallback },
+                    state,
+                )
             }
-            None => PendingViewTrimSave::CurrentBook,
+            None => PendingViewTrimSave::PagesOnly,
         };
     }
 
