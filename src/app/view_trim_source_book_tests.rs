@@ -2178,6 +2178,7 @@ fn trim1466_assert_saved(
     destination: &SpreadContainerKey,
     page: &(String, ViewTrimPageOverride),
     expected: ViewTrimBookState,
+    destination_page: Option<(usize, &str, ViewTrimPageOverride)>,
 ) {
     assert_eq!(f.reopen(&source.exact, None), manual(0.17), "source book");
     assert_eq!(
@@ -2202,12 +2203,24 @@ fn trim1466_assert_saved(
         Some(page.1),
         "departing page"
     );
+    if let Some((idx, key, _)) = destination_page {
+        assert_eq!(f.app.page_path_key(idx).as_deref(), Some(key));
+    }
     for idx in 0..f.app.items.len() {
         if let Some(key) = f.app.page_path_key(idx) {
             assert_ne!(key, page.0);
-            assert!(
-                db.get_page_override(&key).is_none(),
+            let expected = destination_page
+                .filter(|(row, _, _)| *row == idx)
+                .map(|(_, _, value)| value);
+            assert_eq!(
+                db.get_page_override(&key),
+                expected,
                 "destination page {key}"
+            );
+            assert_eq!(
+                f.app.view_trim_page_overrides.get(&idx).copied(),
+                expected,
+                "destination page in memory {key}"
             );
         }
     }
@@ -2216,7 +2229,7 @@ fn trim1466_assert_saved(
 fn trim1466_dfs(forward: bool, slideshow: bool) {
     let mut f = Fixture::new();
     let ctx = egui::Context::default();
-    let (_, a, b) = trim1466_open_zip(
+    let (archive, a, b) = trim1466_open_zip(
         &mut f,
         &ctx,
         &["A/01.png", "A/02.png", "B/01.png", "B/02.png"],
@@ -2237,17 +2250,33 @@ fn trim1466_dfs(forward: bool, slideshow: bool) {
         f.app.view_trim_current_book_state(),
         if forward { manual(0.04) } else { manual(0.09) }
     );
-    let page = trim1466_draft(&mut f.app, manual(0.17));
     let idx = f.app.fullscreen_idx.unwrap();
+    assert_eq!(idx, 0);
+    let destination_entry = if forward { "B/01.png" } else { "A/01.png" };
+    let destination_page_key = crate::adjustment_db::zip_entry_key(&archive, destination_entry);
+    let destination_override = ViewTrimPageOverride::from_margins(ViewTrimMargins {
+        left: 0.08,
+        ..Default::default()
+    });
+    f.service
+        .save_view_trim(ViewTrimWriteBatch {
+            book: None,
+            pages: vec![(destination_page_key.clone(), destination_override)],
+        })
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    let destination_page = Some((idx, destination_page_key.as_str(), destination_override));
+    let page = trim1466_draft(&mut f.app, manual(0.17));
     assert!(
         f.app
             .zip_nav_dfs_fullscreen((!slideshow).then_some(&ctx), idx, forward)
     );
     // The real save and destination hydration happen in the row install, before
     // the deferred reader opens the new page.
-    trim1466_assert_saved(&f, source, destination, &page, expected);
+    trim1466_assert_saved(&f, source, destination, &page, expected, destination_page);
     trim1466_settle(&mut f.app, &ctx);
-    trim1466_assert_saved(&f, source, destination, &page, expected);
+    trim1466_assert_saved(&f, source, destination, &page, expected, destination_page);
     f.finish();
 }
 
@@ -2286,7 +2315,7 @@ fn trim1466_bookmark_prefix_preserves_destination_book() {
     };
     assert!(f.app.enter_book_bookmark_archive_prefix(&bookmark));
     assert!(f.app.book_bookmark_item_idx(&bookmark).is_some());
-    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09));
+    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09), None);
     trim1466_settle(&mut f.app, &ctx);
     f.finish();
 }
@@ -2319,7 +2348,7 @@ fn trim1466_grid_level_change(enter: bool) {
         assert!(f.app.zip_nav_back());
     }
     trim1466_settle(&mut f.app, &ctx);
-    trim1466_assert_saved(&f, source, destination, &page, expected);
+    trim1466_assert_saved(&f, source, destination, &page, expected, None);
     f.finish();
 }
 
@@ -2365,7 +2394,7 @@ fn trim1466_grid_inner_book_activation_saves_on_reader_close() {
         crate::app::ZipDirActivationOutcome::BookRequested
     );
     trim1466_settle(&mut f.app, &ctx);
-    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09));
+    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09), None);
     f.finish();
 }
 
@@ -2403,7 +2432,7 @@ fn trim1466_chosen_list_return_saves_before_changing_level() {
     ));
     assert!(f.app.apply_fullscreen_close_nav_immediate(nav));
     trim1466_settle(&mut f.app, &ctx);
-    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09));
+    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09), None);
     f.finish();
 }
 
@@ -2434,7 +2463,7 @@ fn trim1466_required_page_after_visible_adoption() {
     assert!(
         matches!(&f.app.items[idx], GridItem::ZipImage { entry_name, .. } if entry_name == "B/01.png")
     );
-    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09));
+    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09), None);
     f.finish();
 }
 
@@ -2461,7 +2490,7 @@ fn trim1466_branch_only_archive_after_reader_close() {
         ),
         Some(FullscreenNavTarget::ArchiveBook(_))
     ));
-    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09));
+    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09), None);
     trim1466_settle(&mut f.app, &ctx);
     f.finish();
 }
@@ -2485,7 +2514,7 @@ fn trim1466_reload_saves_before_prepared_zip_nav_adoption() {
     trim1466_settle(&mut f.app, &ctx);
     f.app.zip_nav_enter("B/");
     trim1466_settle(&mut f.app, &ctx);
-    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09));
+    trim1466_assert_saved(&f, &a, &b, &page, manual(0.09), None);
     f.finish();
 }
 
@@ -2571,6 +2600,7 @@ fn trim1466_physical_folder_install_saves_departing_book() {
         },
         &page,
         manual(0.09),
+        None,
     );
     f.finish();
 }
@@ -2723,4 +2753,178 @@ fn trim1466_restored_departing_book_records_original_identity() {
     assert_eq!(f.reopen(&a.exact, a.fallback.as_deref()), manual(0.17));
     assert!(!f.app.view_trim_save_pending.is_pending());
     f.finish();
+}
+
+fn trim1466_converted_archive_identity_after_navigation(
+    direct_cache: bool,
+    stale_source: bool,
+    reload: bool,
+) {
+    let mut f = Fixture::new();
+    let ctx = egui::Context::default();
+    let source = f.app.tmp.path().join("trim1466-navigation-source.7z");
+    std::fs::write(&source, b"original source").unwrap();
+    let cache = f.app.archive_cache_db.as_ref().unwrap().clone();
+    let cached = cache.reserve_cache_zip_path(&source).unwrap();
+    let entries = ["A/01.png", "A/02.png", "B/01.png", "B/02.png"];
+    trim1466_write_zip(&cached, &entries);
+    // A real cache enumeration requires a complete origin manifest. These
+    // directory levels are plain directories in the converted archive.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&cached)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new_append(file).unwrap();
+    let manifest = crate::archive_origin::ArchiveOriginManifest {
+        version: 1,
+        images: entries
+            .iter()
+            .map(|name| ((*name).to_owned(), Vec::new()))
+            .collect(),
+    };
+    zip.start_file(
+        crate::archive_origin::MANIFEST_ENTRY,
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    std::io::Write::write_all(&mut zip, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+    zip.finish().unwrap();
+    let metadata = std::fs::metadata(&source).unwrap();
+    cache
+        .record(
+            &source,
+            crate::ui_helpers::mtime_secs(&metadata),
+            metadata.len() as i64,
+            crate::archive_converter::ArchiveFormat::SevenZ,
+            &cached,
+            std::fs::metadata(&cached).unwrap().len() as i64,
+            entries.len() as u32,
+            false,
+        )
+        .unwrap();
+    assert!(crate::archive_cache::is_under_cache_root(&cached));
+    let a = trim1466_key(&cached, "A");
+    let b = trim1466_key(&cached, "B");
+    f.seed(&a.exact, a.fallback.as_deref(), manual(0.04));
+    f.seed(&b.exact, b.fallback.as_deref(), manual(0.09));
+    f.app.indexer_init = crate::app::IndexerInit::Unavailable;
+    f.app.settings.detached_viewer_open_images_in_window = false;
+    f.app.settings.auto_fullscreen_zip_pdf = false;
+
+    let alias = (!direct_cache).then_some(source.as_path());
+    let input_seq = f.app.input_seq;
+    f.app.load_zip_as_folder_with_prepared_enumeration(
+        cached.clone(),
+        input_seq,
+        None,
+        if direct_cache {
+            crate::app::ZipCacheRouting::Lookup
+        } else {
+            crate::app::ZipCacheRouting::ProvenBacking
+        },
+        alias,
+        crate::app::StartupListIntent::ExplicitList,
+    );
+    trim1466_settle(&mut f.app, &ctx);
+    assert_eq!(f.app.current_folder.as_deref(), Some(cached.as_path()));
+    assert_eq!(f.app.archive_source_override.as_deref(), alias);
+    trim1466_open_level(&mut f.app, &ctx, "A");
+    assert_eq!(
+        f.app.spread_container_key_with_fallback().as_ref(),
+        Some(&a)
+    );
+    assert_eq!(f.app.view_trim_current_book_state(), manual(0.04));
+
+    if stale_source {
+        // The displayed backing and its accepted alias survive this change.
+        // Reverse cache lookup must not replace that live identity decision.
+        std::fs::write(&source, b"original source was changed").unwrap();
+    }
+    assert_eq!(
+        cache.snapshot_for_cached_zip(&cached).unwrap().is_current(),
+        !stale_source,
+    );
+    let expected = alias.unwrap_or(cached.as_path());
+    f.app.content_identity_recorder =
+        crate::content_identity::ContentIdentityRecorder::spawn_at_for_test(
+            f.app.tmp.path().join("trim1466-navigation-identity.db"),
+        );
+    let idx = f.app.fullscreen_idx.unwrap();
+    // Only the book is dirty. A page write would independently record an
+    // identity and could obscure the book's incorrect recording route.
+    f.app.set_view_trim_editor_state(idx, manual(0.17), true);
+    assert!(f.app.view_trim_save_pending.is_pending());
+    assert!(f.app.view_trim_dirty_page_overrides.is_empty());
+
+    if reload {
+        // Exercise the enumeration-first refresh route. It clears zip_nav before
+        // the installer closes the reader, so the current key temporarily has
+        // only the archive root. Reloading the same backing preserves its alias.
+        let intent = f.app.current_list_refresh_intent();
+        f.app.load_zip_as_folder(cached.clone(), intent);
+        assert!(f.app.zip_nav.is_none());
+        assert!(f.app.view_trim_save_pending.is_pending());
+        assert_eq!(f.app.archive_source_override.as_deref(), alias);
+    } else {
+        assert!(f.app.zip_nav_dfs_fullscreen(Some(&ctx), idx, true));
+    }
+    trim1466_settle(&mut f.app, &ctx);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let recorder = f.app.content_identity_recorder.as_ref().unwrap();
+    let entry = loop {
+        // Navigation may also publish a reading-position observation. Only an
+        // Edit record can be evidence for the trim save.
+        let update = recorder.recv_update_for_test(
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        ).unwrap_or_else(|error| panic!(
+            "missing trim edit identity: direct_cache={direct_cache}, stale_source={stale_source}, reload={reload}: {error}"
+        ));
+        if update.last_edit_at > 0 {
+            break update;
+        }
+    };
+    assert_eq!(
+        entry.file_key,
+        crate::path_key::normalize_keep_drive(expected),
+        "direct_cache={direct_cache}, stale_source={stale_source}, reload={reload}",
+    );
+    assert_eq!(f.reopen(&a.exact, None), manual(0.17));
+    assert_eq!(f.reopen(&b.exact, None), manual(0.09));
+    assert_eq!(
+        f.app.spread_container_key_with_fallback().as_ref(),
+        Some(if reload { &a } else { &b })
+    );
+    assert_eq!(
+        f.app.view_trim_current_book_state(),
+        if reload { manual(0.17) } else { manual(0.09) }
+    );
+    assert_eq!(f.app.archive_source_override.as_deref(), alias);
+    assert!(!f.app.view_trim_save_pending.is_pending());
+    f.finish();
+}
+
+#[test]
+fn trim1466_direct_cache_identity_after_inner_book_move() {
+    trim1466_converted_archive_identity_after_navigation(true, false, false);
+}
+
+#[test]
+fn trim1466_aliased_cache_identity_after_inner_book_move() {
+    for stale_source in [false, true] {
+        trim1466_converted_archive_identity_after_navigation(false, stale_source, false);
+    }
+}
+
+#[test]
+fn trim1466_direct_cache_identity_after_reload() {
+    trim1466_converted_archive_identity_after_navigation(true, false, true);
+}
+
+#[test]
+fn trim1466_aliased_cache_identity_after_reload() {
+    for stale_source in [false, true] {
+        trim1466_converted_archive_identity_after_navigation(false, stale_source, true);
+    }
 }
