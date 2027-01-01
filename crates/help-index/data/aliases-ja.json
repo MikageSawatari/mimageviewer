@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -197,13 +197,13 @@
    ]
   },
   "ai-integration.html#logs": {
-   "hash": "c75e749e04148042",
+   "hash": "feebf4572e497d2d",
    "aliases": [
-    "AI 検索語が履歴に残らない",
-    "AI 読み取り結果を保存したい",
-    "AI 変更したタグがログに残る",
-    "AI 設定変更の記録方法",
-    "AI 会話履歴をどこに残す"
+    "AI 操作の記録が欲しいけど残らない",
+    "検索語や読み取り結果を保存したい",
+    "AI による変更の履歴が見たい",
+    "設定変更のログが消えてしまう",
+    "AI との会話履歴を保存する方法"
    ]
   },
   "ai-integration.html#permissions": {
@@ -407,13 +407,13 @@
    ]
   },
   "annotation.html#13": {
-   "hash": "dfcddc352b47b762",
+   "hash": "663573d7295d882b",
    "aliases": [
-    "注釈が消えない",
-    "画像に書き込む",
-    "ページを開く",
-    "注釈を消す",
-    "画像を保存"
+    "吹き出しを消したい",
+    "ピンクのバッジが見えない",
+    "焼き込みで画像が重くなる",
+    "Ctrl+E で出せない",
+    "スタンプを保存できない"
    ]
   },
   "annotation.html#14": {
@@ -889,13 +889,13 @@
    ]
   },
   "conceal.html#2": {
-   "hash": "034cef1d21080e67",
+   "hash": "38062e2d35e8eebb",
    "aliases": [
-    "画像の一部分を白くしたい",
-    "範囲を黒くしたい",
-    "画像の一部をぼかしたい",
-    "画像をタイル状にしたい",
-    "加工タイプを"
+    "画像の一部分をタイル状にぼかしたい",
+    "指定した範囲を白く塗りつぶしたい",
+    "黒く塗りつぶして隠したい",
+    "範囲にぼかしをかけたい",
+    "画像を保存しても範囲がズレない"
    ]
   },
   "conceal.html#3": {
@@ -949,13 +949,13 @@
    ]
   },
   "conceal.html#9": {
-   "hash": "4befef9037a2a71b",
+   "hash": "926999622c192851",
    "aliases": [
     "加工した画像を保存したい",
-    "元画像を加工済みとして書き出し",
-    "設定をまとめて保存したい",
-    "画像をエクスポートする方法",
-    "同じ画像を開くと加工が適用される"
+    "元画像と加工画像を別々に保存したい",
+    "設定を保存して次も同じようにしたい",
+    "加工した画像を別の名前で保存したい",
+    "設定をまとめて保存したい"
    ]
   },
   "conceal.html#auto-detect": {
@@ -2233,13 +2233,13 @@
    ]
   },
   "getting-started.html#5": {
-   "hash": "0ea10f50fba07992",
+   "hash": "86ed37819e6ec8c1",
    "aliases": [
-    "設定が消えて初期状態に戻っちゃった",
-    "設定ファイルが壊れて起動しない",
-    "別のフォルダで設定したい",
-    "エラーログが見つけられない",
-    "設定をどこに保存されているか"
+    "設定が消えて初期状態に戻っちゃった。",
+    "画像開く時にエラーログが見たい。",
+    "別のフォルダで設定を変えたい。",
+    "設定ファイルが壊れて復旧できない。",
+    "バックアップの仕組みがわかりません。"
    ]
   },
   "getting-started.html#6": {
@@ -2393,7 +2393,7 @@
    ]
   },
   "grid.html#folder-thumb-pin": {
-   "hash": "aecbc61d94342957",
+   "hash": "b205c4c731eb43c0",
    "aliases": [
     "表紙だけ見たいけど、画像全体で表示されて困る",
     "右クリックで範囲指定したいけど、メニューが見つからない",
@@ -3923,7 +3923,7 @@
    ]
   },
   "settings.html#data-paths": {
-   "hash": "d49f7c4e512af82c",
+   "hash": "3c7073e89618a60f",
    "aliases": [
     "画像の回転角度が保存されない",
     "付箋の位置がリセットされてしまう",
@@ -3943,13 +3943,13 @@
    ]
   },
   "settings.html#developer": {
-   "hash": "5d3086be5d8b1ccc",
+   "hash": "77b72fe3a7148df6",
    "aliases": [
-    "動作ログを zip にして送りたい",
-    "カクつく時の性能ログを記録したい",
-    "ログを zip にして保存したい",
-    "動作ログとエラーログを zip にしたい",
-    "性能ログを記録して保存したい"
+    "不具合報告にログをまとめたい",
+    "動作が重い時の記録方法知りたい",
+    "ログを zip にして送りたい",
+    "性能ログを ON にしたい",
+    "ログに名前が書かれていない"
    ]
   },
   "settings.html#epub-cache": {
@@ -4043,13 +4043,13 @@
    ]
   },
   "settings.html#help-menu": {
-   "hash": "b2d8121d178f44fd",
+   "hash": "1efc427bb4979872",
    "aliases": [
-    "ログファイルが見つけられない",
+    "ヘルプメニューからログが見たい",
+    "AI に使い方を聞きたい",
     "ログをまとめて保存したい",
-    "AI",
-    "に使い方を教えてほしい",
-    "AI"
+    "AI アプリと連携したい",
+    "コピーしたテキストを貼り付けたい"
    ]
   },
   "settings.html#indexer": {
@@ -10871,17 +10871,17 @@
    ]
   },
   "stack.html#ai-template": {
-   "hash": "46ede7e5c19d21f6",
+   "hash": "9636195d8eacfeb5",
    "aliases": [
-    "画像をグループ化したいけどスクリプトが書けない",
-    "AI にスクリプト作ってほしい",
-    "ファイルのまとめ方を変えたい",
-    "拡張子でグループ分けしたい",
-    "AI に貼り付けたい"
+    "画像をグループ化して表示したいけど、スクリプトが書けない。",
+    "AI にスクリプト作ってほしい。",
+    "ファイル名を同じようにまとめたい。",
+    "AI に貼り付ける文章がわからない。",
+    "スクリプトの書き方を教えてほしい。"
    ]
   },
   "stack.html#customize": {
-   "hash": "e01c48c90d1b7d97",
+   "hash": "3958a2197e6a4772",
    "aliases": [
     "ファイル名でグループ分けしたいけど、ルールが変えられない。",
     "画像を自動で分類したいのに、スクリプトが読めない。",
@@ -11001,7 +11001,7 @@
    ]
   },
   "troubleshooting.html#1": {
-   "hash": "ac58fea9b9f4faeb",
+   "hash": "2ecdb77fd851f80e",
    "aliases": [
     "アプリが立ち上がらない",
     "動画が再生できない",
@@ -11071,13 +11071,13 @@
    ]
   },
   "troubleshooting.html#9": {
-   "hash": "57f051d67fbeb18c",
+   "hash": "aaf314a08468ee68",
    "aliases": [
     "動画が再生しない原因がわからない",
     "アプリがおかしい時の証拠が欲しい",
-    "保存したログがうまく取れていない",
-    "重いアプリの動作記録をどう取るか",
-    "開発者に不具合を伝える方法が知りたい"
+    "性能が重い時の記録を保存したい",
+    "不具合報告に何を送ればいいか",
+    "エラーが出た時のログが欲しい"
    ]
   },
   "troubleshooting.html#depth-photo": {
@@ -11640,13 +11640,13 @@
    ]
   },
   "tut-annotation.html#6": {
-   "hash": "35986e5e7b1d03de",
+   "hash": "d3ff6f2d75aeee09",
    "aliases": [
-    "注釈が消えないようにしたい",
-    "画像に書き込みたい",
-    "PDF にも注釈を付けたい",
-    "ピンクのバッジが見たい",
-    "保存して後で開きたい"
+    "注釈を消したいけど消せない",
+    "画像に書き込む方法がわからない",
+    "PDF に注釈を付けたい",
+    "ピンクのバッジの意味がわからない",
+    "アプリを閉じても保存されるか"
    ]
   },
   "tut-annotation.html#7": {
@@ -12060,13 +12060,13 @@
    ]
   },
   "tut-conceal.html#5": {
-   "hash": "c862d8d7a83203c6",
+   "hash": "c3bfc0d56dac55db",
    "aliases": [
-    "画像の隠し加工を保存したい",
-    "加工した画像を別ファイルにしたい",
-    "設定を保存してまた開くと消えないようにしたい",
-    "プリセットの見た目もまとめて保存したい",
-    "画像補正パネルから書き出す方法が知りたい"
+    "画像の加工結果を保存したい",
+    "書き出すボタンはどこにある",
+    "プリセットの全部を保存したい",
+    "エクスポートアイコンがわからない",
+    "同じ画像で加工が復活する"
    ]
   },
   "tut-crop.html#0": {
