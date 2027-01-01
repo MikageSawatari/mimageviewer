@@ -133,6 +133,12 @@ class AnalyzerTest(unittest.TestCase):
         self.assertAlmostEqual(row["max_gap_ms"], 1500)
         self.assertNotIn("first_change_ms", row)
 
+    def test_runner_reads_versioned_normal_log_and_explicit_perf(self):
+        source = Path(__file__).with_name("run-step-resume.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn('Join-Path $logDir "v2\\$name"', source)
+        self.assertIn("'--perf-log-path', (Quote-Argument $perfPath)", source)
+        self.assertIn("Log file not found:", source)
+
     def test_jsonl_and_reports(self):
         # Use ordinary directory permissions (Python 3.13's mkdtemp uses a
         # restricted ACL on Windows that is inaccessible in the dev sandbox).

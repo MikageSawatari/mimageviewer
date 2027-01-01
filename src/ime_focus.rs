@@ -42,17 +42,29 @@ enum DiagnosticKeyIdentity {
 }
 
 impl DiagnosticKeyIdentity {
-    fn log_label(self) -> String {
+    fn log_label(self) -> mimageviewer_safe_log::SafeText {
         match self {
-            Self::Char => "Char".to_owned(),
-            Self::Named(key) => format!("{key:?}"),
+            Self::Char => crate::safe_format!("Char"),
+            Self::Named(key) => match non_character_key_word(key) {
+                Some("F1") => crate::safe_format!("F1"),
+                Some("F2") => crate::safe_format!("F2"),
+                Some("F3") => crate::safe_format!("F3"),
+                Some("F4") => crate::safe_format!("F4"),
+                Some("F5") => crate::safe_format!("F5"),
+                Some("F6") => crate::safe_format!("F6"),
+                Some("F7") => crate::safe_format!("F7"),
+                Some("F8") => crate::safe_format!("F8"),
+                Some("F9") => crate::safe_format!("F9"),
+                Some(word) => crate::safe_format!("{word}"),
+                None => crate::safe_format!("Char"),
+            },
         }
     }
 
-    fn optional_log_label(key: Option<Self>) -> String {
+    fn optional_log_label(key: Option<Self>) -> mimageviewer_safe_log::SafeText {
         match key {
-            Some(key) => format!("Some({})", key.log_label()),
-            None => "None".to_owned(),
+            Some(key) => crate::safe_format!("Some({})", key.log_label()),
+            None => crate::safe_format!("None"),
         }
     }
 }
@@ -149,71 +161,68 @@ fn diagnostic_owner_phase(owner: Option<crate::keyboard_input::KeyboardOwner>) -
     }
 }
 
-fn key_is_non_character(key: egui::Key) -> bool {
+fn non_character_key_word(key: egui::Key) -> Option<&'static str> {
     use egui::Key;
-
-    // This is deliberately a non-character allowlist: any future key variant
-    // is masked by default until it is explicitly classified as non-text.
-    matches!(
-        key,
-        Key::ArrowDown
-            | Key::ArrowLeft
-            | Key::ArrowRight
-            | Key::ArrowUp
-            | Key::Escape
-            | Key::Tab
-            | Key::Backspace
-            | Key::Enter
-            | Key::Insert
-            | Key::Delete
-            | Key::Home
-            | Key::End
-            | Key::PageUp
-            | Key::PageDown
-            | Key::Copy
-            | Key::Cut
-            | Key::Paste
-            | Key::F1
-            | Key::F2
-            | Key::F3
-            | Key::F4
-            | Key::F5
-            | Key::F6
-            | Key::F7
-            | Key::F8
-            | Key::F9
-            | Key::F10
-            | Key::F11
-            | Key::F12
-            | Key::F13
-            | Key::F14
-            | Key::F15
-            | Key::F16
-            | Key::F17
-            | Key::F18
-            | Key::F19
-            | Key::F20
-            | Key::F21
-            | Key::F22
-            | Key::F23
-            | Key::F24
-            | Key::F25
-            | Key::F26
-            | Key::F27
-            | Key::F28
-            | Key::F29
-            | Key::F30
-            | Key::F31
-            | Key::F32
-            | Key::F33
-            | Key::F34
-            | Key::F35
-            | Key::BrowserBack
-    )
+    match key {
+        Key::ArrowDown => Some("ArrowDown"),
+        Key::ArrowLeft => Some("ArrowLeft"),
+        Key::ArrowRight => Some("ArrowRight"),
+        Key::ArrowUp => Some("ArrowUp"),
+        Key::Escape => Some("Escape"),
+        Key::Tab => Some("Tab"),
+        Key::Backspace => Some("Backspace"),
+        Key::Enter => Some("Enter"),
+        Key::Insert => Some("Insert"),
+        Key::Delete => Some("Delete"),
+        Key::Home => Some("Home"),
+        Key::End => Some("End"),
+        Key::PageUp => Some("PageUp"),
+        Key::PageDown => Some("PageDown"),
+        Key::Copy => Some("Copy"),
+        Key::Cut => Some("Cut"),
+        Key::Paste => Some("Paste"),
+        Key::F1 => Some("F1"),
+        Key::F2 => Some("F2"),
+        Key::F3 => Some("F3"),
+        Key::F4 => Some("F4"),
+        Key::F5 => Some("F5"),
+        Key::F6 => Some("F6"),
+        Key::F7 => Some("F7"),
+        Key::F8 => Some("F8"),
+        Key::F9 => Some("F9"),
+        Key::F10 => Some("F10"),
+        Key::F11 => Some("F11"),
+        Key::F12 => Some("F12"),
+        Key::F13 => Some("F13"),
+        Key::F14 => Some("F14"),
+        Key::F15 => Some("F15"),
+        Key::F16 => Some("F16"),
+        Key::F17 => Some("F17"),
+        Key::F18 => Some("F18"),
+        Key::F19 => Some("F19"),
+        Key::F20 => Some("F20"),
+        Key::F21 => Some("F21"),
+        Key::F22 => Some("F22"),
+        Key::F23 => Some("F23"),
+        Key::F24 => Some("F24"),
+        Key::F25 => Some("F25"),
+        Key::F26 => Some("F26"),
+        Key::F27 => Some("F27"),
+        Key::F28 => Some("F28"),
+        Key::F29 => Some("F29"),
+        Key::F30 => Some("F30"),
+        Key::F31 => Some("F31"),
+        Key::F32 => Some("F32"),
+        Key::F33 => Some("F33"),
+        Key::F34 => Some("F34"),
+        Key::F35 => Some("F35"),
+        Key::BrowserBack => Some("BrowserBack"),
+        _ => None,
+    }
 }
 
 fn diagnostic_key_identity(key: egui::Key) -> DiagnosticKeyIdentity {
-    if !key_is_non_character(key) {
+    if non_character_key_word(key).is_none() {
         DiagnosticKeyIdentity::Char
     } else {
         DiagnosticKeyIdentity::Named(key)
@@ -256,11 +265,11 @@ fn log_key_diagnostic(diagnostic: &TextInputKeyDiagnostic, focused_after: Option
     let anomalous = diagnostic_is_anomalous(diagnostic, focused_after);
     for line in format_key_diagnostic(diagnostic, focused_after) {
         if anomalous || reserve_routine_diagnostic_bytes(line.len()) {
-            crate::logger::log(line);
+            crate::log!("{}", line);
         } else if !TEXT_INPUT_KEY_DIAGNOSTIC_BUDGET_NOTICE_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::logger::log(
+            crate::log!(
                 "[text-input-key] routine diagnostic budget exhausted; further routine records \
-                 are suppressed, anomaly records remain enabled",
+                 are suppressed, anomaly records remain enabled"
             );
         }
     }
@@ -269,13 +278,19 @@ fn log_key_diagnostic(diagnostic: &TextInputKeyDiagnostic, focused_after: Option
 fn format_key_diagnostic(
     diagnostic: &TextInputKeyDiagnostic,
     focused_after: Option<egui::Id>,
-) -> Vec<String> {
+) -> Vec<mimageviewer_safe_log::SafeText> {
     let field_id_changed = diagnostic.field_id_after != Some(diagnostic.field_id_before);
-    let close_site = if diagnostic.side_panel_close_sites.is_empty() {
-        "none".to_owned()
-    } else {
-        diagnostic.side_panel_close_sites.join("|")
-    };
+    let mut close_site = crate::safe_format!("");
+    for (index, site) in diagnostic.side_panel_close_sites.iter().enumerate() {
+        if index != 0 {
+            close_site.push(&crate::safe_format!("|"));
+        }
+        close_site.push(&crate::safe_format!("{site}"));
+    }
+    if close_site.is_empty() {
+        close_site = crate::safe_format!("none");
+    }
+    let stable_id = |id: egui::Id| mimageviewer_safe_log::StableId::new(id.value());
     diagnostic
         .keys
         .iter()
@@ -288,31 +303,38 @@ fn format_key_diagnostic(
                 } => (
                     key.log_label(),
                     DiagnosticKeyIdentity::optional_log_label(physical_key),
-                    format!("{modifiers:?}"),
+                    crate::safe_format!(
+                        "alt={} ctrl={} shift={} mac_cmd={} command={}",
+                        modifiers.alt,
+                        modifiers.ctrl,
+                        modifiers.shift,
+                        modifiers.mac_cmd,
+                        modifiers.command
+                    ),
                 ),
                 DiagnosticKeyDetails::Redacted => (
-                    "Redacted".to_owned(),
-                    "Redacted".to_owned(),
-                    "Redacted".to_owned(),
+                    crate::safe_format!("Redacted"),
+                    crate::safe_format!("Redacted"),
+                    crate::safe_format!("Redacted"),
                 ),
             };
-            format!(
+            crate::safe_format!(
                 "[text-input-key] viewport={:?} pass={} key={} physical_key={} \
                  modifiers={} repeat={} field_id={:?} field_id_after={:?} \
                  field_id_changed={} field_seen_after={} focused_before={:?} \
                  focused_after={:?} owner={:?} phase={} side_panel_close={}",
-                diagnostic.viewport,
+                stable_id(diagnostic.viewport.0),
                 diagnostic.pass,
                 key_label,
                 physical_key_label,
                 modifiers_label,
                 key.repeat,
-                diagnostic.field_id_before,
-                diagnostic.field_id_after,
+                stable_id(diagnostic.field_id_before),
+                diagnostic.field_id_after.map(stable_id),
                 field_id_changed,
                 diagnostic.field_seen_after,
-                diagnostic.focused_before,
-                focused_after,
+                diagnostic.focused_before.map(stable_id),
+                focused_after.map(stable_id),
                 diagnostic.owner,
                 diagnostic_owner_phase(diagnostic.owner),
                 close_site,
@@ -793,20 +815,29 @@ mod tests {
         let lines = format_key_diagnostic(&diagnostic, Some(field_id));
         assert_eq!(lines.len(), 2);
         for line in &lines {
-            assert!(line.contains("field_id_changed=false"));
-            assert!(line.contains("field_seen_after=true"));
-            assert!(line.contains("phase=Focused"));
-            assert!(line.contains("focused_before=Some("));
-            assert!(line.contains("focused_after=Some("));
-            assert!(line.contains(
+            assert!(line.as_str().contains("field_id_changed=false"));
+            assert!(line.as_str().contains("field_seen_after=true"));
+            assert!(line.as_str().contains("phase=Focused"));
+            assert!(line.as_str().contains("focused_before=Some("));
+            assert!(line.as_str().contains("focused_after=Some("));
+            assert!(line.as_str().contains(
                 "side_panel_close=ui_fullscreen::handle_fs_wheel_and_click:hover_auto_dismiss"
             ));
         }
-        assert!(lines[0].contains("key=Backspace physical_key=Some(Backspace)"));
-        assert!(lines[1].contains("key=Char physical_key=Some(Char)"));
-        let expected_modifiers = format!("modifiers={:?}", egui::Modifiers::SHIFT);
-        assert!(lines[1].contains(&expected_modifiers));
-        assert!(!lines[1].contains("key=A"));
+        assert!(
+            lines[0]
+                .as_str()
+                .contains("key=Backspace physical_key=Some(Backspace)")
+        );
+        assert!(
+            lines[1]
+                .as_str()
+                .contains("key=Char physical_key=Some(Char)")
+        );
+        let expected_modifiers =
+            "modifiers=alt=false ctrl=false shift=true mac_cmd=false command=false";
+        assert!(lines[1].as_str().contains(expected_modifiers));
+        assert!(!lines[1].as_str().contains("key=A"));
     }
 
     #[test]
@@ -846,7 +877,7 @@ mod tests {
                     ..Default::default()
                 };
                 let line = format_key_diagnostic(&diagnostic, None).remove(0);
-                assert!(line.contains("key=Char physical_key=Some(Char)"));
+                assert!(line.as_str().contains("key=Char physical_key=Some(Char)"));
             }
         }
     }
@@ -923,15 +954,18 @@ mod tests {
 
         assert_eq!(lines.len(), 1);
         let line = &lines[0];
-        assert!(line.contains("key=Redacted"));
-        assert!(line.contains("physical_key=Redacted"));
-        assert!(line.contains("modifiers=Redacted"));
-        assert!(!line.contains("key=A"));
-        assert!(!line.contains("physical_key=Some(A)"));
-        assert!(!line.contains("SHIFT"));
-        assert!(line.contains("field_seen_after=false"));
-        assert!(line.contains("phase=FocusRecovery"));
-        assert!(line.contains("side_panel_close=sensitive-test-focus-loss"));
+        assert!(line.as_str().contains("key=Redacted"));
+        assert!(line.as_str().contains("physical_key=Redacted"));
+        assert!(line.as_str().contains("modifiers=Redacted"));
+        assert!(!line.as_str().contains("key=A"));
+        assert!(!line.as_str().contains("physical_key=Some(A)"));
+        assert!(!line.as_str().contains("SHIFT"));
+        assert!(line.as_str().contains("field_seen_after=false"));
+        assert!(line.as_str().contains("phase=FocusRecovery"));
+        assert!(
+            line.as_str()
+                .contains("side_panel_close=sensitive-test-focus-loss")
+        );
     }
 
     #[test]
@@ -1166,7 +1200,7 @@ mod tests {
                                 before
                             );
                             if policy == TextInputDiagnosticKeyPolicy::Sensitive {
-                                assert!(before[0].contains("key=Redacted"));
+                                assert!(before[0].as_str().contains("key=Redacted"));
                             }
                         }
                     },

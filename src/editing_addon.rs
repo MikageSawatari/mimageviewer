@@ -612,23 +612,21 @@ pub(crate) fn start_removal(root: PathBuf) {
         .spawn(move || {
             wait_for_removal(previous);
             if let Err(error) = remove_installed_files(&root) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[editing pack] Removal failed: {} ({error})",
                     root.display()
-                ));
+                );
             }
         }) {
         Ok(handle) => *pending = Some(handle),
-        Err(error) => crate::logger::log(format!(
-            "[editing pack] Could not start removal worker: {error}"
-        )),
+        Err(error) => crate::log!("[editing pack] Could not start removal worker: {error}"),
     }
 }
 
 pub(crate) fn wait_for_removal(previous: Option<JoinHandle<()>>) {
     if let Some(previous) = previous {
         if previous.join().is_err() {
-            crate::logger::log("[editing pack] Removal worker stopped unexpectedly");
+            crate::log!("[editing pack] Removal worker stopped unexpectedly");
         }
     }
 }
@@ -665,10 +663,10 @@ pub(crate) fn remove_pack_files(pack: &Path) -> Result<(), String> {
         });
     if let Some(version) = version {
         if !crate::owned_files::matches_pack_version(pack, version) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[editing pack] Keeping pack with mismatched version: {}",
                 pack.display()
-            ));
+            );
             return Ok(());
         }
     }
@@ -686,18 +684,18 @@ pub(crate) fn remove_pack_files(pack: &Path) -> Result<(), String> {
             {
                 files.push(relative);
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[editing pack] Keeping unsafe manifest path {:?} in {}",
                     file.path,
                     pack.display()
-                ));
+                );
             }
         }
     } else {
-        crate::logger::log(format!(
+        crate::log!(
             "[editing pack] Keeping unlisted files in {}",
             pack.display()
-        ));
+        );
     }
     files.push(PathBuf::from("pack-manifest.json"));
     crate::owned_files::remove_listed(label, pack, &files, &[])?;
@@ -738,10 +736,7 @@ fn skip_linked_child(root: &Path, path: &Path) -> Result<bool, String> {
     match crate::addon::reject_pack_links("editing pack", root, path) {
         Ok(()) => Ok(false),
         Err(crate::addon::PackScanError::Invalid(message)) => {
-            crate::logger::log(format!(
-                "[editing pack] Keeping {}: {message}",
-                path.display()
-            ));
+            crate::log!("[editing pack] Keeping {}: {message}", path.display());
             Ok(true)
         }
         Err(error) => Err(error.message()),

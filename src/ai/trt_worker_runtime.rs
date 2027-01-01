@@ -34,7 +34,7 @@ pub fn run_infer_worker() -> ! {
     // init する。**worker は専用ファイル `trt-worker.log` に append**
     // (= 親の mimageviewer.log を truncate しない)。
     crate::logger::init_for_worker("trt-worker");
-    crate::logger::log(format!("[TRT-worker] 起動 (pid={})", std::process::id()));
+    crate::log!("[TRT-worker] 起動 (pid={})", std::process::id());
 
     // Windows: プロセス優先度を HIGH に設定。子プロセスのデフォルトは NORMAL で、
     // Phase 3 計測で worker session.run が main 比 +15 ms/tile かかる原因として
@@ -47,10 +47,10 @@ pub fn run_infer_worker() -> ! {
         let h = GetCurrentProcess();
         match SetPriorityClass(h, HIGH_PRIORITY_CLASS) {
             Ok(_) => {
-                crate::logger::log("[TRT-worker] process priority = HIGH に設定".to_string());
+                crate::log!("[TRT-worker] process priority = HIGH に設定");
             }
             Err(e) => {
-                crate::logger::log(format!("[TRT-worker] SetPriorityClass(HIGH) 失敗: {e:?}"));
+                crate::log!("[TRT-worker] SetPriorityClass(HIGH) 失敗: {e:?}");
             }
         }
     }
@@ -65,7 +65,7 @@ pub fn run_infer_worker() -> ! {
                 Some(0),
                 &WorkerResp::runtime_init_err(format!("AiRuntime init failed: {e}")),
             );
-            crate::logger::log(format!("[TRT-worker] AiRuntime init 失敗: {e}"));
+            crate::log!("[TRT-worker] AiRuntime init 失敗: {e}");
             crate::exit_with_logs(1);
         }
     };
@@ -80,10 +80,10 @@ pub fn run_infer_worker() -> ! {
                 active.fallback_reason.as_deref().unwrap_or("不明")
             )),
         );
-        crate::logger::log(format!(
+        crate::log!(
             "[TRT-worker] TRT で初期化されず、effective={:?}",
             active.effective
-        ));
+        );
         crate::exit_with_logs(1);
     }
 
@@ -91,7 +91,7 @@ pub fn run_infer_worker() -> ! {
     let mut handshake = WorkerResp::ok_simple(0);
     handshake.data_dir = Some(crate::data_dir::get());
     emit_resp(Some(0), &handshake);
-    crate::logger::log("[TRT-worker] 初期化完了、コマンド待機開始".to_string());
+    crate::log!("[TRT-worker] 初期化完了、コマンド待機開始");
 
     let mm = super::model_manager::ModelManager::new();
     let mut loaded_sources = LoadedTrtSources::default();
@@ -109,7 +109,7 @@ pub fn run_infer_worker() -> ! {
         let line = match line {
             Ok(l) => l,
             Err(e) => {
-                crate::logger::log(format!("[TRT-worker] stdin 読込エラー: {e}"));
+                crate::log!("[TRT-worker] stdin 読込エラー: {e}");
                 break;
             }
         };
@@ -197,7 +197,7 @@ pub fn run_infer_worker() -> ! {
             }
             WorkerCmd::Shutdown => {
                 emit_resp(seq, &WorkerResp::ok_simple(0));
-                crate::logger::log("[TRT-worker] Shutdown 受信、終了".to_string());
+                crate::log!("[TRT-worker] Shutdown 受信、終了");
                 break;
             }
         }
@@ -382,10 +382,11 @@ fn handle_infer(
             consec_times.push(t_one.elapsed().as_secs_f64() * 1000.0);
             session_run_ms_inner = t_run.elapsed().as_secs_f64() * 1000.0;
             if bench_loop_n > 1 {
-                crate::logger::log(format!(
+                crate::log!(
                     "[TRT-worker] consecutive session.run times (n={}): {:?}",
-                    bench_loop_n, consec_times
-                ));
+                    bench_loop_n,
+                    consec_times
+                );
             }
 
             // phase 4: extract + shm write
@@ -579,9 +580,7 @@ fn prepare_worker_model_at(
                 },
             }?;
             let elapsed_ms = t0.elapsed().as_millis() as u64;
-            crate::logger::log(format!(
-                "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
-            ));
+            crate::log!("[TRT-worker] LoadModel {}: {elapsed_ms} ms", kind.as_str());
             Ok((lease, elapsed_ms))
         },
         || runtime.acquire_loaded_model(kind).map(|lease| (lease, 0)),

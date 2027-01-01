@@ -321,10 +321,12 @@ impl App {
         #[cfg(not(windows))]
         let _ = intent;
         op.cancel();
-        crate::logger::log(format!(
+        crate::log!(
             "folder_zip_close owner={:?} wait={:?} exit={:?}",
-            op.owner, op.last_wait, op.exit,
-        ));
+            op.owner,
+            op.last_wait,
+            op.exit,
+        );
         let hydration_owner = matches!(op.phase, Phase::ParentHydration(_)).then_some(op.owner);
         if let Some(owner) = hydration_owner {
             self.cancel_image_zip_hydration_for_exit(owner);
@@ -665,7 +667,7 @@ impl App {
                 }
                 if !refresh.errors.is_empty() {
                     for error in refresh.errors.drain(..) {
-                        crate::logger::log(format!("folder ZIP refresh: {error}"));
+                        crate::log!("folder ZIP refresh: {error}");
                     }
                     result = Err("ZIP の処理後に表示を更新できませんでした。元のフォルダを開き直してください。".into());
                 }
@@ -1199,12 +1201,12 @@ impl Operation {
             Phase::Result { .. } => WaitReason::Terminal,
         };
         if self.last_wait != Some(reason) {
-            crate::logger::log(format!(
+            crate::log!(
                 "folder_zip_adoption owner={:?} wait={reason:?} exit={:?} destination={}",
                 self.owner,
                 self.exit,
                 self.destination.display(),
-            ));
+            );
             self.last_wait = Some(reason);
         }
     }
@@ -1228,7 +1230,7 @@ impl Operation {
         }
     }
     fn failed(&self, error: String) -> Phase {
-        crate::logger::log(format!("folder ZIP {}: {error}", self.source.display()));
+        crate::log!("folder ZIP {}: {error}", self.source.display());
         let message = if self.control.is_cancelled() {
             "変換を取り消しました。元のフォルダは残っています。".into()
         } else if error.chars().next().is_some_and(|c| !c.is_ascii()) {

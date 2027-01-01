@@ -436,11 +436,11 @@ impl App {
         }
         if self.caption_delete.is_some() {
             // Model preparation excludes deletion, so reserved targets cannot normally reach this fence.
-            crate::logger::log(format!(
+            crate::log!(
                 "[VLM] caption job rejected during deletion: discarded_targets={} unsupported={}",
                 targets.paths.len(),
                 targets.unsupported,
-            ));
+            );
             self.show_feedback_result(
                 "AI 説明文の削除を処理しています。終わってから選んでください".into(),
                 FeedbackKind::Info,
@@ -471,7 +471,7 @@ impl App {
         ) {
             Ok(worker) => worker,
             Err(error) => {
-                crate::logger::log(format!("[VLM] caption thread: {error}"));
+                crate::log!("[VLM] caption thread: {error}");
                 self.show_feedback_result(
                     "AI 説明文の作成を始められませんでした".into(),
                     FeedbackKind::Error,
@@ -525,7 +525,7 @@ impl App {
                 match result {
                     Ok(()) => self.show_feedback_result(job.summary(), FeedbackKind::Info),
                     Err(error) => {
-                        crate::logger::log(format!("[VLM] caption job: {error}"));
+                        crate::log!("[VLM] caption job: {error}");
                         self.show_feedback_result(
                             format!("AI 説明文の作成を停止しました: {error}"),
                             FeedbackKind::Error,

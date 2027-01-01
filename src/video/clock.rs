@@ -519,19 +519,15 @@ fn log_clear_result(
     if !crate::perf::is_enabled() {
         return;
     }
-    let mut fields: Vec<(&str, serde_json::Value)> = Vec::with_capacity(4);
-    fields.push((
-        "completed_serial",
-        serde_json::Value::from(completed_serial as i64),
-    ));
+    let mut fields = crate::perf_fields!("completed_serial": completed_serial as i64);
     if let Some(s) = override_serial {
-        fields.push(("override_serial", serde_json::Value::from(s as i64)));
+        fields.insert("override_serial", crate::perf_value!(s as i64));
     }
     if let Some(t) = target {
-        fields.push(("target", serde_json::Value::from(t)));
+        fields.insert("target", crate::perf_value!(t));
     }
-    fields.push(("result", serde_json::Value::from(result)));
-    crate::perf::event("video", "seek_override_clear", None, 0, &fields);
+    fields.insert("result", crate::perf_value!(result));
+    crate::perf_event!("video", "seek_override_clear", fields);
 }
 
 impl AvClock {
@@ -1387,20 +1383,15 @@ impl AvClock {
             kind: SeekRequestKind::Precise,
         });
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "seek_override_set",
-                None,
-                0,
-                &[
-                    ("target", serde_json::Value::from(clamped)),
-                    ("serial", serde_json::Value::from(new_serial as i64)),
-                    // **field name は `seek_kind`** (Codex P3 助言): perf JSON の top-level
-                    // `kind` (= イベント種別 = "seek_override_set") と衝突するため、
-                    // 単に "kind" にすると JSON シリアライザでどちらかが上書きされ、
-                    // ログに残らないケースがあった (実ログで kind=seek_override_set 固定)。
-                    ("seek_kind", serde_json::Value::from("precise")),
-                ],
+                seq = 0,
+                {
+                    "target": clamped,
+                    "serial": new_serial as i64,
+                    "seek_kind": "precise",
+                },
             );
         }
     }
@@ -1442,18 +1433,17 @@ impl AvClock {
             },
         });
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "seek_override_set",
-                None,
-                0,
-                &[
-                    ("target", serde_json::Value::from(base)),
-                    ("seek_start", serde_json::Value::from(seek_start)),
-                    ("serial", serde_json::Value::from(new_serial as i64)),
-                    ("seek_kind", serde_json::Value::from("frame_step")),
-                    ("direction", serde_json::Value::from(direction as i64)),
-                ],
+                seq = 0,
+                {
+                    "target": base,
+                    "seek_start": seek_start,
+                    "serial": new_serial as i64,
+                    "seek_kind": "frame_step",
+                    "direction": direction as i64,
+                },
             );
         }
     }

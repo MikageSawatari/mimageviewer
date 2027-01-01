@@ -1077,33 +1077,23 @@ fn exact_prepared(
             |_, _| {},
         );
         if let Some(start) = prepare_start {
-            crate::perf::event(
+            crate::perf_event!(
                 "collection",
                 "remote_prepare",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(collection_id.as_uuid().to_string()),
-                    ),
-                    ("revision", serde_json::Value::from(loaded.revision())),
-                    ("entries", serde_json::Value::from(loaded.entries.len())),
-                    (
-                        "ms",
-                        serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "outcome",
-                        serde_json::Value::from(match &prepared {
-                            Ok(_) => "ok",
+                seq = 0,
+                {
+                    "collection_id": collection_id.as_uuid(),
+                    "revision": loaded.revision(),
+                    "entries": loaded.entries.len(),
+                    "ms": start.elapsed().as_secs_f64() * 1000.0,
+                    "outcome": match &prepared {
+                            Ok(_) => crate::safe_format!("ok"),
                             Err(crate::collection_store::CollectionPrepareError::Cancelled) => {
-                                "cancelled"
+                                crate::safe_format!("cancelled")
                             }
-                            Err(_) => "error",
-                        }),
-                    ),
-                ],
+                            Err(_) => crate::safe_format!("error"),
+                        },
+                },
             );
         }
         let prepared = prepared.map_err(|value| match value {
@@ -1177,25 +1167,18 @@ fn remote_actor_rtt_event<T>(
     } else {
         "error"
     };
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "actor_rtt",
-        None,
-        0,
-        &[
-            ("source", serde_json::Value::from("remote")),
-            ("operation", serde_json::Value::from(operation)),
-            (
-                "collection_id",
-                serde_json::Value::from(collection_id.map(|id| id.as_uuid().to_string())),
-            ),
-            ("entries", serde_json::Value::from(entries)),
-            (
-                "ms",
-                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-            ),
-            ("outcome", serde_json::Value::from(outcome)),
-        ],
+        seq = 0,
+        {
+            "source": "remote",
+            "operation": operation,
+            "collection_id": collection_id.map(|id| id.as_uuid()),
+            "entries": entries,
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
+        },
     );
 }
 
@@ -1209,21 +1192,17 @@ fn remote_exact_perf_event(
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "remote_exact",
-        None,
-        0,
-        &[
-            ("operation", serde_json::Value::from(operation)),
-            (
-                "collection_id",
-                serde_json::Value::from(collection_id.map(|id| id.as_uuid().to_string())),
-            ),
-            ("entries", serde_json::Value::from(entries)),
-            ("revision", serde_json::Value::from(revision)),
-            ("outcome", serde_json::Value::from(outcome)),
-        ],
+        seq = 0,
+        {
+            "operation": operation,
+            "collection_id": collection_id.map(|id| id.as_uuid()),
+            "entries": entries,
+            "revision": revision,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
+        },
     );
 }
 

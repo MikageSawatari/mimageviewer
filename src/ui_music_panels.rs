@@ -1517,7 +1517,7 @@ impl App {
             && self.fullscreen_folder_navigation_in_progress()
         {
             self.note_fullscreen_nav_request_dropped();
-            crate::logger::log("[NAV] music page input dropped during context navigation");
+            crate::log!("[NAV] music page input dropped during context navigation");
             return;
         }
         // ユーザー入力起点のナビなので input_seq を bump する (キーボード nav の "fs_key" と同様、
@@ -1607,7 +1607,7 @@ impl App {
         };
         let pos = secs.max(0.0);
         if self.video_bookmark_db.is_none() {
-            crate::logger::log("bookmark add failed: DB not open".to_string());
+            crate::log!("bookmark add failed: DB not open");
             self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
             return;
         }
@@ -1621,7 +1621,7 @@ impl App {
                 return;
             }
             Err(e) => {
-                crate::logger::log(format!("music bookmark add failed: {e}"));
+                crate::log!("music bookmark add failed: {e}");
                 self.show_feedback_warning("ブックマークを追加できませんでした".to_string());
                 return;
             }

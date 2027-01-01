@@ -889,10 +889,10 @@ impl App {
         }
 
         let Some(old_fullscreen_idx) = self.fullscreen_idx else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[snapshot] {phase}: no open reader to reconcile (items={})",
                 self.items.len()
-            ));
+            );
             return None;
         };
         let open_label = self
@@ -909,10 +909,10 @@ impl App {
                 ViewerIndexSwapPolicy::Snapshot => "closing reader",
                 ViewerIndexSwapPolicy::Membership => "membership caller decides reader",
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "[snapshot] {phase}: {outcome}, the open item has no snapshot key \
                  old_idx={old_fullscreen_idx} item={open_label}"
-            ));
+            );
             if policy == ViewerIndexSwapPolicy::Snapshot {
                 self.close_fullscreen();
             }
@@ -923,22 +923,22 @@ impl App {
                 ViewerIndexSwapPolicy::Snapshot => "closing reader",
                 ViewerIndexSwapPolicy::Membership => "membership caller decides reader",
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "[snapshot] {phase}: {outcome}, the open item is outside the new list \
                  old_idx={old_fullscreen_idx} target_len={} item={open_label}",
                 target_membership.len()
-            ));
+            );
             if policy == ViewerIndexSwapPolicy::Snapshot {
                 self.close_fullscreen();
             }
             return None;
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[snapshot] {phase}: reader follows its item \
              old_idx={old_fullscreen_idx} -> new_idx={new_fullscreen_idx} \
              target_len={} item={open_label}",
             target_membership.len()
-        ));
+        );
 
         let opened_media_path = self
             .items

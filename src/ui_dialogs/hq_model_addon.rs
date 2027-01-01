@@ -177,13 +177,13 @@ impl App {
                 Phase::Cancelled
             }
             AddonEvent::Error { message } => {
-                crate::logger::log(format!("[HQ models] {message}"));
+                crate::log!("[HQ models] {message}");
                 self.show_feedback_warning("高画質モードの追加モデルを取得できませんでした".into());
                 Phase::Error(message)
             }
             AddonEvent::Installed { .. } => {
                 let message = "取得した追加モデルを確認できませんでした".to_owned();
-                crate::logger::log(format!("[HQ models] {message}"));
+                crate::log!("[HQ models] {message}");
                 self.show_feedback_warning(message.clone());
                 Phase::Error(message)
             }
@@ -206,7 +206,7 @@ impl App {
             Action::Download => match self.hq_setup.addon.start_install() {
                 Ok(()) => self.hq_setup.dialog = Some(Phase::Running),
                 Err(message) => {
-                    crate::logger::log(format!("[HQ models] {message}"));
+                    crate::log!("[HQ models] {message}");
                     self.show_feedback_warning(
                         "高画質モードの追加モデルを取得できませんでした".into(),
                     );

@@ -201,7 +201,9 @@ fn stack_script_records_and_logging_contain_lines_but_never_the_body() {
     let read_payload =
         Payload::StackScript(read_result(&document(sentinel, false), false, None, None).unwrap());
     assert!(
-        !request_log_line("stack_script", Instant::now(), &Ok(read_payload)).contains(sentinel)
+        !request_log_line("stack_script", Instant::now(), &Ok(read_payload))
+            .as_str()
+            .contains(sentinel)
     );
 }
 

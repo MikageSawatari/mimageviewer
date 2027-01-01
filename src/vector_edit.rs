@@ -622,6 +622,43 @@ fn bbox_params(shape: &Shape) -> ((f32, f32), f32, f32, f32) {
 ///
 /// 純関数 (副作用なし、テスト容易)。
 pub fn apply_drag(state: &DragState, cur: (f32, f32), modifiers: &egui::Modifiers) -> Shape {
+    apply_drag_impl(state, cur, modifiers, None)
+}
+
+pub(crate) fn apply_drag_with_minimum(
+    state: &DragState,
+    cur: (f32, f32),
+    modifiers: &egui::Modifiers,
+    minimum: f32,
+) -> Shape {
+    // Preserve the exact stored geometry on a click, including rotated shapes
+    // and a pointer that hit a handle slightly away from its center.
+    match *state {
+        DragState::Pan { base, origin, .. }
+        | DragState::Endpoint { base, origin, .. }
+        | DragState::Resize { base, origin, .. }
+        | DragState::LineThickness { base, origin, .. }
+            if cur == origin =>
+        {
+            return base;
+        }
+        DragState::Rotate {
+            base,
+            center,
+            start_angle,
+            ..
+        } if (cur.1 - center.1).atan2(cur.0 - center.0) == start_angle => return base,
+        _ => {}
+    }
+    apply_drag_impl(state, cur, modifiers, Some(minimum))
+}
+
+fn apply_drag_impl(
+    state: &DragState,
+    cur: (f32, f32),
+    modifiers: &egui::Modifiers,
+    minimum: Option<f32>,
+) -> Shape {
     match *state {
         DragState::Pan { base, origin, .. } => {
             let dx = cur.0 - origin.0;
@@ -642,7 +679,7 @@ pub fn apply_drag(state: &DragState, cur: (f32, f32), modifiers: &egui::Modifier
             origin: _,
             anchor,
             ..
-        } => apply_resize_drag(base, target, cur, anchor, modifiers),
+        } => apply_resize_drag(base, target, cur, anchor, modifiers, minimum),
         DragState::Rotate {
             base,
             center,
@@ -650,7 +687,7 @@ pub fn apply_drag(state: &DragState, cur: (f32, f32), modifiers: &egui::Modifier
             ..
         } => apply_rotate_drag(base, center, start_angle, cur, modifiers),
         DragState::LineThickness { base, origin, .. } => {
-            apply_line_thickness_drag(base, origin, cur)
+            apply_line_thickness_drag(base, origin, cur, minimum)
         }
     }
 }
@@ -667,7 +704,12 @@ pub fn apply_drag(state: &DragState, cur: (f32, f32), modifiers: &egui::Modifier
 ///
 /// 方向: origin の中点法線方向 (正/負) を基準にし、cur が同方向へ動くと太く、
 /// 反対方向 (中点に近づく) へ動くと細くなる。
-fn apply_line_thickness_drag(base: Shape, origin: (f32, f32), cur: (f32, f32)) -> Shape {
+fn apply_line_thickness_drag(
+    base: Shape,
+    origin: (f32, f32),
+    cur: (f32, f32),
+    minimum: Option<f32>,
+) -> Shape {
     if let Shape::Line {
         p0,
         p1,
@@ -691,7 +733,8 @@ fn apply_line_thickness_drag(base: Shape, origin: (f32, f32), cur: (f32, f32)) -
         // 「外側 (= origin 側) への移動量」が正のとき太くなる。
         let delta_outward = (cur_perp - origin_perp) * direction;
         // 線は中点を挟んで対称に広がるので、片側 delta_outward の 2 倍が太さ delta。
-        let new_thickness = (base_thickness + 2.0 * delta_outward).max(1.0);
+        let minimum = minimum.map_or(1.0, |limit| base_thickness.min(limit));
+        let new_thickness = (base_thickness + 2.0 * delta_outward).max(minimum);
         Shape::Line {
             op,
             p0,
@@ -788,6 +831,7 @@ fn apply_resize_drag(
     cur: (f32, f32),
     anchor: (f32, f32),
     modifiers: &egui::Modifiers,
+    minimum: Option<f32>,
 ) -> Shape {
     let (orig_center, orig_hw, orig_hh, rotation) = bbox_params(&base);
     let (sin_r, cos_r) = rotation.sin_cos();
@@ -841,8 +885,10 @@ fn apply_resize_drag(
     // 新しい半サイズ: 非 Alt は |constrained| / 2 (anchor 〜 corner の全幅の半分)、
     // Alt は |constrained| (center から corner までの片側分)。
     let scale_factor = if modifiers.alt { 1.0 } else { 0.5 };
-    let new_hw_raw = (constrained_local.0.abs() * scale_factor).max(1.0);
-    let new_hh_raw = (constrained_local.1.abs() * scale_factor).max(1.0);
+    let min_hw = minimum.map_or(1.0, |limit| orig_hw.min(limit));
+    let min_hh = minimum.map_or(1.0, |limit| orig_hh.min(limit));
+    let new_hw_raw = (constrained_local.0.abs() * scale_factor).max(min_hw);
+    let new_hh_raw = (constrained_local.1.abs() * scale_factor).max(min_hh);
     // Edge ハンドルは直交軸を据え置く (= orig 値を保つ)。
     let (new_hw, new_hh) = match target {
         HoverTarget::EdgeMidpoint { idx } => {

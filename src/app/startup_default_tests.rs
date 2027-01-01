@@ -767,6 +767,14 @@ fn tray_start_1417_window_state_diagnostic_logs_transitions_and_saved_values() {
             ctx.run_pass(input, |ctx| app.track_window_rect(ctx))
                 .drop_without_applying_deltas();
         }
+        assert!(matches!(
+            app.startup_window_geometry,
+            crate::startup_window_geometry::StartupWindowGeometry::Complete
+        ));
+        assert!(!app.last_window_maximized);
+        assert_eq!(app.settings.window_size, Some([1000.0, 700.0]));
+        assert_eq!(app.settings.window_pos, Some([20.0, 40.0]));
+        assert_eq!(app.native_window_state_for_log(), (None, None, None));
         app.persist_window_state_and_flush(PersistScope::ProcessKeepsRunning);
     });
     let transitions: Vec<_> = lines
@@ -792,7 +800,20 @@ fn tray_start_1417_window_state_diagnostic_logs_transitions_and_saved_values() {
             .contains("scope=ProcessKeepsRunning maximized=false tracked=false geometry=Complete")
     );
     assert!(saves[0].contains("size=Some([1000.0, 700.0]) pos=Some([20.0, 40.0])"));
-    assert!(saves[0].contains("native_visible=None native_zoomed=None native_normal=None"));
+    assert!(
+        transitions
+            .iter()
+            .all(|line| line.contains("geometry=Complete"))
+    );
+    assert!(
+        saves[0].contains(
+            crate::safe_format!(
+                "native_visible=None native_zoomed=None native_normal={:?}",
+                None::<[i32; 4]>
+            )
+            .as_str()
+        )
+    );
     assert!(!app.settings.window_maximized);
     assert_eq!(app.settings.window_size, Some([1000.0, 700.0]));
     assert_eq!(app.settings.window_pos, Some([20.0, 40.0]));

@@ -2063,7 +2063,7 @@ impl App {
         self.maybe_prompt_editing_addon();
 
         let obj_count = self.comic_docs.get(&key).map(Vec::len).unwrap_or(0);
-        crate::logger::log(format!("text: enter mode, key={key}, objects={obj_count}"));
+        crate::log!("text: enter mode, key={key}, objects={obj_count}");
     }
 
     /// テキスト編集モードを抜ける。作業セットを comic.db + サイドカーへ保存してから
@@ -2124,6 +2124,29 @@ impl App {
         self.save_comic_objects(idx, &key, &objs);
     }
 
+    /// Process exit needs a save only when the working document differs from disk.
+    pub(crate) fn commit_text_page_for_exit(&mut self) -> bool {
+        if !self.text_mode {
+            return false;
+        }
+        let Some(key) = self.fullscreen_idx.and_then(|idx| self.page_path_key(idx)) else {
+            return false;
+        };
+        let Some(objects) = self.comic_docs.get(&key) else {
+            return false;
+        };
+        let unchanged = match self.comic_db.as_ref().map(|db| db.get_checked_strict(&key)) {
+            Some(Ok(Some(saved))) => &saved == objects,
+            Some(Ok(None)) => objects.is_empty(),
+            _ => false,
+        };
+        if unchanged {
+            return false;
+        }
+        self.commit_text_page();
+        true
+    }
+
     pub(crate) fn reset_text_mode(&mut self) {
         self.cancel_original_material_entry_intents(None);
         let was_text_mode = self.text_mode;
@@ -2167,7 +2190,7 @@ impl App {
 
         let pivot = self.text_spread_ctx.take();
         self.leave_page_edit_single_view(pivot);
-        crate::logger::log("text: reset mode".to_string());
+        crate::log!("text: reset mode");
     }
 
     // ── Undo / Redo (Inc 6、エディタ専用スナップショットスタック、D7) ──────
@@ -5292,13 +5315,11 @@ impl App {
                 move || match crate::comic_user_stamps::ComicUserStampDb::open() {
                     Ok(db) => {
                         if let Err(e) = db.upsert_embedded(&db_source, use_at) {
-                            crate::logger::log(format!(
-                                "[comic] user stamp history save failed: {e}"
-                            ));
+                            crate::log!("[comic] user stamp history save failed: {e}");
                         }
                     }
                     Err(e) => {
-                        crate::logger::log(format!("[comic] user stamp history open failed: {e}"));
+                        crate::log!("[comic] user stamp history open failed: {e}");
                     }
                 },
             );

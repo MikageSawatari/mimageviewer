@@ -562,8 +562,8 @@ mod upscale_slot_menu_tests {
 
 /// ログ用の色調サマリ。`{:?}` は AI / カラー化 / ポストフィルタまで含んで長いので、
 /// スコープ間の値の食い違いを追うのに要る色調 8 項目だけを 1 行に畳む。
-pub fn color_log_summary(p: &AdjustParams) -> String {
-    format!(
+pub fn color_log_summary(p: &AdjustParams) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!(
         "b={:.1} c={:.1} g={:.2} s={:.1} t={:.1} lv={}..{}/{:.2}",
         p.brightness,
         p.contrast,
@@ -1020,12 +1020,9 @@ impl Default for PresetSlots {
 }
 
 /// スロットインデックス (0-9) → 表示用キーラベル ("1"-"9", "0")
-pub fn slot_key_label(slot_idx: usize) -> String {
-    if slot_idx == 9 {
-        "0".to_string()
-    } else {
-        (slot_idx + 1).to_string()
-    }
+pub fn slot_key_label(slot_idx: usize) -> mimageviewer_safe_log::SafeText {
+    let number = if slot_idx == 9 { 0 } else { slot_idx + 1 };
+    crate::safe_format!("{number}")
 }
 
 // ── 画像処理 ────────────────────────────────────────────────────
@@ -1717,9 +1714,9 @@ mod tests {
 
     #[test]
     fn slot_key_labels() {
-        assert_eq!(slot_key_label(0), "1");
-        assert_eq!(slot_key_label(8), "9");
-        assert_eq!(slot_key_label(9), "0");
+        assert_eq!(slot_key_label(0).as_str(), "1");
+        assert_eq!(slot_key_label(8).as_str(), "9");
+        assert_eq!(slot_key_label(9).as_str(), "0");
     }
 
     #[test]

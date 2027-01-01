@@ -80,9 +80,7 @@ pub(super) fn register_providers(
                 builder
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "[bench_ai] {candidate:?} registration failed: {error}"
-                ));
+                crate::log!("[bench_ai] {candidate:?} registration failed: {error}");
                 error.recover()
             }
         };

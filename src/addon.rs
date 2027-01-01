@@ -1770,11 +1770,11 @@ fn listed_pack_files(kind: AddonKind, pack: &Path) -> Result<Option<Vec<PathBuf>
         });
     if let Some(model_id) = model_id {
         if !crate::owned_files::matches_pack_version(pack, model_id) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[{} addon] Keeping pack with mismatched model ID: {}",
                 kind.label(),
                 pack.display()
-            ));
+            );
             return Ok(None);
         }
     }
@@ -1799,11 +1799,11 @@ fn listed_pack_files(kind: AddonKind, pack: &Path) -> Result<Option<Vec<PathBuf>
                 .map(|file| PathBuf::from(file.name)),
         );
     } else {
-        crate::logger::log(format!(
+        crate::log!(
             "[{} addon] Keeping unlisted files in {}",
             kind.label(),
             pack.display()
-        ));
+        );
     }
     files.push(PathBuf::from(kind.index_name()));
     Ok(Some(files))
@@ -2096,10 +2096,10 @@ fn install_with_publish_hold(
             });
             match cleanup {
                 Ok(()) => crate::owned_files::remove_empty_root(label, &backup),
-                Err(error) => crate::logger::log(format!(
+                Err(error) => crate::log!(
                     "[{label} addon] Keeping backup {}: {error}",
                     backup.display()
-                )),
+                ),
             }
         }
         Ok(index.model_id)

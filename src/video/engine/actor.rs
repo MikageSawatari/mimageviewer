@@ -427,8 +427,7 @@ impl EngineActor {
     fn playing_entered_perf_fields(
         &self,
         anchor: ClockAnchor,
-    ) -> [(&'static str, serde_json::Value); 7] {
-        use serde_json::Value;
+    ) -> mimageviewer_safe_log::SafeFields {
         let epoch = self.current_seek_epoch();
         let audio_anchor_pts = if self.has_audio && self.latch.epoch == epoch {
             self.latch.audio_anchor.map(|(pts, _)| pts)
@@ -444,25 +443,19 @@ impl EngineActor {
             .upgrade()
             .map(|pts| f64::from_bits(pts.load(Ordering::Acquire)))
             .filter(|pts| pts.is_finite());
-        [
-            ("seek_serial", Value::from(epoch)),
-            ("anchor_pts", Value::from(anchor.pts_secs)),
-            (
-                "source",
-                Value::from(match anchor.source {
+        crate::perf_fields!(
+            "seek_serial": epoch,
+            "anchor_pts": anchor.pts_secs,
+            "source": match anchor.source {
                     super::clock::ClockSource::Audio => "audio",
                     super::clock::ClockSource::Wall => "wall",
                     super::clock::ClockSource::Frozen => "frozen",
-                }),
-            ),
-            (
-                "frame_step_active",
-                Value::from(self.frame_step_active_for_perf()),
-            ),
-            ("audio_anchor_pts", serde_json::json!(audio_anchor_pts)),
-            ("audio_audible_pts", serde_json::json!(audio_audible_pts)),
-            ("last_displayed_pts", serde_json::json!(last_displayed_pts)),
-        ]
+                },
+            "frame_step_active": self.frame_step_active_for_perf(),
+            "audio_anchor_pts": audio_anchor_pts,
+            "audio_audible_pts": audio_audible_pts,
+            "last_displayed_pts": last_displayed_pts,
+        )
     }
 
     /// Capture the exact readiness condition currently owned by the actor.
@@ -598,7 +591,7 @@ impl EngineActor {
         self.published_state
             .store(state_code::PLAYING, Ordering::Release);
         if let Some(fields) = perf_fields {
-            crate::perf::event("video", "playing_entered", None, 0, &fields);
+            crate::perf_event!("video", "playing_entered", fields);
         }
     }
 
@@ -954,7 +947,7 @@ impl EngineActor {
             }
             DecoderEvent::Failed { reason } => {
                 self.discard_playback_start();
-                crate::logger::log(format!("[engine] decoder failed: {reason}"));
+                crate::log!("[engine] decoder failed: {reason}");
                 // 致命的エラー: state を Idle に戻す (run loop は別途 channel close で抜ける)
                 self.transition_to_loading(self.clock.anchor().pts_secs);
                 self.state = EngineState::Idle;
@@ -1449,7 +1442,7 @@ mod tests {
         let epoch = actor.current_seek_epoch();
         actor.latch.audio_anchor = Some((9.5, Instant::now()));
         let fields = actor.playing_entered_perf_fields(ClockAnchor::audio(10.0, Instant::now()));
-        let fields: std::collections::HashMap<_, _> = fields.into_iter().collect();
+        let fields = fields.as_value();
         assert_eq!(fields["seek_serial"], serde_json::json!(epoch));
         assert_eq!(fields["anchor_pts"], serde_json::json!(10.0));
         assert_eq!(fields["source"], serde_json::json!("audio"));
@@ -1469,10 +1462,8 @@ mod tests {
             .store(true, Ordering::Release);
         let picture = Arc::new(AtomicU64::new(10.0_f64.to_bits()));
         actor.attach_playing_perf_diagnostics(&diagnostics, &picture);
-        let fields: std::collections::HashMap<_, _> = actor
-            .playing_entered_perf_fields(ClockAnchor::audio(10.0, Instant::now()))
-            .into_iter()
-            .collect();
+        let fields = actor.playing_entered_perf_fields(ClockAnchor::audio(10.0, Instant::now()));
+        let fields = fields.as_value();
         assert_eq!(fields["audio_audible_pts"], serde_json::json!(9.25));
         assert_eq!(fields["last_displayed_pts"], serde_json::json!(10.0));
     }

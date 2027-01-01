@@ -11482,40 +11482,20 @@ impl Keymap {
         let operation_id = match result {
             PageTurnConsumeResult::Trigger(input)
             | PageTurnConsumeResult::DroppedReleasedRepeat(input) => {
-                format!("Key({:?})", input.operation_id).into()
+                Some(input.operation_id.log_text())
             }
-            _ => serde_json::Value::Null,
+            _ => None,
         };
-        crate::perf::event(
-            "input",
-            "page_turn_consume",
-            None,
-            0,
-            &[
-                ("action", serde_json::Value::from(action.ini_name())),
-                ("outcome", serde_json::Value::from(outcome)),
-                ("operation_id", operation_id),
-                (
-                    "kind",
-                    match kind {
-                        Some(PageTurnPressKind::InitialPress) => {
-                            serde_json::Value::from("initial_press")
-                        }
-                        Some(PageTurnPressKind::AutoRepeat) => {
-                            serde_json::Value::from("auto_repeat")
-                        }
-                        None => serde_json::Value::Null,
-                    },
-                ),
-                (
-                    "still_held",
-                    match still_held {
-                        Some(held) => serde_json::Value::from(held),
-                        None => serde_json::Value::Null,
-                    },
-                ),
-            ],
-        );
+        crate::perf_event!("input", "page_turn_consume", {
+            "action": action.ini_name(),
+            "outcome": outcome,
+            "operation_id": operation_id,
+            "kind": kind.map(|kind| match kind {
+                PageTurnPressKind::InitialPress => "initial_press",
+                PageTurnPressKind::AutoRepeat => "auto_repeat",
+            }),
+            "still_held": still_held,
+        });
     }
 
     /// Consume a press or repeat and preserve its kind from the consumed input itself.
@@ -12626,28 +12606,21 @@ impl Keymap {
             #[cfg(all(windows, feature = "test-script"))]
             PageTurnConsumeResult::ScriptAction { .. } => "script_action",
         };
-        crate::perf::event(
+        crate::perf_event!(
             "input",
             "page_turn_edge",
-            None,
-            0,
-            &[
-                ("chord", serde_json::Value::from(chord.display_name())),
-                ("source", serde_json::Value::from(source)),
-                (
-                    "kind",
-                    serde_json::Value::from(match kind {
+            seq = 0,
+            {
+                "chord": chord.display_name(),
+                "source": source,
+                "kind": match kind {
                         PageTurnPressKind::InitialPress => "initial",
                         PageTurnPressKind::AutoRepeat => "repeat",
-                    }),
-                ),
-                (
-                    "released_after_match",
-                    serde_json::Value::from(released_after_match),
-                ),
-                ("os_held", serde_json::Value::from(os_held)),
-                ("outcome", serde_json::Value::from(outcome)),
-            ],
+                    },
+                "released_after_match": released_after_match,
+                "os_held": os_held,
+                "outcome": outcome,
+            },
         );
     }
 

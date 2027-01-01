@@ -70,7 +70,7 @@ impl Drop for MemoWindow {
             }
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             if let Err(error) = DestroyWindow(self.hwnd) {
-                crate::logger::log(format!("[RefBoard] memo DestroyWindow: {error}"));
+                crate::log!("[RefBoard] memo DestroyWindow: {error}");
             }
         }
     }
@@ -315,10 +315,10 @@ impl MemoWindow {
             }
             self.show();
             if !SetForegroundWindow(self.hwnd).as_bool() {
-                crate::logger::log("[RefBoard] memo SetForegroundWindow rejected");
+                crate::log!("[RefBoard] memo SetForegroundWindow rejected");
             }
             if let Err(error) = SetFocus(Some(child)) {
-                crate::logger::log(format!("[RefBoard] memo SetFocus: {error}"));
+                crate::log!("[RefBoard] memo SetFocus: {error}");
             }
         }
         Ok(())
@@ -356,7 +356,7 @@ fn post_read(state: &Callbacks, result: Result<String>) {
     match result {
         Ok(text) => post(state, Some(text)),
         Err(error) => {
-            crate::logger::log(format!("[RefBoard] memo read text: {error}"));
+            crate::log!("[RefBoard] memo read text: {error}");
             if let Some(edit) = state.edit
                 && let Some(driver) = state.driver.upgrade()
             {
@@ -439,7 +439,7 @@ unsafe extern "system" fn edit_proc(
     })) {
         Ok(result) => result,
         Err(_) => {
-            crate::logger::log("[RefBoard] memo EDIT callback panic");
+            crate::log!("[RefBoard] memo EDIT callback panic");
             if let Some(edit) = state.edit
                 && let Some(driver) = state.driver.upgrade()
             {
@@ -462,7 +462,10 @@ unsafe extern "system" fn window_proc(
             if SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) == 0
                 && GetLastError().0 != 0
             {
-                crate::logger::log(format!("[RefBoard] memo window data: {:?}", GetLastError()));
+                {
+                    let __log_arg_0 = &(GetLastError());
+                    crate::log!("[RefBoard] memo window data: {:?}", __log_arg_0)
+                };
                 return LRESULT(0);
             }
         }
@@ -545,7 +548,7 @@ unsafe extern "system" fn window_proc(
     })) {
         Ok(result) => result,
         Err(_) => {
-            crate::logger::log("[RefBoard] memo callback panic");
+            crate::log!("[RefBoard] memo callback panic");
             if let Some(driver) = callbacks.as_ref().and_then(|state| state.driver.upgrade()) {
                 if let Some(edit) = callbacks.as_ref().and_then(|state| state.edit) {
                     driver.memo_failed(edit, "memo callback panic");

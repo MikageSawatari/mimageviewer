@@ -873,25 +873,18 @@ fn actor_main(
     let catalog_started = crate::perf::is_enabled().then(std::time::Instant::now);
     let catalog_result = db.catalog();
     if let Some(started) = catalog_started {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "startup_catalog",
-            None,
-            0,
-            &[
-                (
-                    "ms",
-                    serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "outcome",
-                    serde_json::Value::from(if catalog_result.is_ok() {
-                        "ok"
-                    } else {
-                        "error"
-                    }),
-                ),
-            ],
+            seq = 0,
+            {
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "outcome": if catalog_result.is_ok() {
+            crate::safe_format!("ok")
+        } else {
+            crate::safe_format!("error")
+        },
+            },
         );
     }
     let catalog = match catalog_result {
@@ -1100,23 +1093,19 @@ fn collection_migration_perf_event(
         ),
         Err(_) => (0, 0, 0, 0, "error"),
     };
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "migrate",
-        None,
-        0,
-        &[
-            ("mappings", serde_json::Value::from(mappings)),
-            ("entries", serde_json::Value::from(entries)),
-            ("affected", serde_json::Value::from(affected)),
-            ("merged", serde_json::Value::from(merged)),
-            ("kept", serde_json::Value::from(kept)),
-            (
-                "ms",
-                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-            ),
-            ("outcome", serde_json::Value::from(outcome)),
-        ],
+        seq = 0,
+        {
+            "mappings": mappings,
+            "entries": entries,
+            "affected": affected,
+            "merged": merged,
+            "kept": kept,
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
+        },
     );
 }
 

@@ -260,7 +260,7 @@ impl App {
             if right_drag_probe_event_frame {
                 let foreground = current_foreground_hwnd();
                 let active_hwnd = self.detached_viewer_host_hwnd_raw() as usize;
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "right_drag_probe fs_idx={:?} window_id={:?} window_state={:?} \
                  session={:?} is_video={} video_audio_mode={} analysis={} \
                  dialog={} popup={} context_menu={} focused={} \

@@ -43,15 +43,13 @@ impl App {
                 args,
             )
         })();
-        crate::perf::event(
+        crate::perf_event!(
             "agent",
             "get_operations",
-            None,
-            0,
-            &[(
-                "duration_ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            )],
+            seq = 0,
+            {
+                "duration_ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
         result
     }
@@ -63,15 +61,13 @@ impl App {
     ) -> Result<OperationsWriteResult, AgentError> {
         let started = std::time::Instant::now();
         let result = self.agent_set_operations_inner(args, client_name);
-        crate::perf::event(
+        crate::perf_event!(
             "agent",
             "set_operations",
-            None,
-            0,
-            &[(
-                "duration_ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            )],
+            seq = 0,
+            {
+                "duration_ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
         result
     }
@@ -97,18 +93,16 @@ impl App {
         let generation = crate::settings::save_generation();
         self.apply_operation_customize_bundle(candidate);
         if generation == crate::settings::save_generation() {
-            crate::logger::log("agent_ipc: set_operations: operation settings could not be saved");
+            crate::log!("agent_ipc: set_operations: operation settings could not be saved");
             self.show_feedback_warning("AI による設定変更を保存できませんでした".into());
         }
-        crate::perf::event(
+        crate::perf_event!(
             "agent",
             "set_operations_commit",
-            None,
-            0,
-            &[(
-                "duration_ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            )],
+            seq = 0,
+            {
+                "duration_ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
         let after = OperationCustomizeBundle::from_settings(&self.settings);
         let result = operations::readback(&before, &after, &preview);
@@ -127,10 +121,12 @@ impl App {
             })
             .collect();
         for change in &result.changed {
-            crate::logger::log(format!(
+            crate::log!(
                 "agent_ipc: tool=set_operations name={} before={} after={}",
-                change.name, change.before, change.after
-            ));
+                change.name,
+                change.before,
+                change.after
+            );
         }
         let notice = format!(
             "AI アプリが操作の割り当てを変更しました: {}",

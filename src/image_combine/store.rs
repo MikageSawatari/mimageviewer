@@ -272,7 +272,7 @@ impl CombineIndex {
                 None
             }
             Err(error) => {
-                crate::logger::log(format!("combine index load failed: {error}"));
+                crate::log!("combine index load failed: {error}");
                 Some(error)
             }
         }

@@ -221,9 +221,7 @@ pub(crate) fn prepare(
                         Ok(committed) => committed,
                         Err(error) => {
                             catalog.record_cache_error(format!("search folder pin seed: {error}"));
-                            crate::logger::log(format!(
-                                "search: folder pin seed catalog write failed: {error}"
-                            ));
+                            crate::log!("search: folder pin seed catalog write failed: {error}");
                             owner.is_admitted()
                         }
                     }

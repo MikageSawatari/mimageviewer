@@ -35,46 +35,18 @@ pub fn denoise_with_progress(
     let perf_enabled = crate::perf::is_enabled();
     let t0 = std::time::Instant::now();
     if perf_enabled {
-        crate::perf::event(
-            "ai",
-            "denoise_begin",
-            None,
-            0,
-            &[
-                (
-                    "model",
-                    serde_json::Value::from(format!("{:?}", model_kind)),
-                ),
-                ("w", serde_json::Value::from(w)),
-                ("h", serde_json::Value::from(h)),
-            ],
-        );
+        crate::perf_event!("ai", "denoise_begin", seq = 0, {"model": model_kind, "w": w, "h": h});
     }
-    crate::logger::log(format!("[AI] Denoise {}x{} with {:?}", w, h, model_kind));
+    crate::log!("[AI] Denoise {}x{} with {:?}", w, h, model_kind);
 
     // The shared pipeline publishes this model's tile Run at the
     // actual execution boundary when the caller adopted a diagnostic job scope.
     let result = super::upscale::upscale_with_progress(runtime, model, input, cancel, progress)?;
 
-    crate::logger::log(format!(
-        "[AI] Denoise complete: {}x{} with {:?}",
-        w, h, model_kind
-    ));
+    crate::log!("[AI] Denoise complete: {}x{} with {:?}", w, h, model_kind);
     if perf_enabled {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        crate::perf::event(
-            "ai",
-            "denoise_end",
-            None,
-            0,
-            &[
-                (
-                    "model",
-                    serde_json::Value::from(format!("{:?}", model_kind)),
-                ),
-                ("ms", serde_json::Value::from(ms)),
-            ],
-        );
+        crate::perf_event!("ai", "denoise_end", seq = 0, {"model": model_kind, "ms": ms});
     }
 
     Ok(result)

@@ -171,6 +171,33 @@ impl From<std::io::Error> for AiError {
 }
 
 impl AiError {
+    pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::Ort(detail) => crate::safe_format!("Ort detail_chars={}", detail.chars().count()),
+            Self::OrtStatus { code, detail } => {
+                crate::safe_format!(
+                    "OrtStatus code={code} detail_chars={}",
+                    detail.chars().count()
+                )
+            }
+            Self::SessionDiscardedAfterDeviceLoss => {
+                crate::safe_format!("SessionDiscardedAfterDeviceLoss")
+            }
+            Self::ModelNotFound(model) => {
+                crate::safe_format!("ModelNotFound model={}", model.as_str())
+            }
+            Self::BuiltinTrtEngineMissing(model) => {
+                crate::safe_format!("BuiltinTrtEngineMissing model={}", model.as_str())
+            }
+            Self::InvalidTileOutput(error) => {
+                crate::safe_format!("InvalidTileOutput {}", error.log_detail())
+            }
+            Self::ImageProcessing(detail) => crate::safe_format!("ImageProcessing detail={detail}"),
+            Self::Io(error) => crate::safe_format!("Io {error}"),
+            Self::Cancelled => crate::safe_format!("Cancelled"),
+        }
+    }
+
     pub(crate) fn ort_status<R>(error: &ort::Error<R>, detail: String) -> Self {
         let code: ort::sys::OrtErrorCode = error.code().into();
         Self::OrtStatus {
@@ -178,6 +205,26 @@ impl AiError {
             detail,
         }
     }
+}
+
+#[test]
+fn ort_log_detail_keeps_only_code_and_character_count() {
+    let detail = "\u{79d8}\u{5bc6}/path.onnx";
+    let ort = AiError::Ort(detail.into());
+    let status = AiError::OrtStatus {
+        code: 6,
+        detail: detail.into(),
+    };
+    assert_eq!(
+        ort.log_detail().as_str(),
+        format!("Ort detail_chars={}", detail.chars().count())
+    );
+    assert_eq!(
+        status.log_detail().as_str(),
+        format!("OrtStatus code=6 detail_chars={}", detail.chars().count())
+    );
+    assert!(ort.to_string().contains(detail));
+    assert!(status.to_string().contains(detail));
 }
 
 /// 使用可能な AI モデルの種類。

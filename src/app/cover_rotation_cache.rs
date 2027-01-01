@@ -503,7 +503,7 @@ impl App {
             self.auto_aspect.cached_sample_gate = None;
         }
         for error in completed.iter().flat_map(|done| &done.errors) {
-            crate::logger::log(format!("cover cache invalidation: {error}"));
+            crate::log!("cover cache invalidation: {error}");
         }
         ctx.request_repaint();
     }

@@ -80,7 +80,7 @@ impl ScreenSource for NativeScreens {
             )
         };
         GripMetrics::from_system(dpi, x, y, padding).unwrap_or_else(|| {
-            crate::logger::log(format!("[RefBoard] resize metrics unavailable: dpi={dpi} frame={x},{y} padding={padding}; using expected Windows frame"));
+            crate::log!("[RefBoard] resize metrics unavailable: dpi={dpi} frame={x},{y} padding={padding}; using expected Windows frame");
             GripMetrics::assumed(dpi)
         })
     }

@@ -94,7 +94,7 @@ fn count_with_notice(
             cancelled,
         )
         .unwrap_or_else(|error| {
-            crate::logger::log(format!("idle AI tag deletion notice: {error:?}"));
+            crate::log!("idle AI tag deletion notice: {error:?}");
             false
         });
     }
@@ -190,16 +190,7 @@ impl App {
                     });
                 drop(worker_hold);
                 let _ = tx.send(result);
-                crate::perf::event(
-                    "auto_tag",
-                    "delete_count",
-                    None,
-                    0,
-                    &[(
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    )],
-                );
+                crate::perf_event!("auto_tag", "delete_count", seq = 0, {"ms": started.elapsed().as_secs_f64() * 1000.0});
                 ctx.request_repaint();
             }) {
             Ok(_) => {
@@ -252,7 +243,7 @@ impl App {
 
     fn auto_tag_removal_failed(&mut self, error: String) {
         self.auto_tag = None;
-        crate::logger::log(format!("[AUTO_TAG] removal failed: {error}"));
+        crate::log!("[AUTO_TAG] removal failed: {error}");
         self.show_feedback_result("AI のタグを消せませんでした".into(), FeedbackKind::Error);
     }
 

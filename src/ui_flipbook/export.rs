@@ -1015,7 +1015,7 @@ impl App {
             self.book_op_pending = None;
         }
         if let Some(error) = op.accept_start_result(result, plan.steps, started) {
-            crate::logger::log(format!("[FlipbookExport] {error}"));
+            crate::log!("[FlipbookExport] {error}");
             self.show_feedback_error(format!("書き出せませんでした: {error}"));
         }
         ctx.request_repaint();

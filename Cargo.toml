@@ -2,6 +2,8 @@
 members = [
     "crates/egui-ime",
     "crates/startup-diagnostics",
+    "crates/safe-log",
+    "crates/safe-log-macros",
     "crates/epub-pdf-worker",
     "crates/susie-worker",
     "crates/susie-crash-plugin",
@@ -76,7 +78,7 @@ autotests = false
 manual-e2e = []
 # Opt-in in-process Rhai runner for isolated application tests. Production
 # builds keep this disabled unless the developer explicitly requests it.
-test-script = ["eframe/miv-test-script-window-witness", "eframe/miv-test-script-wait-witness"]
+test-script = ["mimageviewer-safe-log/test-script", "eframe/miv-test-script-window-witness", "eframe/miv-test-script-wait-witness"]
 # ベンチマーク、配布パック生成、診断用の補助 bin は通常の build/test 対象から外す。
 # 必要なときだけ `--features dev-tools --bin <name>` で明示的に有効化する。
 dev-tools = ["pack-build-tools"]
@@ -416,6 +418,7 @@ windows-numerics = "0.2"
 winreg = "0.52"
 
 [dependencies]
+mimageviewer-safe-log = { path = "crates/safe-log", features = ["windows", "rusqlite", "egui", "uuid", "wgpu", "ffmpeg"] }
 help-index = { path = "crates/help-index" }
 bytemuck = "1"
 mimageviewer-capture-file = { path = "crates/capture-file" }
@@ -554,6 +557,9 @@ rhai = { version = "1", features = ["sync", "internals"] }
 # スクリプトヘルパーで直接使うため明示依存にする。
 regex = "1"
 mimalloc = { version = "0.1.52", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # Dimension-only image fixtures; never send these images to a renderer.

@@ -143,7 +143,7 @@ impl App {
         self.epub_cache_maint_pending = None;
         self.invalidate_removed_epub_generations(&result.physically_removed);
         if let Some(error) = result.error {
-            crate::logger::log(format!("epub cache manager: {error}"));
+            crate::log!("epub cache manager: {error}");
             self.epub_cache_manager_result =
                 Some("処理できませんでした。詳細はログを確認してください。".into());
         } else {

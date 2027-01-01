@@ -1985,10 +1985,10 @@ fn finish_grid_pinch_column_gesture(app: &mut App, ctx: &egui::Context, boundary
     // The disabled path calls this every frame, so a boundary with nothing
     // pending must stay silent or it drowns the log we ask users to capture.
     if should_save && crate::touch_debug::touch_debug_enabled() {
-        crate::logger::log(format!(
+        crate::log!(
             "[TOUCH-DEBUG] grid_pinch_columns boundary={boundary} saved={should_save} cols={}",
             app.settings.grid_cols
-        ));
+        );
     }
 }
 
@@ -6625,7 +6625,7 @@ fn log_details_layout_debug(ctx: &egui::Context, sample: DetailsLayoutDebugSampl
             )
         },
     );
-    crate::logger::log(format!(
+    crate::log!(
         "[DETAILS_LAYOUT] frame={} viewport={viewport_id:?} surface={} native_ppp={:.6?} zoom={zoom_factor:.6} effective_ppp={effective_ppp:.6} focused={viewport_focused:?} maximized={viewport_maximized:?} viewport_outer={} viewport_inner={} source=({:.6},{:.6}) {:.6}x{:.6} avail={:.6}x{:.6} rows={} natural_h={:.6} predicted={{h_overflow:{} hbar:{:.6} viewport_h:{:.6} vscroll:{} gutter:{:.6}}} layout={{name_auto:{} fixed:{:.6} columns_avail:{:.6} slack:{rounding_slack:.6} name:{:.6} columns:{columns_w:.6} pane:{:.6} extent:{:.6} requested:{:.6}}} physical={{origin:{:.6} capacity:{:.6} required_extent:{:.6} viewport_right_px:{} required_right_px:{} overflow:{} scroll_extent:{:.6}}} outer={{inner:({:.6},{:.6}) {:.6}x{:.6} content:{:.6}x{:.6} delta_x:{outer_delta_x:.6}pt/{:.6}px state:{:?}}} vertical={{{vertical_debug}}} columns=[{columns_debug}]",
         ctx.cumulative_frame_nr(),
         sample.surface,
@@ -6667,7 +6667,7 @@ fn log_details_layout_debug(ctx: &egui::Context, sample: DetailsLayoutDebugSampl
         sample.outer_content_size.y,
         outer_delta_x * effective_ppp,
         sample.outer_state,
-    ));
+    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14252,17 +14252,17 @@ impl App {
                                 })) {
                                     Ok(Ok(image)) => image,
                                     Ok(Err(error)) => {
-                                        crate::logger::log(format!(
+                                        crate::log!(
                                             "book reorder RAW thumbnail decode failed {}: {error}",
                                             path.display()
-                                        ));
+                                        );
                                         None
                                     }
                                     Err(_) => {
-                                        crate::logger::log(format!(
+                                        crate::log!(
                                             "book reorder thumbnail decode panicked: {}",
                                             path.display()
-                                        ));
+                                        );
                                         None
                                     }
                                 };
@@ -16915,10 +16915,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     if let Some(new_order) =
                         reorder_toolbar_section(&current, drag.section, before, last_visible)
                     {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "toolbar section reorder: {:?} -> idx {vis_idx}",
                             drag.section
-                        ));
+                        );
                         self.settings.toolbar_section_order = new_order;
                         self.settings.save();
                         ui.ctx().request_repaint();
@@ -17978,19 +17978,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         },
                     );
                     if let Some(t0) = render_t0 {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "ui",
                             "facet_place_menu_render",
-                            None,
-                            self.input_seq,
-                            &[
-                                (
-                                    "ms",
-                                    serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                                ),
-                                ("choices", serde_json::Value::from(choice_count)),
-                                ("selected", serde_json::Value::from(selected_count)),
-                            ],
+                            seq = self.input_seq,
+                            {
+                                "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                                "choices": choice_count,
+                                "selected": selected_count,
+                            },
                         );
                     }
                 }
@@ -18747,18 +18743,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             let counts = if first_counts && crate::perf::is_enabled() {
                 let started = std::time::Instant::now();
                 let (counts, candidates) = self.facet_page_count_counts_with_candidates();
-                crate::perf::event(
+                crate::perf_event!(
                     "facet",
                     "page_count_counts",
-                    None,
-                    self.input_seq,
-                    &[
-                        ("candidates", serde_json::Value::from(candidates)),
-                        (
-                            "ms",
-                            serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                    ],
+                    seq = self.input_seq,
+                    {
+                        "candidates": candidates,
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    },
                 );
                 counts
             } else {
@@ -19444,19 +19436,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             entry.1 += 1;
         }
         if let Some(t0) = perf_t0 {
-            crate::perf::event(
+            crate::perf_event!(
                 "ui",
                 "facet_place_counts_build",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("candidates", serde_json::Value::from(candidate_count)),
-                    ("places", serde_json::Value::from(counts.len())),
-                ],
+                seq = self.input_seq,
+                {
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                    "candidates": candidate_count,
+                    "places": counts.len(),
+                },
             );
         }
         self.facet_place_counts_cache = Some(counts.clone());
@@ -19477,19 +19465,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             }
         }
         if let Some(t0) = perf_t0 {
-            crate::perf::event(
+            crate::perf_event!(
                 "ui",
                 "facet_ai_model_counts_build",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("candidates", serde_json::Value::from(candidate_count)),
-                    ("models", serde_json::Value::from(counts.len())),
-                ],
+                seq = self.input_seq,
+                {
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                    "candidates": candidate_count,
+                    "models": counts.len(),
+                },
             );
         }
         self.facet_ai_model_counts_cache = Some(counts.clone());
@@ -19511,19 +19495,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             }
         }
         if let Some(t0) = perf_t0 {
-            crate::perf::event(
+            crate::perf_event!(
                 "ui",
                 "facet_ai_tool_counts_build",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("candidates", serde_json::Value::from(candidate_count)),
-                    ("tools", serde_json::Value::from(counts.len())),
-                ],
+                seq = self.input_seq,
+                {
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                    "candidates": candidate_count,
+                    "tools": counts.len(),
+                },
             );
         }
         self.facet_ai_tool_counts_cache = Some(counts.clone());
@@ -22550,12 +22530,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             // アイテムメニューを開いた経路を残す。ヘッダ右クリックでこのメニューが
             // 出る間欠不具合 (§1.168) は再現待ちで、`context_menu_idx` を書くのは
             // ここを含め 3 か所だけ。次に出たときログだけで経路が決まるようにしておく。
-            crate::logger::log(format!(
+            crate::log!(
                 "[ctxmenu-probe] path=cell idx={idx} pos={:?} cell_rect={:?} view_mode={:?}",
                 self.context_menu_anchor.pos(),
                 cell_rect,
                 self.settings.grid_view_mode
-            ));
+            );
         }
 
         // ── native ファイル D&D の開始検出 (docs/file-drag-drop-design.md §5.4) ──
@@ -22614,10 +22594,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
     fn open_current_folder_context_menu_at(&mut self, ctx: &egui::Context, pos: egui::Pos2) {
         if self.current_folder.is_some() {
             // §1.168 の経路特定用。3 経路すべてに同じ形で残す。
-            crate::logger::log(format!(
+            crate::log!(
                 "[ctxmenu-probe] path=folder_bg pos={pos:?} view_mode={:?}",
                 self.settings.grid_view_mode
-            ));
+            );
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(usize::MAX));
             self.context_menu_anchor = ContextMenuAnchor::Mouse(pos);
             ctx.request_repaint();
@@ -23112,10 +23092,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.context_menu_idx = Some(self.capture_grid_context_menu_owner(idx));
             self.context_menu_anchor = ContextMenuAnchor::Mouse(pos);
             // §1.168 の経路特定用。cell 経路と同じ理由でここにも残す。
-            crate::logger::log(format!(
+            crate::log!(
                 "[ctxmenu-probe] path=short_tap idx={idx} pos={pos:?} view_mode={:?}",
                 self.settings.grid_view_mode
-            ));
+            );
             ctx.request_repaint();
         } else {
             self.open_current_folder_context_menu_at(ctx, pos);
@@ -23211,10 +23191,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             if elapsed >= GRID_TOUCH_SNAP_GLIDE_DURATION {
                 touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
                 if crate::touch_debug::touch_debug_enabled() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[TOUCH-DEBUG] grid_scroll_glide_finish anchor={:.2} remainder={:.2}",
-                        position.anchor_y, position.remainder_y
-                    ));
+                        position.anchor_y,
+                        position.remainder_y
+                    );
                 }
             }
         }
@@ -23233,10 +23214,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     if matches!(touch_scroll_phase, GridTouchScrollPhase::Glide { .. })
                         && crate::touch_debug::touch_debug_enabled()
                     {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=scroll anchor={:.2} remainder={fractional_drag_y:.2}",
                             self.grid_scroll.offset()
-                        ));
+                        );
                     }
                     let before_y = self.grid_scroll.offset() + fractional_drag_y;
                     let position = apply_grid_touch_scroll_delta(
@@ -23270,12 +23251,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     match plan {
                         GridTouchSnapPlan::Immediate(position) => {
                             if crate::touch_debug::touch_debug_enabled() {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[TOUCH-DEBUG] grid_scroll_settle mode=instant direction={direction:?} before={before_y:.2} after={:.2} travel={:.2} threshold={:.2}",
                                     position.anchor_y,
                                     (position.anchor_y - before_y).abs(),
                                     cell_h * GRID_TOUCH_SNAP_GLIDE_MIN_TRAVEL_RATIO
-                                ));
+                                );
                             }
                             self.grid_scroll.adopt_offset(position.anchor_y);
                             fractional_drag_y = position.remainder_y;
@@ -23283,13 +23264,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         }
                         GridTouchSnapPlan::Glide(animation) => {
                             if crate::touch_debug::touch_debug_enabled() {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[TOUCH-DEBUG] grid_scroll_settle mode=glide direction={direction:?} before={before_y:.2} target={:.2} travel={:.2} threshold={:.2} duration_ms={}",
                                     animation.target.anchor_y,
                                     animation.travel_y(),
                                     cell_h * GRID_TOUCH_SNAP_GLIDE_MIN_TRAVEL_RATIO,
                                     GRID_TOUCH_SNAP_GLIDE_DURATION.as_millis()
-                                ));
+                                );
                             }
                             self.grid_scroll.adopt_offset(animation.start.anchor_y);
                             fractional_drag_y = animation.start.remainder_y;
@@ -23317,10 +23298,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         ctx.request_repaint();
                     }
                     if crate::touch_debug::touch_debug_enabled() && update.threshold_crossed {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[TOUCH-DEBUG] grid_pinch_columns factor={factor:.4} accumulated={:.4} cols={old_cols}->{} changed={}",
-                            update.accumulated_scale, update.new_cols, update.columns_changed
-                        ));
+                            update.accumulated_scale,
+                            update.new_cols,
+                            update.columns_changed
+                        );
                     }
                 }
                 crate::touch_input::TouchCommand::PinchEnd if !details => {
@@ -23356,12 +23339,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             touch_scroll_phase = GridTouchScrollPhase::Contact { direction: None };
             touch_input_changed = true;
             if crate::touch_debug::touch_debug_enabled() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[TOUCH-DEBUG] grid_scroll_glide_interrupt cause=touch owner={:?} anchor={:.2} remainder={:.2}",
                     touch_frame.owner(),
                     position.anchor_y,
                     position.remainder_y
-                ));
+                );
             }
         }
         if (widget_passthrough
@@ -24500,11 +24483,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.items_are_rating_view,
                     self.items_are_tag_view,
                 ) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "details header reorder ({column_set:?}): {:?} -> x {:.1}",
                         drag.column.id(),
                         drag.latest.x
-                    ));
+                    );
                     self.settings.save();
                     ui.ctx().request_repaint();
                 }
@@ -24700,12 +24683,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             set_details_column_width(&mut self.settings, column_set, column, width)
         };
         if changed {
-            crate::logger::log(format!(
+            crate::log!(
                 "details column best-fit: {:?} {:?} -> {:.1}",
                 column_set,
                 column.id(),
                 width
-            ));
+            );
             self.settings.save();
             ui.ctx().request_repaint();
         }
@@ -24718,21 +24701,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         saturated: bool,
     ) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "details",
                 "column_best_fit",
-                None,
-                job.key.items_generation,
-                &[
-                    ("rows", serde_json::Value::from(job.key.total_rows)),
-                    ("measured_rows", serde_json::Value::from(job.measured_rows)),
-                    ("batches", serde_json::Value::from(job.batches)),
-                    ("saturated", serde_json::Value::from(saturated)),
-                    (
-                        "ms",
-                        serde_json::Value::from(job.started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = job.key.items_generation,
+                {
+                    "rows": job.key.total_rows,
+                    "measured_rows": job.measured_rows,
+                    "batches": job.batches,
+                    "saturated": saturated,
+                    "ms": job.started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         self.apply_details_best_fit_width(ui, job.key.column_set, job.key.column, job.widest);
@@ -24774,33 +24753,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let restart_for_content_change =
                     job.key.has_restartable_content_update(&current_key);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "details",
                         "column_best_fit_cancel",
-                        None,
-                        self.items_generation,
-                        &[
-                            (
-                                "started_generation",
-                                serde_json::Value::from(job.key.items_generation),
-                            ),
-                            (
-                                "started_order_revision",
-                                serde_json::Value::from(job.key.order_revision),
-                            ),
-                            (
-                                "current_order_revision",
-                                serde_json::Value::from(self.details_order_revision),
-                            ),
-                            (
-                                "started_content_revision",
-                                serde_json::Value::from(job.key.content_revision),
-                            ),
-                            (
-                                "current_content_revision",
-                                serde_json::Value::from(current_key.content_revision),
-                            ),
-                        ],
+                        seq = self.items_generation,
+                        {
+                            "started_generation": job.key.items_generation,
+                            "started_order_revision": job.key.order_revision,
+                            "current_order_revision": self.details_order_revision,
+                            "started_content_revision": job.key.content_revision,
+                            "current_content_revision": current_key.content_revision,
+                        },
                     );
                 }
                 if restart_for_content_change {
@@ -24850,22 +24813,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let saturated =
                     job.widest + DETAILS_BEST_FIT_HORIZONTAL_PADDING >= DETAILS_BEST_FIT_MAX_WIDTH;
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "details",
                         "column_best_fit_batch",
-                        None,
-                        job.key.items_generation,
-                        &[
-                            ("batch_rows", serde_json::Value::from(indices.len())),
-                            ("measured_rows", serde_json::Value::from(job.measured_rows)),
-                            ("rows", serde_json::Value::from(job.key.total_rows)),
-                            (
-                                "ms",
-                                serde_json::Value::from(
-                                    batch_started.elapsed().as_secs_f64() * 1000.0,
-                                ),
-                            ),
-                        ],
+                        seq = job.key.items_generation,
+                        {
+                            "batch_rows": indices.len(),
+                            "measured_rows": job.measured_rows,
+                            "rows": job.key.total_rows,
+                            "ms": batch_started.elapsed().as_secs_f64() * 1000.0,
+                        },
                     );
                 }
                 if completes_job || saturated {
@@ -26071,10 +26028,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         // This is the one-shot ensure-visible boundary. Fractional touch
                         // motion and persistent egui rounding differences are not log events.
                         if self.items_are_rating_view && scroll_to {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[grid-scroll] source=egui-viewport gen={} injected={display_scroll_offset_y:.1} \
                                  viewport={viewport:?} clip={:?} selected={:?}",
-                                self.items_generation, ui.clip_rect(), self.selected));
+                                self.items_generation, ui.clip_rect(), self.selected);
                         }
 
                         // Reveal a virtualized diagnostic pointer target through the existing
@@ -26533,13 +26490,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 if self.items_are_rating_view && scroll_to
                 {
                     let wheel_options = ctx.options(|o| o.input_options);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[grid-scroll] source=egui-state gen={} injected={display_scroll_offset_y:.1} \
                          returned={egui_offset:.1} content={:?} inner={:?} wheel={:?} \
                          input_before={input_before:?} prior_state={egui_before:?} state={:?}",
                         self.items_generation, scroll_output.content_size, scroll_output.inner_rect,
                         ctx.input(|input| (crate::wheel_input::remaining_wheel_delta(input, wheel_options), input.smooth_scroll_delta)),
-                        scroll_output.state));
+                        scroll_output.state);
                 }
                 if should_sync_grid_scrollbar(
                     touch_derived_pointer_activity,

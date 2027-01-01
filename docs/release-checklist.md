@@ -1,6 +1,6 @@
 # リリース手順チェックリストと配布形態
 
-> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は CLAUDE.md の「移した節の行き先」表を参照。
+> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は [claude-code-notes.md](claude-code-notes.md) の「移した節の行き先」表を参照。
 
 ## Distribution
 
@@ -847,7 +847,7 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
       **確認が終わったら Sandbox を必ず閉じる** (`vmmemWindowsSandbox` が残っていないことを確かめる)。サブ PC の夜間試験は
       既存の Sandbox があると `sandbox-busy` で何もせずに終わる (v5.9.0 の確認で開いたままになり、2026-11-29 の回が走らなかった)。
       Sandbox の窓はサブ PC の Claude の画面操作では押せないので、閉じられないときは利用者に頼む。
-    - **認定の注意事項**: EXE/MSI アプリは「プロパティ」ページの「認定の注意事項」(2,000 字) に書く (MSIX の「提出オプション」ではない)。
+    - **認定の注意事項**: EXE/MSI アプリは「プロパティ」ページの「認定の注意事項」(2,000 字) に書く (MSIX の「提出オプション」ではない)。文は [store-certification-notes.md](store-certification-notes.md) をそのまま貼る (版番号を書かない形)。
     - **② Partner Center で更新**: [partner.microsoft.com](https://partner.microsoft.com/) →
       mImageViewer → 「アプリを更新」→ **パッケージ**のパッケージ URL を新 URL に差し替え →
       **各ページで必ず「下書きの保存」** (保存せず「次へ」だと入力が消える) → 「すべて保存」→
@@ -1047,9 +1047,9 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
   アプリ終了後、使い捨てフォルダのログを確認する (上書き URL の根拠は上の HTTP アクセスログ、使用経路の根拠は worker / perf ログを使う)。
 
   ```powershell
-  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\mimageviewer.log -Encoding UTF8 -Tail 200
-  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\trt-worker.log -Encoding UTF8 -Tail 200
-  Select-String -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\perf_events.jsonl -Encoding UTF8 -Pattern '"route":"trt"|trt_fallback_dml'
+  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\v2\mimageviewer.log -Encoding UTF8 -Tail 200
+  Get-Content -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\v2\trt-worker.log -Encoding UTF8 -Tail 200
+  Select-String -LiteralPath .\target\portable-smoke-debug-assertions\data\logs\v2\perf_events.jsonl -Encoding UTF8 -Pattern '"route":"trt"|trt_fallback_dml'
   ```
 
   使用 EP・失敗の有無は worker ログと [設計 §7.3](mangajanai-trt-948-plan.md) の bench 証拠を突き合わせ、ログが無いことだけで成功としない。

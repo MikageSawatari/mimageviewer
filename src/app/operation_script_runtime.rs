@@ -1110,7 +1110,7 @@ impl App {
         feedback: &mut Option<ScriptFeedback>,
     ) {
         let message = format!("スクリプト操作 {number}: {reason}");
-        crate::logger::log(&message);
+        crate::log!("スクリプト操作 {number}: {reason}");
         self.publish_script_feedback(surface, ScriptFeedback::Warning(message), feedback);
     }
 
@@ -1178,24 +1178,17 @@ impl App {
             &mut feedback,
         );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "script",
                 "run",
-                None,
-                0,
-                &[
-                    ("slot", serde_json::json!(number)),
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("operations", serde_json::json!(operations)),
-                    ("rejected", serde_json::json!(result.rejected())),
-                    (
-                        "postprocessing",
-                        serde_json::json!(result.needs_postprocessing()),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "slot": number,
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "operations": operations,
+                    "rejected": result.rejected(),
+                    "postprocessing": result.needs_postprocessing(),
+                },
             );
         }
         (result, feedback)

@@ -152,9 +152,23 @@ impl Drop for TestDataDirGuard {
     }
 }
 
-/// ログ用サブディレクトリ `<data_dir>/logs` を返す。
+/// Versioned diagnostic directory shared with the editor.
+pub fn logs_dir_for(data_dir: &Path) -> PathBuf {
+    data_dir.join("logs").join("v2")
+}
+
+/// ログ用サブディレクトリ `<data_dir>/logs/v2` を返す。
 pub fn logs_dir() -> PathBuf {
-    get().join("logs")
+    #[cfg(all(feature = "test-script", windows))]
+    if let Some(directory) = crate::log_names::directory() {
+        return directory.to_owned();
+    }
+    logs_dir_for(&get())
+}
+
+/// 利用者のスクリプト出力 (名前を含み得るので診断ログの外に置く)。
+pub(crate) fn stack_script_output_path() -> PathBuf {
+    get().join("logs/script-output/stack-script.txt")
 }
 
 /// Returns the data directory when it is on a network location and has not been dismissed.
@@ -457,12 +471,12 @@ pub fn extract_embedded_file(path: &Path, bytes: &[u8], label: &str) -> std::io:
     if needs_write {
         write_atomic(path, bytes)?;
         write_atomic(&hash_path, expected_hash.as_bytes())?;
-        crate::logger::log(format!(
+        crate::log!(
             "{} extracted to {} ({} bytes)",
             label,
             path.display(),
             bytes.len()
-        ));
+        );
     }
     Ok(())
 }

@@ -277,22 +277,15 @@ impl DeriveWorker {
                     &cancel,
                 );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "loop_anim",
                         "derive",
-                        None,
-                        request.revision,
-                        &[
-                            (
-                                "ms",
-                                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("ok", serde_json::json!(result.is_ok())),
-                            (
-                                "cancelled",
-                                serde_json::json!(cancel.load(Ordering::Relaxed)),
-                            ),
-                        ],
+                        seq = request.revision,
+                        {
+                            "ms": started.elapsed().as_secs_f64() * 1000.0,
+                            "ok": result.is_ok(),
+                            "cancelled": cancel.load(Ordering::Relaxed),
+                        },
                     );
                 }
                 let cache = result.as_ref().ok().map(|snapshot| DeriveCache {

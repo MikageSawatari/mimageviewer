@@ -263,9 +263,7 @@ impl VideoPinDb {
             let mut stmt = match self.conn.prepare(&sql) {
                 Ok(s) => s,
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "video_pins.lookup_webps_many: prepare failed: {e}"
-                    ));
+                    crate::log!("video_pins.lookup_webps_many: prepare failed: {e}");
                     continue;
                 }
             };
@@ -288,9 +286,7 @@ impl VideoPinDb {
                     }
                 }
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "video_pins.lookup_webps_many: query_map failed: {e}"
-                    ));
+                    crate::log!("video_pins.lookup_webps_many: query_map failed: {e}");
                 }
             }
         }

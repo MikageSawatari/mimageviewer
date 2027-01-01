@@ -265,12 +265,13 @@ impl PlaneRenderParams {
             fill_mode,
         );
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "plane_view",
                 "fill_coefficient",
-                None,
-                0,
-                &[("ms", (started.elapsed().as_secs_f64() * 1000.).into())],
+                seq = 0,
+                {
+                    "ms": (started.elapsed().as_secs_f64() * 1000.),
+                },
             );
         }
         let bg = background.to_array();
@@ -389,12 +390,13 @@ impl PlaneRenderParams {
             fill_mode,
         );
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "plane_view",
                 "fill_coefficient",
-                None,
-                0,
-                &[("ms", (started.elapsed().as_secs_f64() * 1000.).into())],
+                seq = 0,
+                {
+                    "ms": (started.elapsed().as_secs_f64() * 1000.),
+                },
             );
         }
         self.values[2][0] = self.values[1][2] * k_fill;
@@ -659,18 +661,17 @@ impl PlaneRendererCache {
         });
         let bytes = color.byte_size();
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "plane_view",
                 "color_copy",
-                None,
-                0,
-                &[
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.).into()),
-                    ("bytes", bytes.into()),
-                    ("slot", (slot as u64).into()),
-                    ("width", u64::from(source.width()).into()),
-                    ("height", u64::from(source.height()).into()),
-                ],
+                seq = 0,
+                {
+                    "ms": (started.elapsed().as_secs_f64() * 1000.),
+                    "bytes": bytes,
+                    "slot": (slot as u64),
+                    "width": u64::from(source.width()),
+                    "height": u64::from(source.height()),
+                },
             );
         }
         Ok(Arc::new(PlaneGpuCopy {

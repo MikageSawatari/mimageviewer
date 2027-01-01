@@ -195,6 +195,7 @@ fn metadata_log_names_counts_and_errors_never_include_paths_tags_or_error_detail
         let success = Ok(expected(&command));
         assert_eq!(result_summary(&success), (1, "none"));
         let line = request_log_line(name, Instant::now(), &success);
+        let line = line.as_str();
         assert!(line.contains(&format!("tool={name}")));
         assert!(line.contains("count=1"));
         assert!(line.contains("outcome=accepted"));
@@ -209,6 +210,7 @@ fn metadata_log_names_counts_and_errors_never_include_paths_tags_or_error_detail
             ErrorCode::Internal,
         ] {
             let line = request_log_line(name, Instant::now(), &Err(error(code, secret)));
+            let line = line.as_str();
             assert!(line.contains("count=0"));
             assert!(line.contains("outcome=refused"));
             assert!(!line.contains(secret));

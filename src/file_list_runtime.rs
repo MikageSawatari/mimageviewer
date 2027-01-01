@@ -334,7 +334,7 @@ pub(crate) fn migration_needed(stores: &Stores) -> bool {
         return true;
     };
     let path = data.join("file_list.db");
-    match FileListDb::open_recovering(&path, |m| crate::logger::log(m)) {
+    match FileListDb::open_recovering(&path, |m| crate::log!("file list database: {m}")) {
         Ok(db) => match db.state(crate::file_list_migration::MIGRATED) {
             Ok(value) => value.is_none(),
             Err(error) => {
@@ -346,7 +346,7 @@ pub(crate) fn migration_needed(stores: &Stores) -> bool {
             }
         },
         Err(e) => {
-            crate::logger::log(format!("file list migration preflight: {e}"));
+            crate::log!("file list migration preflight: {e}");
             stores.reporter.report_file_list_failure();
             true
         }
@@ -527,7 +527,7 @@ impl Owner {
             match result {
                 Ok(db) => Some(db),
                 Err(e) => {
-                    crate::logger::log(format!("file_list initialization failed: {e}"));
+                    crate::log!("file_list initialization failed: {e}");
                     crate::file_list_db::mark_for_rebuild(&db_path, &e);
                     stores.reporter.report_file_list_failure();
                     None
@@ -718,19 +718,16 @@ impl Owner {
             };
             match migration {
                 Ok(result) => {
-                    crate::logger::log(format!(
-                        "file list migration copied {} rows",
-                        result.copied
-                    ));
+                    crate::log!("file list migration copied {} rows", result.copied);
                     owner.handoffs = result.handoffs;
                 }
                 Err(rusqlite::Error::SqliteFailure(code, _))
                     if code.code == rusqlite::ErrorCode::OperationInterrupted && shutdown() =>
                 {
-                    crate::logger::log("file list migration cancelled by shutdown");
+                    crate::log!("file list migration cancelled by shutdown");
                 }
                 Err(e) => {
-                    crate::logger::log(format!("file list migration failed; walking instead: {e}"));
+                    crate::log!("file list migration failed; walking instead: {e}");
                 }
             }
         }
@@ -1122,7 +1119,7 @@ impl PlaceSink for RoutingSink {
                 }
             }
             PlaceEvent::WriteFailed { place, error } => {
-                crate::logger::log(format!("file_list write {}: {error}", place.display()));
+                crate::log!("file_list write {}: {error}", place.display());
                 self.reporter.report_file_list_failure();
             }
         }
@@ -1143,9 +1140,10 @@ pub(crate) fn clear_group_marks(
         .collect();
     for root in indexed_roots {
         if let Err(error) = stores.meta.clear_scanned_once_for_root(&root) {
-            crate::logger::log(format!(
-                "file list clearing index scan mark {root}: {error}"
-            ));
+            crate::log!(
+                "file list clearing index scan mark {}: {error}",
+                std::path::Path::new(&root)
+            );
         }
     }
     let roots: HashSet<_> = [old, next]

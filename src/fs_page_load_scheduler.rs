@@ -457,28 +457,32 @@ fn emit_scheduler_event(
         return;
     }
     let mut fields = vec![
-        ("idx", serde_json::Value::from(perf.idx)),
-        ("owner_context", serde_json::Value::from(perf.owner_context)),
-        ("priority", serde_json::Value::from(priority.perf_label())),
-        ("contract", serde_json::Value::from(contract.perf_label())),
-        ("waiting", serde_json::Value::from(stats.waiting)),
-        ("running", serde_json::Value::from(stats.running)),
-        ("cancelling", serde_json::Value::from(stats.cancelling)),
+        ("idx", crate::perf_value!(perf.idx)),
+        ("owner_context", crate::perf_value!(perf.owner_context)),
+        ("priority", crate::perf_value!(priority.perf_label())),
+        ("contract", crate::perf_value!(contract.perf_label())),
+        ("waiting", crate::perf_value!(stats.waiting)),
+        ("running", crate::perf_value!(stats.running)),
+        ("cancelling", crate::perf_value!(stats.cancelling)),
         (
             "total_limit",
-            serde_json::Value::from(FS_PAGE_LOAD_TOTAL_PERMITS),
+            crate::perf_value!(FS_PAGE_LOAD_TOTAL_PERMITS),
         ),
         (
             "normal_limit",
-            serde_json::Value::from(
-                FS_PAGE_LOAD_TOTAL_PERMITS - FS_PAGE_LOAD_HIGH_RESERVED_PERMITS,
-            ),
+            crate::perf_value!(FS_PAGE_LOAD_TOTAL_PERMITS - FS_PAGE_LOAD_HIGH_RESERVED_PERMITS),
         ),
     ];
     if let Some(ms) = cancel_to_finish_ms {
-        fields.push(("cancel_to_finish_ms", serde_json::Value::from(ms)));
+        fields.push(("cancel_to_finish_ms", crate::perf_value!(ms)));
     }
-    crate::perf::event("fs", kind, perf.key.as_deref(), perf.seq, &fields);
+    crate::perf_event!(
+        "fs",
+        kind,
+        optional_key = perf.key.as_deref(),
+        seq = perf.seq,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields)
+    );
 }
 
 impl FsPageLoadPriority {

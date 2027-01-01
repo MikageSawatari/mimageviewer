@@ -178,7 +178,7 @@ pub(crate) fn begin_transition(id: u64, target: TransitionTarget, w: KnownWindow
     register(WindowRole::Hud, w.hud);
     ACTIVE_TARGET.store(target.as_u8(), Ordering::Release);
     ACTIVE_ID.store(id, Ordering::Release);
-    crate::logger::log(format!(
+    crate::log!(
         "[presentation-window] t_us={} transition={} target={} phase=begin main={} host={} presenter={} backdrop={} hud={}",
         crate::logger::elapsed_micros(),
         id,
@@ -188,7 +188,7 @@ pub(crate) fn begin_transition(id: u64, target: TransitionTarget, w: KnownWindow
         fmt_hwnd(w.presenter),
         fmt_hwnd(w.backdrop),
         fmt_hwnd(w.hud),
-    ));
+    );
 }
 
 pub(crate) fn finish_transition() {
@@ -197,12 +197,12 @@ pub(crate) fn finish_transition() {
         return;
     }
     let target = TransitionTarget::from_u8(ACTIVE_TARGET.swap(0, Ordering::AcqRel));
-    crate::logger::log(format!(
+    crate::log!(
         "[presentation-window] t_us={} transition={} target={} phase=end",
         crate::logger::elapsed_micros(),
         id,
         target.label(),
-    ));
+    );
 }
 
 pub(crate) fn active_transition_id() -> Option<u64> {
@@ -267,7 +267,7 @@ pub(crate) fn observe(
     role: WindowRole,
     hwnd_raw: u64,
     source: &'static str,
-    detail: impl AsRef<str>,
+    detail: mimageviewer_safe_log::SafeText,
 ) {
     let Some(id) = active_transition_id() else {
         return;
@@ -280,7 +280,7 @@ pub(crate) fn observe_viewport_command(
     role: WindowRole,
     hwnd_raw: u64,
     source: &'static str,
-    detail: impl AsRef<str>,
+    detail: mimageviewer_safe_log::SafeText,
 ) {
     let Some(id) = active_transition_id() else {
         return;
@@ -296,7 +296,7 @@ pub(crate) fn observe_viewport_command_for_transition(
     role: WindowRole,
     hwnd_raw: u64,
     source: &'static str,
-    detail: impl AsRef<str>,
+    detail: mimageviewer_safe_log::SafeText,
 ) {
     observe_for_transition(id, target, action, role, hwnd_raw, source, detail);
 }
@@ -308,21 +308,25 @@ pub(crate) fn observe_for_transition(
     fallback_role: WindowRole,
     hwnd_raw: u64,
     source: &'static str,
-    detail: impl AsRef<str>,
+    detail: mimageviewer_safe_log::SafeText,
 ) {
     let role = role_for(hwnd_raw, fallback_role);
-    crate::logger::log(format!(
-        "[presentation-window] t_us={} transition={} target={} action={} source={} role={} hwnd={} {} {}",
-        crate::logger::elapsed_micros(),
-        id,
-        target.label(),
-        action.label(),
-        source,
-        role.label(),
-        fmt_hwnd(hwnd_raw),
-        detail.as_ref(),
-        snapshot(hwnd_raw),
-    ));
+    {
+        let elapsed = crate::logger::elapsed_micros();
+        let __log_arg_8 = snapshot(hwnd_raw);
+        crate::log!(
+            "[presentation-window] t_us={} transition={} target={} action={} source={} role={} hwnd={} {} {}",
+            elapsed,
+            id,
+            target.label(),
+            action.label(),
+            source,
+            role.label(),
+            fmt_hwnd(hwnd_raw),
+            detail,
+            __log_arg_8,
+        )
+    };
 }
 
 pub(crate) unsafe fn show_window(
@@ -337,7 +341,7 @@ pub(crate) unsafe fn show_window(
         role,
         hwnd.0 as usize as u64,
         source,
-        format!("command={} previous_visible={previous}", command.0),
+        crate::safe_format!("command={} previous_visible={previous}", command.0),
     );
     previous
 }
@@ -357,13 +361,13 @@ pub(crate) unsafe fn set_window_pos(
     let result = unsafe { SetWindowPos(hwnd, insert_after, x, y, cx, cy, flags) };
     let after = insert_after
         .map(|value| fmt_hwnd(value.0 as usize as u64))
-        .unwrap_or_else(|| "none".to_owned());
+        .unwrap_or_else(|| crate::safe_format!("none"));
     observe(
         WindowAction::SetWindowPos,
         role,
         hwnd.0 as usize as u64,
         source,
-        format!(
+        crate::safe_format!(
             "after={after} x={x} y={y} cx={cx} cy={cy} flags=0x{:x} ok={}",
             flags.0,
             result.is_ok()
@@ -383,7 +387,7 @@ pub(crate) unsafe fn set_foreground_window(
         role,
         hwnd.0 as usize as u64,
         source,
-        format!("ok={result}"),
+        crate::safe_format!("ok={result}"),
     );
     result
 }
@@ -400,7 +404,7 @@ pub(crate) unsafe fn set_focus(
         role,
         raw,
         source,
-        format!("ok={}", result.is_ok()),
+        crate::safe_format!("ok={}", result.is_ok()),
     );
     result
 }
@@ -416,7 +420,7 @@ pub(crate) unsafe fn set_active_window(
         role,
         hwnd.0 as usize as u64,
         source,
-        format!("ok={}", result.is_ok()),
+        crate::safe_format!("ok={}", result.is_ok()),
     );
     result
 }
@@ -432,7 +436,7 @@ pub(crate) unsafe fn destroy_window(
         role,
         hwnd.0 as usize as u64,
         source,
-        format!("api=DestroyWindow ok={}", result.is_ok()),
+        crate::safe_format!("api=DestroyWindow ok={}", result.is_ok()),
     );
     result
 }
@@ -449,12 +453,12 @@ pub(crate) fn observe_dwm_cloak(
         role,
         hwnd.0 as usize as u64,
         source,
-        format!("requested={cloaked} ok={ok}"),
+        crate::safe_format!("requested={cloaked} ok={ok}"),
     );
 }
 
 #[cfg(not(test))]
-fn foreground_snapshot_fields() -> String {
+fn foreground_snapshot_fields() -> mimageviewer_safe_log::SafeText {
     let foreground = unsafe { GetForegroundWindow() };
     let foreground_raw = foreground.0 as usize as u64;
     let foreground_role = role_for(foreground_raw, WindowRole::Other);
@@ -471,9 +475,9 @@ fn foreground_snapshot_fields() -> String {
     } else {
         "<ours>".to_owned()
     };
-    format!(
-        "fg={} fg_role={} fg_pid={} fg_tid={} fg_class={:?}",
-        fmt_hwnd(foreground_raw),
+    crate::safe_format!(
+        "fg=0x{:x} fg_role={} fg_pid={} fg_tid={} fg_class={:?}",
+        foreground_raw,
         foreground_role.label(),
         foreground_pid,
         foreground_tid,
@@ -482,19 +486,19 @@ fn foreground_snapshot_fields() -> String {
 }
 
 #[cfg(test)]
-fn foreground_snapshot_fields() -> String {
+fn foreground_snapshot_fields() -> mimageviewer_safe_log::SafeText {
     let foreground = crate::test_native_focus::foreground_hwnd();
-    format!(
-        "fg={} fg_role={} fg_pid=0 fg_tid=0 fg_class=\"<headless>\"",
-        fmt_hwnd(foreground),
+    crate::safe_format!(
+        "fg=0x{:x} fg_role={} fg_pid=0 fg_tid=0 fg_class=\"<headless>\"",
+        foreground,
         role_for(foreground, WindowRole::Other).label(),
     )
 }
 
-fn snapshot(hwnd_raw: u64) -> String {
+fn snapshot(hwnd_raw: u64) -> mimageviewer_safe_log::SafeText {
     let foreground_fields = foreground_snapshot_fields();
     if hwnd_raw == 0 {
-        return format!(
+        return crate::safe_format!(
             "alive=false {foreground_fields} visible=false rect=<none> parent=0x0 owner=0x0 cloaked=?"
         );
     }
@@ -502,14 +506,14 @@ fn snapshot(hwnd_raw: u64) -> String {
         let hwnd = HWND(hwnd_raw as usize as *mut _);
         let alive = IsWindow(Some(hwnd)).as_bool();
         if !alive {
-            return format!(
+            return crate::safe_format!(
                 "alive=false {foreground_fields} visible=false rect=<destroyed> parent=0x0 owner=0x0 cloaked=?"
             );
         }
         let visible = IsWindowVisible(hwnd).as_bool();
         let mut rect = RECT::default();
         let rect_text = if GetWindowRect(hwnd, &mut rect).is_ok() {
-            format!(
+            crate::safe_format!(
                 "({},{},{}x{})",
                 rect.left,
                 rect.top,
@@ -517,7 +521,7 @@ fn snapshot(hwnd_raw: u64) -> String {
                 rect.bottom - rect.top
             )
         } else {
-            "<err>".to_owned()
+            crate::safe_format!("<err>")
         };
         let parent = GetAncestor(hwnd, GA_PARENT);
         let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
@@ -529,24 +533,24 @@ fn snapshot(hwnd_raw: u64) -> String {
             std::mem::size_of::<u32>() as u32,
         )
         .is_ok();
-        format!(
-            "alive=true {} visible={} rect={} parent={} owner={} cloaked={}",
+        crate::safe_format!(
+            "alive=true {} visible={} rect={} parent=0x{:x} owner=0x{:x} cloaked={}",
             foreground_fields,
             visible,
             rect_text,
-            fmt_hwnd(parent.0 as usize as u64),
-            fmt_hwnd(owner.0 as usize as u64),
+            parent.0 as usize as u64,
+            owner.0 as usize as u64,
             if cloak_ok {
-                cloaked.to_string()
+                crate::safe_format!("{cloaked}")
             } else {
-                "?".to_owned()
+                crate::safe_format!("?")
             },
         )
     }
 }
 
-fn fmt_hwnd(hwnd_raw: u64) -> String {
-    format!("0x{hwnd_raw:x}")
+fn fmt_hwnd(hwnd_raw: u64) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("0x{hwnd_raw:x}")
 }
 
 #[cfg(test)]

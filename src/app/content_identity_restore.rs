@@ -194,21 +194,20 @@ impl ContentIdentityRestorePending {
             .name("content-identity-restore".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: restore started restores={} declines={}",
                     selected.len(),
                     declined.len()
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "content_identity",
                         "restore_begin",
-                        None,
-                        input_seq,
-                        &[
-                            ("restores", serde_json::Value::from(selected.len())),
-                            ("declines", serde_json::Value::from(declined.len())),
-                        ],
+                        seq = input_seq,
+                        {
+                            "restores": selected.len(),
+                            "declines": declined.len(),
+                        },
                     );
                 }
                 let mut last_stage = "";
@@ -231,21 +230,20 @@ impl ContentIdentityRestorePending {
                                 || processed >= last_reported.saturating_add(1_000))
                         {
                             let ms = started.elapsed().as_secs_f64() * 1000.0;
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "content_identity: restore progress stage={stage} processed={processed} total={total} elapsed_ms={ms:.0}"
-                            ));
+                            );
                             if crate::perf::is_enabled() {
-                                crate::perf::event(
+                                crate::perf_event!(
                                     "content_identity",
                                     "restore_progress",
-                                    None,
-                                    input_seq,
-                                    &[
-                                        ("stage", serde_json::Value::from(stage)),
-                                        ("processed", serde_json::Value::from(processed)),
-                                        ("total", serde_json::Value::from(total)),
-                                        ("ms", serde_json::Value::from(ms)),
-                                    ],
+                                    seq = input_seq,
+                                    {
+                                        "stage": stage,
+                                        "processed": processed,
+                                        "total": total,
+                                        "ms": ms,
+                                    },
                                 );
                             }
                             last_stage = stage;
@@ -253,38 +251,25 @@ impl ContentIdentityRestorePending {
                         }
                     },
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: restore worker completed restores={} declines={} errors={} elapsed_ms={:.0}",
                     report.requested_restores,
                     report.requested_declines,
                     report.errors.len(),
                     started.elapsed().as_secs_f64() * 1000.0,
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "content_identity",
                         "restore_end",
-                        None,
-                        input_seq,
-                        &[
-                            (
-                                "ms",
-                                serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            (
-                                "restores",
-                                serde_json::Value::from(report.requested_restores),
-                            ),
-                            (
-                                "declines",
-                                serde_json::Value::from(report.requested_declines),
-                            ),
-                            ("errors", serde_json::Value::from(report.errors.len())),
-                            (
-                                "database_opens",
-                                serde_json::Value::from(report.database_opens),
-                            ),
-                        ],
+                        seq = input_seq,
+                        {
+                            "ms": started.elapsed().as_secs_f64() * 1000.0,
+                            "restores": report.requested_restores,
+                            "declines": report.requested_declines,
+                            "errors": report.errors.len(),
+                            "database_opens": report.database_opens,
+                        },
                     );
                 }
                 let _ = tx.send(report);
@@ -391,9 +376,8 @@ impl App {
             return;
         }
         if self.content_identity_restore_pending.is_some() {
-            crate::logger::log(
+            crate::log!(
                 "content_identity: restore request ignored while another restore is active"
-                    .to_string(),
             );
             return;
         }
@@ -401,15 +385,15 @@ impl App {
             return;
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "content_identity",
                 "restore_enqueue",
-                self.current_folder.as_ref().and_then(|path| path.to_str()),
-                self.input_seq,
-                &[
-                    ("restores", serde_json::Value::from(selected.len())),
-                    ("declines", serde_json::Value::from(declined.len())),
-                ],
+                optional_key = self.current_folder.as_ref().and_then(|path| path.to_str()),
+                seq = self.input_seq,
+                {
+                    "restores": selected.len(),
+                    "declines": declined.len(),
+                },
             );
         }
         match ContentIdentityRestorePending::spawn(
@@ -423,9 +407,7 @@ impl App {
                 ctx.request_repaint_after(POLL_INTERVAL);
             }
             Err(error) => {
-                crate::logger::log(format!(
-                    "content_identity: restore thread spawn failed: {error}"
-                ));
+                crate::log!("content_identity: restore thread spawn failed: {error}");
                 self.show_feedback_warning("編集内容の復元を開始できませんでした".to_string());
             }
         }
@@ -444,7 +426,7 @@ impl App {
                     crate::rename_key_migration::StoreMutationEffects::
                         for_content_identity_index_stale(),
                 );
-                crate::logger::log("content_identity: restore thread disconnected".to_string());
+                crate::log!("content_identity: restore thread disconnected");
                 self.show_feedback_warning("編集内容の復元が中断されました".to_string());
                 return;
             }
@@ -487,14 +469,14 @@ impl App {
         );
         let restored = report.ledger_entries.len();
         let failures = report.errors.len();
-        crate::logger::log(format!(
+        crate::log!(
             "content_identity: restore completed requested={} restored={} declined={} errors={} database_opens={}",
             report.requested_restores,
             restored,
             report.requested_declines,
             failures,
             report.database_opens
-        ));
+        );
         if restored != report.requested_restores {
             // STORES copy が edit_origin の destination 行を commit した後、promotion だけが
             // 失敗した部分成功では ledger_entries に増分通知が無い。件数不一致を曖昧な
@@ -623,21 +605,14 @@ impl App {
         let started = crate::perf::is_enabled().then(std::time::Instant::now);
         self.refresh_tags_matching_for_contexts(&|key| destination_tag_keys.contains(key));
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "content_identity",
                 "restore_tag_refresh",
-                None,
-                0,
-                &[
-                    (
-                        "targets",
-                        serde_json::Value::from(destination_tag_keys.len()),
-                    ),
-                    (
-                        "ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "targets": destination_tag_keys.len(),
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
     }

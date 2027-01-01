@@ -177,10 +177,11 @@ pub(super) fn complete_write(
         client,
         Some((result.before_lines, result.after_lines)),
     );
-    crate::logger::log(format!(
+    crate::log!(
         "agent_ipc: tool=stack_script lines={}->{}",
-        result.before_lines, result.after_lines
-    ));
+        result.before_lines,
+        result.after_lines
+    );
     Ok(Payload::StackScript(StackScriptResult::Write(result)))
 }
 

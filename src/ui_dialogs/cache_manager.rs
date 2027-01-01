@@ -72,7 +72,7 @@ impl WarningQuery {
             .spawn(move || {
                 let result =
                     ui_query::deletion_matches(&data, &snapshot, folder).unwrap_or_else(|error| {
-                        crate::logger::log(format!("idle deletion notice: {error:?}"));
+                        crate::log!("idle deletion notice: {error:?}");
                         Default::default()
                     });
                 let _ = tx.send(result);
@@ -83,7 +83,7 @@ impl WarningQuery {
                 ..Default::default()
             },
             Err(error) => {
-                crate::logger::log(format!("idle deletion notice: {error}"));
+                crate::log!("idle deletion notice: {error}");
                 Self::default()
             }
         }

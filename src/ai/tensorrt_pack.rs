@@ -370,9 +370,7 @@ impl BuiltinEngineSet {
         root: &std::path::Path,
     ) -> Self {
         if *status != PackStatus::Valid {
-            crate::logger::log(format!(
-                "[AI] TRT pack unavailable ({status:?}); using DirectML"
-            ));
+            crate::log!("[AI] TRT pack unavailable ({status:?}); using DirectML");
             return Self::default();
         }
         let value = match std::fs::read(sentinel)
@@ -382,7 +380,7 @@ impl BuiltinEngineSet {
             }) {
             Ok(value) => value,
             Err(error) => {
-                crate::logger::log(format!("[AI] TRT engine set read failed: {error}"));
+                crate::log!("[AI] TRT engine set read failed: {error}");
                 return Self::default();
             }
         };
@@ -390,9 +388,9 @@ impl BuiltinEngineSet {
         if let Some(declared) = engine_set
             && declared != super::trt_engine_table::ENGINE_SET_ALL_STANDARD
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] TRT unknown engine_set={declared}; using the five published v3 engines"
-            ));
+            );
         }
         let usable_kinds = super::trt_engine_table::engines_for_set(engine_set)
             .filter(|entry| {
@@ -442,10 +440,7 @@ fn required_engine_file(path: &std::path::Path) -> bool {
         Ok(metadata) => metadata.is_file(),
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
-                crate::logger::log(format!(
-                    "[AI] TRT engine stat failed ({}): {error}",
-                    path.display()
-                ));
+                crate::log!("[AI] TRT engine stat failed ({}): {error}", path.display());
             }
             false
         }

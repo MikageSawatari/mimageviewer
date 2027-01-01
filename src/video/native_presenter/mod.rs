@@ -6,7 +6,7 @@
 mod bottom_hud;
 pub(crate) mod overlay_draw;
 mod overlay_gpu;
-mod render_core;
+pub(crate) mod render_core;
 
 pub use overlay_draw::draw_native_video_touch_first_run_help_snapshot_fixture;
 pub use overlay_draw::draw_norm_popup_states_snapshot_fixture;

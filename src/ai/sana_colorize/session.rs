@@ -162,12 +162,12 @@ impl SanaSessions {
                 )
             }
             .map_err(SessionLoadError::from);
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI Sana] session {}: {:.1}ms, success={}",
                 path.display(),
                 started.elapsed().as_secs_f64() * 1000.,
                 result.is_ok()
-            ));
+            );
             result
         };
         finish_loading(
@@ -589,7 +589,7 @@ mod gpu_tests {
             }
             let placement = format!("[AI Sana placement] graph={name} kernels={counts:?}");
             eprintln!("{placement}");
-            crate::logger::log(placement);
+            crate::log!("[AI Sana placement] kernels={directml_kernels}");
         }
         assert!(
             directml_kernels > 0,

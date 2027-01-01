@@ -13,7 +13,12 @@ impl DisplayPixels {
         let (width, height) = image.rgba.dimensions();
         let mut pixels = image.rgba.into_raw();
         premultiply_bgra(&mut pixels);
-        span.finish(|| vec![("pixels", (u64::from(width) * u64::from(height)).into())]);
+        span.finish(|| {
+            vec![(
+                "pixels",
+                crate::perf_value!((u64::from(width) * u64::from(height))),
+            )]
+        });
         Self {
             meta: image.meta,
             width,

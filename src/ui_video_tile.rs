@@ -79,10 +79,10 @@ impl App {
         self.close_video_seek_strip(crate::video::seek_strip::SeekStripCloseCause::TileModeOpened);
         self.video_tile_mode_active = true;
         self.video_tile_state = self.build_video_tile_state_for(fs_idx, screen_size);
-        crate::logger::log(format!(
+        crate::log!(
             "[video-tile] mode open: fs_idx={fs_idx} state_ready={}",
             self.video_tile_state.is_some()
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -92,7 +92,7 @@ impl App {
             || self.video_tile_swap_pending.is_some()
             || self.video_tile_reopen_pending;
         if was_open {
-            crate::logger::log("[video-tile] mode close".to_string());
+            crate::log!("[video-tile] mode close");
         }
         self.video_tile_mode_active = false;
         self.video_tile_state = None;

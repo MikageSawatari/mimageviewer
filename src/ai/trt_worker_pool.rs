@@ -142,6 +142,8 @@ fn read_worker_stdout(
     tx: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
 ) {
     let mut line = Vec::new();
+    let mut noise_lines = 0u64;
+    let mut noise_bytes = 0u64;
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
@@ -160,12 +162,18 @@ fn read_worker_stdout(
                         break;
                     }
                 } else {
-                    let noise: String = String::from_utf8_lossy(&line)
-                        .trim_end()
-                        .chars()
-                        .take(200)
-                        .collect();
-                    crate::logger::log(format!("[TRT-worker stdout] {noise}"));
+                    let body = line.strip_suffix(b"\n").unwrap_or(&line);
+                    let body = if line.ends_with(b"\n") {
+                        body.strip_suffix(b"\r").unwrap_or(body)
+                    } else {
+                        body
+                    };
+                    let length = body.len();
+                    noise_lines = noise_lines.saturating_add(1);
+                    noise_bytes = noise_bytes.saturating_add(length as u64);
+                    if noise_lines <= 64 {
+                        crate::log!("[TRT-worker stdout] bytes={length}");
+                    }
                 }
             }
             Err(e) => {
@@ -173,6 +181,9 @@ fn read_worker_stdout(
                 break;
             }
         }
+    }
+    if noise_lines != 0 {
+        crate::log!("[TRT-worker stdout] lines={noise_lines} bytes={noise_bytes}");
     }
 }
 
@@ -297,20 +308,7 @@ impl WorkerHandle {
         let stderr_join = match std::thread::Builder::new()
             .name("trt-worker-stderr-drain".to_string())
             .spawn(move || {
-                let mut reader = std::io::BufReader::new(stderr);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => break, // EOF
-                        Ok(_) => {
-                            // worker 由来 stderr は logger に流す (= デバッグ時に役立つ)。
-                            // logger は別ファイル open + Mutex 保護で thread-safe。
-                            crate::logger::log(format!("[TRT-worker stderr] {}", line.trim_end()));
-                        }
-                        Err(_) => break,
-                    }
-                }
+                crate::child_stderr::ChildStderr::drain(stderr, "trt-worker");
             }) {
             Ok(join) => join,
             Err(error) => {
@@ -401,14 +399,14 @@ impl WorkerHandle {
         if crate::data_dir::explicit_override().is_some()
             || resp.data_dir.as_deref() != Some(parent_data_dir.as_path())
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[TRT-worker-pool] data_dir parent={} worker={}",
                 parent_data_dir.display(),
                 resp.data_dir
                     .as_deref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "(not reported)".to_owned()),
-            ));
+                    .map(|path| crate::safe_format!("{}", path.display()))
+                    .unwrap_or_else(|| crate::safe_format!("(not reported)")),
+            );
         }
         handle.data_dir = resp.data_dir;
         Ok(handle)
@@ -621,10 +619,7 @@ impl TrtWorkerPool {
         use super::trt_worker_proto::shm_name;
         use super::trt_worker_shm::SharedMem;
 
-        crate::logger::log(format!(
-            "[TRT-worker-pool] 起動中... worker={}",
-            exe.display()
-        ));
+        crate::log!("[TRT-worker-pool] 起動中... worker={}", exe.display());
         let worker = WorkerHandle::spawn(exe)?;
 
         // 永続共有メモリを pool 起動時に 1 回だけ確保。worker 側も最初の Infer で
@@ -647,13 +642,13 @@ impl TrtWorkerPool {
             )
         })?;
 
-        crate::logger::log(format!(
+        crate::log!(
             "[TRT-worker-pool] 起動完了 (persistent shm: in={} ({} MiB), out={} ({} MiB))",
             in_shm_name,
             PERSIST_IN_SHM_SIZE / 1024 / 1024,
             out_shm_name,
             PERSIST_OUT_SHM_SIZE / 1024 / 1024,
-        ));
+        );
         Ok(Self {
             worker: Mutex::new(Some(worker)),
             loaded_models: Mutex::new(LoadedWorkerModels::default()),
@@ -702,9 +697,7 @@ impl TrtWorkerPool {
     /// Every exchange failure permanently retires this pool.
     fn discard_worker(&self, kind: impl std::fmt::Debug, detail: String) -> String {
         self.mark_dead();
-        crate::logger::log(format!(
-            "[TRT-worker-pool] discard worker ({kind:?}): {detail}"
-        ));
+        crate::log!("[TRT-worker-pool] discard worker ({kind:?}): {detail}");
         detail
     }
 
@@ -925,7 +918,7 @@ impl TrtWorkerPool {
         if let Some(b) = resp.breakdown.as_ref() {
             let seq = TRT_INFER_BREAKDOWN_LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
             if *LOG_ALL_TRT_INFER_BREAKDOWN || seq % 256 == 0 {
-                crate::logger::log(format!(
+                crate::log!(
                     "[TRT-pool] infer breakdown{}: read_input={:.3} tensor_build={:.3} session_run={:.3} extract_and_write={:.3} total={:.3} ms",
                     if *LOG_ALL_TRT_INFER_BREAKDOWN {
                         ""
@@ -937,7 +930,7 @@ impl TrtWorkerPool {
                     b.session_run_ms,
                     b.extract_and_write_ms,
                     b.read_input_ms + b.tensor_build_ms + b.session_run_ms + b.extract_and_write_ms
-                ));
+                );
             }
         }
 
@@ -1648,18 +1641,34 @@ mod ai_1125_reader_tests {
     }
     #[cfg(windows)]
     #[test]
-    fn ai_1125_noise_logging_is_lossy_and_limited_to_200_characters() {
+    fn ai_1125_stdout_noise_has_bounded_length_only_logs() {
         let mut bytes = vec![b'x'; 250];
-        bytes.extend_from_slice(b"\n\n\xff\n");
-        let (_, lines) = crate::logger::capture_for_test(|| handle(&bytes));
+        bytes.extend_from_slice(b"\r\n\n\xff\n");
+        for _ in 0..62 {
+            bytes.extend_from_slice(b"private stdout marker\n");
+        }
+        bytes.extend_from_slice(format!("{RESPONSE_PREFIX}{{\"seq\":0,\"ok\":true}}\n").as_bytes());
+        bytes.extend_from_slice(b"tail");
+        let (mut worker, lines) = crate::logger::capture_for_test(|| handle(&bytes));
         let lines: Vec<_> = lines
             .iter()
             .filter_map(|line| line.strip_prefix("[TRT-worker stdout] "))
             .collect();
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0].chars().count(), 200);
-        assert!(lines[1].is_empty());
-        assert_eq!(lines[2], "\u{fffd}");
+        assert_eq!(lines.len(), 65);
+        assert_eq!(&lines[..3], &["bytes=250", "bytes=0", "bytes=1"]);
+        assert!(lines[3..64].iter().all(|line| *line == "bytes=21"));
+        assert_eq!(lines[64], "lines=66 bytes=1557");
+        assert!(
+            !lines.iter().any(|line| line.contains("private")
+                || line.contains("tail")
+                || line.contains("xxx"))
+        );
+        assert!(
+            worker
+                .recv_resp_with_timeout(Duration::from_secs(1), 0)
+                .unwrap()
+                .ok
+        );
     }
     #[test]
     fn ai_1125_handshake_requires_zero_sequence_and_consistent_failure_kind() {

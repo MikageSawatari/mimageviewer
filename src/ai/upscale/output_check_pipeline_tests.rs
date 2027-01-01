@@ -249,6 +249,7 @@ fn ai_1128_pipeline_normal_no_suspect_line() {
     assert!(
         summary
             .complete_line(2, "fixture")
+            .as_str()
             .contains(&format!("suspect=0/{}", summary.tiles))
     );
     assert!(summary.suspect_line("fixture").is_none());
@@ -306,9 +307,11 @@ fn ai_1128_pipeline_in_process_trt_has_no_directml_target() {
         timings.output_check.device_removed_reason.as_deref(),
         Some("not_queried(no_directml_target)")
     );
-    assert!(logs.iter().any(|line| line.contains(
-        "suspect_session=#7 run=12, device_removed_reason=not_queried(no_directml_target)"
-    )));
+    assert!(logs.iter().any(|line| {
+        line.contains(
+            "suspect_session=#7 run=12, device_removed_reason=not_queried(no_directml_target)",
+        )
+    }));
 }
 
 #[test]
@@ -377,11 +380,9 @@ fn ai_1128_pipeline_only_trt_corrupt_before_dml_does_not_query() {
     );
     assert!(queries.is_empty());
     assert_eq!(suspect_lines(&logs), 1);
-    assert!(
-        logs.iter().any(
-            |line| line.contains("suspect_session=trt, device_removed_reason=not_queried(trt)")
-        )
-    );
+    assert!(logs.iter().any(|line| {
+        line.contains("suspect_session=trt, device_removed_reason=not_queried(trt)")
+    }));
 }
 
 #[test]

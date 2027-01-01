@@ -39,7 +39,7 @@ if ($FfmpegDlls.Count -eq 0) {
 Copy-Item -Path $FfmpegDlls.FullName -Destination $ReleaseDir -Force
 Write-Host "(staged $($FfmpegDlls.Count) FFmpeg DLLs into $ReleaseDir)"
 
-$PerfLog = Join-Path $env:APPDATA "mimageviewer/logs/perf_events.jsonl"
+$PerfLog = Join-Path $env:APPDATA "mimageviewer/logs/v2/perf_events.jsonl"
 
 Write-Host ""
 Write-Host "=== perf smoke ==="

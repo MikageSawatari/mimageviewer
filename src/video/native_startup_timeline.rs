@@ -111,59 +111,41 @@ impl Measurement {
 
     fn emit(&self, result: StartupResult, now: Instant, outcome: Option<&NativePresentOutcome>) {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-        let stage_ms: serde_json::Map<String, serde_json::Value> = StartupStage::ALL
-            .iter()
-            .map(|stage| {
-                (
-                    stage.label().to_string(),
-                    serde_json::Value::from(ms(self.durations[*stage as usize])),
-                )
-            })
-            .collect();
-        let mut fields = vec![
-            ("result", serde_json::Value::from(result.label())),
-            ("reason", serde_json::Value::from(self.stage.label())),
-            (
-                "elapsed_ms",
-                serde_json::Value::from(ms(now.saturating_duration_since(self.started))),
-            ),
-            ("stage_ms", serde_json::Value::Object(stage_ms)),
-        ];
-        for milestone in StartupMilestone::ALL {
-            fields.push((
-                milestone.label(),
-                self.milestones[milestone as usize]
-                    .map(|d| serde_json::Value::from(ms(d)))
-                    .unwrap_or(serde_json::Value::Null),
-            ));
+        let mut stage_ms = mimageviewer_safe_log::SafeFields::empty();
+        for &stage in StartupStage::ALL {
+            stage_ms.insert(
+                stage.label(),
+                crate::perf_value!(ms(self.durations[stage as usize])),
+            );
         }
-        fields.push((
+        let mut fields = crate::perf_fields!(
+            "result": result.label(), "reason": self.stage.label(),
+            "elapsed_ms": ms(now.saturating_duration_since(self.started)),
+            "stage_ms": stage_ms.into_safe_value(),
+        );
+        for milestone in StartupMilestone::ALL {
+            fields.insert(
+                milestone.label(),
+                crate::perf_value!(self.milestones[milestone as usize].map(ms)),
+            );
+        }
+        fields.insert(
             "present_metrics",
-            outcome
-                .map(|outcome| {
-                    serde_json::json!({
-                        "keyed_mutex_acquire_ms": outcome.keyed_mutex_acquire_ms,
-                        "open_shared_ms": outcome.open_shared_ms,
-                        "fence_wait_ms": outcome.fence_wait_ms,
-                        "copy_call_ms": outcome.copy_call_ms,
-                        "copy_ms": outcome.copy_ms,
-                        "present_waitable_ms": outcome.present_waitable_ms,
-                        "present_call_ms": outcome.present_call_ms,
-                        "present_ms": outcome.present_ms,
-                    })
-                })
-                .unwrap_or(serde_json::Value::Null),
-        ));
+            crate::perf_value!(outcome.map(|outcome| {
+                crate::perf_fields!("keyed_mutex_acquire_ms": outcome.keyed_mutex_acquire_ms,
+                    "open_shared_ms": outcome.open_shared_ms,
+                    "fence_wait_ms": outcome.fence_wait_ms,
+                    "copy_call_ms": outcome.copy_call_ms,
+                    "copy_ms": outcome.copy_ms,
+                    "present_waitable_ms": outcome.present_waitable_ms,
+                    "present_call_ms": outcome.present_call_ms,
+                    "present_ms": outcome.present_ms)
+                .into_safe_value()
+            })),
+        );
         // One compact line, with the same named fields as the perf event.
-        let details: serde_json::Map<String, serde_json::Value> = fields
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), value.clone()))
-            .collect();
-        crate::logger::log(format!(
-            "[native-video] startup timeline {}",
-            serde_json::Value::Object(details)
-        ));
-        crate::perf::event("native_presenter", "startup_timeline", None, 0, &fields);
+        crate::log!("[native-video] startup timeline {}", fields.json_text());
+        crate::perf_event!("native_presenter", "startup_timeline", fields);
     }
 }
 

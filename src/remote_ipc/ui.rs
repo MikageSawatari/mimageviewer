@@ -1172,10 +1172,11 @@ impl crate::app::App {
                 // The old worker may finish its drain and a new client may acquire between UI
                 // frames. In that case local control was never observable: keep the singleton AI
                 // barrier held and do not enqueue a stale local-view reload under the new owner.
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: coalesced control return into reacquire generation={} acquisition_sequence={}",
-                    snapshot.generation, snapshot.acquisition_sequence
-                ));
+                    snapshot.generation,
+                    snapshot.acquisition_sequence
+                );
             } else {
                 if let Some(lease) = self.remote_session_ui.local_ai_lease.take() {
                     self.release_local_ai_remote_barrier(lease.resume_video_upscale);
@@ -1209,16 +1210,17 @@ impl crate::app::App {
             self.resolve_book_video_append_confirmation(ctx, false);
             let (media, slideshow, animations, continuous) =
                 self.pause_local_progress_for_remote_session();
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: local playback paused on session acquire media={media} slideshow={slideshow} animations={animations} continuous_pending={continuous}"
-            ));
+            );
             let mut resume_video_upscale = self.begin_local_ai_remote_barrier(ctx);
             if let Some(previous) = self.remote_session_ui.local_ai_lease.take() {
                 resume_video_upscale |= previous.resume_video_upscale;
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: local AI barrier carried across reacquire old_acquisition_sequence={} new_acquisition_sequence={}",
-                    previous.acquisition_sequence, snapshot.acquisition_sequence
-                ));
+                    previous.acquisition_sequence,
+                    snapshot.acquisition_sequence
+                );
             }
             self.remote_session_ui.local_ai_lease = Some(RemoteLocalAiLease {
                 acquisition_sequence: snapshot.acquisition_sequence,
@@ -1283,19 +1285,19 @@ impl crate::app::App {
                     handle.finish_acquire(snapshot.generation);
                 }
                 RemoteAcquireBarrierDecision::AbortCloseFailure => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: acquire_barrier_close_failed generation={} state={close_state:?}",
                         snapshot.generation
-                    ));
+                    );
                     handle.abort_acquire_barrier(snapshot.generation);
                 }
                 RemoteAcquireBarrierDecision::AbortTimeout => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: acquire_barrier_timeout generation={} elapsed_ms={} blockers={} close_state={close_state:?} composition_editor_ready={composition_editor_ready}",
                         snapshot.generation,
                         elapsed.as_millis(),
                         barrier.blocker_summary()
-                    ));
+                    );
                     handle.abort_acquire_barrier(snapshot.generation);
                 }
                 RemoteAcquireBarrierDecision::Wait
@@ -1304,12 +1306,12 @@ impl crate::app::App {
                         .acquire_barrier_diagnostics
                         .should_log(snapshot.generation, elapsed) =>
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: acquire_barrier_wait generation={} elapsed_ms={} blockers={} close_state={close_state:?} composition_editor_ready={composition_editor_ready}",
                         snapshot.generation,
                         elapsed.as_millis(),
                         barrier.blocker_summary()
-                    ));
+                    );
                 }
                 RemoteAcquireBarrierDecision::Wait => {}
             }
@@ -1543,9 +1545,7 @@ impl crate::app::App {
         code: VideoStreamErrorCode,
         message: String,
     ) {
-        crate::logger::log(format!(
-            "[remote-video] open failed: code={code:?} detail={message:?}"
-        ));
+        crate::log!("[remote-video] open failed: code={code:?} detail={message:?}");
         if let Some(player) = opening.player.as_ref() {
             player.set_playing(false);
         }
@@ -1664,7 +1664,7 @@ impl crate::app::App {
                 if let Some(handle) = self.remote_session_ui.handle.as_ref() {
                     handle.clear_video_stream(Some(streaming.session.id().0));
                 }
-                crate::logger::log(format!("remote-stream session stopped: {reason}"));
+                crate::log!("remote-stream session stopped: {reason}");
             }
         }
     }
@@ -2108,9 +2108,8 @@ impl crate::app::App {
                         pending.key(),
                         crate::book_resume_key::BookResumeKey::ArchiveLevel { .. }
                     ) {
-                        crate::logger::log(
+                        crate::log!(
                             "remote_ipc: inner book resume read unavailable without writer"
-                                .to_owned(),
                         );
                         pending.complete_position(None);
                         continue;
@@ -2159,10 +2158,7 @@ impl crate::app::App {
                     pending.claimed.complete_position(reply.position)
                 }
                 Ok(reply) => {
-                    crate::logger::log(format!(
-                        "remote_ipc: fenced resume read failed: {:?}",
-                        reply.status
-                    ));
+                    crate::log!("remote_ipc: fenced resume read failed: {:?}", reply.status);
                     pending.claimed.complete_position(None);
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -2253,7 +2249,7 @@ impl crate::app::App {
                 RemoteWriteResponse::Success(RemoteWriteResult::applied())
             }
             Err(error) => {
-                crate::logger::log(format!("remote_ipc: shift reset failed: {error}"));
+                crate::log!("remote_ipc: shift reset failed: {error}");
                 self.show_feedback_warning(format!("見開き調整を保存できませんでした: {error}"));
                 write_error(
                     RemoteWriteErrorCode::PersistenceFailed,
@@ -2773,9 +2769,7 @@ impl crate::app::App {
                     return;
                 }
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "remote_ipc: settings-family write admission failed: {error}"
-                    ));
+                    crate::log!("remote_ipc: settings-family write admission failed: {error}");
                     pending.complete(UiWriteOutcome::Write(write_error(
                         RemoteWriteErrorCode::PersistenceFailed,
                         "設定の保存準備に失敗しました",
@@ -2880,9 +2874,7 @@ impl crate::app::App {
                         .push(PendingRemoteReadingWrite::ShiftClear { sequence, pending });
                 }
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "remote_ipc: shift reset admission failed: {error}"
-                    ));
+                    crate::log!("remote_ipc: shift reset admission failed: {error}");
                     pending.complete(UiWriteOutcome::Write(write_error(
                         RemoteWriteErrorCode::PersistenceFailed,
                         "見開き調整の解除を保存できませんでした",
@@ -3254,17 +3246,17 @@ impl crate::app::App {
             defaults,
         ) {
             Ok(()) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: UI write applied kind=set_spread duration_ms={:.1}",
                     started.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 RemoteWriteResponse::Success(RemoteWriteResult::applied())
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: UI write failed kind=set_spread duration_ms={:.1} error={error}",
                     started.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 write_error(
                     RemoteWriteErrorCode::PersistenceFailed,
                     "spread.db への保存に失敗しました",
@@ -3298,17 +3290,17 @@ impl crate::app::App {
             core_final_cover_spread_preference(preference),
         ) {
             Ok(()) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: UI write applied kind=set_final_cover_spread_preference duration_ms={:.1}",
                     started.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 RemoteWriteResponse::Success(RemoteWriteResult::applied())
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: UI write failed kind=set_final_cover_spread_preference duration_ms={:.1} error={error}",
                     started.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 write_error(
                     RemoteWriteErrorCode::PersistenceFailed,
                     "spread.db への保存に失敗しました",
@@ -3360,17 +3352,17 @@ impl crate::app::App {
             });
         match result {
             Ok(()) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: UI write applied kind=set_singleton_spread_placement_preference duration_ms={:.1}",
                     started.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 RemoteWriteResponse::Success(RemoteWriteResult::applied())
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: UI write failed kind=set_singleton_spread_placement_preference duration_ms={:.1} error={error}",
                     started.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
                 write_error(
                     RemoteWriteErrorCode::PersistenceFailed,
                     "spread.db への保存に失敗しました",
@@ -3423,7 +3415,7 @@ impl crate::app::App {
         match result {
             Ok(()) => RemoteWriteResponse::Success(RemoteWriteResult::applied()),
             Err(error) => {
-                crate::logger::log(format!("remote_ipc: page-alone write failed: {error}"));
+                crate::log!("remote_ipc: page-alone write failed: {error}");
                 write_error(
                     RemoteWriteErrorCode::PersistenceFailed,
                     "spread.db への保存に失敗しました",
@@ -3537,7 +3529,7 @@ impl crate::app::App {
             "remote",
             None,
         ) {
-            crate::logger::log(format!("remote_ipc: rating write failed: {error}"));
+            crate::log!("remote_ipc: rating write failed: {error}");
             return write_error(
                 RemoteWriteErrorCode::PersistenceFailed,
                 "rating.db への保存に失敗しました",
@@ -3749,7 +3741,7 @@ impl crate::app::App {
             crate::view_trim_db::ViewTrimBookLoad::Invalid(_)
                 | crate::view_trim_db::ViewTrimBookLoad::Error(_)
         ) {
-            crate::logger::log(format!("remote_ipc: view trim read failed: {loaded:?}"));
+            crate::log!("remote_ipc: view trim read failed: {loaded:?}");
             self.show_feedback_toast(
                 "表示トリムの設定を読み込めないため、トリムなしで表示しています".into(),
             );
@@ -3796,7 +3788,7 @@ impl crate::app::App {
             state.book_settings = state.book_settings.with_spread_separate(separate);
         }
         if let Err(error) = db.set_book_state(&key.exact, key.fallback.as_deref(), state) {
-            crate::logger::log(format!("remote_ipc: view trim write failed: {error}"));
+            crate::log!("remote_ipc: view trim write failed: {error}");
             return write_error(
                 RemoteWriteErrorCode::PersistenceFailed,
                 "view_trim.db への保存に失敗しました",
@@ -3945,9 +3937,9 @@ impl crate::app::App {
                     result: Err(error), ..
                 },
             ) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: bookmark service request failed request_id={request_id} error={error}"
-                ));
+                );
                 (
                     write_error(
                         RemoteWriteErrorCode::PersistenceFailed,
@@ -4101,7 +4093,7 @@ impl crate::app::App {
             // 失敗はダイアログが開いていたかに関わらず、完了した時点で 1 度だけ残す。
             // 署名鍵が回っていないという事実は、利用者がその瞬間を見ていなくても記録が要る。
             if let Err(error) = &result {
-                crate::logger::log(format!("remote_ipc: logout-all failed: {error}"));
+                crate::log!("remote_ipc: logout-all failed: {error}");
             }
             let disconnect_local = self.remote_session_ui.session_logout.finish(result);
             if disconnect_local && let Some(handle) = self.remote_session_ui.handle.as_ref() {
@@ -4827,13 +4819,13 @@ impl crate::app::App {
                 {
                     miv_startup::record_detail(
                         "initial-navigation.remote-return",
-                        "default-target-redispatch-timeline-only",
+                        crate::safe_format!("default-target-redispatch-timeline-only"),
                     );
                     self.default_startup_target_pending = true;
                 }
             }
         }
-        crate::logger::log("remote_ipc: local control restored; current view reload requested");
+        crate::log!("remote_ipc: local control restored; current view reload requested");
     }
 }
 

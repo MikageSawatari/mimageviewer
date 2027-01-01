@@ -28,6 +28,7 @@ fn transcript_result_logging_uses_counts_without_private_text() {
     )));
     assert_eq!(result_summary(&result), (1, "none"));
     let line = request_log_line("get_transcript", Instant::now(), &result);
+    let line = line.as_str();
     assert!(line.contains("tool=get_transcript") && line.contains("count=1"));
     assert!(!line.contains("private"));
 }

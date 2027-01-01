@@ -200,7 +200,10 @@ fn create_gui_assets(
     diagnostics: Option<&std::sync::mpsc::Sender<persistence::Command>>,
 ) -> Arc<Assets> {
     project::create_assets(font).unwrap_or_else(|error| {
-        persistence::log(diagnostics, error);
+        persistence::log(
+            diagnostics,
+            mimageviewer_safe_log::safe_format!("フォントを読み込めません: {error}"),
+        );
         Arc::new(Assets::default())
     })
 }
@@ -212,7 +215,7 @@ fn report_gui_result(
     if let Err(error) = result {
         persistence::log(
             diagnostics,
-            format!("音楽ビデオエディタを起動できません: {error}"),
+            mimageviewer_safe_log::safe_format!("音楽ビデオエディタを起動できません: {error}"),
         );
     }
 }
@@ -245,7 +248,7 @@ fn run_gui() -> eframe::Result {
     if let Some(services) = &services {
         std::panic::set_hook(Box::new(persistence::panic_hook(services.tx.clone())));
         let _ = services.tx.send(persistence::Command::Log(
-            "音楽ビデオエディタを起動します".into(),
+            mimageviewer_safe_log::safe_format!("音楽ビデオエディタを起動します"),
         ));
     }
     let font = project::load_default_font();

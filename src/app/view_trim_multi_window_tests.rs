@@ -29,7 +29,7 @@ impl TrimFixture {
         install_folder(&mut app, &book);
         app.view_trim_book_preference = ViewTrimBookPreference::Manual;
         app.view_trim_book_settings.enabled = enabled;
-        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+        app.mark_current_view_trim_pending_for_test();
         app.persist_pending_view_trim_state();
         let mut fixture = Self {
             app,
@@ -126,7 +126,7 @@ fn draft_page(app: &mut App, idx: usize, edit: impl FnOnce(&mut ViewTrimMargins)
         .insert(idx, ViewTrimPageOverride::from_margins(margins));
     app.view_trim_dirty_page_overrides.insert(idx);
     app.sync_prepared_page_edit_key_for_idx(idx);
-    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    app.mark_current_view_trim_pending_for_test();
 }
 
 fn edit_page(app: &mut App, idx: usize, edit: impl FnOnce(&mut ViewTrimMargins)) {
@@ -136,7 +136,7 @@ fn edit_page(app: &mut App, idx: usize, edit: impl FnOnce(&mut ViewTrimMargins))
 
 fn edit_book(app: &mut App, edit: impl FnOnce(&mut ViewTrimMargins)) {
     edit(&mut app.view_trim_book_settings.single);
-    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    app.mark_current_view_trim_pending_for_test();
     app.persist_pending_view_trim_state();
 }
 

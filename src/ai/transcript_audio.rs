@@ -328,21 +328,17 @@ impl PreparedAudio {
         })();
         let elapsed = started.elapsed();
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "transcript",
                 "extract",
-                None,
-                0,
-                &[
-                    (
-                        "audio_duration_ms",
-                        serde_json::json!(sink.samples * 1000 / SAMPLE_RATE as u64),
-                    ),
-                    ("pcm_samples", serde_json::json!(sink.samples)),
-                    ("elapsed_s", serde_json::json!(elapsed.as_secs_f64())),
-                    ("elapsed_ms", serde_json::json!(elapsed.as_millis() as u64)),
-                    ("ok", serde_json::json!(result.is_ok())),
-                ],
+                seq = 0,
+                {
+                    "audio_duration_ms": sink.samples * 1000 / SAMPLE_RATE as u64,
+                    "pcm_samples": sink.samples,
+                    "elapsed_s": elapsed.as_secs_f64(),
+                    "elapsed_ms": elapsed.as_millis() as u64,
+                    "ok": result.is_ok(),
+                },
             );
         }
         result?;

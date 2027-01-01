@@ -146,7 +146,7 @@ impl App {
                         (String::new(), false)
                     }
                     RecipeSave::Failed { reason } => {
-                        crate::logger::log(format!("loop_anim: recipe save failed: {reason}"));
+                        crate::log!("loop_anim: recipe save failed: {reason}");
                         ("書き出しました。構成を保存できなかったため、このファイルからは開き直せません".into(), true)
                     }
                 };
@@ -162,7 +162,7 @@ impl App {
                 (None, String::new(), false)
             }
             LoopAnimExportOutcome::Failed(ExportFailure::Failed(reason)) => {
-                crate::logger::log(format!("loop_anim: export failed: {reason}"));
+                crate::log!("loop_anim: export failed: {reason}");
                 (None, reason, true)
             }
         };
@@ -448,7 +448,7 @@ impl App {
                 if reason.is_empty() {
                     return;
                 }
-                crate::logger::log(format!("loop_anim: cannot start export: {reason}"));
+                crate::log!("loop_anim: cannot start export: {reason}");
                 self.show_feedback_error(reason.clone());
                 let temporary = book_output && self.book_export_refusal() == Some(reason.as_str());
                 if !temporary && let LoopAnimPhase::ExportDialog { dialog, .. } = &mut session.phase

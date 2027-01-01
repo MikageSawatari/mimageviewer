@@ -143,12 +143,13 @@ impl PlaneFrameRenderer {
         );
         let submission = queue.submit(Some(encoder.finish()));
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "plane_view",
                 "export_draw",
-                None,
-                0,
-                &[("ms", (started.elapsed().as_secs_f64() * 1000.).into())],
+                seq = 0,
+                {
+                    "ms": (started.elapsed().as_secs_f64() * 1000.),
+                },
             );
         }
         let started = crate::perf::is_enabled().then(std::time::Instant::now);
@@ -180,13 +181,7 @@ impl PlaneFrameRenderer {
         drop(mapped);
         self.buffer.unmap();
         if let Some(started) = started {
-            crate::perf::event(
-                "plane_view",
-                "readback",
-                None,
-                0,
-                &[("ms", (started.elapsed().as_secs_f64() * 1000.).into())],
-            );
+            crate::perf_event!("plane_view", "readback", seq = 0, {"ms": (started.elapsed().as_secs_f64() * 1000.)});
         }
         Ok(rgba)
     }

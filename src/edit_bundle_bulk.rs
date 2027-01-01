@@ -830,9 +830,7 @@ impl App {
                 continue;
             };
             let Some(page_key) = self.page_path_key(idx) else {
-                crate::logger::log(format!(
-                    "edit_bundle_bulk: page target has no page key idx={idx}"
-                ));
+                crate::log!("edit_bundle_bulk: page target has no page key idx={idx}");
                 continue;
             };
             let display_label = item.name().into_owned();
@@ -1091,20 +1089,19 @@ impl App {
                 })
             });
             if let Err(error) = result {
-                crate::logger::log(format!(
+                crate::log!(
                     "edit_bundle_bulk: exit drain failed key={} label={} error={error}",
-                    target.page_key, target.display_label
-                ));
+                    target.page_key,
+                    target.display_label
+                );
             }
         })
         .is_err()
         {
-            crate::logger::log(
-                "edit_bundle_bulk: worker disconnected during exit drain".to_string(),
-            );
+            crate::log!("edit_bundle_bulk: worker disconnected during exit drain");
         }
         if thread.take().is_some_and(|thread| thread.join().is_err()) {
-            crate::logger::log("edit_bundle_bulk: worker panicked during exit".to_string());
+            crate::log!("edit_bundle_bulk: worker panicked during exit");
         }
     }
 }
@@ -1246,10 +1243,11 @@ impl App {
                 if run.first_failure.is_none() {
                     run.first_failure = Some(detail.clone());
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "edit_bundle_bulk: item failed key={} label={} error={error}",
-                    target.page_key, target.display_label
-                ));
+                    target.page_key,
+                    target.display_label
+                );
             }
         }
     }

@@ -825,29 +825,17 @@ impl SimilarIndexManager {
                 let cpu_started = perf_started.and_then(|_| current_thread_cpu_100ns());
                 let trace_id = perf_started.map_or(0, |_| next_similar_query_trace_id());
                 if perf_started.is_some() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "similar_item",
                         "start",
-                        Some(&query_key),
-                        trace_id,
-                        &[
-                            (
-                                "scope_revision",
-                                serde_json::Value::from(stamp.scope_revision),
-                            ),
-                            (
-                                "publication_revision",
-                                serde_json::Value::from(stamp.publication_revision),
-                            ),
-                            (
-                                "snapshot_records",
-                                serde_json::Value::from(index.record_count() as u64),
-                            ),
-                            (
-                                "priority",
-                                serde_json::Value::from(current_thread_priority()),
-                            ),
-                        ],
+                        optional_key = Some(&query_key),
+                        seq = trace_id,
+                        {
+                            "scope_revision": stamp.scope_revision,
+                            "publication_revision": stamp.publication_revision,
+                            "snapshot_records": index.record_count() as u64,
+                            "priority": current_thread_priority(),
+                        },
                     );
                 }
                 #[cfg(test)]
@@ -874,37 +862,22 @@ impl SimilarIndexManager {
                     let cpu_ms = cpu_started
                         .zip(current_thread_cpu_100ns())
                         .map(|(before, after)| after.saturating_sub(before) as f64 / 10_000.0);
-                    crate::perf::event(
+                    crate::perf_event!(
                         "similar_item",
                         "end",
-                        Some(&query_key),
-                        trace_id,
-                        &[
-                            (
-                                "scope_revision",
-                                serde_json::Value::from(stamp.scope_revision),
-                            ),
-                            (
-                                "publication_revision",
-                                serde_json::Value::from(stamp.publication_revision),
-                            ),
-                            (
-                                "wall_ms",
-                                serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            (
-                                "thread_cpu_ms",
-                                cpu_ms.map_or(serde_json::Value::Null, serde_json::Value::from),
-                            ),
-                            (
-                                "priority",
-                                serde_json::Value::from(current_thread_priority()),
-                            ),
-                            ("active", serde_json::Value::from(active)),
-                            ("stale", serde_json::Value::from(!active)),
-                            ("terminal", serde_json::Value::from(terminal)),
-                            ("hit_count", serde_json::Value::from(hit_count as u64)),
-                        ],
+                        optional_key = Some(&query_key),
+                        seq = trace_id,
+                        {
+                            "scope_revision": stamp.scope_revision,
+                            "publication_revision": stamp.publication_revision,
+                            "wall_ms": started.elapsed().as_secs_f64() * 1000.0,
+                            "thread_cpu_ms": cpu_ms,
+                            "priority": current_thread_priority(),
+                            "active": active,
+                            "stale": !active,
+                            "terminal": terminal,
+                            "hit_count": hit_count as u64,
+                        },
                     );
                 }
                 #[cfg(test)]
@@ -1024,7 +997,7 @@ fn repair_page_order_if_stale(db: &SimilarDb) {
     let stored = match db.page_order_version() {
         Ok(version) => version,
         Err(error) => {
-            crate::logger::log(format!("similar page order version unreadable: {error}"));
+            crate::log!("similar page order version unreadable: {error}");
             return;
         }
     };
@@ -1035,11 +1008,11 @@ fn repair_page_order_if_stale(db: &SimilarDb) {
     match db.renumber_container_pages(crate::similar_db::PAGE_ORDER_VERSION, |left, right| {
         compare_book_pages(left, right)
     }) {
-        Ok(containers) => crate::logger::log(format!(
+        Ok(containers) => crate::log!(
             "similar page order repaired: containers={containers} from_version={stored} elapsed_ms={:.1}",
             started.elapsed().as_secs_f64() * 1000.0
-        )),
-        Err(error) => crate::logger::log(format!("similar page order repair failed: {error}")),
+        ),
+        Err(error) => crate::log!("similar page order repair failed: {error}"),
     }
 }
 
@@ -1525,9 +1498,9 @@ impl ReconcileRunTelemetry {
         page_order_elapsed: Duration,
         memory_load_elapsed_us: u64,
         ack_elapsed: Duration,
-    ) -> String {
+    ) -> mimageviewer_safe_log::SafeText {
         // The eager memory load overlaps cleanup and the ack wait; these are not additive.
-        format!(
+        crate::safe_format!(
             "similar reconcile reused initial: skipped=true cleanup_ms={:.1} page_order_ms={:.1} memory_ms={:.1} ack_ms={:.1}",
             self.reused_cleanup_time.snapshot().total_us as f64 / 1000.0,
             page_order_elapsed.as_secs_f64() * 1000.0,
@@ -1536,21 +1509,24 @@ impl ReconcileRunTelemetry {
         )
     }
 
-    fn prefix(&self) -> String {
-        format!(
+    fn prefix(&self) -> mimageviewer_safe_log::SafeText {
+        crate::safe_format!(
             "job={}:{} kind={} reason={}",
-            self.config_epoch, self.start_event_seq, self.kind, self.reason
+            self.config_epoch,
+            self.start_event_seq,
+            self.kind,
+            self.reason
         )
     }
 
     fn log_start(&self, roots: usize, dirty_scopes: usize, purge_roots: usize) {
-        crate::logger::log(format!(
+        crate::log!(
             "similar reconcile start: {} roots={} dirty_scopes={} purge_roots={}",
             self.prefix(),
             roots,
             dirty_scopes,
             purge_roots,
-        ));
+        );
     }
 
     fn log_phase(&self, phase: &'static str, report: Option<&IndexReport>) {
@@ -1561,7 +1537,7 @@ impl ReconcileRunTelemetry {
             .push(phase);
         let empty_report = IndexReport::default();
         let report = report.unwrap_or(&empty_report);
-        crate::logger::log(format!(
+        crate::log!(
             "similar reconcile phase: {} phase={} elapsed_ms={} processed={} discovered={} unchanged={} indexed={} removed={}",
             self.prefix(),
             phase,
@@ -1571,7 +1547,7 @@ impl ReconcileRunTelemetry {
             report.unchanged,
             report.indexed,
             report.removed,
-        ));
+        );
     }
 
     fn claim_progress_log(&self, elapsed_ms: u64) -> bool {
@@ -1602,7 +1578,7 @@ impl ReconcileRunTelemetry {
             return;
         }
         let work = self.work.snapshot();
-        crate::logger::log(format!(
+        crate::log!(
             "similar reconcile progress: {} phase=scanning elapsed_ms={} processed={} discovered={} unchanged={} indexed={} work_dirs={} dir_entries={} loose={} image_books={} image_book_pages={} zips={} zip_pages={} pdfs={} pdf_pages={}",
             self.prefix(),
             elapsed_ms,
@@ -1619,7 +1595,7 @@ impl ReconcileRunTelemetry {
             work.zip_pages,
             work.pdf_containers,
             work.pdf_pages,
-        ));
+        );
     }
 
     #[cfg(test)]
@@ -1641,7 +1617,7 @@ impl ReconcileRunTelemetry {
             return;
         }
         let work = self.work.snapshot();
-        crate::logger::log(format!(
+        crate::log!(
             "similar reconcile terminal: {} terminal={} elapsed_ms={} processed={} discovered={} unchanged={} indexed={} removed={} containers_completed={} io_failures={} decode_failures={} work_dirs={} dir_entries={} loose={} image_books={} image_book_pages={} zips={} zip_pages={} pdfs={} pdf_pages={}",
             self.prefix(),
             terminal,
@@ -1663,10 +1639,10 @@ impl ReconcileRunTelemetry {
             work.zip_pages,
             work.pdf_containers,
             work.pdf_pages,
-        ));
+        );
         // total_ms is accumulated worker time and may exceed job wall time; max_ms is the
         // slowest completed operation in that category.
-        crate::logger::log(format!(
+        crate::log!(
             "similar reconcile work timing: {} terminal={} directory_ops={} directory_total_ms={} directory_max_ms={} loose_ops={} loose_total_ms={} loose_max_ms={} image_book_ops={} image_book_total_ms={} image_book_max_ms={} zip_ops={} zip_total_ms={} zip_max_ms={} pdf_ops={} pdf_total_ms={} pdf_max_ms={}",
             self.prefix(),
             terminal,
@@ -1685,7 +1661,7 @@ impl ReconcileRunTelemetry {
             work.pdf_time.operations,
             work.pdf_time.total_us / 1_000,
             work.pdf_time.max_us / 1_000,
-        ));
+        );
     }
 }
 
@@ -2128,16 +2104,16 @@ impl BookQueryRuntime<Arc<BookQuery>> for SchedulerBookQueryRuntime {
         let cpu_started = perf_started.and_then(|_| current_thread_cpu_100ns());
         let trace_id = perf_started.map_or(0, |_| next_similar_query_trace_id());
         if perf_started.is_some() {
-            crate::perf::event(
-                "similar_book",
-                "start",
-                Some(request.container_key()),
-                trace_id,
-                &[(
-                    "priority",
-                    serde_json::Value::from(current_thread_priority()),
-                )],
-            );
+            {
+                let fields = crate::perf_fields!(    "priority": current_thread_priority());
+                crate::perf_event!(
+                    "similar_book",
+                    "start",
+                    optional_key = Some(request.container_key()),
+                    seq = trace_id,
+                    fields
+                )
+            };
         }
         let SchedulerBookQueryObservation { terminal, stats } =
             self.execute_inner(&request, Arc::clone(&cancel), perf_started.is_some());
@@ -2147,73 +2123,31 @@ impl BookQueryRuntime<Arc<BookQuery>> for SchedulerBookQueryRuntime {
             let cpu_ms = cpu_started
                 .zip(current_thread_cpu_100ns())
                 .map(|(before, after)| after.saturating_sub(before) as f64 / 10_000.0);
-            crate::perf::event(
+            crate::perf_event!(
                 "similar_book",
                 "end",
-                Some(request.container_key()),
-                trace_id,
-                &[
-                    (
-                        "wall_ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "thread_cpu_ms",
-                        cpu_ms.map_or(serde_json::Value::Null, serde_json::Value::from),
-                    ),
-                    (
-                        "priority",
-                        serde_json::Value::from(current_thread_priority()),
-                    ),
-                    ("cancelled", serde_json::Value::from(cancelled)),
-                    ("active", serde_json::Value::from(!cancelled)),
-                    ("stale", serde_json::Value::from(cancelled)),
-                    (
-                        "terminal",
-                        serde_json::Value::from(book_query_terminal_label(&terminal)),
-                    ),
-                    ("hit_count", serde_json::Value::from(hit_count as u64)),
-                    (
-                        "override_count",
-                        serde_json::Value::from(override_count as u64),
-                    ),
-                    (
-                        "origin_page_count",
-                        serde_json::Value::from(stats.origin_page_count),
-                    ),
-                    (
-                        "origin_unique_signature_count",
-                        serde_json::Value::from(stats.origin_unique_signature_count),
-                    ),
-                    (
-                        "candidate_book_count_discovered",
-                        serde_json::Value::from(stats.candidate_book_count_discovered),
-                    ),
-                    (
-                        "candidate_book_count_retained",
-                        serde_json::Value::from(stats.candidate_book_count_retained),
-                    ),
-                    (
-                        "retained_candidate_page_count",
-                        serde_json::Value::from(stats.retained_candidate_page_count),
-                    ),
-                    (
-                        "origin_neighborhood_lookup_count",
-                        serde_json::Value::from(stats.origin_neighborhood_lookup_count),
-                    ),
-                    (
-                        "candidate_neighborhood_lookup_count",
-                        serde_json::Value::from(stats.candidate_neighborhood_lookup_count),
-                    ),
-                    (
-                        "origin_discovery_ms",
-                        book_query_elapsed_ms(stats.origin_discovery_elapsed),
-                    ),
-                    (
-                        "candidate_verification_ms",
-                        book_query_elapsed_ms(stats.candidate_verification_elapsed),
-                    ),
-                ],
+                optional_key = Some(request.container_key()),
+                seq = trace_id,
+                {
+                    "wall_ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "thread_cpu_ms": cpu_ms,
+                    "priority": current_thread_priority(),
+                    "cancelled": cancelled,
+                    "active": !cancelled,
+                    "stale": cancelled,
+                    "terminal": book_query_terminal_label(&terminal),
+                    "hit_count": hit_count as u64,
+                    "override_count": override_count as u64,
+                    "origin_page_count": stats.origin_page_count,
+                    "origin_unique_signature_count": stats.origin_unique_signature_count,
+                    "candidate_book_count_discovered": stats.candidate_book_count_discovered,
+                    "candidate_book_count_retained": stats.candidate_book_count_retained,
+                    "retained_candidate_page_count": stats.retained_candidate_page_count,
+                    "origin_neighborhood_lookup_count": stats.origin_neighborhood_lookup_count,
+                    "candidate_neighborhood_lookup_count": stats.candidate_neighborhood_lookup_count,
+                    "origin_discovery_ms": book_query_elapsed_ms(stats.origin_discovery_elapsed),
+                    "candidate_verification_ms": book_query_elapsed_ms(stats.candidate_verification_elapsed)
+                }
             );
         }
         terminal
@@ -2308,10 +2242,8 @@ impl SchedulerBookQueryRuntime {
     }
 }
 
-fn book_query_elapsed_ms(elapsed: Option<std::time::Duration>) -> serde_json::Value {
-    elapsed.map_or(serde_json::Value::Null, |elapsed| {
-        serde_json::Value::from(elapsed.as_secs_f64() * 1000.0)
-    })
+fn book_query_elapsed_ms(elapsed: Option<std::time::Duration>) -> Option<f64> {
+    elapsed.map(|elapsed| elapsed.as_secs_f64() * 1000.0)
 }
 
 fn item_query_terminal_label(query: &ItemQuery) -> &'static str {
@@ -2910,10 +2842,11 @@ impl SimilarIndexScheduler {
                     reason: FullReason::WatchRecovery,
                 });
                 if let Some(reason) = reason {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "similar watcher unavailable favorite={} root={} reason={reason}",
-                        registration.favorite_id, registration.root_key
-                    ));
+                        registration.favorite_id,
+                        registration.root_key
+                    );
                 }
             } else {
                 let recovering_gap = state
@@ -3222,7 +3155,7 @@ impl SimilarIndexScheduler {
                 && db
                     .scanned_once_matches(&fingerprint)
                     .unwrap_or_else(|error| {
-                        crate::logger::log(format!("similar scanned_once read failed: {error}"));
+                        crate::log!("similar scanned_once read failed: {error}");
                         false
                     })
                 && self
@@ -3511,23 +3444,20 @@ impl SimilarIndexScheduler {
 
             if completed_kind == CompletedReconcileKind::ScannedFull {
                 if let Err(error) = db.mark_scanned_once(&fingerprint) {
-                    crate::logger::log(format!("similar scanned_once write failed: {error}"));
+                    crate::log!("similar scanned_once write failed: {error}");
                 }
             }
             if reused_initial {
-                crate::logger::log(telemetry.reused_initial_log(
-                    page_order_elapsed,
-                    self.array.load_elapsed_us(),
-                    ack_elapsed,
-                ));
+                crate::log!(
+                    "{}",
+                    telemetry.reused_initial_log(
+                        page_order_elapsed,
+                        self.array.load_elapsed_us(),
+                        ack_elapsed,
+                    )
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
-                        "similar",
-                        "initial_scan_done",
-                        None,
-                        0,
-                        &[("skipped", serde_json::Value::from(true))],
-                    );
+                    crate::perf_event!("similar", "initial_scan_done", seq = 0, {"skipped": true});
                 }
             }
             let disposition = {
@@ -4368,7 +4298,7 @@ fn book_scan_pool() -> Option<&'static rayon::ThreadPool> {
         {
             Ok(pool) => Some(pool),
             Err(error) => {
-                crate::logger::log(format!("similar book scan pool: {error}"));
+                crate::log!("similar book scan pool: {error}");
                 None
             }
         }
@@ -4387,7 +4317,7 @@ pub(crate) fn lower_current_thread_priority() {
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
         };
         if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL).is_err() {
-            crate::logger::log("similar book scan: SetThreadPriority(BelowNormal) failed");
+            crate::log!("similar book scan: SetThreadPriority(BelowNormal) failed");
         }
     }
 }
@@ -5382,10 +5312,10 @@ fn run_delta_index_job(
                 active_scopes.push(DirtyScope::RemovedPrefix(path.clone()));
             }
             (DirtyScope::RootRepair(path), Ok(_)) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "similar delta observation incomplete: repair root is not a directory: {}",
                     path.display()
-                ));
+                );
                 let outcome = ScanJobOutcome {
                     report: IndexReport::default(),
                     prune_safe: false,
@@ -5408,10 +5338,10 @@ fn run_delta_index_job(
                 | DirtyScope::RootRepair(_),
                 Err(error),
             ) if error.kind() != std::io::ErrorKind::NotFound => {
-                crate::logger::log(format!(
+                crate::log!(
                     "similar delta observation incomplete for {}: {error}",
                     path.display()
-                ));
+                );
                 let outcome = ScanJobOutcome {
                     report: IndexReport::default(),
                     prune_safe: false,
@@ -5424,10 +5354,10 @@ fn run_delta_index_job(
                 return Ok(outcome);
             }
             (DirtyScope::RemovedPrefix(_), Err(error)) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "similar delta removal observation incomplete for {}: {error}",
                     path.display()
-                ));
+                );
                 let outcome = ScanJobOutcome {
                     report: IndexReport::default(),
                     prune_safe: false,
@@ -6979,10 +6909,12 @@ fn offer_thumbnail_raster_with_target_resolver(
         Ok(Some(prepared)) => prepared,
         Ok(None) => return crate::perf::stall::Timing::default(),
         Err(error) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "similar prefill {} failed for {}: {}",
-                error.stage, error.item_key, error.message
-            ));
+                error.stage,
+                error.item_key,
+                error.message
+            );
             return crate::perf::stall::Timing::default();
         }
     };
@@ -6990,10 +6922,10 @@ fn offer_thumbnail_raster_with_target_resolver(
     let result = store_offered_thumbnail_prefill(&db, &query_scope, &prepared);
     let db_timing = db_started.map(|at| at.finish()).unwrap_or_default();
     if let Err(error) = result {
-        crate::logger::log(format!(
+        crate::log!(
             "similar prefill write failed for {}: {error}",
             prepared.item.item_key
-        ));
+        );
     }
     db_timing
 }
@@ -7072,7 +7004,7 @@ mod tests {
         assert_eq!(telemetry.kind, "full");
         assert_eq!(telemetry.reason, "watch_recovery");
         assert_eq!(
-            telemetry.prefix(),
+            telemetry.prefix().as_str(),
             "job=7:41 kind=full reason=watch_recovery"
         );
         assert_eq!(ReconcileJobKind::Delta.label(), "delta");
@@ -10941,11 +10873,13 @@ mod tests {
             .reused_cleanup_time
             .observe(Duration::from_micros(1200));
         assert_eq!(
-            telemetry.reused_initial_log(
-                Duration::from_micros(300),
-                137_000,
-                Duration::from_micros(5000),
-            ),
+            telemetry
+                .reused_initial_log(
+                    Duration::from_micros(300),
+                    137_000,
+                    Duration::from_micros(5000),
+                )
+                .as_str(),
             "similar reconcile reused initial: skipped=true cleanup_ms=1.2 page_order_ms=0.3 memory_ms=137.0 ack_ms=5.0"
         );
     }

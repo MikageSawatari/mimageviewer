@@ -78,7 +78,7 @@ impl ComicDb {
         match serde_json::from_str::<Vec<AnnotationObject>>(&json) {
             Ok(objs) => Some(objs),
             Err(e) => {
-                crate::logger::log(format!("[comic] comic.db doc parse failed key={key}: {e}"));
+                crate::log!("[comic] comic.db doc parse failed key={key}: {e}");
                 None
             }
         }
@@ -89,9 +89,7 @@ impl ComicDb {
         Ok(json.and_then(|json| match serde_json::from_str(&json) {
             Ok(objects) => Some(objects),
             Err(error) => {
-                crate::logger::log(format!(
-                    "[comic] comic.db doc parse failed key={key}: {error}"
-                ));
+                crate::log!("[comic] comic.db doc parse failed key={key}: {error}");
                 None
             }
         }))

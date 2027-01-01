@@ -960,10 +960,11 @@ fn section1078_startup_notices_archive_context_retirement_cancels_without_siblin
                 "retired_owner_at_completion" => "archive_owner_context_closed",
                 _ => unreachable!(),
             };
-            let expected = format!(
+            let expected = crate::safe_format!(
                 "archive transition terminal reason={reason} source={}",
                 source.display()
-            );
+            )
+            .into_string();
             assert_eq!(
                 logs.iter()
                     .filter(|line| line.starts_with("archive transition terminal reason="))

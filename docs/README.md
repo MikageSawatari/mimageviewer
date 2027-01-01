@@ -9,6 +9,8 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [editor-files-1460-research.md](editor-files-1460-research.md) | §1.1460 PSD・CLIP STUDIO の .clip など、画像エディタのファイルを見る機能の調査 (未実装)。形式ごとの難しさ、ライブラリとライセンス、段階と手間、競合 |
+| [model-files-1461-research.md](model-files-1461-research.md) | §1.1461 VRM・.blend・GLB など、3D のファイルを見る機能の調査 (未実装)。描き方の比較 (自前 wgpu / Rust の部品 / WebView2 + three-vrm)、段階と手間、競合 |
 | [addon-removal-1445-plan.md](addon-removal-1445-plan.md) | §1.1445 追加モデル・編集用パック・TensorRT 部品・動画の途中データ等の削除と再導入。把握しているファイルだけを削除する共通処理、退避、リンク、予約削除の順序 |
 | [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) | §1.1212 キー・マウス・ジェスチャ・リング・パッドX+方向の全10画面共通化。候補と実行、3タブの設定、矢印優先、右クリックとの共通操作、互換性と更新履歴案。画面の対応は [ui-parity.md](input-assignment-1212/ui-parity.md)、修正記録は [stage5-fixes.md](input-assignment-1212/stage5-fixes.md)・[stage7-fixes.md](input-assignment-1212/stage7-fixes.md) |
 | [row-stars-1403-1404.md](row-stars-1403-1404.md) | §1.1403・§1.1404 削除・名前の変更の後に、ほかの行の★と回転を保つ。行の番号で持つ値の持ち主、当たった行だけの読み直し、読み取りに失敗した時、残る制限 |
@@ -36,6 +38,9 @@
 | [gpu-init-fallback-plan.md](gpu-init-fallback-plan.md) | §1.448 GPU 初期化と§12の§1.429 surface設定失敗。`--gpu-backend`、DX12 の FXC 固定、初回 device 作成だけの DX12 → Vulkan 有限選択、試行別診断と起動中だけの Error 保存。報告環境の原因や改善は未確認 |
 | [render-init-failure-report-plan.md](render-init-failure-report-plan.md) | §1.428 run_nativeのErr終了。watchdog休止・原因連鎖の記録・cleanup・終了flush後のnative通知、script自動実行時の表示抑止と検証記録。初回rootのsurface設定失敗は§1.429でErrへ接続し、起動後のsurface失敗とuncaptured-error handlerは従来のpanicを維持 |
 | [detached-snapshot-reader-plan.md](detached-snapshot-reader-plan.md) | 2026-10-15利用者採択はC1だけ。独立reader／promote後の受動更新を停止、能動Operation／BookAppend系の由来は要求・保留・完了・restartまで既存cause型で保持。整理完了もOperationへ接続。関連970件成功、fmt・通常／portable check成功。full一回は音声pumpの1件失敗・単独では成功、vendor gate未実施。実装・検証記録は§9。linked中は変更なし。案Aは履歴・source／main-owner境界だけ参照、C2／C3は今回対象外 |
+| [dev-policy.md](dev-policy.md) | **設計・不具合修正・保存データの変更・報告の方針の全文**。CLAUDE.md と AGENTS.md の要約の正本。不具合修正の原則、状態の組み合わせを減らす、まれな失敗の割り切り、退行の相談、観測の出どころ、リリース済みデータの移行、detached の凍結 |
+| [model-roles.md](model-roles.md) | 担当とレビューの分担の正本 (ClaudeCode・Codex・agy)。モデルと effort、引き継ぎ、レビューの粒度、決めた経緯 |
+| [claude-code-notes.md](claude-code-notes.md) | ツール呼び出しが生テキストで漏れた時の対応と、「CLAUDE.md の〜節」の行き先の表 |
 | [coding-conventions.md](coding-conventions.md) | CLAUDE.md から分けたコーディング規約の全文。UI・ダイアログ・パネル・IME・スクロール・配色・並行処理・UI スレッドの I/O・グリフ・外部ツール向けテキストを触るとき |
 | [native-dependencies.md](native-dependencies.md) | CLAUDE.md から分けたネイティブ依存物の管理。vendor/ の復旧、PDFium・ONNX Runtime・Susie・FFmpeg・LibRaw・VST3 bridge の更新やビルド |
 | [release-checklist.md](release-checklist.md) | **リリース手順チェックリストの正本**と配布形態。リリース作業を始めるときに最初に全部読む |
@@ -55,6 +60,7 @@
 | [section373-book-append-undo-plan.md](section373-book-append-undo-plan.md) | §1.373 R7実装・独立ACCEPT、通常rescanの選択復元退行も修正済み（§7.10）。同じAppend workerで画像作成前に八storeを初期化し、copy report値のcache採用を撤去。ごみ箱Undo・UndoAppend限定排他は維持。Refresh cursorは受理済みhydrationで一度だけ優先解決し、★固定の物理子の復元資格と起動復元資格を分離。最終targeted279実行／237件、fmt・通常／portable check・確認用build成功。full最終完走一回は13,493成功／0失敗／既存ignored63件。追加findingによる中断一回は成功証拠に含めない |
 | [everything-search-plan.md](everything-search-plan.md) | §1.374 Everythingファイル名検索。Stage1履歴と§14の実装台帳、直接IPCの公式wire根拠、単一Search owner/完了採用/main modal、raw10,000件、Root/PhysicalChild帰路、Ctrl+R、PDF prerequisite。実装中・自動gate/独立レビュー/実機確認待ち |
 | [async-log-writer-plan.md](async-log-writer-plan.md) | §1.356 通常／perfの同期ログI/OによるUI・stderr reader停止。単一writer、有界queue・欠落、重要診断、終了flush、診断ZIP workerの完了barrier、解析gateの保存証明／判定不能。2026-10-09利用者決定済み・実装／検証記録 |
+| [log-privacy-1372-plan.md](log-privacy-1372-plan.md) | §1.1372 ログにファイル名・フォルダ名などを書かない設計 (段 A〜C は v6.11 の master に入った)。専用のマクロで、引数を型ごとに、そのまま書くか番号にするかを決める。ログの置き場所・古いログ・zip・子 process・Remote の扱い |
 | [details-name-color-plan.md](details-name-color-plan.md) | 詳細一覧の名前色。フォルダ黄系・六分類、標準カスタム/強め固定、選択/チェック共通色、切り取り不透明と設定保存・検証 |
 | [raw-libraw-plan.md](raw-libraw-plan.md) | RAW の内蔵現像、プレビュー差し替え・編集 gate・Remote・設定・配布を触るとき |
 | [libraw-source-distribution.md](libraw-source-distribution.md) | LibRaw の対応ソース・checksum・notice の準備と公開手順 |
@@ -309,10 +315,14 @@
 | [screenshot-howto.md](screenshot-howto.md) | 製品ページ用スクリーンショット手順 |
 | [e2e-smoke-test.md](e2e-smoke-test.md) | E2E スモークテストのチェックリスト |
 | [release-operations.md](release-operations.md) | **リリース運用メモ**。[release-checklist.md](release-checklist.md)「リリース手順チェックリスト」の補助。過去リリースで踏んだ落とし穴・判断基準・復旧手順 (stale core cache / 署名セッション切れ / タグ再打ち直し / FFmpeg LGPL ソース同一性 / ポータブル AV 誤検知 / 通常設定を使わない隔離 UI 検証 / 配布チャネル別の注意) を集約。別セッション / Codex への引き継ぎ用 |
+| [store-certification-notes.md](store-certification-notes.md) | **Microsoft Store の「認定の注意事項」の文**。版番号を書かない形で、申請のたびにそのまま貼る。 |
 | [development-build-and-test.md](development-build-and-test.md) | 開発中の `cargo check` / 絞り込みテスト / 軽量 core ビルドと、リリース前の全体テストゲートの使い分け |
 | [test-video-generation.md](test-video-generation.md) | `testimage/movie/test_*fps_*p_sync.mp4` (FFmpeg testsrc2 + sine ビープ) の再生成手順 |
 | [ui-snapshot-policy.md](ui-snapshot-policy.md) | egui_kittest によるスナップショットテストの運用方針 |
 | [ui-review-checklist.md](ui-review-checklist.md) | UI を変えたブランチのレビューで、画像を初見で読ませる手順と、切り替え・効く範囲・重ね表示のチェックリスト |
+| [ui-rules.md](ui-rules.md) | **2026-12-31 決定 (§1.1456)**。マウスの操作 (開くと付けるの分け方)・ダイアログの形 (大きさ・動かす・暗さ・Esc と Enter・ボタン)・共通の部品の決まりと、真似る手本の一覧。新しい画面を作る時・作り直す時・レビューの時に読む |
+| [ui-rules-inventory.md](ui-rules-inventory.md) | ui-rules.md の付録。2026-12-31 時点の窓 175 か所・マウスの動き・共通の部品の洗い出し (コードの読み) |
+| [ui-rules-proposal-1456.md](ui-rules-proposal-1456.md) | §1.1456 の利用者への質問と答え、CLAUDE.md・指示書・レビューへの入れ方、機械で見張るもの、定期の見回りの案 |
 | [dialog-stability-test-plan.md](dialog-stability-test-plan.md) | §1.1249 ダイアログが勝手に伸びる・動くのをまとめて拾う共通の検査。決まり、ケースの書き方、安全の決まり、例外と既知の不具合の扱い |
 | [dialog-stability-fix-1277.md](dialog-stability-fix-1277.md) | §1.1277 中央の窓の配置、部品と操作行の固定、初回サイズと倍率変更時の復元の設計 |
 | [ui-snapshot-gpu-investigation.md](ui-snapshot-gpu-investigation.md) | §1.175 の GPU test executable AV / 停滞調査。WGL 初期化で捕捉した AV、CDB 採取ハーネス、共有 GPU fixture の未確定な修正候補 |

@@ -62,14 +62,14 @@ impl App {
         target: Option<usize>,
         reader_member: bool,
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "[RATING] save success source={source} context={} write_generation={} items_generation={} target={target:?} key={key:?} before={} after={after} settings_filter={:?} effective_filter={:?} reader_member={reader_member} new_matches={} projection={}",
             self.projected_viewer_context_id().serial(),
             self.rating_session_write_generation,
             self.items_generation,
             before
-                .map(|stars| stars.to_string())
-                .unwrap_or_else(|| "unknown(cache/session unavailable)".into()),
+                .map(|stars| crate::safe_format!("{stars}"))
+                .unwrap_or_else(|| crate::safe_format!("unknown(cache/session unavailable)")),
             self.settings.rating_filter,
             self.effective_rating_filter(),
             self.effective_rating_filter()[after.min(5) as usize],
@@ -78,7 +78,7 @@ impl App {
             } else {
                 "preparing"
             }
-        ));
+        );
     }
     pub(crate) fn prepare_rating_membership_items_swap(
         &mut self,
@@ -682,10 +682,13 @@ impl App {
             .as_ref()
             .map(|cursor| format!("{cursor:?}"))
             .unwrap_or_else(|| "Absent".into());
-        crate::logger::log(format!(
+        crate::log!(
             "[RATING] projection context={} write_generation={} items_generation={}->{} page={page:?} cursor={cursor}",
-            old.owner, self.rating_session_write_generation, old.generation, self.items_generation
-        ));
+            old.owner,
+            self.rating_session_write_generation,
+            old.generation,
+            self.items_generation
+        );
     }
 
     pub(crate) fn cancel_rating_membership_restore(&mut self) {

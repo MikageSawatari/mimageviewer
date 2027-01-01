@@ -12,27 +12,21 @@ pub(crate) fn emit(stage: &str, kind: &str) {
     }
     #[cfg(windows)]
     match snapshot() {
-        Ok(memory) => super::event(
+        Ok(memory) => crate::perf_event!(
             "process_memory",
             kind,
-            None,
-            0,
-            &[
-                ("stage", stage.into()),
-                ("pid", std::process::id().into()),
-                ("private_bytes", memory.PrivateUsage.into()),
-                ("working_set_bytes", memory.WorkingSetSize.into()),
-                ("peak_working_set_bytes", memory.PeakWorkingSetSize.into()),
-                ("pagefile_bytes", memory.PagefileUsage.into()),
-            ],
+            {
+                "stage": stage,
+                "pid": std::process::id(),
+                "private_bytes": memory.PrivateUsage,
+                "working_set_bytes": memory.WorkingSetSize,
+                "peak_working_set_bytes": memory.PeakWorkingSetSize,
+                "pagefile_bytes": memory.PagefileUsage,
+            }
         ),
-        Err(error) => super::event(
-            "process_memory",
-            "query_failed",
-            None,
-            0,
-            &[("stage", stage.into()), ("error", error.into())],
-        ),
+        Err(error) => {
+            crate::perf_event!("process_memory", "query_failed", seq = 0, {"stage": stage, "error": error})
+        }
     }
     #[cfg(not(windows))]
     let _ = (stage, kind);
@@ -94,7 +88,7 @@ pub(super) fn start_sampler() {
             }
         })
     {
-        crate::logger::log(format!("perf: memory sampler spawn failed: {error}"));
+        crate::log!("perf: memory sampler spawn failed: {error}");
     }
 }
 

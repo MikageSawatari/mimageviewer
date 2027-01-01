@@ -1426,11 +1426,11 @@ pub(crate) fn resolve_read_after_cache_miss(
         );
         let resolve_ms = t_resolve.elapsed().as_secs_f64() * 1000.0;
         if resolve_ms > 10.0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "    idx={:>4} folder_resolve={resolve_ms:>6.1}ms  {}",
                 req.idx,
                 req.path.display(),
-            ));
+            );
         }
         if req.folder_grid {
             if let Some(proof) = &mut proof {
@@ -1520,25 +1520,24 @@ pub(crate) fn resolve_read_after_cache_miss(
         // ツリー構築を伴うことがあるため heavy_io_queue 側に振る。所要は regressions を
         // 追えるよう analyze_perf.py で集計できるイベントとして残す。
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "zipdir_resolve",
-                None,
-                req.input_seq,
-                &[
-                    ("idx", serde_json::Value::from(req.idx)),
-                    ("ms", serde_json::Value::from(zip_ms)),
-                    ("resolved", serde_json::Value::from(name.is_some())),
-                ],
+                seq = req.input_seq,
+                {
+                    "idx": req.idx,
+                    "ms": zip_ms,
+                    "resolved": name.is_some(),
+                },
             );
         }
         match name {
             Some(name) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "    idx={:>4} zipdir_resolve={zip_ms:>6.1}ms  {}",
                     req.idx,
                     req.path.display(),
-                ));
+                );
                 resolved_zip_entry = Some(name);
                 preloaded_zip_bytes = None;
                 resolved_zip_entry.as_deref()
@@ -1568,12 +1567,12 @@ pub(crate) fn resolve_read_after_cache_miss(
         match first {
             Some((name, bytes)) => {
                 let zip_ms = t_zip.elapsed().as_secs_f64() * 1000.0;
-                crate::logger::log(format!(
+                crate::log!(
                     "    idx={:>4} zip_resolve={zip_ms:>6.1}ms  ({} bytes)  {}",
                     req.idx,
-                    bytes.len(),
+                    mimageviewer_safe_log::RoundedBytes::new(bytes.len() as u64),
                     req.path.display(),
-                ));
+                );
                 resolved_zip_entry = Some(name);
                 preloaded_zip_bytes = Some(bytes);
                 resolved_zip_entry.as_deref()
@@ -1938,23 +1937,20 @@ impl VirtualFolderParent {
             )
         })()
         .unwrap_or_else(|error| {
-            crate::logger::log(format!("virtual folder writeback failed: {error}"));
+            crate::log!("virtual folder writeback failed: {error}");
             self.parent_catalog
                 .record_cache_error(format!("virtual folder writeback: {error}"));
             false
         });
-        crate::perf::event(
+        crate::perf_event!(
             "nav",
             "virtual_writeback",
-            Some(&self.parent_key),
-            input_seq,
-            &[
-                (
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("copied", serde_json::json!(copied)),
-            ],
+            optional_key = Some(&self.parent_key),
+            seq = input_seq,
+            {
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "copied": copied,
+            },
         );
     }
 }
@@ -2655,9 +2651,7 @@ pub(crate) fn decode_image_for_thumb_with_dims(
                 Err(DctDecodeError::TerminalRejection(msg)) => {
                     // adversarial JPEG — fallback すると danger なので None で諦める。
                     // この関数は cosmetic helper (動画 sidecar) なので致命的ではない。
-                    crate::logger::log(format!(
-                        "decode_image_for_thumb: DCT terminal rejection {path:?}: {msg}"
-                    ));
+                    crate::log!("decode_image_for_thumb: DCT terminal rejection {path:?}: {msg}");
                     return Ok(None);
                 }
                 Err(DctDecodeError::Fallback(_)) => (None, None),
@@ -3575,10 +3569,10 @@ fn send_pinned_only_cached(
     });
 
     let Some((filename, entry)) = cached else {
-        crate::logger::log(format!(
+        crate::log!(
             "drive-list pin: cached thumbnail missing ({})",
             pin.cache_key_prefix
-        ));
+        );
         return false;
     };
     let converted_source_binding = req.converted_binding_for_row(&entry);
@@ -3615,10 +3609,14 @@ fn send_pinned_only_cached(
         .with_request_id(req.request_id),
     );
     gen_done.fetch_add(1, Ordering::Relaxed);
-    crate::logger::log(format!(
-        "    idx={:>4} drive_list_pin_cache_hit  {filename} ({mtime}/{file_size})",
+    crate::log!(
+        "    idx={:>4} drive_list_pin_cache_hit  {filename} ({mtime}/{})",
         req.idx,
-    ));
+        u64::try_from(file_size).map_or(
+            mimageviewer_safe_log::RoundedBytes::unknown(),
+            mimageviewer_safe_log::RoundedBytes::new
+        ),
+    );
     true
 }
 
@@ -3871,10 +3869,10 @@ fn observe_parent_stamp(req: &mut LoadRequest) {
         match std::fs::metadata(&row.source) {
             Ok(meta) => Some(crate::catalog::file_stamp(&meta)),
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "parent thumbnail stat failed: {}: {error}",
                     row.source.display()
-                ));
+                );
                 let access = work.access();
                 if access.is_admitted(work.identity().1) {
                     access.record_cache_error(format!("parent thumbnail stat: {error}"));
@@ -3887,19 +3885,15 @@ fn observe_parent_stamp(req: &mut LoadRequest) {
         ParentObservedStamp::Observed(mtime, size)
     });
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "thumb",
             "thumb_catalog_stat",
-            None,
-            req.input_seq,
-            &[
-                ("catalog_kind", serde_json::json!("parent")),
-                (
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("observed", serde_json::json!(pair.is_some())),
-            ],
+            seq = req.input_seq,
+            {
+                "catalog_kind": "parent",
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "observed": pair.is_some(),
+            },
         );
     }
 }
@@ -3976,10 +3970,10 @@ fn process_epub_cover_request(
             ThumbMsgPayload::Canceled
         }
         Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Failed(error)) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "epub cover thumbnail failed {}: {error}",
                 req.path.display()
-            ));
+            );
             send_thumb_failed(req, tx, gen_done);
             return;
         }
@@ -4046,9 +4040,7 @@ fn process_load_request_with_provider(
             .unwrap_or_default();
         if let Some(outer_key) = &req.parent_request_key {
             if *outer_key != key {
-                crate::logger::log(format!(
-                    "parent thumbnail derived key mismatch: {outer_key} != {key}"
-                ));
+                crate::log!("parent thumbnail derived key mismatch: {outer_key} != {key}");
                 debug_assert_eq!(*outer_key, key, "Parent request changed its outer key");
                 send_thumb_failed(req, tx, gen_done);
                 return;
@@ -4107,10 +4099,7 @@ fn process_load_request_with_provider(
             Ok(None) => ThumbMsgPayload::NoArt,
             Err(crate::audio_thumbnail::AudioThumbnailError::Canceled) => ThumbMsgPayload::Canceled,
             Err(crate::audio_thumbnail::AudioThumbnailError::Failed(error)) => {
-                crate::logger::log(format!(
-                    "audio thumbnail failed {}: {error}",
-                    req.path.display()
-                ));
+                crate::log!("audio thumbnail failed {}: {error}", req.path.display());
                 ThumbMsgPayload::Failed {
                     origin: ThumbLoadOrigin::SourceIntrinsic,
                 }
@@ -4461,28 +4450,22 @@ fn process_load_request_with_provider(
             .with_request_id(req.request_id),
         );
         gen_done.fetch_add(1, Ordering::Relaxed);
-        crate::logger::log(format!(
-            "    idx={:>4} edit_preview_cache_hit  {filename}",
-            req.idx,
-        ));
+        crate::log!("    idx={:>4} edit_preview_cache_hit  {filename}", req.idx,);
         return;
     }
 
     let req_t0 = std::time::Instant::now();
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "thumb",
             "decode_begin",
-            Some(filename),
-            req.input_seq,
-            &[
-                ("idx", serde_json::Value::from(req.idx)),
-                ("priority", serde_json::Value::from(req.priority)),
-                (
-                    "skip_cache",
-                    serde_json::Value::from(req.source_policy.bypasses_cache()),
-                ),
-            ],
+            optional_key = Some(filename),
+            seq = req.input_seq,
+            {
+                "idx": req.idx,
+                "priority": req.priority,
+                "skip_cache": req.source_policy.bypasses_cache(),
+            },
         );
     }
 
@@ -4546,21 +4529,18 @@ fn process_load_request_with_provider(
                 Ok(entry) => entry
                     .filter(|entry| entry.mtime == lookup_mtime && entry.file_size == lookup_size),
                 Err(error) => {
-                    crate::logger::log(format!("thumbnail catalog lookup failed: {error}"));
+                    crate::log!("thumbnail catalog lookup failed: {error}");
                     db.record_cache_error(format!("thumbnail catalog lookup: {error}"));
                     None
                 }
             };
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "thumb",
                     "thumb_catalog_lookup",
-                    None,
-                    req.input_seq,
-                    &[
-                        (
-                            "catalog_kind",
-                            serde_json::json!(if matches!(
+                    seq = req.input_seq,
+                    {
+                        "catalog_kind": if matches!(
                                 req.catalog_target,
                                 RequestCatalog::Parent { .. }
                             ) {
@@ -4569,14 +4549,10 @@ fn process_load_request_with_provider(
                                 "fixed"
                             } else {
                                 "collection"
-                            }),
-                        ),
-                        (
-                            "ms",
-                            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        ("hit", serde_json::json!(entry.is_some())),
-                    ],
+                            },
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                        "hit": entry.is_some(),
+                    },
                 );
             }
             entry
@@ -4602,7 +4578,7 @@ fn process_load_request_with_provider(
                 }
             });
             if (provider.uses_lazy_catalog(req) || !memory_hit) && ci.is_none() {
-                crate::logger::log(format!("thumbnail: invalid cached WebP: {filename}"));
+                crate::log!("thumbnail: invalid cached WebP: {filename}");
                 if let Some(db) = resolved_catalog.as_ref() {
                     db.record_cache_error("thumbnail: invalid cached WebP");
                 }
@@ -4640,21 +4616,21 @@ fn process_load_request_with_provider(
                     .with_request_id(req.request_id),
                 );
                 gen_done.fetch_add(1, Ordering::Relaxed);
-                crate::logger::log(format!(
+                crate::log!(
                     "    idx={:>4} cache_hit={cache_ms:>5.1}ms  {filename}",
                     req.idx,
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "thumb",
                         "decode_end",
-                        Some(filename),
-                        req.input_seq,
-                        &[
-                            ("idx", serde_json::Value::from(req.idx)),
-                            ("ms", serde_json::Value::from(cache_ms)),
-                            ("from_cache", serde_json::Value::from(true)),
-                        ],
+                        optional_key = Some(filename),
+                        seq = req.input_seq,
+                        {
+                            "idx": req.idx,
+                            "ms": cache_ms,
+                            "from_cache": true,
+                        },
                     );
                 }
                 // ── pdf_meta catch-up (v1.0.0) ──
@@ -4712,12 +4688,14 @@ fn process_load_request_with_provider(
         });
         gen_done.fetch_add(1, Ordering::Relaxed);
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "cache_only_miss",
-                Some(filename),
-                req.input_seq,
-                &[("idx", serde_json::Value::from(req.idx))],
+                optional_key = Some(filename),
+                seq = req.input_seq,
+                {
+                    "idx": req.idx,
+                },
             );
         }
         return;
@@ -4773,22 +4751,13 @@ fn process_load_request_with_provider(
             ks,
             ke,
         ) {
-            crate::logger::log(format!(
+            crate::log!(
                 "    idx={:>4} STALE (after I/O resolve)  {}",
                 req.idx,
                 req.path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "thumb",
-                    "skip",
-                    None,
-                    req.input_seq,
-                    &[
-                        ("idx", serde_json::Value::from(req.idx)),
-                        ("reason", serde_json::Value::from("stale_after_io")),
-                    ],
-                );
+                crate::perf_event!("thumb", "skip", seq = req.input_seq, {"idx": req.idx, "reason": "stale_after_io"});
             }
             let _ = tx.send(
                 ThumbMsg::from_legacy_parts(
@@ -4839,10 +4808,7 @@ fn process_load_request_with_provider(
         match raster {
             Some((image, decode_ms)) => Some(LoadRequestSource::ReadyRaster { image, decode_ms }),
             None => {
-                crate::logger::log(format!(
-                    "video-only book cover unavailable: {}",
-                    path.display()
-                ));
+                crate::log!("video-only book cover unavailable: {}", path.display());
                 finish_unreadable_cover(
                     req,
                     cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)),
@@ -4975,16 +4941,18 @@ fn process_load_request_with_provider(
                     mirrored = true;
                 }
                 Ok(false) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "    idx={:>4} recursive pin cache mirror skipped: invalid bytes  {}",
-                        req.idx, cached.cache_key
-                    ));
+                        req.idx,
+                        cached.source_path
+                    );
                 }
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "    idx={:>4} recursive pin cache mirror failed: {error}  {}",
-                        req.idx, cached.cache_key
-                    ));
+                        req.idx,
+                        cached.source_path
+                    );
                 }
             }
         }
@@ -5008,25 +4976,29 @@ fn process_load_request_with_provider(
             .with_request_id(req.request_id),
         );
         gen_done.fetch_add(1, Ordering::Relaxed);
-        crate::logger::log(format!(
+        crate::log!(
             "    idx={:>4} recursive_pin_cache_hit mirrored={} source={}/{}  {}",
-            req.idx, mirrored, cached.source_mtime, cached.source_file_size, cached.cache_key
-        ));
+            req.idx,
+            mirrored,
+            cached.source_mtime,
+            u64::try_from(cached.source_file_size).map_or(
+                mimageviewer_safe_log::RoundedBytes::unknown(),
+                mimageviewer_safe_log::RoundedBytes::new
+            ),
+            cached.source_path
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "decode_end",
-                Some(filename),
-                req.input_seq,
-                &[
-                    ("idx", serde_json::Value::from(req.idx)),
-                    (
-                        "ms",
-                        serde_json::Value::from(req_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("from_cache", serde_json::Value::from(true)),
-                    ("recursive_pin_cache", serde_json::Value::from(true)),
-                ],
+                optional_key = Some(filename),
+                seq = req.input_seq,
+                {
+                    "idx": req.idx,
+                    "ms": req_t0.elapsed().as_secs_f64() * 1000.0,
+                    "from_cache": true,
+                    "recursive_pin_cache": true,
+                },
             );
         }
         return;
@@ -5045,21 +5017,20 @@ fn process_load_request_with_provider(
             ks,
             ke,
         ) {
-            crate::logger::log(format!(
+            crate::log!(
                 "    idx={:>4} STALE (pdf before render)  {}",
                 req.idx,
                 req.path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "thumb",
                     "skip",
-                    None,
-                    req.input_seq,
-                    &[
-                        ("idx", serde_json::Value::from(req.idx)),
-                        ("reason", serde_json::Value::from("stale_pdf_before_render")),
-                    ],
+                    seq = req.input_seq,
+                    {
+                        "idx": req.idx,
+                        "reason": "stale_pdf_before_render",
+                    },
                 );
             }
             let _ = tx.send(
@@ -5101,10 +5072,10 @@ fn process_load_request_with_provider(
         Some(provenance) => match with_verified_relative_page_bytes(provenance, |bytes| bytes) {
             Ok(bytes) => Some(bytes),
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "thumb_loader: rejected relative bookmark page {}: {error}",
                     req.path.display()
-                ));
+                );
                 send_thumb_failed(req, tx, gen_done);
                 return;
             }
@@ -5160,16 +5131,16 @@ fn process_load_request_with_provider(
     );
     if crate::perf::is_enabled() {
         let total_ms = req_t0.elapsed().as_secs_f64() * 1000.0;
-        crate::perf::event(
+        crate::perf_event!(
             "thumb",
             "decode_end",
-            Some(filename),
-            req.input_seq,
-            &[
-                ("idx", serde_json::Value::from(req.idx)),
-                ("ms", serde_json::Value::from(total_ms)),
-                ("from_cache", serde_json::Value::from(false)),
-            ],
+            optional_key = Some(filename),
+            seq = req.input_seq,
+            {
+                "idx": req.idx,
+                "ms": total_ms,
+                "from_cache": false,
+            },
         );
     }
 }
@@ -5410,10 +5381,10 @@ fn catchup_worker_loop(queue: Arc<CatchupQueue>) {
             }));
         if let Err(payload) = panic_result {
             let msg = panic_payload_to_string(&payload);
-            crate::logger::log(format!(
+            crate::log!(
                 "pdf-meta-catchup: job panicked, worker survived (path={}): {msg}",
                 path.display()
-            ));
+            );
         }
         // _pending_guard ここで drop → pending HashSet から path 除去
     }
@@ -5497,9 +5468,7 @@ fn process_meta_only_with(
                 filename, mtime, file_size, count,
                 false, // password not required (enumerate succeeded without pw)
             ) {
-                crate::logger::log(format!(
-                    "pdf-meta-catchup: set_pdf_meta failed for {filename}: {e}"
-                ));
+                crate::log!("pdf-meta-catchup: set_pdf_meta failed for {filename}: {e}");
             }
         }
         Err(e) => {
@@ -5510,14 +5479,12 @@ fn process_meta_only_with(
                 // placeholder を出さずに通常 enumerate (= ユーザーへ password 入力
                 // ダイアログ) に倒れる。
                 if let Err(e2) = catalog.set_pdf_meta(filename, mtime, file_size, 0, true) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "pdf-meta-catchup: negative cache write failed for {filename}: {e2}"
-                    ));
+                    );
                 }
             } else {
-                crate::logger::log(format!(
-                    "pdf-meta-catchup: enumerate failed for {filename}: {msg}"
-                ));
+                crate::log!("pdf-meta-catchup: enumerate failed for {filename}: {e}");
             }
         }
     }
@@ -5634,14 +5601,12 @@ fn process_neighbor_prefetch(
             let msg = format!("{e}");
             if is_password_required_error(&msg) && !meta_present {
                 if let Err(e2) = parent_catalog.set_pdf_meta(filename, mtime, file_size, 0, true) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "pdf-neighbor-prefetch: negative cache write failed for {filename}: {e2}"
-                    ));
+                    );
                 }
             } else {
-                crate::logger::log(format!(
-                    "pdf-neighbor-prefetch: render failed for {filename}: {msg}"
-                ));
+                crate::log!("pdf-neighbor-prefetch: render failed for {filename}: {e}");
             }
             return;
         }
@@ -5655,9 +5620,7 @@ fn process_neighbor_prefetch(
             res.page_count,
             pdf_credential.is_saved(),
         ) {
-            crate::logger::log(format!(
-                "pdf-neighbor-prefetch: set_pdf_meta failed for {filename}: {e}"
-            ));
+            crate::log!("pdf-neighbor-prefetch: set_pdf_meta failed for {filename}: {e}");
         }
     }
     if !thumb_present {
@@ -5673,9 +5636,10 @@ fn process_neighbor_prefetch(
             thumb_quality,
             &CoverIdentity::Page(crate::edit_source::page_key_for_pdf(path, 0)),
         ) {
-            crate::logger::log(format!(
-                "pdf-neighbor-prefetch: thumb saved for {filename} ({bytes} bytes)"
-            ));
+            crate::log!(
+                "pdf-neighbor-prefetch: thumb saved for {filename} ({} bytes)",
+                mimageviewer_safe_log::RoundedBytes::new(bytes as u64)
+            );
         }
     }
 }
@@ -5997,10 +5961,10 @@ impl FolderResolveContext<'_> {
                 source
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "folder selection pin lookup failed: {}: {error}",
                     path.display()
-                ));
+                );
                 self.pin_store = Some(CatalogProofState::Unverifiable);
                 None
             }
@@ -6038,10 +6002,10 @@ impl FolderResolveContext<'_> {
                 None
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "folder selection catalog open failed: {}: {error}",
                     directory.display()
-                ));
+                );
                 self.record_dependency(directory, CatalogProofState::Unverifiable);
                 None
             }
@@ -6082,10 +6046,10 @@ impl FolderResolveContext<'_> {
         let (mut state, mut stamp) = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "folder selection stamp lookup failed: {}: {error}",
                     directory.display()
-                ));
+                );
                 self.record_dependency(directory, crate::catalog::CatalogProofState::Unverifiable);
                 return None;
             }
@@ -6111,7 +6075,7 @@ impl FolderResolveContext<'_> {
                         }
                     }
                     Err(error) => {
-                        crate::logger::log(format!("K2 v1 compatibility lookup failed: {error}"));
+                        crate::log!("K2 v1 compatibility lookup failed: {error}");
                         return None;
                     }
                 }
@@ -6320,43 +6284,30 @@ fn folder_cached_row_usable_in_cache_dir_with_pins(
                     pins_valid && dependencies_valid && winner_valid
                 });
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "thumb",
-                    "folder_proof_validate",
-                    req.cache_key_override.as_deref(),
-                    req.input_seq,
-                    &[
-                        (
-                            "composite",
-                            serde_json::json!(
-                                proof
+                {
+                    let fields = crate::perf_fields!(    "composite": proof
                                     .and_then(|p| p.grid.as_ref())
-                                    .is_some_and(|g| g.composite.is_some())
-                            ),
-                        ),
-                        ("slots_ms", serde_json::json!(slots_ms)),
-                        ("rotation_ms", serde_json::json!(rotation_ms)),
-                        (
-                            "length",
-                            serde_json::Value::from(proof.map_or(0, |p| {
+                                    .is_some_and(|g| g.composite.is_some()),
+    "slots_ms": slots_ms,
+    "rotation_ms": rotation_ms,
+    "length": proof.map_or(0, |p| {
                                 p.directories.len()
                                     + usize::from(matches!(
                                         &p.pin_store,
                                         crate::catalog::PinStoreProof::Observed(_)
                                     ))
-                            })),
-                        ),
-                        (
-                            "ms",
-                            serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        ("valid", serde_json::Value::from(valid)),
-                        (
-                            "outcome",
-                            serde_json::Value::from(if valid { "hit" } else { "reselect" }),
-                        ),
-                    ],
-                );
+                            }),
+    "ms": started.elapsed().as_secs_f64() * 1000.0,
+    "valid": valid,
+    "outcome": if valid { "hit" } else { "reselect" });
+                    crate::perf_event!(
+                        "thumb",
+                        "folder_proof_validate",
+                        optional_key = req.cache_key_override.as_deref(),
+                        seq = req.input_seq,
+                        fields
+                    )
+                };
             }
             valid
         }
@@ -6609,7 +6560,7 @@ fn select_folder_thumb_image_with_policy_and_scope(
                     }
                 }
                 Err(error) => {
-                    crate::logger::log(format!("video-only book cover enumeration failed: {error}"))
+                    crate::log!("video-only book cover enumeration failed: {error}")
                 }
             }
         }
@@ -6623,14 +6574,14 @@ fn select_folder_thumb_image_with_policy_and_scope(
         }
         None => "<none>".to_string(),
     };
-    crate::logger::log(format!(
+    crate::log!(
         "  resolve_folder_thumb_image: folder={} sort={:?} depth={} pin_aware={} -> {}",
         folder.display(),
         sort,
         remaining_depth,
         pin_db.is_some(),
         result_label,
-    ));
+    );
     let proof = result.as_ref().and_then(|resolution| {
         let (path, archive_row_key, epub_stamp) = match resolution {
             FolderThumbResolution::Image(path, _, _) | FolderThumbResolution::Video(path) => {
@@ -6762,10 +6713,10 @@ fn resolve_folder_thumb_image_inner(
     let directory = if context.folder_grid {
         let metadata = std::fs::metadata(folder)
             .map_err(|error| {
-                crate::logger::log(format!(
+                crate::log!(
                     "folder grid selection directory stamp failed {}: {error}",
                     folder.display()
-                ));
+                );
             })
             .ok()?;
         FolderImageDirectory::Grid(crate::catalog::CompositeSourceDirectory {
@@ -7153,9 +7104,12 @@ impl ThumbLoadPhases {
 }
 
 #[track_caller]
-fn measured_thumbnail_log(message: String, total: &mut crate::perf::stall::Timing) {
+fn measured_thumbnail_log(
+    message: mimageviewer_safe_log::SafeText,
+    total: &mut crate::perf::stall::Timing,
+) {
     let at = crate::perf::stall::Span::start();
-    crate::logger::log(message);
+    crate::logger::write(message);
     if let Some(at) = at {
         let timing = at.finish();
         total.ms += timing.ms;
@@ -7495,9 +7449,9 @@ pub(crate) fn load_one_cached(
                             payload: ThumbMsgPayload::AwaitingForeground { display_px },
                         });
                         gen_done.fetch_add(1, Ordering::Relaxed);
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  idx={idx} raw-half deferred until foreground (display_px={display_px})  {display_name}"
-                        ));
+                        );
                         raw_handoff_control = RawHandoffControl::Deferred;
                         return Err(raw_image_error(crate::raw::RawError::Cancelled));
                     }
@@ -7684,9 +7638,9 @@ pub(crate) fn load_one_cached(
                                 pdf_password,
                             );
                             if let Err(e) = write_result {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "thumb_loader: pdf_meta write failed for {filename}: {e}"
-                                ));
+                                );
                             }
                         }
                     }
@@ -7711,9 +7665,7 @@ pub(crate) fn load_one_cached(
                     Ok(img)
                 }
                 Err(DctDecodeError::TerminalRejection(msg)) => {
-                    crate::logger::log(format!(
-                        "DCT terminal rejection verified relative page {path:?}: {msg}"
-                    ));
+                    crate::log!("DCT terminal rejection verified relative page {path:?}: {msg}");
                     Err(image::ImageError::Limits(
                         image::error::LimitError::from_kind(
                             image::error::LimitErrorKind::InsufficientMemory,
@@ -7771,9 +7723,7 @@ pub(crate) fn load_one_cached(
                         }
                         Err(DctDecodeError::TerminalRejection(msg)) => {
                             // ZIP 内 adversarial — fallback すると danger なのでエラー返却
-                            crate::logger::log(format!(
-                                "DCT terminal rejection ZIP {path:?}/{entry_name}: {msg}"
-                            ));
+                            crate::log!("DCT terminal rejection ZIP {path:?}/{entry_name}: {msg}");
                             Err(image::ImageError::Limits(
                                 image::error::LimitError::from_kind(
                                     image::error::LimitErrorKind::InsufficientMemory,
@@ -7845,7 +7795,7 @@ pub(crate) fn load_one_cached(
                 }
                 Err(DctDecodeError::TerminalRejection(msg)) => {
                     // adversarial — fallback すると danger。エラーを caller に伝播。
-                    crate::logger::log(format!("DCT terminal rejection {path:?}: {msg}"));
+                    crate::log!("DCT terminal rejection {path:?}: {msg}");
                     Some(Err(image::ImageError::Limits(
                         image::error::LimitError::from_kind(
                             image::error::LimitErrorKind::InsufficientMemory,
@@ -7940,7 +7890,7 @@ pub(crate) fn load_one_cached(
                 } else {
                     "cancelled"
                 };
-                crate::logger::log(format!("    idx={idx:>4} {reason}  {display_name}"));
+                crate::log!("    idx={idx:>4} {reason}  {display_name}");
                 let _ = tx.send(
                     ThumbMsg::from_legacy_parts(
                         idx,
@@ -7960,7 +7910,7 @@ pub(crate) fn load_one_cached(
                 gen_done.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            crate::logger::log(format!("    idx={idx:>4} FAIL {e}  {display_name}"));
+            crate::log!("    idx={idx:>4} FAIL {e}  {display_name}");
             if let Some(entry) = legacy_fallback {
                 send_cached_cover(
                     idx,
@@ -8077,7 +8027,7 @@ pub(crate) fn load_one_cached(
         } else {
             crate::pdf_loader::JobPriority::Normal
         };
-        let mut reason = "unsupported_source";
+        let mut success = false;
         let mut sample_ms = 0.0;
         if supported {
             #[cfg(test)]
@@ -8185,23 +8135,16 @@ pub(crate) fn load_one_cached(
                             analysis.shot_exif,
                             auto.identity.binding,
                             |rotation, result| {
-                                let reason = result.map_or_else(
-                                    |decline| decline.as_str(),
-                                    |success| success.as_str(),
-                                );
-                                crate::logger::log(format!(
-                                    "auto cover: rotation={rotation:?} {reason} page-aspect={} book={} leaf={display_name}",
-                                    aspect_result.map_or_else(|reason| reason.as_str(), |_| "ok"),
+                                crate::log!(
+                                    "auto cover: rotation={rotation:?} success={} page-aspect={} book={} leaf={display_name}",
+                                    result.is_ok(),
+                                    aspect_result.is_ok(),
                                     book_display
-                                ));
+                                );
                             },
                         );
                     let auto_material = crate::cover_auto_material::AutoMaterial::Automatic(results);
-                    reason = if results.crops().iter().any(Option::is_some) {
-                        "cropped-at-draw"
-                    } else {
-                        "declined-all-directions"
-                    };
+                    success = results.crops().iter().any(Option::is_some);
                     let requested = uncapped_material_raster_target(
                         native,
                         auto_material,
@@ -8210,9 +8153,9 @@ pub(crate) fn load_one_cached(
                     let wanted =
                         material_raster_target(native, auto_material, display_px.max(thumb_px));
                     if wanted == 4096 {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "auto cover material resolution capped at 4096: requested={requested} {display_name}"
-                        ));
+                        );
                     }
                     if results.crops().iter().any(Option::is_some)
                         && img.width().max(img.height()) < wanted
@@ -8232,9 +8175,9 @@ pub(crate) fn load_one_cached(
                                     source_dims = Some(stats.source_dims_after_exif(orientation));
                                     dct_stats = Some(stats);
                                 }
-                                Err(error) => crate::logger::log(format!(
+                                Err(error) => crate::log!(
                                     "auto cover larger JPEG decode failed: {error:?}"
-                                )),
+                                ),
                             }
                         } else if let Some(page) = pdf_page {
                             match render_cover_pdf(
@@ -8252,9 +8195,9 @@ pub(crate) fn load_one_cached(
                                     img = rendered.image;
                                     source_dims = Some((img.width(), img.height()));
                                 }
-                                Err(error) => crate::logger::log(format!(
+                                Err(error) => crate::log!(
                                     "auto cover larger PDF render failed: {error}"
-                                )),
+                                ),
                             }
                         }
                     }
@@ -8268,8 +8211,7 @@ pub(crate) fn load_one_cached(
                     return Err(crate::cover_auto_sample::SampleAbort::ReadFailed(error));
                 }
                 Err(CoverAutoAnalysisError::Decode(error)) => {
-                    reason = "analysis-decode-failed";
-                    crate::logger::log(format!("auto cover analysis decode failed: {error}"));
+                    crate::log!("auto cover analysis decode failed: {error}");
                 }
             }
             Ok(crate::cover_auto_material::AutoMaterial::NotAutomatic)
@@ -8281,31 +8223,28 @@ pub(crate) fn load_one_cached(
                 automatic_ms = cover_auto_rar_tests::automatic_ms(automatic_ms);
             }
             match &auto_evaluation {
-                Err(crate::cover_auto_sample::SampleAbort::Cancelled) => reason = "cancelled",
+                Err(crate::cover_auto_sample::SampleAbort::Cancelled) => success = false,
                 Err(crate::cover_auto_sample::SampleAbort::ReadFailed(error)) => {
-                    reason = "read-failed";
-                    crate::logger::log(format!("auto cover sample interrupted: {error}"));
+                    success = false;
+                    crate::log!("auto cover sample interrupted: {error}");
                 }
                 Ok(_) => {}
             }
         }
-        crate::logger::log(format!(
-            "auto cover material: {reason} book={book_display} leaf={display_name}"
-        ));
+        crate::log!(
+            "auto cover material: success={success} book={book_display} leaf={display_name}"
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "auto_cover_crop",
-                Some(name),
-                input_seq,
-                &[
-                    ("reason", serde_json::json!(reason)),
-                    ("sample_ms", serde_json::json!(sample_ms)),
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                optional_key = Some(name),
+                seq = input_seq,
+                {
+                    "success": success,
+                    "sample_ms": sample_ms,
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
     }
@@ -8345,19 +8284,19 @@ pub(crate) fn load_one_cached(
     let perf_log_started = crate::perf::stall::Span::start();
     if let Some(stats) = dct_stats {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "dct_scale",
-                Some(name),
-                input_seq,
-                &[
-                    ("scale_num", serde_json::Value::from(stats.scale_num)),
-                    ("src_w", serde_json::Value::from(stats.src_w)),
-                    ("src_h", serde_json::Value::from(stats.src_h)),
-                    ("out_w", serde_json::Value::from(stats.out_w)),
-                    ("out_h", serde_json::Value::from(stats.out_h)),
-                    ("decode_ms", serde_json::Value::from(decode_ms)),
-                ],
+                optional_key = Some(name),
+                seq = input_seq,
+                {
+                    "scale_num": stats.scale_num,
+                    "src_w": stats.src_w,
+                    "src_h": stats.src_h,
+                    "out_w": stats.out_w,
+                    "out_h": stats.out_h,
+                    "decode_ms": decode_ms,
+                },
             );
         }
     }
@@ -8488,9 +8427,9 @@ pub(crate) fn load_one_cached(
                     pdf_password,
                 );
                 if let Err(error) = result {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "thumb_loader: parent pdf_meta write failed for {filename}: {error}"
-                    ));
+                    );
                     cat.record_cache_error(format!("parent pdf_meta write: {error}"));
                 }
             }
@@ -8501,7 +8440,7 @@ pub(crate) fn load_one_cached(
             {
                 cat.record_cache_error(format!("page dimensions catalog save: {error}"));
                 measured_thumbnail_log(
-                    format!("    idx={idx:>4} page dimensions save: {error}"),
+                    crate::safe_format!("    idx={idx:>4} page dimensions save: {error}"),
                     &mut normal_log,
                 );
             }
@@ -8550,7 +8489,7 @@ pub(crate) fn load_one_cached(
                     if let Err(e) = save_result {
                         cat.record_cache_error(format!("thumbnail catalog save: {e}"));
                         measured_thumbnail_log(
-                            format!("    idx={idx:>4} catalog save: {e}"),
+                            crate::safe_format!("    idx={idx:>4} catalog save: {e}"),
                             &mut normal_log,
                         );
                     } else if let Some(cm) = cache_map {
@@ -8582,12 +8521,14 @@ pub(crate) fn load_one_cached(
                             && crate::perf::is_enabled()
                             && cancel.is_some_and(|c| c.load(Ordering::Relaxed))
                         {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "pdf",
                                 "pdf_thumb_cache_saved_after_cancel",
-                                Some(name),
-                                input_seq,
-                                &[("idx", serde_json::Value::from(idx))],
+                                optional_key = Some(name),
+                                seq = input_seq,
+                                {
+                                    "idx": idx,
+                                },
                             );
                         }
                     }
@@ -8597,7 +8538,7 @@ pub(crate) fn load_one_cached(
                         ""
                     };
                     measured_thumbnail_log(
-                        format!(
+                        crate::safe_format!(
                             "    idx={idx:>4} decode={decode_ms:>6.1}ms display={display_ms:>5.1}ms encode={encode_ms:>5.1}ms{force_note}  {display_name}  -> save_key=`{name}`"
                         ),
                         &mut normal_log,
@@ -8605,7 +8546,7 @@ pub(crate) fn load_one_cached(
                 }
                 None => {
                     measured_thumbnail_log(
-                        format!("    idx={idx:>4} WebP encode FAIL  {display_name}"),
+                        crate::safe_format!("    idx={idx:>4} WebP encode FAIL  {display_name}"),
                         &mut normal_log,
                     );
                 }
@@ -8613,7 +8554,7 @@ pub(crate) fn load_one_cached(
         }
     } else {
         measured_thumbnail_log(
-            format!(
+            crate::safe_format!(
                 "    idx={idx:>4} decode={decode_ms:>6.1}ms display={display_ms:>5.1}ms (skip cache)  {display_name}"
             ),
             &mut normal_log,
@@ -8622,19 +8563,19 @@ pub(crate) fn load_one_cached(
 
     if let Some((_, slots, failed, raw_preview, decode_ms, compose_ms)) = composite_info {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "folder_grid_compose",
-                Some(name),
-                input_seq,
-                &[
-                    ("slots", serde_json::json!(slots)),
-                    ("failed", serde_json::json!(failed)),
-                    ("decode_ms", serde_json::json!(decode_ms)),
-                    ("compose_ms", serde_json::json!(compose_ms)),
-                    ("encode_ms", serde_json::json!(cache_encode_ms)),
-                    ("raw_preview", serde_json::json!(raw_preview)),
-                ],
+                optional_key = Some(name),
+                seq = input_seq,
+                {
+                    "slots": slots,
+                    "failed": failed,
+                    "decode_ms": decode_ms,
+                    "compose_ms": compose_ms,
+                    "encode_ms": cache_encode_ms,
+                    "raw_preview": raw_preview,
+                },
             );
         }
     }
@@ -8694,49 +8635,49 @@ pub(crate) fn load_one_cached(
         };
         // `decode_parts` は `decode_ms` の**内側**の内訳。入れ子であることが読み手に
         // 分かる形で運び、解析側が他の区間と並べて足してしまわないようにする。
-        let mut decode_parts = serde_json::Map::new();
-        decode_parts.insert(
-            "orientation_ms".into(),
-            serde_json::Value::from(phases.orientation_ms),
-        );
+        let mut decode_parts = mimageviewer_safe_log::SafeFields::empty();
+        decode_parts.insert("orientation_ms", crate::perf_value!(phases.orientation_ms));
         if let Some(render_ms) = phases.render_ms {
-            decode_parts.insert("render_ms".into(), serde_json::Value::from(render_ms));
+            decode_parts.insert("render_ms", crate::perf_value!(render_ms));
         }
         let mut extras = vec![
-            ("start_t", crate::perf::stall::seconds(total_started).into()),
-            ("end_t", crate::perf::stall::seconds(total_ended).into()),
-            ("total_ms", serde_json::Value::from(total_ms)),
-            ("decode_ms", serde_json::Value::from(phases.decode_ms)),
-            ("display_ms", serde_json::Value::from(phases.display_ms)),
+            (
+                "start_t",
+                crate::perf_value!(crate::perf::stall::seconds(total_started)),
+            ),
+            (
+                "end_t",
+                crate::perf_value!(crate::perf::stall::seconds(total_ended)),
+            ),
+            ("total_ms", crate::perf_value!(total_ms)),
+            ("decode_ms", crate::perf_value!(phases.decode_ms)),
+            ("display_ms", crate::perf_value!(phases.display_ms)),
             (
                 "send_display_ms",
-                serde_json::Value::from(phases.send_display_ms),
+                crate::perf_value!(phases.send_display_ms),
             ),
             (
                 "cache_encode_ms",
-                serde_json::Value::from(phases.cache_encode_ms),
+                crate::perf_value!(phases.cache_encode_ms),
             ),
-            (
-                "cache_save_ms",
-                serde_json::Value::from(phases.cache_save_ms),
-            ),
-            ("cache_map_ms", serde_json::Value::from(phases.cache_map_ms)),
-            ("unaccounted_ms", serde_json::Value::from(unaccounted_ms)),
-            ("decode_parts", serde_json::Value::Object(decode_parts)),
-            ("should_save", serde_json::Value::from(should_save)),
-            ("skip_cache", serde_json::Value::from(skip_cache)),
-            ("evaluated_display_px", serde_json::Value::from(display_px)),
+            ("cache_save_ms", crate::perf_value!(phases.cache_save_ms)),
+            ("cache_map_ms", crate::perf_value!(phases.cache_map_ms)),
+            ("unaccounted_ms", crate::perf_value!(unaccounted_ms)),
+            ("decode_parts", decode_parts.into_safe_value()),
+            ("should_save", crate::perf_value!(should_save)),
+            ("skip_cache", crate::perf_value!(skip_cache)),
+            ("evaluated_display_px", crate::perf_value!(display_px)),
             (
                 "display_output_width",
-                serde_json::Value::from(display_output_width),
+                crate::perf_value!(display_output_width),
             ),
             (
                 "display_output_height",
-                serde_json::Value::from(display_output_height),
+                crate::perf_value!(display_output_height),
             ),
-            ("pdf_page", serde_json::Value::from(pdf_page)),
-            ("idx", serde_json::Value::from(idx)),
-            ("input_seq", serde_json::Value::from(input_seq)),
+            ("pdf_page", crate::perf_value!(pdf_page)),
+            ("idx", crate::perf_value!(idx)),
+            ("input_seq", crate::perf_value!(input_seq)),
         ];
         // New disjoint intervals shrink unaccounted. prefill_db is a nested detail
         // of offer_raster, and cache_save already includes catalog mutex + SQL.
@@ -8747,15 +8688,21 @@ pub(crate) fn load_one_cached(
             ("perf_log_ms", phases.perf_log),
             ("prefill_db_ms", phases.prefill_db),
         ] {
-            extras.push((ms_key, timing.ms.into()));
+            extras.push((ms_key, crate::perf_value!(timing.ms)));
         }
         if let Some(cycles) = total_cycles {
-            extras.push(("total_cycles", cycles.into()));
+            extras.push(("total_cycles", crate::perf_value!(cycles)));
         }
         if let Some(ms) = phases.raw_async_decode_ms {
-            extras.push(("raw_async_decode_ms", ms.into()));
+            extras.push(("raw_async_decode_ms", crate::perf_value!(ms)));
         }
-        crate::perf::event("thumb", "load_phases", Some(&key), input_seq, &extras);
+        crate::perf_event!(
+            "thumb",
+            "load_phases",
+            optional_key = Some(&key),
+            seq = input_seq,
+            mimageviewer_safe_log::SafeFields::from_pairs(extras)
+        );
     }
 }
 
@@ -16044,9 +15991,7 @@ pub(crate) fn decode_cache_thumbnail(
                 Some(img)
             }
             Err(DctDecodeError::TerminalRejection(msg)) => {
-                crate::logger::log(format!(
-                    "build_and_save_one: DCT terminal rejection {path:?}: {msg}"
-                ));
+                crate::log!("build_and_save_one: DCT terminal rejection {path:?}: {msg}");
                 return None;
             }
             Err(DctDecodeError::Fallback(_)) => None,

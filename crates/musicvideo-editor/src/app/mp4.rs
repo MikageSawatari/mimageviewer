@@ -31,7 +31,9 @@ impl MusicVideoLabApp {
             Ok(_) => self.export_state = ExportState::Choosing { settings, rx },
             Err(error) => {
                 self.status = format!("保存先ダイアログを開始できません: {error}");
-                self.log_status();
+                self.log_status_with(|_| {
+                    mimageviewer_safe_log::safe_format!("保存先ダイアログを開始できません: {error}")
+                });
             }
         }
     }
@@ -53,7 +55,9 @@ impl MusicVideoLabApp {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.export_state = ExportState::Idle;
                 self.status = "保存先ダイアログが終了しました".to_owned();
-                self.log_status();
+                self.log_status_with(|_| {
+                    mimageviewer_safe_log::safe_format!("保存先ダイアログが終了しました")
+                });
             }
             Err(mpsc::TryRecvError::Empty) => {}
         }
@@ -171,7 +175,9 @@ impl MusicVideoLabApp {
             }
             Err(error) => {
                 self.status = format!("書き出しワーカーを開始できません: {error}");
-                self.log_status();
+                self.log_status_with(|_| {
+                    mimageviewer_safe_log::safe_format!("MP4 worker spawn failed: {error}")
+                });
             }
         }
     }
@@ -196,16 +202,41 @@ impl MusicVideoLabApp {
         let ExportKind::Mp4 { output_path, .. } = pending.kind else {
             return;
         };
-        self.status = match result {
-            Ok(summary) => format!(
-                "MP4 を書き出しました ({} フレーム): {}",
-                summary.frames,
-                output_path.display()
+        let (status, detail) = match result {
+            Ok(summary) => (
+                format!(
+                    "MP4 を書き出しました ({} フレーム): {}",
+                    summary.frames,
+                    output_path.display()
+                ),
+                mimageviewer_safe_log::safe_format!(
+                    "MP4 export completed frames={} path={output_path}",
+                    summary.frames
+                ),
             ),
-            Err(ExportError::Cancelled) => "MP4 の書き出しを中止しました".to_owned(),
-            Err(error) => format!("MP4 の書き出しに失敗しました: {error}"),
+            Err(ExportError::Cancelled) => (
+                "MP4 の書き出しを中止しました".to_owned(),
+                mimageviewer_safe_log::safe_format!("MP4 export cancelled"),
+            ),
+            Err(error) => {
+                let kind = match &error {
+                    ExportError::Cancelled => "cancelled",
+                    ExportError::InvalidRequest(_) => "invalid-request",
+                    ExportError::AudioDecode(_) => "audio-decode",
+                    ExportError::Render(_) => "render",
+                    ExportError::Encoder(_) => "encoder",
+                    ExportError::Mux(_) => "mux",
+                    ExportError::Verification(_) => "verification",
+                    ExportError::Io(_) => "io-error",
+                };
+                (
+                    format!("MP4 の書き出しに失敗しました: {error}"),
+                    mimageviewer_safe_log::safe_format!("MP4 export failed: {kind} {error}"),
+                )
+            }
         };
-        self.log_status();
+        self.status = status;
+        self.log_status_with(|_| detail);
         self.preview_dirty = true;
     }
 

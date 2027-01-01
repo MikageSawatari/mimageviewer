@@ -605,7 +605,7 @@ impl App {
                     }
                     Err(error) => {
                         drop(renderer);
-                        crate::logger::log(format!("[PlaneView] {error}"));
+                        crate::log!("[PlaneView] {error}");
                         self.set_fs_exclusive_view(FsExclusiveView::None, "plane_copy_failed");
                         self.show_feedback_error(format!("魚眼を終了しました: {error}"));
                         return None;

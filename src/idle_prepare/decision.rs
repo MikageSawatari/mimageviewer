@@ -81,6 +81,15 @@ pub(crate) enum Failure {
     Work(String),
 }
 
+impl Failure {
+    pub(crate) fn log_word(&self) -> &'static str {
+        match self {
+            Self::Database(_) => "Database",
+            Self::Work(_) => "Work",
+        }
+    }
+}
+
 impl From<rusqlite::Error> for Failure {
     fn from(error: rusqlite::Error) -> Self {
         Self::Database(error.to_string())
@@ -180,6 +189,93 @@ pub(crate) enum WaitReason {
         kind: Kind,
         failure: Failure,
     },
+}
+
+impl WaitReason {
+    pub(crate) fn log_word(&self) -> &'static str {
+        match self {
+            Self::Disabled => "Disabled",
+            Self::NoTarget => "NoTarget",
+            Self::Held => "Held",
+            Self::App(_) => "App",
+            Self::InTray => "InTray",
+            Self::NotIdle => "NotIdle",
+            Self::Battery => "Battery",
+            Self::LowSpace(_) => "LowSpace",
+            Self::MissingDrive(_) => "MissingDrive",
+            Self::SourceDriveMissing { .. } => "SourceDriveMissing",
+            Self::GpuMeasuring => "GpuMeasuring",
+            Self::GpuBusy => "GpuBusy",
+            Self::GpuMemory => "GpuMemory",
+            Self::GpuUnavailable => "GpuUnavailable",
+            Self::Unavailable { .. } => "Unavailable",
+            Self::NoRemaining => "NoRemaining",
+            Self::Failed { .. } => "Failed",
+        }
+    }
+
+    pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::App(reason) => crate::safe_format!("detail={reason:?}"),
+            Self::SourceDriveMissing { kind, .. } => crate::safe_format!("kind={kind:?}"),
+            Self::Unavailable { kind, reason } => {
+                crate::safe_format!("kind={kind:?} detail={reason:?}")
+            }
+            Self::Failed { kind, failure } => {
+                crate::safe_format!("kind={kind:?} detail={}", failure.log_word())
+            }
+            _ => crate::safe_format!(""),
+        }
+    }
+
+    pub(crate) fn log_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::LowSpace(path)
+            | Self::MissingDrive(path)
+            | Self::SourceDriveMissing { drive: path, .. } => Some(path.as_path()),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn waiting_log_preserves_inner_reason_and_kind() {
+    assert_eq!(
+        WaitReason::App(AppReason::Playback).log_detail().as_str(),
+        "detail=Playback"
+    );
+    assert_eq!(
+        WaitReason::App(AppReason::Slideshow).log_detail().as_str(),
+        "detail=Slideshow"
+    );
+    assert_eq!(
+        WaitReason::Unavailable {
+            kind: Kind::AutoTag,
+            reason: PreparationProblem::ModelMissing
+        }
+        .log_detail()
+        .as_str(),
+        "kind=AutoTag detail=ModelMissing"
+    );
+    assert_eq!(
+        WaitReason::Unavailable {
+            kind: Kind::Caption,
+            reason: PreparationProblem::GpuIneligible
+        }
+        .log_detail()
+        .as_str(),
+        "kind=Caption detail=GpuIneligible"
+    );
+    assert_eq!(
+        WaitReason::Failed {
+            kind: Kind::Caption,
+            failure: Failure::Work("private cafe".into())
+        }
+        .log_detail()
+        .as_str(),
+        "kind=Caption detail=Work"
+    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

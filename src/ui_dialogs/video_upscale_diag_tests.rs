@@ -186,7 +186,11 @@ fn task_window_diag_handler_overlap_ppp_and_read_only_observation() {
     h.run_steps(5);
     h.state_mut().1.cover = true;
     h.run_steps(5);
-    let observation = h.state().0.video_upscale_task_window_observation(&h.ctx);
+    let observation = h
+        .state()
+        .0
+        .video_upscale_task_window_observation(&h.ctx)
+        .into_string();
     for field in [
         "rank_from_top=1",
         "visible_middle_count=2",
@@ -199,10 +203,11 @@ fn task_window_diag_handler_overlap_ppp_and_read_only_observation() {
             "{observation}"
         );
     }
-    let expected_hit = format!(
-        "center_hit=Middle:{:016x}",
-        egui::Id::unique("diagnostic_cover").value()
-    );
+    let expected_hit = crate::safe_format!(
+        "center_hit=Middle:{}",
+        mimageviewer_safe_log::StableId::new(egui::Id::unique("diagnostic_cover").value())
+    )
+    .into_string();
     assert_eq!(count(std::slice::from_ref(&observation), &expected_hit), 1);
     let (_, lines) = crate::logger::capture_for_test(|| {
         h.state_mut().1.menu = true;
@@ -511,7 +516,7 @@ fn task_window_diag_handler_popup_overlap_clears_after_settled() {
             .state()
             .video_upscale_task_window_observation(context.borrow().as_ref().unwrap());
         assert!(
-            has_fields(&observation, "center_is_window=false"),
+            has_fields(observation.as_str(), "center_is_window=false"),
             "popup must overlap the task window center: {observation}"
         );
         h.get_by_label(&label).click();

@@ -231,9 +231,7 @@ impl VideoTapProducer {
             Ok(frame) => frame,
             Err(error) => {
                 tap.dropped.fetch_add(1, Ordering::Relaxed);
-                crate::logger::log(format!(
-                    "remote-stream video tap frame prepare failed: {error}"
-                ));
+                crate::log!("remote-stream video tap frame prepare failed: {error}");
                 return;
             }
         };

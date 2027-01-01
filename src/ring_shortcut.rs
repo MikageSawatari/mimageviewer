@@ -3874,9 +3874,9 @@ impl RingShortcutSettings {
             counts.entry(destination).or_insert((0, 0)).1 = count;
         }
         for (destination, (duplicates, empty)) in counts {
-            crate::logger::log(format!(
+            crate::log!(
                 "[gesture normalization] destination={destination}, duplicates={duplicates}, empty={empty}"
-            ));
+            );
         }
     }
 }

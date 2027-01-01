@@ -1085,7 +1085,7 @@ fn section1679_discard_and_duplicate_dispatch_do_not_repeat_canvas_edits() {
 }
 
 #[test]
-fn section1679_stationary_shapes_preserve_the_existing_split_pass_contract() {
+fn section1679_stationary_shapes_add_nothing_across_split_passes() {
     for canvas in [Canvas::Local, Canvas::Conceal, Canvas::Erase] {
         for tool in [
             LocalAdjustMaskTool::Rect,
@@ -1105,13 +1105,10 @@ fn section1679_stationary_shapes_preserve_the_existing_split_pass_contract() {
                     vec![button(a, true), button(a, false)],
                     batching,
                 );
-                // Conceal's existing zero-length line is retained; the other
-                // shape tools reject their existing minimum-size degeneracies.
-                let count = usize::from(
-                    matches!(canvas, Canvas::Conceal) && tool == LocalAdjustMaskTool::Line,
-                );
-                assert_eq!(shapes(&app, canvas).len(), count);
-                assert_eq!(undo_count(&app, canvas), count);
+                // A click without motion adds nothing on any canvas. Conceal's
+                // zero-length line drew no pixels and left an empty shape (1.1453).
+                assert_eq!(shapes(&app, canvas).len(), 0);
+                assert_eq!(undo_count(&app, canvas), 0);
             }
         }
     }

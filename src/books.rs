@@ -260,9 +260,9 @@ impl PreparedBookmarkMigration {
         let job_id = journal.job_id().to_string();
         if let Err(error) = journal.begin() {
             if let Err(discard_error) = journal.discard_prepared() {
-                crate::logger::log(format!(
+                crate::log!(
                     "book bookmark prepared journal discard failed job={job_id}: {discard_error}"
-                ));
+                );
             }
             return Err(format!("filesystem 適用開始を記録できません: {error}"));
         }
@@ -323,10 +323,10 @@ impl Drop for PreparedBookmarkMigration {
             return;
         };
         if let Err(error) = journal.discard_prepared() {
-            crate::logger::log(format!(
+            crate::log!(
                 "book bookmark migration journal discard failed job={}: {error}",
                 journal.job_id()
-            ));
+            );
         }
     }
 }
@@ -564,10 +564,15 @@ pub(crate) fn book_mask_has_covered_pixel(
     snapshot: &BookMaskSnapshot,
     target: [usize; 2],
 ) -> Result<bool, String> {
-    let mut mask = resize_book_mask(snapshot, target)?;
-    let [width, height] = target;
-    crate::mask_db::rasterize_shapes_into(&mut mask.bitmap, &mask.shapes, width, height);
-    Ok(mask.bitmap.into_iter().any(|covered| covered))
+    let mask = crate::conceal_db::composite_for_image(
+        &snapshot.bitmap,
+        &snapshot.shapes,
+        snapshot.size,
+        target,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .ok_or_else(|| "編集マスクの保存サイズが不正です".to_string())?;
+    Ok(mask.into_iter().any(|covered| covered))
 }
 
 pub struct BookEraseResult {
@@ -2007,9 +2012,7 @@ fn append_pages_controlled(
 
     let mut receipt_builder = if export_cancel.is_none() {
         crate::book_append_undo::AppendReceiptBuilder::begin(&root, &folder, book_name.clone())
-            .map_err(|error| {
-                crate::logger::log(format!("[book-append-undo] initial receipt: {error}"))
-            })
+            .map_err(|error| crate::log!("[book-append-undo] initial receipt: {error}"))
             .ok()
     } else {
         None
@@ -2061,7 +2064,7 @@ fn append_pages_controlled(
         metadata.prepare_recipe_destination(&dest, byte_copy_source.as_deref())?;
         if let Err(error) = origins.prepare_destination(&dest, origin) {
             origin_recording_failed = true;
-            crate::logger::log(format!("[book-page-origin] {}: {error}", dest.display()));
+            crate::log!("[book-page-origin] {}: {error}", dest.display());
         }
         if let Some(copy) = copy {
             let mapping = BookPathMapping {
@@ -2109,7 +2112,7 @@ fn append_pages_controlled(
             Err(error) => {
                 // Initialized rows for a failed output are deliberately retained.
                 // The error is logged and returned for the existing notification.
-                crate::logger::log(format!("[book-append-undo] output creation: {error}"));
+                crate::log!("[book-append-undo] output creation: {error}");
                 if cancelled_before_publish.get() {
                     return Err(EXPORT_APPEND_CANCELLED.into());
                 }
@@ -2130,7 +2133,7 @@ fn append_pages_controlled(
         if let Some(builder) = receipt_builder.as_mut()
             && let Err(error) = builder.record(&dest)
         {
-            crate::logger::log(format!("[book-append-undo] output receipt: {error}"));
+            crate::log!("[book-append-undo] output receipt: {error}");
             receipt_builder = None;
         }
         if let Some(source_path) = byte_copy_source {
@@ -2141,7 +2144,7 @@ fn append_pages_controlled(
         }
     }
     let restore_declines = restore_declines.finish();
-    crate::logger::log(format!(
+    crate::log!(
         "book append restore declines: requested={} recorded={} existing={} source_untracked={} source_hash_unavailable={} errors={}",
         restore_declines.requested,
         restore_declines.recorded,
@@ -2149,14 +2152,12 @@ fn append_pages_controlled(
         restore_declines.source_not_tracked,
         restore_declines.source_hash_unavailable,
         restore_declines.errors.len(),
-    ));
+    );
 
     let undo_files = receipt_builder.and_then(|builder| {
         builder
             .finish()
-            .map_err(|error| {
-                crate::logger::log(format!("[book-append-undo] file terminal receipt: {error}"))
-            })
+            .map_err(|error| crate::log!("[book-append-undo] file terminal receipt: {error}"))
             .ok()
     });
     let mut summary = BookAppendSummary {
@@ -2177,12 +2178,12 @@ fn append_pages_controlled(
     };
     summary.metadata_copy.errors.extend(cache_errors);
     crate::book_append_undo::finalize_append_receipt(&mut summary);
-    crate::logger::log(format!(
+    crate::log!(
         "[book-append-undo] metadata pages={} database_ms={:.3} database_us_per_page={:.3}",
         summary.added,
         summary.metadata_copy.database_elapsed.as_secs_f64() * 1_000.0,
         summary.metadata_copy.database_elapsed.as_secs_f64() * 1_000_000.0 / summary.added as f64,
-    ));
+    );
     Ok(BookOpResult::Append(summary))
 }
 
@@ -2616,7 +2617,7 @@ pub(crate) fn invalidate_recovered_book_video_plan(
                             }
                         }
                     }
-                    Err(error) => crate::logger::log(error),
+                    Err(error) => crate::log!("book operation failed: {error}"),
                 }
             }
         }
@@ -3592,7 +3593,7 @@ fn apply_display_adjust(
                     }
                     _ => "AI colorize did not apply".to_owned(),
                 };
-                crate::logger::log(format!("[AI] AI 着色なし: {reason}"));
+                crate::log!("[AI] AI 着色なし: {reason}");
             }
             Ok((egui::ColorImage::clone(&pixels), skipped))
         }
@@ -3659,19 +3660,23 @@ fn compose_book_page_with_cancel(
     }
 
     if let Some(conceal) = &edits.conceal {
-        let mut mask = resize_book_mask(&conceal.mask, image.resolution())?;
-        if !crate::mask_db::rasterize_shapes_into_cancel(
-            &mut mask.bitmap,
-            &mask.shapes,
-            image.resolution()[0],
-            image.resolution()[1],
+        let mask = crate::conceal_db::composite_for_image(
+            &conceal.mask.bitmap,
+            &conceal.mask.shapes,
+            conceal.mask.size,
+            image.resolution(),
             cancel.as_ref(),
-        ) {
-            return Err(materialization_cancelled_error());
-        }
+        )
+        .ok_or_else(|| {
+            if cancel.load(Ordering::Relaxed) {
+                materialization_cancelled_error()
+            } else {
+                "編集マスクの保存サイズが不正です".to_string()
+            }
+        })?;
         image = crate::conceal_compose::compose_with_preset_cancel(
             &image,
-            &mask.bitmap,
+            &mask,
             conceal_preset.unwrap_or(&conceal.preset),
             cancel.as_ref(),
         )
@@ -3716,7 +3721,7 @@ fn compose_book_page_with_cancel(
         used_ai_upscale = result.used_upscale;
         info = result.info;
         if let Some(note) = info.note() {
-            crate::logger::log(format!("[AI] {note}"));
+            crate::log!("[AI] {note}");
         }
         ensure_materialization_not_cancelled(cancel.as_ref())?;
     }
@@ -3762,14 +3767,14 @@ fn compose_book_page_with_cancel(
             match crate::export_crop::CropDb::open_at(db_path) {
                 Ok(db) => {
                     if let Err(error) = db.adopt_source_size(page_key, crop, resolved) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "books: failed to adopt legacy crop source size key={page_key} error={error}"
-                        ));
+                        );
                     }
                 }
-                Err(error) => crate::logger::log(format!(
+                Err(error) => crate::log!(
                     "books: failed to open crop DB for legacy migration key={page_key} error={error}"
-                )),
+                ),
             }
         }
         let crop = resolved.scaled_to(image.resolution()).rect;
@@ -4369,10 +4374,10 @@ fn copy_file_snapshot_controlled(
         .and_then(|_| crate::book_fs_journal::publish_file_no_replace(&staging, dest));
     if result.is_err() {
         if let Err(error) = fs::remove_file(&staging) {
-            crate::logger::log(format!(
+            crate::log!(
                 "本のコピー用一時ファイルが残っています: {}: {error}",
                 staging.display()
-            ));
+            );
         }
     }
     result.map_err(|e| format!("ページを保存できません: {}: {e}", dest.display()))
@@ -7409,6 +7414,33 @@ mod tests {
         assert!(middle[0] >= 126 && middle[0] <= 129);
         assert_eq!(middle[0], middle[1]);
         assert_eq!(middle[1], middle[2]);
+    }
+
+    #[test]
+    fn section1453_book_composite_conceal_shrink_retains_odd_edge() {
+        let base = egui::ColorImage::filled([3, 2], egui::Color32::WHITE);
+        let mut edits = empty_baked_edits();
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        edits.conceal = Some(BookConcealSnapshot {
+            mask: BookMaskSnapshot {
+                bitmap,
+                shapes: vec![],
+                size: [7, 5],
+            },
+            preset: crate::conceal::ConcealPreset {
+                conceal_type: crate::conceal::ConcealType::BlackFill,
+                fill_opacity_percent: 100,
+                ..Default::default()
+            },
+        });
+        let rendered = compose_book_page(base, &edits).unwrap().image;
+        assert_eq!(rendered.pixels()[5], egui::Color32::BLACK);
+        assert!(
+            rendered.pixels()[..5]
+                .iter()
+                .all(|p| *p == egui::Color32::WHITE)
+        );
     }
 
     #[test]

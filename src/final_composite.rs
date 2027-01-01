@@ -394,15 +394,14 @@ pub(crate) fn execute_final_composite(
         lut_applied,
     ));
     if reusing && crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "ai_colorize",
             "reuse",
-            None,
-            0,
-            &[
-                ("applies", timing.colorize_applicability.applies.into()),
-                ("pixels", colorized.pixels().len().into()),
-            ],
+            seq = 0,
+            {
+                "applies": timing.colorize_applicability.applies,
+                "pixels": colorized.pixels().len(),
+            },
         );
     }
     drop(sharpened);
@@ -455,11 +454,11 @@ fn execute_ai_colorize_stage(
     let input = match input {
         SanaInputSource::Ready(input) => {
             if input.kind != service.input_kind() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI colorize] page input kind mismatch: input={:?}, plan={:?}",
                     input.kind,
                     service.input_kind()
-                ));
+                );
                 debug_assert_eq!(
                     input.kind,
                     service.input_kind(),

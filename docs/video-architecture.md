@@ -1034,7 +1034,7 @@ region 化は passive な source swap 表示なので、カーソルの auto-hid
 cursor ownership / icon の実機調査では `MIV_CURSOR_DEBUG=1` を付けて起動する。presenter / HUD の
 `WM_SETCURSOR` / `WM_MOUSEMOVE`、egui が frame ごとに生成した cursor、pump reducer の policy と
 実際の `SetCursor` 呼び出し結果が、process-wide sequence 付きの `[CURSOR-DEBUG]` 行として
-`%APPDATA%\mimageviewer\logs\mimageviewer.log` に出る。高頻度ログなので再現時だけ有効にする。
+`%APPDATA%\mimageviewer\logs\v2\mimageviewer.log` に出る。高頻度ログなので再現時だけ有効にする。
 この環境変数は `MIV_DETACHED_WINDOW_DEBUG=1` と同じ debug retention (256MB、4 世代) も有効にする。
 
 この事象は fullscreen 限定 (HUD HWND + `cursor_polling_tick` + 全画面 region 化が fullscreen にしか
@@ -4394,7 +4394,7 @@ PCM の保持/会計、video overflow の drain は変更しない。再生操�
 
 通常の運用には影響しない (= perf-log 無効時はノーオーバーヘッド)。再現に遭遇したら
 `mimageviewer.exe --perf-log` で起動し直して操作を再演し、`%APPDATA%\mimageviewer\
-logs\perf_events.jsonl` を `python scripts/analyze_perf.py <path> av_drift [--plot]` で
+logs\v2\perf_events.jsonl` を `python scripts/analyze_perf.py <path> av_drift [--plot]` で
 解析する。
 
 ### 用語と単位
@@ -5134,7 +5134,7 @@ overlay_draw.rs::draw_native_perf_overlay`) には:
    - **`audio_pts_jump` event が大量に出ない** (= 5000ms 級の requested_delta が
      連続で出ているなら修正前の挙動。修正後は出ないはず)
    - underrun 帯 (橙) は短時間 (~10ms 単位) なら無害、それ以上連続するなら別問題
-5. `python scripts/analyze_perf.py %APPDATA%/mimageviewer/logs/perf_events.jsonl
+5. `python scripts/analyze_perf.py %APPDATA%/mimageviewer/logs/v2/perf_events.jsonl
    av_drift [--plot]` で:
    - 主判定: **A/V offset の `|max|` が 100ms 未満であること**
    - `audio_pts_jump` の件数が低い (= 通常時の wall-rate cap 起因の小さい jump のみ。

@@ -64,6 +64,20 @@ pub enum TranscriptItemOutcome {
     Cancelled,
 }
 
+impl TranscriptItemOutcome {
+    fn log_word(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::AlreadyCreated => "AlreadyCreated",
+            Self::NoAudio => "NoAudio",
+            Self::Failed => "Failed",
+            Self::FailedWritten => "FailedWritten",
+            Self::Discarded => "Discarded",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
 pub enum TranscriptWorkerEvent {
     Started { _handle: KillHandle },
     Progress { processed_ms: u64, duration_ms: u64 },
@@ -193,7 +207,7 @@ pub(crate) fn spawn_transcript_worker_with_activity(
                 result
             };
             if let Err(error) = &result {
-                crate::logger::log(format!("transcript_job: {error}"));
+                crate::log!("transcript_job: {error}");
             }
             send(&tx, &repaint, TranscriptWorkerEvent::Finished(result));
         })?;
@@ -218,17 +232,27 @@ fn clock() -> Option<Instant> {
     crate::perf::is_enabled().then(Instant::now)
 }
 
-fn stage(kind: &str, started: Option<Instant>, id: u64, extras: &[(&str, serde_json::Value)]) {
+fn stage(
+    kind: &str,
+    started: Option<Instant>,
+    id: u64,
+    extras: &[(&str, mimageviewer_safe_log::SafeValue)],
+) {
     let Some(started) = started else { return };
     let mut values = vec![
         (
             "elapsed_ms",
-            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+            crate::perf_value!(started.elapsed().as_secs_f64() * 1000.0),
         ),
-        ("request_id", serde_json::json!(id)),
+        ("request_id", crate::perf_value!(id)),
     ];
     values.extend_from_slice(extras);
-    crate::perf::event("transcript", kind, None, 0, &values);
+    crate::perf_event!(
+        "transcript",
+        kind,
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(values)
+    );
 }
 
 fn run(
@@ -280,7 +304,7 @@ fn run(
         "model_load",
         started,
         0,
-        &[("success", serde_json::json!(loaded.is_ok()))],
+        &[("success", crate::perf_value!(loaded.is_ok()))],
     );
     loaded.map_err(|e| e.to_string())?;
     if control.cancel.load(Ordering::Acquire) {
@@ -315,7 +339,7 @@ fn run(
                 // commit後の取消を見てこの通知を捨ててはいけない。
                 let sent = send(events, repaint, TranscriptWorkerEvent::ItemDone(outcome));
                 let done_at = Instant::now();
-                timing.done(&format!("{outcome:?}"), received_at, done_at);
+                timing.done(outcome.log_word(), received_at, done_at);
                 if !sent {
                     break;
                 }
@@ -355,7 +379,7 @@ fn process_item(
         Some(signature) => signature,
         None => {
             // 読めない署名を捏造して保存しない。既存okもそのまま残す。
-            crate::logger::log("transcript_job: unavailable input signature");
+            crate::log!("transcript_job: unavailable input signature");
             return Ok(TranscriptItemOutcome::Failed);
         }
     };
@@ -371,7 +395,7 @@ fn process_item(
         Ok(Some(prepared)) => prepared,
         Ok(None) => return Ok(TranscriptItemOutcome::NoAudio),
         Err(error) => {
-            crate::logger::log(format!("transcript_job: audio prepare: {error}"));
+            crate::log!("transcript_job: audio prepare: {error}");
             return save(
                 config,
                 db,
@@ -420,7 +444,7 @@ fn process_item(
         "infer_file",
         started,
         request_id,
-        &[("success", serde_json::json!(inferred.is_ok()))],
+        &[("success", crate::perf_value!(inferred.is_ok()))],
     );
     if cancel.load(Ordering::Acquire) {
         return Ok(TranscriptItemOutcome::Cancelled);
@@ -428,7 +452,7 @@ fn process_item(
     // wire/process/GPU失敗は型付きclient失敗のままジョブを終える。
     let inferred = inferred?;
     if let Some(error) = inferred.extraction_error {
-        crate::logger::log(format!("transcript_job: audio extraction: {error}"));
+        crate::log!("transcript_job: audio extraction: {error}");
         return save(
             config,
             db,
@@ -531,17 +555,17 @@ fn infer(
                         window_started,
                         request_id,
                         &[
-                            ("start_ms", serde_json::json!(window.start_ms)),
-                            ("read_end_ms", serde_json::json!(window.read_end_ms)),
-                            ("join_ms", serde_json::json!(window.join_ms)),
-                            ("segments", serde_json::json!(window.segments.len())),
+                            ("start_ms", crate::perf_value!(window.start_ms)),
+                            ("read_end_ms", crate::perf_value!(window.read_end_ms)),
+                            ("join_ms", crate::perf_value!(window.join_ms)),
+                            ("segments", crate::perf_value!(window.segments.len())),
                             (
                                 "utf8_discarded_bytes",
-                                serde_json::json!(window.utf8_discarded_bytes),
+                                crate::perf_value!(window.utf8_discarded_bytes),
                             ),
                             (
                                 "utf8_discarded_fragments",
-                                serde_json::json!(window.utf8_discarded_fragments),
+                                crate::perf_value!(window.utf8_discarded_fragments),
                             ),
                         ],
                     );
@@ -572,25 +596,18 @@ fn infer(
                             },
                         );
                     }
-                    crate::logger::log(format!(
+                    crate::log!(
                         "transcript_job: request={request_id} utf8_discarded_bytes={utf8_discarded_bytes} utf8_discarded_fragments={utf8_discarded_fragments}"
-                    ));
-                    crate::perf::event(
+                    );
+                    crate::perf_event!(
                         "transcript",
                         "utf8_discarded",
-                        None,
-                        0,
-                        &[
-                            ("request_id", serde_json::json!(request_id)),
-                            (
-                                "utf8_discarded_bytes",
-                                serde_json::json!(utf8_discarded_bytes),
-                            ),
-                            (
-                                "utf8_discarded_fragments",
-                                serde_json::json!(utf8_discarded_fragments),
-                            ),
-                        ],
+                        seq = 0,
+                        {
+                            "request_id": request_id,
+                            "utf8_discarded_bytes": utf8_discarded_bytes,
+                            "utf8_discarded_fragments": utf8_discarded_fragments,
+                        },
                     );
                     break Ok(duration_ms);
                 }
@@ -640,7 +657,7 @@ fn save(
         "save",
         started,
         request_id,
-        &[("success", serde_json::json!(saved.is_ok()))],
+        &[("success", crate::perf_value!(saved.is_ok()))],
     );
     // commit後にはcancelを再検査しない。保存済み通知はStoppingでも必ず採用する。
     match saved.map_err(|e| e.to_string())? {
@@ -653,6 +670,45 @@ fn save(
             TranscriptItemOutcome::Created
         }),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn privacy_fixture(root: &Path, path: &Path, marker: &str) {
+    tests::wav(path);
+    let config = TranscriptWorkerConfig {
+        worker_executable: None,
+        load: asr_worker::LoadRequest {
+            model_path: "unused.bin".into(),
+            device_luid: "00000000:00000001".into(),
+        },
+        model_id: "test-model".into(),
+        transcript_db_path: root.join("transcript.db"),
+    };
+    let db = TranscriptDb::open_at(&config.transcript_db_path).unwrap();
+    let signature = FileSignature::from_metadata(&std::fs::metadata(path).unwrap()).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let outcome = crate::log_privacy_tests::content_stage("transcript", || {
+        save(
+            &config,
+            &db,
+            &cancel,
+            path,
+            signature,
+            1,
+            TranscriptResult::Ok {
+                segments: vec![(0, 100, marker.to_owned())],
+                removed_counts: Default::default(),
+                duration_ms: 100,
+                audio_stream: 0,
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(outcome, TranscriptItemOutcome::Created);
+    assert_eq!(
+        db.get(&path.to_string_lossy()).unwrap().unwrap().segments,
+        vec![(0, 100, marker.to_owned())]
+    );
 }
 
 #[cfg(test)]

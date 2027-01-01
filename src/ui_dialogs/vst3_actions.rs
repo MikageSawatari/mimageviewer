@@ -81,10 +81,15 @@ impl App {
                 let new_pos = Some((x, y));
                 let new_size = Some((w, h));
                 let changed = entry.gui_pos != new_pos || entry.gui_size != new_size;
-                crate::logger::log(format!(
+                crate::log!(
                     "[VST3 window snapshot] path=\"{}\" rect=({},{} {}x{}) changed={}",
-                    path, x, y, w, h, changed
-                ));
+                    path,
+                    x,
+                    y,
+                    w,
+                    h,
+                    changed
+                );
                 if changed {
                     entry.gui_pos = new_pos;
                     entry.gui_size = new_size;
@@ -178,7 +183,7 @@ impl App {
         });
         if let Some(slot) = self.settings.vst3_chain_slots.slots[slot_idx].as_ref() {
             for (plugin_idx, entry) in slot.plugins.iter().enumerate() {
-                crate::logger::log(format!(
+                crate::log!(
                     "[VST3 chain slot] save slot={} plugin={} path=\"{}\" gui_pos={:?} gui_size={:?} hidden={}",
                     key_label,
                     plugin_idx,
@@ -186,14 +191,18 @@ impl App {
                     entry.gui_pos,
                     entry.gui_size,
                     entry.user_hidden
-                ));
+                );
             }
         }
         self.settings.save();
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 chain slot] saved slot={} plugins={} state_updates={} position_updates={} visibility_updates={}",
-            key_label, plugin_count, states, positions, visibility
-        ));
+            key_label,
+            plugin_count,
+            states,
+            positions,
+            visibility
+        );
         self.show_feedback_toast(format!(
             "[VST3 Slot {key_label}: {name} 保存 ({plugin_count}件)]"
         ));
@@ -214,20 +223,27 @@ impl App {
         let name = slot.name.clone();
         let plugin_count = slot.plugins.len();
         for (plugin_idx, entry) in slot.plugins.iter().enumerate() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3 chain slot] load slot={} plugin={} path=\"{}\" gui_pos={:?} gui_size={:?} hidden={}",
-                key_label, plugin_idx, entry.path, entry.gui_pos, entry.gui_size, entry.user_hidden
-            ));
+                key_label,
+                plugin_idx,
+                entry.path,
+                entry.gui_pos,
+                entry.gui_size,
+                entry.user_hidden
+            );
         }
         self.settings.vst3_plugins = slot.plugins;
         self.settings.vst3_gui_visible = slot.gui_visible;
         self.settings.vst3_video_compact = slot.video_compact;
         self.settings.save();
         self.kick_off_vst3_chain_rebuild_without_snapshot();
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 chain slot] loaded slot={} plugins={} name=\"{}\"",
-            key_label, plugin_count, name
-        ));
+            key_label,
+            plugin_count,
+            name
+        );
         self.show_feedback_toast(format!(
             "[VST3 Slot {key_label}: {name} 読込 ({plugin_count}件)]"
         ));
@@ -273,42 +289,42 @@ impl App {
             .name("vst3-chain-rebuild".into())
             .spawn(move || {
                 if bridge.is_chain_rebuild_stale(my_gen) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VST3 chain-rebuild] gen={my_gen} stale before disable, skipping"
-                    ));
+                    );
                     return;
                 }
                 bridge.disable();
                 if bridge.is_chain_rebuild_stale(my_gen) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VST3 chain-rebuild] gen={my_gen} stale after disable, skipping enable"
-                    ));
+                    );
                     return;
                 }
                 if let Err(e) = bridge.enable() {
-                    crate::logger::log(format!("vst3 chain-rebuild enable: {e}"));
+                    crate::log!("vst3 chain-rebuild enable: {e}");
                     return;
                 }
                             for entry in plugins {
                     if bridge.is_chain_rebuild_stale(my_gen) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[VST3 chain-rebuild] gen={my_gen} stale mid-chain, dropping remaining add_plugin"
-                        ));
+                        );
                         return;
                     }
                     if let Err(e) = crate::video::audio_device::load_running_plugin_if_current(crate::video::audio_device::PluginLoadEntry::Rebuild, &*bridge, crate::video::audio_device::PluginLoad { path: &entry.path, block_size: 480, bypass: entry.bypass, hidden: entry.user_hidden, state: entry.state.as_deref(), position: entry.gui_pos, size: entry.gui_size },
                 || !bridge.is_chain_rebuild_stale(my_gen),
 ) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "vst3 chain-rebuild add_plugin {} failed: {e}",
                             entry.path
-                        ));
+                        );
                     }
                 }
                 if bridge.is_chain_rebuild_stale(my_gen) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[VST3 chain-rebuild] gen={my_gen} stale before gui show, skipping"
-                    ));
+                    );
                     return;
                 }
                 if gui_visible {

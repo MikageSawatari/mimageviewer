@@ -5,12 +5,17 @@ use std::path::{Path, PathBuf};
 pub(crate) struct FailureReport {
     pub kind: &'static str,
     pub log_detail: String,
+    safe_log_detail: mimageviewer_safe_log::SafeText,
     pub dialog_body: String,
 }
 
 /// No filesystem lookup: even a missing logs directory must be displayable.
 fn absolute_logs_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
-    std::path::absolute(data_dir.join("logs"))
+    #[cfg(all(feature = "test-script", windows))]
+    if let Some(directory) = crate::log_names::directory() {
+        return std::path::absolute(directory);
+    }
+    std::path::absolute(crate::data_dir::logs_dir_for(data_dir))
 }
 
 /// Classification and wording have no side effects. The app uses wgpu;
@@ -95,6 +100,7 @@ fn report_with_gpu(
     let mut report = FailureReport {
         kind,
         log_detail: format!("run_native failed: kind={kind} detail={detail}"),
+        safe_log_detail: crate::safe_format!("run_native failed: kind={kind} detail={detail}"),
         dialog_body: format!(
             "{first_line}\n\n{guidance}次のフォルダーのログを添えてお知らせください。\n{logs_dir_display}\n\n詳細: {kind}: {short}"
         ),
@@ -119,6 +125,44 @@ fn report_with_gpu(
             _ => None,
         };
         report.dialog_body.push_str(&gpu.dialog(stage));
+        let stage_name = match stage.or(gpu.stage) {
+            Some(Stage::WindowCreate) => "WindowCreate",
+            Some(Stage::Instance) => "Instance",
+            Some(Stage::AdapterEnumeration) => "AdapterEnumeration",
+            Some(Stage::AdapterSelection) => "AdapterSelection",
+            Some(Stage::Device) => "DeviceRequest",
+            Some(Stage::SurfaceCreate) => "SurfaceCreate",
+            Some(Stage::SurfaceCapabilities) => "SurfaceCapabilities",
+            Some(Stage::PipelineCreate) => "PipelineCreate",
+            Some(Stage::SurfaceConfigure) => "SurfaceConfigure",
+            Some(Stage::TextureDelivery) => "TextureDelivery",
+            Some(Stage::Buffers) => "Buffers",
+            Some(Stage::Encode) => "Encode",
+            Some(Stage::SurfaceAcquire) => "SurfaceAcquire",
+            Some(Stage::QueueSubmit) => "QueueSubmit",
+            Some(Stage::Present) => "Present",
+            None => "unknown",
+        };
+        report.safe_log_detail.push(&crate::safe_format!(
+            "; gpu diagnostic request={} stage={stage_name} adapter={:?} attempts={} vulkan_available={:?} dependency_lines={}",
+            gpu.request.as_str(),
+            gpu.adapter.as_ref().map(mimageviewer_safe_log::GpuAdapterInfo::new),
+            gpu.attempts.len(),
+            gpu.vulkan_available,
+            gpu.lines.len(),
+        ));
+        for (i, attempt) in gpu.attempts.iter().enumerate() {
+            let outcome = match &attempt.result {
+                Ok(()) => crate::safe_format!("ok"),
+                Err(error) => crate::safe_format!("error detail={error}"),
+            };
+            report.safe_log_detail.push(&crate::safe_format!(
+                "; attempt={} adapter={} result={outcome} dependency_lines={}",
+                i + 1,
+                mimageviewer_safe_log::GpuAdapterInfo::new(&attempt.info),
+                attempt.lines.len()
+            ));
+        }
         report
             .log_detail
             .push_str(&format!("; gpu diagnostic={gpu:?}"));
@@ -139,11 +183,17 @@ pub(crate) trait ExitEffects {
 pub(crate) struct NativeExit;
 impl ExitEffects for NativeExit {
     fn suspend_watchdog(&mut self) {
-        crate::set_ui_heartbeat_suspended(true, "run_native returned; shutting down".into());
+        crate::set_ui_heartbeat_suspended(
+            true,
+            crate::safe_format!("run_native returned; shutting down"),
+        );
     }
     fn record(&mut self, report: &FailureReport) {
-        crate::logger::log(&report.log_detail);
-        miv_startup::record_detail("run_native.failure.kind", report.kind);
+        crate::log!("{}", report.safe_log_detail);
+        miv_startup::record_detail(
+            "run_native.failure.kind",
+            crate::safe_format!("{}", report.kind),
+        );
     }
     fn terminal(&mut self, outcome: miv_startup::Outcome) {
         miv_startup::terminal(outcome);
@@ -249,6 +299,9 @@ pub(crate) fn finish_run_native(
             report
                 .log_detail
                 .push_str(&format!("; logs directory unavailable: {error}"));
+            report.safe_log_detail.push(&crate::safe_format!(
+                "; logs directory unavailable: {error}"
+            ));
         }
         effects.record(&report);
         report
@@ -357,8 +410,7 @@ mod tests {
                 self.events.borrow_mut().push("suspend");
             }
             fn record(&mut self, report: &FailureReport) {
-                // Exercise the actual product path, which calls logger::log
-                // directly and does not depend on the dependency-target filter.
+                // Exercise the product's typed log path before the delivery barrier.
                 NativeExit.record(report);
                 self.events.borrow_mut().push("record");
             }
@@ -376,7 +428,10 @@ mod tests {
                 assert!(saved.contains("run_native failed: kind=Wgpu.UnsupportedSurface"));
                 assert!(saved.contains("injected startup GPU"));
                 assert!(saved.contains("SurfaceCapabilities"));
-                assert!(saved.contains("logging shutdown requested"));
+                assert!(
+                    saved.find("run_native failed: kind=").unwrap()
+                        < saved.find("logging shutdown requested").unwrap()
+                );
                 assert!(body.contains("injected startup GPU"));
                 assert!(body.contains("段階: SurfaceCapabilities"));
                 assert!(body.contains("--gpu-backend vulkan"));
@@ -431,7 +486,10 @@ mod tests {
         assert!(saved.contains("run_native failed: kind=Wgpu.UnsupportedSurface"));
         assert!(saved.contains("injected startup GPU"));
         assert!(saved.contains("SurfaceCapabilities"));
-        assert!(saved.contains("logging shutdown requested"));
+        assert!(
+            saved.find("run_native failed: kind=").unwrap()
+                < saved.find("logging shutdown requested").unwrap()
+        );
         assert_eq!(shown.borrow().len(), usize::from(mode == "dialog"));
     }
 
@@ -455,6 +513,16 @@ mod tests {
         gpu.request = crate::wgpu_backend_policy::GpuBackendRequest::Vulkan;
         gpu.stage = Some(egui_wgpu::StartupGpuStage::SurfaceAcquire);
         gpu.lines = vec!["wgpu detail".into()];
+        let mut adapter =
+            wgpu::AdapterInfo::new(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan);
+        adapter.name = "Fixture GPU".into();
+        gpu.adapter = Some(adapter.clone());
+        gpu.attempts.push(crate::gpu_startup_diagnostics::Attempt {
+            info: adapter,
+            result: Err("private request device detail".into()),
+            lines: vec!["private dependency detail".into()],
+        });
+        gpu.vulkan_available = Some(true);
         let graphics = report_with_gpu(
             &eframe::Error::Wgpu(egui_wgpu::WgpuError::NoSurfaceFormatsAvailable),
             "logs",
@@ -464,6 +532,14 @@ mod tests {
         assert!(!graphics.dialog_body.contains("段階: SurfaceAcquire"));
         assert!(graphics.dialog_body.contains("--gpu-backend dx12"));
         assert!(graphics.dialog_body.contains("wgpu detail"));
+        let line = graphics.safe_log_detail.as_str();
+        assert!(line.contains("request=vulkan stage=PipelineCreate adapter=Some(name=Fixture GPU"));
+        assert!(line.contains("attempts=1 vulkan_available=Some(true) dependency_lines=1"));
+        assert!(line.contains("attempt=1 adapter=name=Fixture GPU"));
+        assert!(line.contains("result=error detail=<s "));
+        assert!(!line.contains("private request device detail"));
+        assert!(!line.contains("private dependency detail"));
+        assert!(!line.contains("wgpu detail"));
         let app = report_with_gpu(
             &eframe::Error::AppCreation(Box::new(std::io::Error::other("app"))),
             "logs",
@@ -868,7 +944,7 @@ mod tests {
         ] {
             let path = absolute_logs_dir(&data).unwrap();
             assert!(path.is_absolute(), "{}", path.display());
-            assert_eq!(path.file_name().unwrap(), "logs");
+            assert_eq!(path.file_name().unwrap(), "v2");
             assert!(
                 !path.exists(),
                 "the helper must not need/create the logs folder"

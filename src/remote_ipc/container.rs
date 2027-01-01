@@ -394,68 +394,74 @@ impl Drop for RemotePageStageGuard {
             .unwrap_or(remote_page_concurrency_on_enter(0));
         drop(self.lease.take());
         let mut extras = vec![
-            ("stage", serde_json::Value::from(self.stage.name())),
-            ("ms", serde_json::Value::from(ms)),
-            ("wait_ms", serde_json::Value::from(self.wait_ms)),
+            ("stage", crate::perf_value!(self.stage.name())),
+            ("ms", crate::perf_value!(ms)),
+            ("wait_ms", crate::perf_value!(self.wait_ms)),
             (
                 "active_others",
-                serde_json::Value::from(concurrency.active_others),
+                crate::perf_value!(concurrency.active_others),
             ),
-            (
-                "active_total",
-                serde_json::Value::from(concurrency.active_total),
-            ),
-            ("pixels", serde_json::Value::from(self.metrics.pixels)),
-            ("bytes", serde_json::Value::from(self.metrics.bytes)),
+            ("active_total", crate::perf_value!(concurrency.active_total)),
+            ("pixels", crate::perf_value!(self.metrics.pixels)),
+            ("bytes", crate::perf_value!(self.metrics.bytes)),
             (
                 "output_pixels",
-                serde_json::Value::from(self.metrics.output_pixels),
+                crate::perf_value!(self.metrics.output_pixels),
             ),
             (
                 "output_bytes",
-                serde_json::Value::from(self.metrics.output_bytes),
+                crate::perf_value!(self.metrics.output_bytes),
             ),
-            ("outcome", serde_json::Value::from(self.outcome)),
-            ("unaccounted_ms", serde_json::Value::from(unaccounted_ms)),
             (
-                "source_kind",
-                serde_json::Value::from(self.context.source_kind),
+                "outcome",
+                crate::perf_value!(if self.outcome == "ok" {
+                    crate::safe_format!("ok")
+                } else {
+                    crate::safe_format!("{}", self.outcome)
+                }),
             ),
-            ("priority", serde_json::Value::from(self.context.priority)),
-            (
-                "job_id",
-                serde_json::Value::from(self.context.job_id.clone()),
-            ),
+            ("unaccounted_ms", crate::perf_value!(unaccounted_ms)),
+            ("source_kind", crate::perf_value!(self.context.source_kind)),
+            ("priority", crate::perf_value!(self.context.priority)),
+            ("job_id", crate::perf_value!(self.context.job_id.clone())),
         ];
         if let Some(display_request_id) = self.context.display_request_id.as_ref() {
             extras.push((
                 "display_request_id",
-                serde_json::Value::from(display_request_id.clone()),
+                crate::perf_value!(display_request_id.clone()),
             ));
         }
         if let Some(phases) = phases {
             extras.push(("phases", phases));
         }
-        crate::perf::event("remote_page", "stage", Some(&self.context.key), 0, &extras);
+        crate::perf_event!(
+            "remote_page",
+            "stage",
+            optional_key = Some(&self.context.key),
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(extras)
+        );
     }
 }
 
 fn remote_page_phase_summary(
     stage_ms: f64,
     phases: &[(&'static str, f64)],
-) -> (Option<serde_json::Value>, f64) {
-    let mut phase_map = serde_json::Map::new();
+) -> (Option<mimageviewer_safe_log::SafeValue>, f64) {
+    let mut phase_map = std::collections::BTreeMap::new();
     let mut phase_ms = 0.0;
     for (name, ms) in phases {
         phase_ms += ms;
-        let accumulated = phase_map
-            .get(*name)
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0)
-            + ms;
-        phase_map.insert((*name).to_owned(), serde_json::Value::from(accumulated));
+        *phase_map.entry(*name).or_insert(0.0) += ms;
     }
-    let phases = (!phase_map.is_empty()).then(|| serde_json::Value::Object(phase_map));
+    let phases = (!phase_map.is_empty()).then(|| {
+        mimageviewer_safe_log::SafeFields::from_pairs(
+            phase_map
+                .into_iter()
+                .map(|(name, ms)| (name, crate::perf_value!(ms))),
+        )
+        .into_safe_value()
+    });
     (phases, (stage_ms - phase_ms).max(0.0))
 }
 
@@ -1073,8 +1079,8 @@ struct SkippedStoredEdits {
 }
 
 impl SkippedStoredEdits {
-    fn log_line(self) -> String {
-        format!(
+    fn log_line(self) -> mimageviewer_safe_log::SafeText {
+        crate::safe_format!(
             "remote_ipc: stored_edit outcome=skipped pipeline={} target=pdf_page page_number={} reason={} crop={} comic_objects={}",
             self.pipeline.log_value(),
             self.page_number,
@@ -1085,12 +1091,15 @@ impl SkippedStoredEdits {
     }
 }
 
-fn record_skipped_stored_edits_with(skipped: SkippedStoredEdits, emit: impl FnOnce(String)) {
+fn record_skipped_stored_edits_with(
+    skipped: SkippedStoredEdits,
+    emit: impl FnOnce(mimageviewer_safe_log::SafeText),
+) {
     emit(skipped.log_line());
 }
 
 fn record_skipped_stored_edits(skipped: SkippedStoredEdits) {
-    record_skipped_stored_edits_with(skipped, crate::logger::log);
+    record_skipped_stored_edits_with(skipped, crate::logger::write);
 }
 
 fn crop_with_stored_edit_space(
@@ -2643,10 +2652,10 @@ fn collect_file_image_dims(
         }
     }
     if undecodable > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: file image dims incomplete attempted={} undecodable={undecodable}",
             paths.len()
-        ));
+        );
     }
 }
 
@@ -2676,10 +2685,10 @@ fn collect_zip_entry_dims(
     let mut archive = match crate::zip_loader::open_archive(container_path) {
         Ok(archive) => archive,
         Err(error) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: zip entry dims unavailable path={} error={error}",
                 container_path.display()
-            ));
+            );
             return;
         }
     };
@@ -2756,10 +2765,10 @@ fn collect_zip_entry_dims(
         }
     }
     if unresolved > 0 || undecodable > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: zip entry dims incomplete path={} attempted={attempted} unresolved={unresolved} undecodable={undecodable}",
             container_path.display()
-        ));
+        );
     }
 }
 
@@ -3213,7 +3222,7 @@ impl ContainerEngine {
             cancel,
         )
         .map_err(|error| {
-            crate::logger::log(format!("remote_ipc: edit materialization failed: {error}"));
+            crate::log!("remote_ipc: edit materialization failed: {error}");
             media_error(
                 MediaErrorCode::RenderFailed,
                 "編集結果をページへ合成できませんでした",
@@ -3301,9 +3310,9 @@ impl ContainerEngine {
             Some(db) => db,
             None => {
                 reopened = crate::adjustment_db::AdjustmentDb::open().map_err(|error| {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote_ipc: adjustment db reopen failed for page composition: {error}"
-                    ));
+                    );
                     media_error(
                         MediaErrorCode::Internal,
                         "補正データベースを開けないためページを合成できません",
@@ -3382,10 +3391,10 @@ impl ContainerEngine {
             .resolve(entry)
             .map(Some)
             .map_err(|error| {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: Creative LUT load failed id={}: {error}",
                     entry.id
-                ));
+                );
                 media_error(
                     MediaErrorCode::RenderFailed,
                     "Creative LUT を読み込めないためページを合成できません",
@@ -3422,10 +3431,10 @@ impl ContainerEngine {
             ),
             ContainerResponse::Error(_) => ("error", 0, 0, "none", "none", "none"),
         };
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: media_operation operation=container source_kind={source_kind} outcome={outcome} duration_ms={:.1} entry_count={entry_count} group_count={group_count} configured_spread={configured} effective_spread={effective} reading_direction={direction}",
             started.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
         response
     }
 
@@ -3492,12 +3501,12 @@ impl ContainerEngine {
             FolderListResponse::Success(payload) => payload.entries.len(),
             FolderListResponse::Error(_) => 0,
         };
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: media_operation operation=folder_list outcome=ok duration_ms={:.1} entry_count={entry_count} scan_ms={:.1} materialize_ms={:.1}",
             started.elapsed().as_secs_f64() * 1000.0,
             listing.scan_ms,
             listing.materialize_ms,
-        ));
+        );
         response
     }
 
@@ -3742,9 +3751,9 @@ impl ContainerEngine {
                     ) {
                         Ok(()) => {}
                         Err(CandidatePermissionError::UnsupportedSource(error)) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "book_composition: unsupported remote binding source: {error}"
-                            ));
+                            );
                             admission.unsupported_scopes.push(ScopePermissionToken {
                                 token: service.as_ref().unwrap().snapshot().token_for(&scope),
                                 scope: scope.clone(),
@@ -3771,9 +3780,9 @@ impl ContainerEngine {
                             admission.targets.push(CompositionTarget { scope, page })
                         }
                         Err(CandidatePermissionError::UnsupportedSource(error)) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "book_composition: unsupported remote write source: {error}"
-                            ));
+                            );
                             admission.unsupported_pages.push(candidate.identity);
                         }
                         Err(error) => {
@@ -3838,9 +3847,7 @@ impl ContainerEngine {
             )),
             Ok(_) => Ok(()),
             Err(crate::book_composition::CandidatePermissionError::UnsupportedSource(error)) => {
-                crate::logger::log(format!(
-                    "book_composition: remote source unsupported: {error}"
-                ));
+                crate::log!("book_composition: remote source unsupported: {error}");
                 Ok(())
             }
             Err(error) => Err(media_error(
@@ -4260,9 +4267,7 @@ impl ContainerEngine {
             match crate::book_bookmarks::load_for_container_from_disk_readonly(&resolved.logical) {
                 Ok(rows) => rows,
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "remote_ipc: book bookmark list read failed: {error}"
-                    ));
+                    crate::log!("remote_ipc: book bookmark list read failed: {error}");
                     return RemoteWriteResponse::Error(RemoteWriteError::new(
                         RemoteWriteErrorCode::PersistenceFailed,
                         "ブックマーク一覧を読み込めませんでした",
@@ -4747,10 +4752,10 @@ impl ContainerEngine {
         let materialize_started = Instant::now();
         let folder_order = self.read_folder_order(folder);
         let manual_notice = folder_order.error().map(|error| {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: folder order unavailable for {}: {error}; using base order",
                 folder.display()
-            ));
+            );
             "手動順を読み込めなかったため通常の並び順で表示しました".to_owned()
         });
         let materialized = crate::app::folder_scan::materialize_local_folder_listing_with_order(
@@ -4765,10 +4770,10 @@ impl ContainerEngine {
             materialized.rating_order,
             crate::app::folder_scan::FolderRatingOrder::Failed
         ) {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: rating order unavailable for {}; using name order",
                 folder.display()
-            ));
+            );
             Some("評価順を読み込めなかったため名前順で表示しました".to_owned())
         } else {
             None
@@ -5185,10 +5190,10 @@ impl ContainerEngine {
                 if let Err(crate::epub_cover_thumbnail::EpubCoverThumbnailError::Failed(error)) =
                     result
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "remote EPUB cover failed {}: {error}",
                         resolved.logical.display()
-                    ));
+                    );
                 }
                 Err(pdf_read_error(
                     crate::pdf_loader::PdfReadError::NotConverted,
@@ -5298,10 +5303,10 @@ impl ContainerEngine {
             }
             ThumbnailResponse::Error(_) => ("error", 0),
         };
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: media_operation operation=thumbnail source_kind={source_kind} outcome={outcome} duration_ms={:.1} output_bytes={output_bytes}",
             started.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
         response
     }
 
@@ -5660,7 +5665,7 @@ impl ContainerEngine {
             };
             stage.finish_with_outcome(metrics, outcome);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: media_operation operation=page source_kind={source_kind} priority={} outcome={outcome} duration_ms={:.1} output_bytes={output_bytes}",
             if priority == PagePriority::Prefetch {
                 "prefetch"
@@ -5668,7 +5673,7 @@ impl ContainerEngine {
                 "foreground"
             },
             started.elapsed().as_secs_f64() * 1000.0
-        ));
+        );
         response
     }
 
@@ -5852,9 +5857,7 @@ impl ContainerEngine {
                 "page-local NotApplicable escaped aggregation at page {page_index}: {code:?}: {message}"
             )),
             Err(RemoteAiRunError::Superseded(message)) => {
-                crate::logger::log(format!(
-                    "remote_ipc: remote AI result rejected as stale: {message}"
-                ));
+                crate::log!("remote_ipc: remote AI result rejected as stale: {message}");
                 super::ai_job::RemoteAiExecutionOutcome::Superseded(
                     "表示中の画像または設定が変わったため、AI 処理結果を使用しませんでした"
                         .to_owned(),
@@ -5867,7 +5870,7 @@ impl ContainerEngine {
                 )
             }
             Err(RemoteAiRunError::Failed(message)) => {
-                crate::logger::log(format!("remote_ipc: remote AI execution failed: {message}"));
+                crate::log!("remote_ipc: remote AI execution failed: {message}");
                 super::ai_job::RemoteAiExecutionOutcome::Failed(
                     "AI 処理を完了できませんでした".to_owned(),
                 )
@@ -6801,9 +6804,9 @@ impl ContainerEngine {
         let saved = match reader.read_book_resume(key) {
             Ok(saved) => saved,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: book resume read failed; falling back to first page error={error:?}"
-                ));
+                );
                 return ResumePageResolution::Unavailable;
             }
         };
@@ -6843,11 +6846,11 @@ impl ContainerEngine {
             )
         };
         if !matches!(resolved, ResumePageResolution::Page(_)) {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: saved book resume is outside the current readable pages saved_index={} item_count={}",
                 saved.page,
                 items.len()
-            ));
+            );
         }
         resolved
     }
@@ -7144,9 +7147,7 @@ impl ContainerEngine {
         };
         let snapshot = service.snapshot();
         snapshot.status.as_ref().map_err(|error| {
-            crate::logger::log(format!(
-                "book_composition: remote read unavailable: {error}"
-            ));
+            crate::log!("book_composition: remote read unavailable: {error}");
             media_error(MediaErrorCode::RenderFailed, "本の構成を読み取れません")
         })?;
         let Some(row) = snapshot.rows.get(&scope.storage_key()) else {
@@ -7156,7 +7157,7 @@ impl ContainerEngine {
             return Ok(None);
         }
         if source.is_some_and(|tree| validate_archive_scope_in_tree(&scope, tree).is_err()) {
-            crate::logger::log(UNSUPPORTED_COMPOSITION_NOTICE.to_owned());
+            crate::log!("この本のページ名では本の構成を使えません。構成を使わずに開きます。");
             return Ok(None);
         }
         let raw_pages = raw_pages();
@@ -7179,23 +7180,17 @@ impl ContainerEngine {
             row_count,
         )
         .map_err(|error| {
-            crate::logger::log(format!(
-                "book_composition: remote projection failed: {error}"
-            ));
+            crate::log!("book_composition: remote projection failed: {error}");
             media_error(MediaErrorCode::RenderFailed, "本の構成を読み取れません")
         })?;
         match &projection.outcome {
             CompositionProjectionOutcome::Composed(_) => Ok(Some(projection)),
             CompositionProjectionOutcome::Unsupported { reason } => {
-                crate::logger::log(format!(
-                    "book_composition: remote source unsupported: {reason}"
-                ));
+                crate::log!("book_composition: remote source unsupported: {reason}");
                 Ok(None)
             }
             CompositionProjectionOutcome::Unreadable { reason } => {
-                crate::logger::log(format!(
-                    "book_composition: remote record unreadable: {reason}"
-                ));
+                crate::log!("book_composition: remote record unreadable: {reason}");
                 Err(media_error(
                     MediaErrorCode::RenderFailed,
                     "本の構成を読み取れません",
@@ -7238,14 +7233,14 @@ impl ContainerEngine {
         let enumeration =
             crate::zip_loader::enumerate_image_entries_detailed(resolved.readable_logical())
                 .map_err(|error| {
-                    crate::logger::log(format!("remote_ipc: zip_enumerate_failed error={error}"));
+                    crate::log!("remote_ipc: zip_enumerate_failed error={error}");
                     media_error(MediaErrorCode::RenderFailed, "ZIP を列挙できませんでした")
                 })?;
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: zip_enumerate_complete duration_ms={:.1} raw_entry_count={}",
             enumeration_started.elapsed().as_secs_f64() * 1000.0,
             enumeration.entries.len()
-        ));
+        );
         let composition_source =
             crate::zip_tree::ZipTree::build(resolved.logical.clone(), enumeration.entries.clone());
         let safe_entries = enumeration
@@ -7256,9 +7251,7 @@ impl ContainerEngine {
                     .validate_syntax()
                     .is_ok();
                 if !safe {
-                    crate::logger::log(
-                        "remote_ipc: rejected unsafe ZIP entry during enumeration".to_owned(),
-                    );
+                    crate::log!("remote_ipc: rejected unsafe ZIP entry during enumeration");
                 }
                 safe
             })
@@ -8098,7 +8091,7 @@ impl ContainerEngine {
             .map(|db| db.get_singleton_spread_endpoint_preferences_with_fallback(key, fallback))
             .transpose()
             .map_err(|error| {
-                crate::logger::log(format!("remote_ipc: endpoint spread read failed: {error}"));
+                crate::log!("remote_ipc: endpoint spread read failed: {error}");
                 media_error(
                     MediaErrorCode::Internal,
                     "見開き端の保存設定を読み込めませんでした",
@@ -8110,7 +8103,7 @@ impl ContainerEngine {
             .map(|db| db.get_page_alone_preferences_with_fallback(key, fallback))
             .transpose()
             .map_err(|error| {
-                crate::logger::log(format!("remote_ipc: page-alone read failed: {error}"));
+                crate::log!("remote_ipc: page-alone read failed: {error}");
                 media_error(
                     MediaErrorCode::Internal,
                     "単独ページの保存設定を読み込めませんでした",
@@ -8171,7 +8164,7 @@ impl ContainerEngine {
         let db = match db_guard.as_ref() {
             Ok(db) => db,
             Err(error) => {
-                crate::logger::log(format!("remote_ipc: view trim DB unavailable: {error}"));
+                crate::log!("remote_ipc: view trim DB unavailable: {error}");
                 return Ok(RemoteViewTrimPlan::Stored(None));
             }
         };
@@ -8184,7 +8177,7 @@ impl ContainerEngine {
             crate::view_trim_db::ViewTrimBookLoad::Invalid(_)
                 | crate::view_trim_db::ViewTrimBookLoad::Error(_)
         ) {
-            crate::logger::log(format!("remote_ipc: view trim read failed: {loaded:?}"));
+            crate::log!("remote_ipc: view trim read failed: {loaded:?}");
             return Ok(RemoteViewTrimPlan::Stored(None));
         }
         let allows_legacy_migration = loaded.allows_legacy_margin_fit_migration();
@@ -8618,10 +8611,10 @@ impl ContainerEngine {
                         );
                     }
                 }
-                Err(error) => crate::logger::log(format!(
+                Err(error) => crate::log!(
                     "remote_ipc: pdf page sizes unavailable path={} error={error}",
                     container_path.display()
-                )),
+                ),
             }
         }
         collect_zip_entry_dims(container_path, items, cached, &mut dims);
@@ -8768,10 +8761,10 @@ impl ContainerEngine {
         // 見開き単独表示も横長分割も効かなくなる**。原因を推測から始めずに済むよう、
         // 件数を残す。全ページ不明ならカタログもヘッダ読みも当たっていない。
         if unknown > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: page dims unknown pages={unknown}/{pages} path={} (landscape detection is off for those pages)",
                 container_path.display()
-            ));
+            );
         }
         flags
     }
@@ -9096,10 +9089,10 @@ impl ContainerEngine {
                     "先読みは新しいページ要求に置き換えられました",
                 ));
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: final_composite cache=hit key={}",
                 prepared.key.page_key
-            ));
+            );
             if !detect_auto_trim || cached_auto_trim_bbox.is_some() {
                 if let Some(mut timing) = page_timing.take() {
                     timing.resolve.finish(remote_page_file_metrics(file_size));
@@ -9159,9 +9152,7 @@ impl ContainerEngine {
                 Err(error) => {
                     // The catalog only accelerates decoding and stores generated thumbnails.
                     // CacheOnly still cannot generate source pixels when the cache is absent.
-                    crate::logger::log(format!(
-                        "remote_ipc: container catalog open failed: {error}"
-                    ));
+                    crate::log!("remote_ipc: container catalog open failed: {error}");
                     None
                 }
             }
@@ -9358,9 +9349,9 @@ impl ContainerEngine {
                                 ),
                             },
                             Err(error) => {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "remote_ipc: PDF canonical edit space analysis failed: {error}"
-                                ));
+                                );
                                 (None, Some(StoredEditSkipReason::PdfCanonicalAnalysisFailed))
                             }
                         }
@@ -9439,14 +9430,14 @@ impl ContainerEngine {
             }
             let materialized = materialized_result?;
             pixels = materialized.pixels;
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: edit_materialize elapsed_ms={:.1} erase_ms={:.1} local_adjust_ms={:.1} conceal_ms={:.1} diffusion_fallback={}",
                 edit_started.elapsed().as_secs_f64() * 1000.0,
                 materialized.timing.erase_ms,
                 materialized.timing.local_adjust_ms,
                 materialized.timing.conceal_ms,
                 materialized.used_diffusion_fallback,
-            ));
+            );
             let lut_started = Instant::now();
             let lut_wait_ms = compose_stage.as_ref().map_or(0.0, |stage| stage.wait_ms);
             let lut_result = self.resolve_remote_lut_timed(
@@ -9494,7 +9485,7 @@ impl ContainerEngine {
                 stage.phase_from("crop", crop_started);
             }
             pixels = crop_result.map_err(|error| {
-                crate::logger::log(format!("remote_ipc: export crop failed: {error}"));
+                crate::log!("remote_ipc: export crop failed: {error}");
                 media_error(
                     MediaErrorCode::RenderFailed,
                     "ページの切り取り結果を作成できませんでした",
@@ -9522,10 +9513,10 @@ impl ContainerEngine {
                     cache_insert_wait_ms,
                 );
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: final_composite cache=miss key={}",
                 prepared.key.page_key
-            ));
+            );
         }
         if !cache_composite {
             pixels = apply_remote_page_rotation(pixels, rotation);
@@ -9656,9 +9647,7 @@ impl ContainerEngine {
                                 i64::try_from(identity.file_size).unwrap_or(i64::MAX),
                             )
                             .map_err(|error| {
-                                crate::logger::log(format!(
-                                    "remote_ipc: pdf meta lookup failed: {error}"
-                                ));
+                                crate::log!("remote_ipc: pdf meta lookup failed: {error}");
                             })
                             .ok()
                             .flatten()
@@ -9698,9 +9687,7 @@ impl ContainerEngine {
                                 )
                             };
                             if let Err(error) = write_result {
-                                crate::logger::log(format!(
-                                    "remote_ipc: pdf meta update failed: {error}"
-                                ));
+                                crate::log!("remote_ipc: pdf meta update failed: {error}");
                             }
                         }
                         count
@@ -9821,9 +9808,7 @@ fn hash_remote_edit_value<T: serde::Serialize>(
     use sha2::Digest;
     digest.update(label);
     let bytes = serde_json::to_vec(value).map_err(|error| {
-        crate::logger::log(format!(
-            "remote_ipc: edit snapshot fingerprint failed: {error}"
-        ));
+        crate::log!("remote_ipc: edit snapshot fingerprint failed: {error}");
         media_error(
             MediaErrorCode::Internal,
             "編集結果のキャッシュキーを作成できませんでした",
@@ -9834,9 +9819,7 @@ fn hash_remote_edit_value<T: serde::Serialize>(
 }
 
 fn remote_edit_db_open_error(kind: &str, error: impl std::fmt::Display) -> MediaError {
-    crate::logger::log(format!(
-        "remote_ipc: {kind} DB unavailable for edit materialization: {error}"
-    ));
+    crate::log!("remote_ipc: {kind} DB unavailable for edit materialization: {error}");
     media_error(
         MediaErrorCode::Internal,
         "編集データベースを開けないためページを合成できません",
@@ -9844,9 +9827,7 @@ fn remote_edit_db_open_error(kind: &str, error: impl std::fmt::Display) -> Media
 }
 
 fn remote_edit_db_read_error(kind: &str, error: String) -> MediaError {
-    crate::logger::log(format!(
-        "remote_ipc: {kind} DB read failed for edit materialization: {error}"
-    ));
+    crate::log!("remote_ipc: {kind} DB read failed for edit materialization: {error}");
     media_error(
         MediaErrorCode::Internal,
         "編集データベースを読めないためページを合成できません",
@@ -10022,7 +10003,7 @@ fn execute_remote_composite(
             timing,
             ..
         } => {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: final_composite elapsed_ms={elapsed_ms:.1} adjust_ms={:.1} sharpen_ms={:.1} colorize_check_ms={:.1} colorize_apply_ms={:.1} colorize_applied={} creative_lut_ms={:.1} post_filter_ms={:.1}",
                 timing.adjust_ms,
                 timing.sharpen_ms,
@@ -10031,7 +10012,7 @@ fn execute_remote_composite(
                 timing.colorize_applied,
                 timing.creative_lut_ms,
                 timing.post_filter_ms,
-            ));
+            );
             Ok(pixels)
         }
         crate::final_composite::FinalCompositeResult::Cancelled => Err(media_error(
@@ -10315,9 +10296,7 @@ fn color_image_to_dynamic_image(pixels: &egui::ColorImage) -> Option<image::Dyna
 }
 
 fn remote_adjustment_read_error(scope: &str, error: String) -> MediaError {
-    crate::logger::log(format!(
-        "remote_ipc: live adjustment DB read failed scope={scope}: {error}"
-    ));
+    crate::log!("remote_ipc: live adjustment DB read failed scope={scope}: {error}");
     media_error(
         MediaErrorCode::Internal,
         format!("最新の補正データを読み込めませんでした ({scope})"),
@@ -10327,9 +10306,7 @@ fn remote_adjustment_read_error(scope: &str, error: String) -> MediaError {
 fn remote_adjustment_settings_error(
     error: crate::settings_db::SettingsDbError,
 ) -> RemoteCompositePrepareError {
-    crate::logger::log(format!(
-        "remote_ipc: live adjustment settings read failed: {error}"
-    ));
+    crate::log!("remote_ipc: live adjustment settings read failed: {error}");
     if matches!(
         error,
         crate::settings_db::SettingsDbError::SettingsFamilyQuiescing
@@ -10344,9 +10321,7 @@ fn remote_adjustment_settings_error(
 }
 
 fn remote_listing_settings_error(error: crate::settings_db::SettingsDbError) -> RemoteWriteError {
-    crate::logger::log(format!(
-        "remote_ipc: live listing settings read failed: {error}"
-    ));
+    crate::log!("remote_ipc: live listing settings read failed: {error}");
     if matches!(
         error,
         crate::settings_db::SettingsDbError::SettingsFamilyQuiescing
@@ -10364,9 +10339,7 @@ fn remote_listing_settings_error(error: crate::settings_db::SettingsDbError) -> 
 }
 
 fn remote_reading_settings_error(error: crate::settings_db::SettingsDbError) -> MediaError {
-    crate::logger::log(format!(
-        "remote_ipc: live reading settings read failed: {error}"
-    ));
+    crate::log!("remote_ipc: live reading settings read failed: {error}");
     let busy = matches!(
         error,
         crate::settings_db::SettingsDbError::SettingsFamilyQuiescing
@@ -10429,9 +10402,7 @@ fn open_parent_catalog_admitted(
     let parent = path.parent()?;
     work.open(parent)
         .map_err(|error| {
-            crate::logger::log(format!(
-                "remote_ipc: PDF parent catalog open failed: {error}"
-            ));
+            crate::log!("remote_ipc: PDF parent catalog open failed: {error}");
         })
         .ok()
 }
@@ -11021,7 +10992,7 @@ fn pdf_error(error: std::io::Error) -> MediaError {
             "この PDF はパスワード保護されているため Web から開けません",
         )
     } else {
-        crate::logger::log(format!("remote_ipc: pdf operation failed: {message}"));
+        crate::log!("remote_ipc: pdf operation failed: {message}");
         media_error(MediaErrorCode::RenderFailed, "PDF を開けませんでした")
     }
 }
@@ -11054,7 +11025,7 @@ fn pdf_read_error(error: crate::pdf_loader::PdfReadError) -> MediaError {
             "この PDF はパスワード保護されているため Web から開けません",
         ),
         crate::pdf_loader::PdfReadError::Other(error) => {
-            crate::logger::log(format!("remote_ipc: pdf operation failed: {error}"));
+            crate::log!("remote_ipc: pdf operation failed: {error}");
             media_error(MediaErrorCode::RenderFailed, "PDF を開けませんでした")
         }
     }
@@ -11072,10 +11043,10 @@ fn resolve_media_error(error: ResolveError) -> MediaError {
 }
 
 fn active_archive_media_error(error: mimageviewer_ipc::RemoteArchiveJobError) -> MediaError {
-    crate::logger::log(format!(
+    crate::log!(
         "remote_archive: active backing rejected code={:?}",
         error.code
-    ));
+    );
     media_error(
         MediaErrorCode::NotFound,
         "アーカイブの元ファイルまたは変換結果が更新されました",
@@ -16481,7 +16452,7 @@ pub(super) mod tests {
             remote_page_phase_summary(10.0, &[("decode", 2.0), ("decode", 3.0), ("display", 1.0)]);
 
         assert_eq!(
-            phases,
+            phases.map(mimageviewer_safe_log::SafeValue::into_value),
             Some(serde_json::json!({
                 "decode": 5.0,
                 "display": 1.0,
@@ -16666,7 +16637,7 @@ pub(super) mod tests {
                 crop: true,
                 comic_objects: 3,
             },
-            |line| records.push(line),
+            |line| records.push(line.into_string()),
         );
         assert_eq!(records.len(), 1);
         assert_eq!(
@@ -20830,6 +20801,41 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(result.pixels.pixels()[0], egui::Color32::BLACK);
         assert_eq!(result.pixels.pixels()[1], egui::Color32::GREEN);
+    }
+
+    #[test]
+    fn section1453_remote_reads_stored_conceal_mask_before_shrinking() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let page = data.path().join("conceal-page.png");
+        let key = crate::edit_source::page_key_for_remote(&page, &RemoteSubresource::File).unwrap();
+        let db = crate::conceal_db::ConcealDb::open_at(&data.path().join("conceal.db")).unwrap();
+        let mut bitmap = vec![false; 35];
+        bitmap[34] = true;
+        db.set(&key, &bitmap, &[], 7, 5).unwrap();
+        drop(db);
+        let settings = crate::settings::Settings::default();
+        let mut render_settings =
+            crate::settings_db::AdjustmentRenderSettings::from_settings(&settings);
+        render_settings.conceal_preset.conceal_type = crate::conceal::ConcealType::BlackFill;
+        render_settings.conceal_preset.fill_opacity_percent = 100;
+        let engine = ContainerEngine::new(settings);
+        let context = WorkerContext::open();
+        let edits = engine
+            .prepare_remote_edits(&key, &render_settings, &context)
+            .unwrap();
+        let loaded = edits.conceal.as_ref().unwrap();
+        assert_eq!(loaded.size, [7, 5]);
+        assert_eq!(loaded.bitmap, bitmap);
+        let source = Arc::new(egui::ColorImage::filled([3, 2], egui::Color32::WHITE));
+        let result = engine
+            .execute_remote_edits(source, edits, &Arc::new(AtomicBool::new(false)))
+            .unwrap();
+        assert_eq!(result.pixels.pixels()[5], egui::Color32::BLACK);
+        assert!(
+            result.pixels.pixels()[..5]
+                .iter()
+                .all(|p| *p == egui::Color32::WHITE)
+        );
     }
 
     #[test]

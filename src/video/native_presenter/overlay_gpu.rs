@@ -216,13 +216,7 @@ impl DeviceEpoch {
 }
 
 pub(super) struct OverlayAdapterIdentity {
-    pub(super) name: String,
-    pub(super) vendor: u32,
-    pub(super) device: u32,
-    pub(super) backend: String,
-    pub(super) device_type: String,
-    pub(super) driver: String,
-    pub(super) driver_info: String,
+    info: wgpu::AdapterInfo,
     /// [LowPart, HighPart bits], matching the D3D11 DXGI LUID representation.
     pub(super) luid: Option<[u32; 2]>,
     pub(super) unknown_reason: Option<&'static str>,
@@ -233,27 +227,33 @@ impl OverlayAdapterIdentity {
         let info = adapter.get_info();
         let (luid, unknown_reason) = dx12_device_luid(device);
         Self {
-            name: info.name,
-            vendor: info.vendor,
-            device: info.device,
-            backend: format!("{:?}", info.backend),
-            device_type: format!("{:?}", info.device_type),
-            driver: info.driver,
-            driver_info: info.driver_info,
+            info,
             luid,
             unknown_reason,
         }
     }
 
-    /// Creation-boundary payload, never called for per-frame accumulation.
-    pub(super) fn json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "name": self.name, "vendor": self.vendor, "device": self.device,
-            "backend": self.backend, "device_type": self.device_type,
-            "driver": self.driver, "driver_info": self.driver_info,
-            "luid": self.luid, "identity": if self.luid.is_some() { "known" } else { "unknown" },
-            "unknown_reason": self.unknown_reason,
-        })
+    pub(super) fn perf_value(&self) -> mimageviewer_safe_log::SafeValue {
+        let mut fields = mimageviewer_safe_log::GpuAdapterInfo::new(&self.info).fields();
+        fields.insert(
+            "luid",
+            crate::perf_value!(
+                self.luid
+                    .map(|parts| mimageviewer_safe_log::SafeValue::array(
+                        parts.map(|part| crate::perf_value!(part))
+                    ))
+            ),
+        );
+        fields.insert(
+            "identity",
+            crate::perf_value!(if self.luid.is_some() {
+                "known"
+            } else {
+                "unknown"
+            }),
+        );
+        fields.insert("unknown_reason", crate::perf_value!(self.unknown_reason));
+        fields.into_safe_value()
     }
 }
 

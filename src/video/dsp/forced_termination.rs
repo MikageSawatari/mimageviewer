@@ -33,9 +33,9 @@ fn format_forced_termination(
     host_pid: u32,
     environment: HostEnvironment,
     shutdown_elapsed_ms: Option<u128>,
-    webview2: Result<&[ProcessLink], &str>,
-    try_wait_error: Option<&str>,
-) -> String {
+    webview2: Result<&[ProcessLink], &(&'static str, std::io::Error)>,
+    try_wait_error: Option<&std::io::Error>,
+) -> mimageviewer_safe_log::SafeText {
     let reason = match reason {
         ForcedTerminationReason::DropAfterShutdown => "drop_after_shutdown",
         ForcedTerminationReason::DropWithoutShutdown => "drop_without_shutdown",
@@ -45,26 +45,33 @@ fn format_forced_termination(
         HostEnvironment::MivSound => "miv_sound",
         HostEnvironment::UserVst => "user_vst",
     };
-    let elapsed = shutdown_elapsed_ms.map_or_else(|| "none".into(), |ms| ms.to_string());
-    let webview2 = match webview2 {
-        Ok(processes) => format!(
-            "[{}]",
-            processes
-                .iter()
-                .map(|process| format!("{}<-{}", process.pid, process.parent_pid))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        Err(error) => format!("unavailable({})", error.replace(['\r', '\n'], " ")),
+    let elapsed = match shutdown_elapsed_ms {
+        Some(ms) => crate::safe_format!("{ms}"),
+        None => crate::safe_format!("none"),
     };
-    let mut line = format!(
+    let webview2 = match webview2 {
+        Ok(processes) => {
+            let mut line = crate::safe_format!("[");
+            for (index, process) in processes.iter().enumerate() {
+                if index != 0 {
+                    line.push(&crate::safe_format!(","));
+                }
+                line.push(&crate::safe_format!(
+                    "{}<-{}",
+                    process.pid,
+                    process.parent_pid
+                ));
+            }
+            line.push(&crate::safe_format!("]"));
+            line
+        }
+        Err((stage, error)) => crate::safe_format!("unavailable(stage={stage} error={error})"),
+    };
+    let mut line = crate::safe_format!(
         "[VST3] host forced termination reason={reason} host_pid={host_pid} environment={environment} shutdown_elapsed_ms={elapsed} webview2={webview2}"
     );
     if let Some(error) = try_wait_error {
-        line.push_str(&format!(
-            " try_wait=unavailable({})",
-            error.replace(['\r', '\n'], " ")
-        ));
+        line.push(&crate::safe_format!(" try_wait=unavailable({error})"));
     }
     line
 }
@@ -96,7 +103,9 @@ fn webview2_descendants(host_pid: u32, rows: &[ProcessRow]) -> Vec<ProcessLink> 
 }
 
 #[cfg(windows)]
-fn snapshot_webview2_descendants(host_pid: u32) -> Result<Vec<ProcessLink>, String> {
+fn snapshot_webview2_descendants(
+    host_pid: u32,
+) -> Result<Vec<ProcessLink>, (&'static str, std::io::Error)> {
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
     };
@@ -120,7 +129,7 @@ fn snapshot_webview2_descendants(host_pid: u32) -> Result<Vec<ProcessLink>, Stri
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return Err(format!("snapshot: {}", std::io::Error::last_os_error()));
+            return Err(("snapshot", std::io::Error::last_os_error()));
         }
         let snapshot = Snapshot(snapshot);
         let mut row: PROCESSENTRY32W = std::mem::zeroed();
@@ -145,9 +154,9 @@ fn snapshot_webview2_descendants(host_pid: u32) -> Result<Vec<ProcessLink>, Stri
         }
         let error = GetLastError();
         if error != ERROR_NO_MORE_FILES {
-            return Err(format!(
-                "process_inventory: {}",
-                std::io::Error::from_raw_os_error(error as i32)
+            return Err((
+                "process_inventory",
+                std::io::Error::from_raw_os_error(error as i32),
             ));
         }
         Ok(webview2_descendants(host_pid, &rows))
@@ -160,17 +169,20 @@ pub(super) fn log_forced_termination(
     host_pid: u32,
     environment: HostEnvironment,
     shutdown_elapsed_ms: Option<u128>,
-    try_wait_error: Option<&str>,
+    try_wait_error: Option<&std::io::Error>,
 ) {
     let descendants = snapshot_webview2_descendants(host_pid);
-    crate::logger::log(format_forced_termination(
-        reason,
-        host_pid,
-        environment,
-        shutdown_elapsed_ms,
-        descendants.as_deref().map_err(String::as_str),
-        try_wait_error,
-    ));
+    crate::log!(
+        "{}",
+        format_forced_termination(
+            reason,
+            host_pid,
+            environment,
+            shutdown_elapsed_ms,
+            descendants.as_deref(),
+            try_wait_error,
+        )
+    );
 }
 
 #[cfg(test)]
@@ -197,7 +209,8 @@ mod tests {
                 Some(27),
                 Ok(&processes),
                 None,
-            ),
+            )
+            .as_str(),
             "[VST3] host forced termination reason=drop_after_shutdown host_pid=1234 environment=miv_sound shutdown_elapsed_ms=27 webview2=[5678<-1234,5679<-5678]"
         );
     }
@@ -212,38 +225,43 @@ mod tests {
                 None,
                 Ok(&[]),
                 None,
-            ),
+            )
+            .as_str(),
             "[VST3] host forced termination reason=drop_without_shutdown host_pid=42 environment=user_vst shutdown_elapsed_ms=none webview2=[]"
         );
     }
 
     #[test]
     fn forced_termination_exit_fence_expired_with_snapshot_error() {
+        let line = format_forced_termination(
+            ForcedTerminationReason::ExitFenceExpired,
+            1234,
+            HostEnvironment::MivSound,
+            Some(5000),
+            Err(&("snapshot", std::io::Error::from_raw_os_error(5))),
+            None,
+        );
+        assert!(!line.as_str().contains(['\r', '\n']));
         assert_eq!(
-            format_forced_termination(
-                ForcedTerminationReason::ExitFenceExpired,
-                1234,
-                HostEnvironment::MivSound,
-                Some(5000),
-                Err("snapshot: access denied (os error 5)"),
-                None,
-            ),
-            "[VST3] host forced termination reason=exit_fence_expired host_pid=1234 environment=miv_sound shutdown_elapsed_ms=5000 webview2=unavailable(snapshot: access denied (os error 5))"
+            line.as_str(),
+            "[VST3] host forced termination reason=exit_fence_expired host_pid=1234 environment=miv_sound shutdown_elapsed_ms=5000 webview2=unavailable(stage=snapshot error=io::PermissionDenied os=5)"
         );
     }
 
     #[test]
     fn forced_termination_drop_with_try_wait_and_inventory_errors_stays_one_line() {
+        let line = format_forced_termination(
+            ForcedTerminationReason::DropWithoutShutdown,
+            42,
+            HostEnvironment::UserVst,
+            None,
+            Err(&("process_inventory", std::io::Error::from_raw_os_error(5))),
+            Some(&std::io::Error::from_raw_os_error(6)),
+        );
+        assert!(!line.as_str().contains(['\r', '\n']));
         assert_eq!(
-            format_forced_termination(
-                ForcedTerminationReason::DropWithoutShutdown,
-                42,
-                HostEnvironment::UserVst,
-                None,
-                Err("process_inventory: read failed\n(os error 5)"),
-                Some("query failed\r\n(os error 6)"),
-            ),
-            "[VST3] host forced termination reason=drop_without_shutdown host_pid=42 environment=user_vst shutdown_elapsed_ms=none webview2=unavailable(process_inventory: read failed (os error 5)) try_wait=unavailable(query failed  (os error 6))"
+            line.as_str(),
+            "[VST3] host forced termination reason=drop_without_shutdown host_pid=42 environment=user_vst shutdown_elapsed_ms=none webview2=unavailable(stage=process_inventory error=io::PermissionDenied os=5) try_wait=unavailable(io::Uncategorized os=6)"
         );
     }
 
@@ -257,7 +275,8 @@ mod tests {
                 None,
                 Ok(&[]),
                 None,
-            ),
+            )
+            .as_str(),
             "[VST3] host forced termination reason=exit_fence_expired host_pid=42 environment=user_vst shutdown_elapsed_ms=none webview2=[]"
         );
     }

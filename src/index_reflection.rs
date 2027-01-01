@@ -51,7 +51,7 @@ pub(crate) fn reflect_pending_with_gate(
         let pending = match db.pending_in_ranges_after(ranges, 500, cursor.as_ref()) {
             Ok(p) => p,
             Err(e) => {
-                crate::logger::log(format!("{label}: pending read failed: {e}"));
+                crate::log!("{label}: pending read failed: {e}");
                 break;
             }
         };
@@ -78,7 +78,7 @@ pub(crate) fn reflect_pending_with_gate(
             break;
         }
         if let Err(e) = db.mark_reflected(&batch.acknowledged) {
-            crate::logger::log(format!("{label}: acknowledgement failed: {e}"));
+            crate::log!("{label}: acknowledgement failed: {e}");
             break;
         }
         acknowledged += batch.acknowledged.len();

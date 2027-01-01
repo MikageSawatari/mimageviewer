@@ -141,7 +141,7 @@ impl InternalByteCopyDeclineRecorder {
     }
 
     fn push_error(&mut self, error: String) {
-        crate::logger::log(error.clone());
+        crate::log!("content identity restore failed: {error}");
         self.report.errors.push(error);
     }
 }
@@ -178,9 +178,7 @@ pub(crate) fn restore_candidates_at_with_progress(
         match crate::rename_key_migration::acquire_store_maintenance(data_dir, &coverage) {
             Ok(maintenance) => maintenance,
             Err(error) => {
-                crate::logger::log(format!(
-                    "content_identity restore maintenance failed: {error}"
-                ));
+                crate::log!("content_identity restore maintenance failed: {error}");
                 return ContentRestoreReport {
                     requested_restores: selected.len(),
                     destination_tag_keys: selected

@@ -434,8 +434,8 @@ impl EditPreviewCacheDb {
                     SourceCoverage::Known(geometry)
                 }
                 _ => {
-                    crate::logger::log(
-                        "edit_preview_cache: invalid source coverage metadata; preserving cached row",
+                    crate::log!(
+                        "edit_preview_cache: invalid source coverage metadata; preserving cached row"
                     );
                     return None;
                 }
@@ -446,8 +446,8 @@ impl EditPreviewCacheDb {
             Some(json) => match serde_json::from_str::<(u32, u32)>(json) {
                 Ok((width, height)) if width > 0 && height > 0 => Some((width, height)),
                 _ => {
-                    crate::logger::log(
-                        "edit_preview_cache: invalid layout dimensions metadata; preserving cached row",
+                    crate::log!(
+                        "edit_preview_cache: invalid layout dimensions metadata; preserving cached row"
                     );
                     return None;
                 }
@@ -794,9 +794,9 @@ impl EditPreviewCacheDb {
         drop(conn);
         for path in paths {
             if let Err(error) = try_remove_file_and_empty_parents(&self.root, Path::new(&path)) {
-                crate::logger::log(format!(
+                crate::log!(
                     "edit_preview_cache: orphan file cleanup failed after imported deletion: {error}"
-                ));
+                );
             }
         }
         Ok(removed)
@@ -822,22 +822,16 @@ impl EditPreviewCacheDb {
         if let Err(error) = std::fs::remove_dir_all(&self.root)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            crate::logger::log(format!(
-                "edit_preview_cache: orphan file cleanup failed after DB clear: {error}"
-            ));
+            crate::log!("edit_preview_cache: orphan file cleanup failed after DB clear: {error}");
         }
-        crate::logger::log(format!(
-            "edit_preview_cache: reason=clear removed={removed}"
-        ));
+        crate::log!("edit_preview_cache: reason=clear removed={removed}");
         Ok(())
     }
 
     pub fn prune(&self, max_bytes: u64) {
         if max_bytes == 0 {
             if let Err(error) = self.clear() {
-                crate::logger::log(format!(
-                    "edit_preview_cache: zero-budget clear failed: {error}"
-                ));
+                crate::log!("edit_preview_cache: zero-budget clear failed: {error}");
             }
             return;
         }
@@ -1711,9 +1705,7 @@ impl EditPreviewCacheService {
                                     |_| epub_read.as_ref()?.stamp.generation_catalog_pair(),
                                 )
                             else {
-                                crate::logger::log(
-                                    "edit_preview_cache: EPUB generation unavailable",
-                                );
+                                crate::log!("edit_preview_cache: EPUB generation unavailable");
                                 worker_pending_commands.fetch_sub(1, Ordering::AcqRel);
                                 continue;
                             };
@@ -1736,9 +1728,9 @@ impl EditPreviewCacheService {
                                         ctx.request_repaint();
                                     }
                                 }
-                                Err(err) => crate::logger::log(format!(
+                                Err(err) => crate::log!(
                                     "edit_preview_cache: save failed: {err}"
-                                )),
+                                ),
                             }
                         }
                         EditPreviewCommand::Delete {
@@ -1754,17 +1746,17 @@ impl EditPreviewCacheService {
                             let result = worker_db.delete_imported(&item_keys);
                             match &result {
                                 Ok(removed) => {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "edit_preview_cache: reason=import_delta requested={} removed={removed}",
                                         item_keys.len()
-                                    ));
+                                    );
                                     if !item_keys.is_empty() {
                                         let _ = event_tx.send(EditPreviewEvent::ImportedInvalidated { item_keys });
                                     }
                                 }
-                                Err(error) => crate::logger::log(format!(
+                                Err(error) => crate::log!(
                                     "edit_preview_cache: import_delta deletion failed: {error}"
-                                )),
+                                ),
                             }
                             let _ = completed.send(result.map(|_| ()));
                         }
@@ -1774,9 +1766,9 @@ impl EditPreviewCacheService {
                             if result.is_ok() {
                                 let _ = event_tx.send(EditPreviewEvent::Cleared);
                             } else if let Err(error) = &result {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "edit_preview_cache: clear failed: {error}"
-                                ));
+                                );
                             }
                             if let Some(completed) = completed {
                                 let _ = completed.send(result);

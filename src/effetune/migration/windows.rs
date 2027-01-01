@@ -178,9 +178,7 @@ impl MigrationBackend for Backend {
         // This independent snapshot also runs when lock acquisition will fail.
         // It neither returns a migration decision nor waits for any host.
         if let Err(reason) = diagnostic_hosts() {
-            crate::logger::log(format!(
-                "[EffeTune migration] host inventory unavailable: {reason}"
-            ));
+            crate::log!("[EffeTune migration] host inventory unavailable: {reason}");
         }
     }
 
@@ -257,19 +255,19 @@ impl MigrationBackend for Backend {
                         Some(handle) => match command_line(handle.0) {
                             Ok(command) => Some(command),
                             Err(reason) => {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[EffeTune migration] WebView2 PID {} command read failed: {reason}",
                                     row.th32ProcessID
-                                ));
+                                );
                                 None
                             }
                         },
                         None => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[EffeTune migration] WebView2 PID {} query handle unavailable: {}",
                                 row.th32ProcessID,
                                 io::Error::last_os_error()
-                            ));
+                            );
                             None
                         }
                     };
@@ -297,11 +295,11 @@ impl MigrationBackend for Backend {
                     // A terminating process can deny command-line/token reads
                     // while still granting SYNCHRONIZE. Do not discard it.
                     if synchronize.is_none() {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[EffeTune migration] WebView2 PID {} synchronization handle unavailable: {}",
                             row.th32ProcessID,
                             io::Error::last_os_error()
-                        ));
+                        );
                     }
                     result.push(ProcessCandidate {
                         pid: row.th32ProcessID,
@@ -507,19 +505,19 @@ fn diagnostic_hosts() -> Result<(), String> {
                 .any(|expected| name.eq_ignore_ascii_case(expected))
             {
                 hosts += 1;
-                crate::logger::log(format!(
+                crate::log!(
                     "[EffeTune migration] observed host {name} PID {} (diagnostic only)",
                     row.th32ProcessID
-                ));
+                );
             }
             next = Process32NextW(snapshot.0, &mut row);
         }
         if GetLastError() != ERROR_NO_MORE_FILES {
             return Err(io::Error::last_os_error().to_string());
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[EffeTune migration] other mIV/host inventory: {hosts} process(es) (diagnostic only)"
-        ));
+        );
         Ok(())
     }
 }

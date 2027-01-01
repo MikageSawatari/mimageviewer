@@ -1803,16 +1803,19 @@ fn send_prepared_real_mouse_move_with_completion<T>(
         let result = complete(&state, mouse);
         drop(state);
         if result.is_ok() {
-            crate::logger::log(format!(
-                "[native-smoke] move_complete tick_ms={} token=0x{:x} hwnd=0x{:x} requested=({},{}) actual=({},{})",
-                unsafe { GetTickCount64() },
-                mouse.token,
-                mouse.presenter_hwnd,
-                mouse.requested_client_x,
-                mouse.requested_client_y,
-                mouse.actual_client_x,
-                mouse.actual_client_y,
-            ));
+            {
+                let __log_arg_0 = &(unsafe { GetTickCount64() });
+                crate::log!(
+                    "[native-smoke] move_complete tick_ms={} token=0x{:x} hwnd=0x{:x} requested=({},{}) actual=({},{})",
+                    __log_arg_0,
+                    mouse.token,
+                    mouse.presenter_hwnd,
+                    mouse.requested_client_x,
+                    mouse.requested_client_y,
+                    mouse.actual_client_x,
+                    mouse.actual_client_y,
+                )
+            };
         }
         result
     })
@@ -2347,30 +2350,36 @@ impl ButtonPipeClient {
         terminal: bool,
     ) -> Result<(), String> {
         let payload = encode_button_request(&self.gesture, kind, step, flags, delivery);
-        crate::logger::log(format!(
-            "[native-smoke] helper_request tick_ms={} kind={kind} step={step} gesture={} down=0x{:x} up=0x{:x} input=0x{:x} parent=0x{:x} screen=({},{}) deadline_tick={}",
-            unsafe { GetTickCount64() },
-            self.gesture.gesture_id,
-            self.gesture.down_tag,
-            self.gesture.up_tag,
-            self.gesture.input_hwnd,
-            self.gesture.parent_hwnd,
-            self.gesture.screen_x,
-            self.gesture.screen_y,
-            self.gesture.deadline_tick,
-        ));
+        {
+            let __log_arg_0 = &(unsafe { GetTickCount64() });
+            crate::log!(
+                "[native-smoke] helper_request tick_ms={} kind={kind} step={step} gesture={} down=0x{:x} up=0x{:x} input=0x{:x} parent=0x{:x} screen=({},{}) deadline_tick={}",
+                __log_arg_0,
+                self.gesture.gesture_id,
+                self.gesture.down_tag,
+                self.gesture.up_tag,
+                self.gesture.input_hwnd,
+                self.gesture.parent_hwnd,
+                self.gesture.screen_x,
+                self.gesture.screen_y,
+                self.gesture.deadline_tick,
+            )
+        };
         write_button_frame(&mut self.file, &payload)?;
         loop {
             let reply = read_button_reply(&mut self.file)?;
-            crate::logger::log(format!(
-                "[native-smoke] helper_reply tick_ms={} kind={} step={} gesture={} phase={} detail={}",
-                unsafe { GetTickCount64() },
-                reply.kind,
-                reply.step,
-                reply.gesture_id,
-                reply.phase,
-                reply.detail,
-            ));
+            {
+                let __log_arg_0 = &(unsafe { GetTickCount64() });
+                crate::log!(
+                    "[native-smoke] helper_reply tick_ms={} kind={} step={} gesture={} phase={} detail={}",
+                    __log_arg_0,
+                    reply.kind,
+                    reply.step,
+                    reply.gesture_id,
+                    reply.phase,
+                    reply.detail,
+                )
+            };
             if reply.session != self.gesture.session
                 || reply.gesture_id != self.gesture.gesture_id
                 || reply.step != step

@@ -291,10 +291,11 @@ impl App {
             FolderNavResolution::Resolved(owner) => owner,
             _ => unreachable!(),
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[archive-modal] prepare accepted DFS request={} context={:?}",
-            owner.request_id, owner.context
-        ));
+            owner.request_id,
+            owner.context
+        );
         match preflight {
             Ok(preflight) => {
                 self.folder_nav_pending = Some(FolderNavPending {

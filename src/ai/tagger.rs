@@ -368,16 +368,7 @@ impl TaggerPerf {
 impl Drop for TaggerPerf {
     fn drop(&mut self) {
         if let Some(started) = self.started {
-            crate::perf::event(
-                "auto_tag",
-                self.phase,
-                None,
-                0,
-                &[(
-                    "ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                )],
-            );
+            crate::perf_event!("auto_tag", self.phase, seq = 0, {"ms": started.elapsed().as_secs_f64() * 1000.0});
         }
     }
 }

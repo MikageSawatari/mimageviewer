@@ -12,10 +12,10 @@ impl StoredHotkey {
     fn from_raw(raw: serde_json::Value) -> Self {
         let value = Self(raw);
         if let Err(error) = value.parse() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[RefBoard] Invalid hotkey {:?}: {error:?}; using none, retaining stored value",
                 value.0
-            ));
+            );
         }
         value
     }

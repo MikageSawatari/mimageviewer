@@ -228,11 +228,11 @@ fn revoke_event(request_id: u64, outcome: &str, stream_id: u64, elapsed: Option<
         "output_revoke",
         request_id,
         &[
-            ("drain_outcome", outcome.into()),
-            ("stream_id", stream_id.into()),
+            ("drain_outcome", crate::perf_value!(outcome)),
+            ("stream_id", crate::perf_value!(stream_id)),
             (
                 "ms",
-                elapsed.map(|duration| duration.as_millis() as u64).into(),
+                crate::perf_value!(elapsed.map(|duration| duration.as_millis() as u64)),
             ),
         ],
     );
@@ -243,14 +243,14 @@ pub(super) fn standby_end(output: &OpenOutput, now: Instant, outcome: &str, next
             "output_standby_end",
             request_id,
             &[
-                ("outcome", outcome.into()),
-                ("stream_id", output.stream_id.into()),
+                ("outcome", crate::perf_value!(outcome)),
+                ("stream_id", crate::perf_value!(output.stream_id)),
                 (
                     "standby_ms",
-                    (now.saturating_duration_since(since).as_millis() as u64).into(),
+                    crate::perf_value!((now.saturating_duration_since(since).as_millis() as u64)),
                 ),
-                ("previous_request_id", request_id.into()),
-                ("next_request_id", next.into()),
+                ("previous_request_id", crate::perf_value!(request_id)),
+                ("next_request_id", crate::perf_value!(next)),
             ],
         );
     }

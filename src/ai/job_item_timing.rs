@@ -1,6 +1,6 @@
 //! Worker-local item timing. Only outcome totals are retained, never item paths.
 
-use std::fmt::Write;
+use mimageviewer_safe_log::SafeText;
 use std::time::{Duration, Instant};
 
 enum ItemPhase {
@@ -10,7 +10,7 @@ enum ItemPhase {
 
 #[derive(Default)]
 struct OutcomeTiming {
-    outcome: String,
+    outcome: &'static str,
     items: u64,
     process: Duration,
     wait: Duration,
@@ -50,7 +50,7 @@ impl JobItemTiming {
     }
 
     /// Call after ItemDone's send attempt, including its repaint request.
-    pub(crate) fn done(&mut self, outcome: &str, received_at: Instant, now: Instant) {
+    pub(crate) fn done(&mut self, outcome: &'static str, received_at: Instant, now: Instant) {
         let ItemPhase::Processing { wait } = self.phase else {
             unreachable!("done without receiving an item");
         };
@@ -64,7 +64,7 @@ impl JobItemTiming {
             .position(|entry| entry.outcome == outcome)
             .unwrap_or_else(|| {
                 self.outcomes.push(OutcomeTiming {
-                    outcome: outcome.to_owned(),
+                    outcome,
                     ..Default::default()
                 });
                 self.outcomes.len() - 1
@@ -79,21 +79,15 @@ impl JobItemTiming {
 
         // Avoid JSON values and the per-event Vec entirely when perf is disabled.
         if crate::perf::is_enabled() {
-            let mut values = vec![
-                ("outcome", serde_json::json!(outcome)),
-                (
-                    "process_ms",
-                    serde_json::json!(process.as_secs_f64() * 1000.0),
-                ),
-            ];
+            let mut values = crate::perf_fields!("outcome": outcome, "process_ms": process.as_secs_f64() * 1000.0);
             if let Some(wait) = wait {
-                values.push(("wait_ms", serde_json::json!(wait.as_secs_f64() * 1000.0)));
+                values.insert("wait_ms", crate::perf_value!(wait.as_secs_f64() * 1000.0));
             }
-            crate::perf::event(self.cat, "item", None, 0, &values);
+            crate::perf_event!(self.cat, "item", values);
         }
     }
 
-    pub(crate) fn summary_line(&self, now: Instant) -> Option<String> {
+    pub(crate) fn summary_line(&self, now: Instant) -> Option<SafeText> {
         if self.outcomes.is_empty() {
             return None;
         }
@@ -107,7 +101,7 @@ impl JobItemTiming {
             wait += entry.wait;
             wait_max = wait_max.max(entry.wait_max);
         }
-        let mut line = format!(
+        let mut line = crate::safe_format!(
             "{}: timing items={items} wall_ms={} process_ms={} wait_ms={} wait_max_ms={}",
             self.log_prefix,
             rounded_ms(now.duration_since(self.started)),
@@ -116,14 +110,13 @@ impl JobItemTiming {
             rounded_ms(wait_max),
         );
         for entry in &self.outcomes {
-            let _ = write!(
-                line,
+            line.push(&crate::safe_format!(
                 " | {} n={} process_ms={} wait_ms={}",
                 entry.outcome,
                 entry.items,
                 rounded_ms(entry.process),
                 rounded_ms(entry.wait),
-            );
+            ));
         }
         Some(line)
     }
@@ -141,7 +134,7 @@ fn rounded_ms(duration: Duration) -> u128 {
 impl Drop for JobItemTiming {
     fn drop(&mut self) {
         if let Some(line) = self.summary_line(Instant::now()) {
-            crate::logger::log(line);
+            crate::logger::write(line);
         }
     }
 }
@@ -203,6 +196,7 @@ mod tests {
             timing
                 .summary_line(start + Duration::from_millis(100))
                 .unwrap()
+                .as_str()
                 .contains("items=4 wall_ms=100 process_ms=24 wait_ms=55 wait_max_ms=30")
         );
     }
@@ -232,7 +226,9 @@ mod tests {
             " | Created n=1 process_ms=9 wait_ms=4",
         );
         assert_eq!(
-            timing.summary_line(start + Duration::from_millis(40)),
+            timing
+                .summary_line(start + Duration::from_millis(40))
+                .map(SafeText::into_string),
             Some(expected.to_owned())
         );
     }
@@ -255,7 +251,9 @@ mod tests {
             " | AlreadyCreated n=1 process_ms=0 wait_ms=1",
         );
         assert_eq!(
-            timing.summary_line(start + Duration::from_micros(2500)),
+            timing
+                .summary_line(start + Duration::from_micros(2500))
+                .map(SafeText::into_string),
             Some(expected.to_owned())
         );
     }

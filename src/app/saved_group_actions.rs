@@ -916,10 +916,11 @@ impl App {
                     return;
                 };
                 if current_id != id {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "saved collection open retargeted after catalog update {:?} -> {:?}",
-                        id, current_id
-                    ));
+                        id,
+                        current_id
+                    );
                 }
                 request.lease.finish(Instant::now(), "adopted");
                 self.bump_input_seq("grid-collection-key", Some(&format!("{current_id:?}")));

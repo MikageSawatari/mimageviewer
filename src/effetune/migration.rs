@@ -269,10 +269,7 @@ fn migrate_using<B: MigrationBackend>(
         for path in owned {
             // Copy rejects reparse points, and cleanup never follows them.
             if let Err(e) = remove_owned_tree(&path) {
-                crate::logger::log(format!(
-                    "[EffeTune migration] cleanup {}: {e}",
-                    path.display()
-                ));
+                crate::log!("[EffeTune migration] cleanup {}: {e}", path.display());
             }
         }
     }
@@ -302,10 +299,10 @@ fn clear_uncommitted_copies(request: &MigrationRequest) -> Result<(), String> {
         ensure_separate_trees(&source, &request.destination)?;
     }
     for path in leftovers {
-        crate::logger::log(format!(
+        crate::log!(
             "[EffeTune migration] removing interrupted copy {}",
             path.display()
-        ));
+        );
         remove_owned_tree(&path)
             .map_err(|e| io_error("remove interrupted migration copy", &path, e))?;
     }
@@ -328,10 +325,10 @@ fn wait_for_source_processes<B: MigrationBackend>(
                 match backend.matches_udf(command, udf) {
                     Ok(matches) => Some(matches),
                     Err(reason) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[EffeTune migration] PID {} command unreadable: {reason}",
                             candidate.pid
-                        ));
+                        );
                         None
                     }
                 }
@@ -341,10 +338,10 @@ fn wait_for_source_processes<B: MigrationBackend>(
                 None => candidate.owner != Owner::OtherUser,
             };
             if readable_match.is_none() && !wait {
-                crate::logger::log(format!(
+                crate::log!(
                     "[EffeTune migration] excluding WebView2 PID {}: command unreadable, token SID confirms another user",
                     candidate.pid
-                ));
+                );
             }
             if wait {
                 if readable_match == Some(true)
@@ -357,22 +354,23 @@ fn wait_for_source_processes<B: MigrationBackend>(
                     && let Some(handle) = &candidate.synchronize
                 {
                     match backend.terminate(handle) {
-                        Ok(()) => crate::logger::log(format!(
+                        Ok(()) => crate::log!(
                             "[EffeTune migration] terminated orphan msedgewebview2.exe PID {} (parent={:?})",
-                            candidate.pid, candidate.parent
-                        )),
-                        Err(reason) => crate::logger::log(format!(
+                            candidate.pid,
+                            candidate.parent
+                        ),
+                        Err(reason) => crate::log!(
                             "[EffeTune migration] orphan msedgewebview2.exe PID {} termination unavailable; waiting: {reason}",
                             candidate.pid
-                        )),
+                        ),
                     }
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[EffeTune migration] waiting for WebView2 PID {} (command readable={}, owner={:?})",
                     candidate.pid,
                     readable_match.is_some(),
                     candidate.owner
-                ));
+                );
                 waiting.push((
                     candidate.pid,
                     candidate.synchronize.ok_or_else(|| {
@@ -398,7 +396,7 @@ fn wait_for_source_processes<B: MigrationBackend>(
                 return Err(process_timeout(backend, &waiting));
             }
             observer(&format!("process_wait_pid_end:{pid}"))?;
-            crate::logger::log(format!("[EffeTune migration] WebView2 PID {pid} exited"));
+            crate::log!("[EffeTune migration] WebView2 PID {pid} exited");
         }
         // Re-enumerate after exit: failed startup attempts can still be exiting.
         // The held lock prevents any new successful source-profile browser.

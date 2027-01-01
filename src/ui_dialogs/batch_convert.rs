@@ -316,10 +316,10 @@ impl App {
                     // トーストで必ずユーザーに知らせる (黙って成功扱いにしない)。
                     let accounted = pending.converted.len() + pending.failed.len();
                     if accounted < pending.total {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[batch-convert] worker disconnected early: {accounted}/{} accounted",
                             pending.total
-                        ));
+                        );
                         for _ in accounted..pending.total {
                             pending
                                 .failed
@@ -342,16 +342,13 @@ impl App {
         let skipped_existing = pending.skipped_existing.len();
         let skipped_collision = pending.skipped_collision.len();
 
-        crate::logger::log(format!(
+        crate::log!(
             "[batch-convert] done: canceled={canceled} converted={converted} \
              failed={failed} skipped_existing={skipped_existing} \
              skipped_collision={skipped_collision}"
-        ));
+        );
         for (path, reason) in &pending.failed {
-            crate::logger::log(format!(
-                "[batch-convert] failed: {} ({reason})",
-                path.display()
-            ));
+            crate::log!("[batch-convert] failed: {} ({reason})", path.display());
         }
 
         if let Some(msg) = batch_convert_summary(

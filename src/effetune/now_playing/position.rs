@@ -141,37 +141,27 @@ impl Sender {
                 Err(()) => "changed",
             };
             let lead = report.ok().flatten();
-            crate::perf::event(
+            crate::perf_event!(
                 "effetune",
                 "lyrics_position",
-                None,
-                0,
-                &[
-                    ("media_generation", generation.into()),
-                    ("available", true.into()),
-                    ("position_seconds", position.into()),
-                    ("host_time_ns", time.into()),
-                    ("playing", sample.playing.into()),
-                    ("rate", sample.rate.into()),
-                    ("seek_serial", clock.current_seek_serial().into()),
-                    ("lead_coherent", lead.is_some().into()),
-                    ("lead_status", lead_status.into()),
-                    ("lead_seq", lead.as_ref().map(|s| s.sequence).into()),
-                    ("lead_ms", lead.as_ref().map(|s| s.lead_ms).into()),
-                    (
-                        "lead_pcm_serial",
-                        lead.as_ref().map(|s| s.pump_serial).into(),
-                    ),
-                    (
-                        "lead_clock_serial_before",
-                        lead.as_ref().map(|s| s.clock_serial_before).into(),
-                    ),
-                    (
-                        "lead_clock_serial_after",
-                        lead.as_ref().map(|s| s.clock_serial_after).into(),
-                    ),
-                    ("lead_wall_ns", lead.as_ref().map(|s| s.wall_ns).into()),
-                ],
+                seq = 0,
+                {
+                    "media_generation": generation,
+                    "available": true,
+                    "position_seconds": position,
+                    "host_time_ns": time,
+                    "playing": sample.playing,
+                    "rate": sample.rate,
+                    "seek_serial": clock.current_seek_serial(),
+                    "lead_coherent": lead.is_some(),
+                    "lead_status": lead_status,
+                    "lead_seq": lead.as_ref().map(|s| s.sequence),
+                    "lead_ms": lead.as_ref().map(|s| s.lead_ms),
+                    "lead_pcm_serial": lead.as_ref().map(|s| s.pump_serial),
+                    "lead_clock_serial_before": lead.as_ref().map(|s| s.clock_serial_before),
+                    "lead_clock_serial_after": lead.as_ref().map(|s| s.clock_serial_after),
+                    "lead_wall_ns": lead.as_ref().map(|s| s.wall_ns),
+                },
             );
         }
         self.send(&bridge, command);
@@ -185,20 +175,19 @@ impl Sender {
         } = &command
             && crate::perf::is_enabled()
         {
-            crate::perf::event(
+            crate::perf_event!(
                 "effetune",
                 "lyrics_position",
-                None,
-                0,
-                &[
-                    ("media_generation", (*media_generation).into()),
-                    ("available", false.into()),
-                    ("host_time_ns", (*host_time_ns).into()),
-                ],
+                seq = 0,
+                {
+                    "media_generation": (*media_generation),
+                    "available": false,
+                    "host_time_ns": (*host_time_ns),
+                },
             );
         }
         if let Err(error) = bridge.send_playback_position(command) {
-            crate::logger::log(format!("[EffeTune lyrics] position send failed: {error}"));
+            crate::log!("[EffeTune lyrics] position send failed: {error}");
         }
     }
 }

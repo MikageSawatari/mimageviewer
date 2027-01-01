@@ -9,11 +9,16 @@ use ort::logging::{LogLevel, LoggerFunction};
 
 pub(super) fn logger() -> LoggerFunction {
     Arc::new(|level, category, _log_id, _location, message| {
-        forward(level, category, message, crate::logger::log);
+        forward(level, category, message, crate::logger::write);
     })
 }
 
-fn forward(level: LogLevel, category: &str, message: &str, write: impl FnOnce(String)) {
+fn forward(
+    level: LogLevel,
+    category: &str,
+    message: &str,
+    write: impl FnOnce(mimageviewer_safe_log::SafeText),
+) {
     // rc.15 creates custom-logger environments at Verbose. Filter before any
     // formatting; the caller also sets the built environment to Warning.
     let severity = match level {
@@ -23,7 +28,18 @@ fn forward(level: LogLevel, category: &str, message: &str, write: impl FnOnce(St
     };
     // logger::log only submits to the bounded writer queue. In a TRT worker
     // that queue owns trt-worker.log, with no stderr echo for the parent to relay.
-    write(format!("[AI][ORT {severity}] {category}: {message}"));
+    let category = match category {
+        "session" => "session",
+        "onnxruntime" => "onnxruntime",
+        "graph" => "graph",
+        "execution" => "execution",
+        "optimizer" => "optimizer",
+        _ => "other",
+    };
+    write(crate::safe_format!(
+        "[AI][ORT {severity}] category={category} n{}",
+        message.chars().count()
+    ));
 }
 
 #[cfg(test)]
@@ -40,7 +56,7 @@ mod tests {
     }
 
     #[test]
-    fn warning_error_and_fatal_preserve_category_and_message() {
+    fn warning_error_and_fatal_preserve_category_and_length() {
         for (level, expected) in [
             (LogLevel::Warning, "warning"),
             (LogLevel::Error, "error"),
@@ -52,9 +68,24 @@ mod tests {
             });
             assert_eq!(
                 line,
-                Some(format!("[AI][ORT {expected}] session: GPU から CPU へ"))
+                Some(crate::safe_format!(
+                    "[AI][ORT {expected}] category=session n{}",
+                    "GPU から CPU へ".chars().count()
+                ))
             );
         }
+    }
+
+    #[test]
+    fn unknown_category_is_reduced_to_fixed_word() {
+        forward(
+            LogLevel::Warning,
+            "private category",
+            "\u{79d8}\u{5bc6}",
+            |line| {
+                assert_eq!(line.as_str(), "[AI][ORT warning] category=other n2");
+            },
+        );
     }
 
     #[test]
@@ -108,9 +139,9 @@ mod tests {
             .filter(|line| line.contains("[AI][ORT "))
             .collect();
         assert_eq!(lines.len(), 3);
-        assert!(lines[0].ends_with("[AI][ORT warning] session: diagnostic"));
-        assert!(lines[1].ends_with("[AI][ORT error] session: diagnostic"));
-        assert!(lines[2].ends_with("[AI][ORT error] session: diagnostic"));
+        assert!(lines[0].ends_with("[AI][ORT warning] category=session n10"));
+        assert!(lines[1].ends_with("[AI][ORT error] category=session n10"));
+        assert!(lines[2].ends_with("[AI][ORT error] category=session n10"));
         assert!(!text.contains("ignored id"));
         assert!(!text.contains("ignored location"));
     }

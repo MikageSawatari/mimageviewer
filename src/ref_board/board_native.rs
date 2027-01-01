@@ -83,7 +83,7 @@ impl MenuMessageFilter {
 impl Drop for MenuMessageFilter {
     fn drop(&mut self) {
         if let Err(error) = unsafe { UnhookWindowsHookEx(self.0) } {
-            crate::logger::log(format!("[RefBoard] UnhookWindowsHookEx: {error:?}"));
+            crate::log!("[RefBoard] UnhookWindowsHookEx: {error:?}");
         }
     }
 }
@@ -245,7 +245,7 @@ pub(super) fn run(service: RefBoardService, receiver: mpsc::Receiver<Input>) -> 
     );
     let _perf_timer = if super::super::board_perf::enabled() {
         if unsafe { SetTimer(Some(control.0), PERF_TIMER, 1000, None) } == 0 {
-            crate::logger::log("[RefBoard] perf SetTimer failed");
+            crate::log!("[RefBoard] perf SetTimer failed");
             None
         } else {
             Some(PerfTimer(control.0))
@@ -432,7 +432,7 @@ impl Platform for NativePlatform {
     fn edge_hint(&self, hint: Option<(&EdgeHint, &Monitor)>) {
         if let Some((hint, monitor)) = hint {
             if let Err(error) = self.hint.borrow_mut().show(hint, monitor) {
-                crate::logger::log(format!("[RefBoard] edge hint: {error}"));
+                crate::log!("[RefBoard] edge hint: {error}");
             }
         } else {
             self.hint.borrow().hide();
@@ -591,7 +591,7 @@ impl MenuLoop for NativeMenu<'_> {
         unsafe {
             let _ = ShowWindow(owner, SW_SHOWNOACTIVATE);
             if !SetForegroundWindow(owner).as_bool() {
-                crate::logger::log("[RefBoard] SetForegroundWindow menu failed");
+                crate::log!("[RefBoard] SetForegroundWindow menu failed");
             }
         }
         // No engine/host/registrations borrow spans this native modal loop.
@@ -615,7 +615,7 @@ impl MenuLoop for NativeMenu<'_> {
             || unsafe {
                 if GetForegroundWindow() == owner && IsWindow(Some(previous)).as_bool() {
                     if !SetForegroundWindow(previous).as_bool() {
-                        crate::logger::log("[RefBoard] restore menu foreground failed");
+                        crate::log!("[RefBoard] restore menu foreground failed");
                     }
                 }
             },

@@ -119,17 +119,16 @@ impl Drop for Span {
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         #[cfg(test)]
         record(TestEvent::Stage(self.stage, self.outcome));
-        super::event(
+        crate::perf_event!(
             "nav",
             "close_nav_stage",
-            None,
-            context.seq,
-            &[
-                ("stage", self.stage.name().into()),
-                ("outcome", format!("{:?}", self.outcome).into()),
-                ("ms", ms.into()),
-                ("n", context.frame.into()),
-            ],
+            seq = context.seq,
+            {
+                "stage": self.stage.name(),
+                "outcome": self.outcome,
+                "ms": ms,
+                "n": context.frame,
+            },
         );
     }
 }
@@ -192,18 +191,17 @@ impl Wait {
             return;
         }
         let context = ACTIVE.get();
-        super::event(
+        crate::perf_event!(
             "sync",
             "lock_wait",
-            None,
-            context.map_or(0, |c| c.seq),
-            &[
-                ("lock", self.site.name().into()),
-                ("operation", self.operation.into()),
-                ("ms", ms.into()),
-                ("close_navigation", context.is_some().into()),
-                ("holder", "unknown".into()),
-            ],
+            seq = context.map_or(0, |c| c.seq),
+            {
+                "lock": self.site.name(),
+                "operation": self.operation,
+                "ms": ms,
+                "close_navigation": context.is_some(),
+                "holder": "unknown",
+            },
         );
     }
 }
@@ -221,19 +219,16 @@ pub(crate) fn document_open_modal_refused(
         reason,
         context,
     });
-    crate::logger::log(format!(
-        "document open refused entry={entry} reason={reason} context={context} seq={seq}"
-    ));
-    super::event(
+    crate::log!("document open refused entry={entry} reason={reason} context={context} seq={seq}");
+    crate::perf_event!(
         "nav",
         "document_open_modal_refused",
-        None,
-        seq,
-        &[
-            ("entry", entry.into()),
-            ("reason", reason.into()),
-            ("context", context.into()),
-        ],
+        seq = seq,
+        {
+            "entry": entry,
+            "reason": reason,
+            "context": context,
+        },
     );
 }
 

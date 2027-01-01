@@ -151,7 +151,7 @@ enum FaultPoint {
 }
 
 fn log(message: &str) {
-    crate::logger::log(format!("auto_tag_upgrade: {message}"));
+    crate::log!("auto_tag_upgrade: {message}");
 }
 
 /// Direct, isolated-data entry point for migration tests; never resolves APPDATA.
@@ -244,7 +244,7 @@ fn backup(
     crate::db_backup::prune_backup_groups(
         data_dir,
         crate::db_backup::RETAINED_UNROTATED_BACKUPS,
-        &log,
+        &|message| crate::log!("auto_tag_upgrade: {message}"),
         &|name| crate::db_backup::preupgrade_group_of("tags.db", name),
     );
     Ok(())

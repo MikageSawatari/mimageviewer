@@ -47,7 +47,10 @@ function Get-ComboRunFacts {
         }
     }
 
-    $logDir = Join-Path $DataDir 'logs'
+    $logDir = Join-Path $DataDir 'logs\v2'
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container) -and $recordStatus -eq 'Valid') {
+        $recordStatus = 'Invalid'; $recordError = 'Versioned log directory not found.'
+    }
     $panicRecords = @(Read-PanicRecords -Dir $logDir)
     $acknowledged = Read-Acknowledged -Path $AckFile
     $knownCount = 0; $regressionCount = 0

@@ -243,7 +243,7 @@ impl App {
         true
     }
     fn ai_colorize_setup_error(&mut self, model: AiColorizeInputKind, error: String) {
-        crate::logger::log(format!("[AI Colorize addon {model:?}] {error}"));
+        crate::log!("[AI Colorize addon {model:?}] {error}");
         self.show_feedback_warning(format!("AI 着色モデルの処理に失敗しました: {error}"));
         if self
             .sana_colorize_setup

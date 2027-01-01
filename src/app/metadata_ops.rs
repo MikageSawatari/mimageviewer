@@ -433,6 +433,36 @@ enum DetailsMetaIoStage {
     PdfEnumerate,
     PdfCatalogWrite,
 }
+impl DetailsMetaIoStage {
+    fn log_word(self) -> &'static str {
+        match self {
+            Self::CreatedAt => "CreatedAt",
+            Self::AiMetadataFile => "AiMetadataFile",
+            Self::AiMetadataArchive => "AiMetadataArchive",
+            Self::ImageCatalogLoad => "ImageCatalogLoad",
+            Self::ImageDimensionsFile => "ImageDimensionsFile",
+            Self::ImageDimensionsArchive => "ImageDimensionsArchive",
+            Self::VideoProbe => "VideoProbe",
+            Self::AudioProbe => "AudioProbe",
+            Self::MediaCatalogRead => "MediaCatalogRead",
+            Self::MediaCatalogWrite => "MediaCatalogWrite",
+            Self::MediaSourceStamp => "MediaSourceStamp",
+            Self::ContainerCatalogOpen => "ContainerCatalogOpen",
+            Self::ZipCatalogRead => "ZipCatalogRead",
+            Self::ZipEnumerate => "ZipEnumerate",
+            Self::ZipCatalogWrite => "ZipCatalogWrite",
+            Self::FolderCatalogRead => "FolderCatalogRead",
+            Self::FolderCount => "FolderCount",
+            Self::FolderCatalogWrite => "FolderCatalogWrite",
+            Self::RarCatalogRead => "RarCatalogRead",
+            Self::RarInspect => "RarInspect",
+            Self::RarCatalogWrite => "RarCatalogWrite",
+            Self::PdfCatalogRead => "PdfCatalogRead",
+            Self::PdfEnumerate => "PdfEnumerate",
+            Self::PdfCatalogWrite => "PdfCatalogWrite",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DetailsMetaCancelReason {
@@ -528,22 +558,22 @@ impl DetailsPageCountPerf {
         }
     }
 
-    fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+    fn fields(&self) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
         let by_kind = |values: &[usize; 6]| {
-            serde_json::Value::Object(
+            mimageviewer_safe_log::SafeFields::from_pairs(
                 PAGE_COUNT_KINDS
                     .iter()
-                    .zip(values)
-                    .map(|(kind, value)| ((*kind).to_owned(), serde_json::Value::from(*value)))
-                    .collect(),
+                    .copied()
+                    .zip(values.iter().map(|value| crate::perf_value!(value))),
             )
+            .into_safe_value()
         };
         vec![
             ("page_targets", by_kind(&self.targets)),
             ("page_cache_hits", by_kind(&self.cache_hits)),
             ("page_counted", by_kind(&self.counted)),
-            ("page_failed", self.failed.into()),
-            ("page_ms", self.ms.into()),
+            ("page_failed", crate::perf_value!(self.failed)),
+            ("page_ms", crate::perf_value!(self.ms)),
         ]
     }
 }
@@ -573,27 +603,38 @@ fn record_details_meta_worker_exit(
     match exit {
         DetailsMetaWorkerExit::Completed | DetailsMetaWorkerExit::Stale => {}
         DetailsMetaWorkerExit::Cancelled(reason) => {
-            let reason = format!("{reason:?}");
-            crate::logger::log(format!(
-                "details-meta-load: cancelled generation={generation} reason={reason}"
-            ));
+            let (reason, stage) = match reason {
+                DetailsMetaCancelReason::BeforeTarget => ("BeforeTarget", None),
+                DetailsMetaCancelReason::PermitWait(stage) => {
+                    ("PermitWait", Some(stage.log_word()))
+                }
+                DetailsMetaCancelReason::AfterIo(stage) => ("AfterIo", Some(stage.log_word())),
+                DetailsMetaCancelReason::BeforePublish => ("BeforePublish", None),
+                DetailsMetaCancelReason::BeforeFinished => ("BeforeFinished", None),
+            };
+            crate::log!(
+                "details-meta-load: cancelled generation={generation} reason={reason} stage={stage:?}"
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "details_meta",
                     "load_cancelled",
-                    None,
-                    generation,
-                    &[("reason", serde_json::Value::from(reason))]
+                    seq = generation,
+                    mimageviewer_safe_log::SafeFields::from_pairs(
+                        [
+                            ("reason", crate::perf_value!(reason)),
+                            ("stage", crate::perf_value!(stage))
+                        ]
                         .into_iter()
                         .chain(page_perf.fields())
-                        .collect::<Vec<_>>(),
+                    )
                 );
             }
         }
         DetailsMetaWorkerExit::ReceiverDisconnected(event) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "details-meta-load: receiver disconnected generation={generation} event={event:?}"
-            ));
+            );
         }
     }
 }
@@ -775,16 +816,15 @@ fn run_details_meta_load_inner(
                     page_perf.failed += 1;
                 }
                 if ms >= 200.0 {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "details_meta",
                         "page_count_slow",
-                        None,
-                        generation,
-                        &[
-                            ("kind", PAGE_COUNT_KINDS[kind].into()),
-                            ("ms", ms.into()),
-                            ("cache", trace.cache_hit.into()),
-                        ],
+                        seq = generation,
+                        {
+                            "kind": PAGE_COUNT_KINDS[kind],
+                            "ms": ms,
+                            "cache": trace.cache_hit,
+                        },
                     );
                 }
             }
@@ -933,23 +973,19 @@ fn run_details_meta_load_inner(
                 ai_extract_ms_max = ai_extract_ms_max.max(item_extract_ms);
                 if total_ms >= SLOW_AI_METADATA_ITEM_MS {
                     ai_slow_items += 1;
-                    crate::perf::event(
+                    crate::perf_event!(
                         "details_meta",
                         "ai_item_slow",
-                        None,
-                        generation,
-                        &[
-                            ("ms", serde_json::Value::from(total_ms)),
-                            (
-                                "permit_wait_ms",
-                                serde_json::Value::from(item_permit_wait_ms),
-                            ),
-                            ("extract_ms", serde_json::Value::from(item_extract_ms)),
-                            ("source", serde_json::Value::from(ai_source)),
-                            ("ext", serde_json::Value::from(ai_ext.as_str())),
-                            ("source_size", serde_json::Value::from(target.source_size())),
-                            ("priority", serde_json::Value::from(target.priority as u8)),
-                        ],
+                        seq = generation,
+                        {
+                            "ms": total_ms,
+                            "permit_wait_ms": item_permit_wait_ms,
+                            "extract_ms": item_extract_ms,
+                            "source": ai_source,
+                            "ext": match ai_ext.as_str() { "png" => "png", "jpg" => "jpg", "jpeg" => "jpeg", "jfif" => "jfif", _ => "other" },
+                            "source_size": u64::try_from(target.source_size()).ok().map(mimageviewer_safe_log::RoundedBytes::new),
+                            "priority": target.priority as u8,
+                        },
                     );
                 }
             }
@@ -1188,59 +1224,52 @@ fn run_details_meta_load_inner(
         return finish_stale_details_session(generation, &tx);
     }
     if let Some(t0) = worker_t0 {
-        crate::perf::event(
+        crate::perf_event!(
             "details_meta",
             "load_done",
-            None,
-            generation,
-            &[
-                (
-                    "ms",
-                    serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("targets", serde_json::Value::from(target_count)),
-                ("total", serde_json::Value::from(total)),
-                (
-                    "processed",
-                    serde_json::Value::from(done.saturating_sub(initial_done)),
-                ),
-                ("cached_done", serde_json::Value::from(initial_done)),
-                ("failed", serde_json::Value::from(failed)),
-                ("ai_targets", serde_json::Value::from(ai_targets)),
-                ("ai_success", serde_json::Value::from(ai_success)),
-                ("ai_empty", serde_json::Value::from(ai_empty)),
-                ("ai_fs_images", serde_json::Value::from(ai_fs_images)),
-                ("ai_zip_images", serde_json::Value::from(ai_zip_images)),
-                ("ai_png", serde_json::Value::from(ai_png)),
-                ("ai_jpeg", serde_json::Value::from(ai_jpeg)),
-                ("ai_other_ext", serde_json::Value::from(ai_other_ext)),
-                ("ai_models_total", serde_json::Value::from(ai_models_total)),
-                ("ai_tools_total", serde_json::Value::from(ai_tools_total)),
-                ("ai_total_ms", serde_json::Value::from(ai_total_ms_total)),
-                (
-                    "ai_permit_wait_ms",
-                    serde_json::Value::from(ai_permit_wait_ms_total),
-                ),
-                (
-                    "ai_extract_ms",
-                    serde_json::Value::from(ai_extract_ms_total),
-                ),
-                ("ai_model_ms", serde_json::Value::from(ai_model_ms_total)),
-                ("ai_total_max_ms", serde_json::Value::from(ai_total_ms_max)),
-                (
-                    "ai_permit_wait_max_ms",
-                    serde_json::Value::from(ai_permit_wait_ms_max),
-                ),
-                (
-                    "ai_extract_max_ms",
-                    serde_json::Value::from(ai_extract_ms_max),
-                ),
-                ("ai_slow_items", serde_json::Value::from(ai_slow_items)),
-            ]
-            .into_iter()
-            .chain(page_perf.fields())
-            .collect::<Vec<_>>()
-            .as_slice(),
+            seq = generation,
+            mimageviewer_safe_log::SafeFields::from_pairs(
+                [
+                    (
+                        "ms",
+                        crate::perf_value!(t0.elapsed().as_secs_f64() * 1000.0)
+                    ),
+                    ("targets", crate::perf_value!(target_count)),
+                    ("total", crate::perf_value!(total)),
+                    (
+                        "processed",
+                        crate::perf_value!(done.saturating_sub(initial_done))
+                    ),
+                    ("cached_done", crate::perf_value!(initial_done)),
+                    ("failed", crate::perf_value!(failed)),
+                    ("ai_targets", crate::perf_value!(ai_targets)),
+                    ("ai_success", crate::perf_value!(ai_success)),
+                    ("ai_empty", crate::perf_value!(ai_empty)),
+                    ("ai_fs_images", crate::perf_value!(ai_fs_images)),
+                    ("ai_zip_images", crate::perf_value!(ai_zip_images)),
+                    ("ai_png", crate::perf_value!(ai_png)),
+                    ("ai_jpeg", crate::perf_value!(ai_jpeg)),
+                    ("ai_other_ext", crate::perf_value!(ai_other_ext)),
+                    ("ai_models_total", crate::perf_value!(ai_models_total)),
+                    ("ai_tools_total", crate::perf_value!(ai_tools_total)),
+                    ("ai_total_ms", crate::perf_value!(ai_total_ms_total)),
+                    (
+                        "ai_permit_wait_ms",
+                        crate::perf_value!(ai_permit_wait_ms_total)
+                    ),
+                    ("ai_extract_ms", crate::perf_value!(ai_extract_ms_total)),
+                    ("ai_model_ms", crate::perf_value!(ai_model_ms_total)),
+                    ("ai_total_max_ms", crate::perf_value!(ai_total_ms_max)),
+                    (
+                        "ai_permit_wait_max_ms",
+                        crate::perf_value!(ai_permit_wait_ms_max)
+                    ),
+                    ("ai_extract_max_ms", crate::perf_value!(ai_extract_ms_max)),
+                    ("ai_slow_items", crate::perf_value!(ai_slow_items))
+                ]
+                .into_iter()
+                .chain(page_perf.fields())
+            )
         );
     }
     if tx
@@ -2125,32 +2154,22 @@ fn media_metadata_perf(
     started: Option<std::time::Instant>,
 ) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
-            "details_meta",
-            event,
-            Some(&target.key),
-            0,
-            &[
-                (
-                    "outcome",
-                    serde_json::Value::from(match outcome {
+        {
+            let fields = crate::perf_fields!(    "outcome": match outcome {
                         DetailsMediaProbeOutcome::Read(_) => "read",
                         DetailsMediaProbeOutcome::Unreadable => "unreadable",
                         DetailsMediaProbeOutcome::Interrupted => "interrupted",
-                    }),
-                ),
-                (
-                    "ms",
-                    serde_json::Value::from(
-                        started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ),
-                (
-                    "audio",
-                    serde_json::Value::from(matches!(target.item, GridItem::Audio(_))),
-                ),
-            ],
-        );
+                    },
+    "ms": started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
+    "audio": matches!(target.item, GridItem::Audio(_)));
+            crate::perf_event!(
+                "details_meta",
+                event,
+                optional_key = Some(&target.key),
+                seq = 0,
+                fields
+            )
+        };
     }
 }
 
@@ -2487,7 +2506,7 @@ fn metadata_search_derived_text(
             Ok(Some(reader)) => reader,
             Ok(None) => continue,
             Err(error) => {
-                crate::logger::log(format!("metadata search: opening {kind:?} failed: {error}"));
+                crate::log!("metadata search: opening {kind:?} failed: {error}");
                 continue;
             }
         };
@@ -2522,7 +2541,7 @@ fn metadata_search_derived_text(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    crate::logger::log(format!("metadata search: reading {kind:?} failed: {error}"))
+                    crate::log!("metadata search: reading {kind:?} failed: {error}")
                 }
             }
         }
@@ -2761,9 +2780,9 @@ fn run_metadata_search_at(
                 })
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "metadata search: failed to build dedicated rayon pool; running sequentially: {error}"
-                ));
+                );
                 items
                     .iter()
                     .enumerate()
@@ -2813,30 +2832,23 @@ fn run_metadata_search_at(
     let pass2_ms = pass2_started.elapsed().as_secs_f64() * 1000.0;
     let cancelled = cancel.load(Ordering::Relaxed);
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "search",
             "metadata_filter_done",
-            None,
-            0,
-            &[
-                ("pass1_ms", serde_json::Value::from(pass1_ms)),
-                ("pass2_ms", serde_json::Value::from(pass2_ms)),
-                (
-                    "total_ms",
-                    serde_json::Value::from(total_started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("items_total", serde_json::Value::from(eligible_total)),
-                ("items_scanned", serde_json::Value::from(scanned_items)),
-                ("pass2_items", serde_json::Value::from(pass2_items)),
-                ("pass2_file_reads", serde_json::Value::from(read_keys.len())),
-                ("bytes_read", serde_json::Value::from(bytes_read)),
-                ("matches", serde_json::Value::from(matches.len())),
-                ("cancelled", serde_json::Value::from(cancelled)),
-                (
-                    "unmeasured_video_reads",
-                    serde_json::Value::from(unmeasured_video_reads),
-                ),
-            ],
+            seq = 0,
+            {
+                "pass1_ms": pass1_ms,
+                "pass2_ms": pass2_ms,
+                "total_ms": total_started.elapsed().as_secs_f64() * 1000.0,
+                "items_total": eligible_total,
+                "items_scanned": scanned_items,
+                "pass2_items": pass2_items,
+                "pass2_file_reads": read_keys.len(),
+                "bytes_read": bytes_read,
+                "matches": matches.len(),
+                "cancelled": cancelled,
+                "unmeasured_video_reads": unmeasured_video_reads,
+            },
         );
     }
 

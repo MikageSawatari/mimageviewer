@@ -128,12 +128,12 @@ impl ViewTrimDb {
             Ok(Some(json)) => match decode_view_trim_book_state(&json) {
                 Ok((state, provenance)) => ViewTrimBookLoad::Stored(state, provenance),
                 Err(error) => {
-                    crate::logger::log(format!("view trim state invalid: {key}: {error}"));
+                    crate::log!("view trim state invalid: {key}: {error}");
                     ViewTrimBookLoad::Invalid(error.to_string())
                 }
             },
             Err(error) => {
-                crate::logger::log(format!("view trim read failed: {key}: {error}"));
+                crate::log!("view trim read failed: {key}: {error}");
                 ViewTrimBookLoad::Error(error)
             }
         }
@@ -183,7 +183,7 @@ impl ViewTrimDb {
                 }) {
                 Ok(state) => state,
                 Err(error) => {
-                    crate::logger::log(format!("view trim state invalid: {key}: {error}"));
+                    crate::log!("view trim state invalid: {key}: {error}");
                     ViewTrimBookState {
                         preference: ViewTrimBookPreference::None,
                         ..Default::default()

@@ -126,7 +126,13 @@ fn should_log_failure(error: &AsrError, killed: bool) -> bool {
 
 fn log_failure(kill: &KillHandle, error: &AsrError) {
     if should_log_failure(error, kill.is_killed()) {
-        crate::logger::log(format!("asr_worker: {error}"));
+        let kind = match error {
+            AsrError::Transport(error) => error.log_kind(),
+            AsrError::Worker { .. } => "Worker",
+            AsrError::Protocol(_) => "Protocol",
+            AsrError::Unavailable => "Unavailable",
+        };
+        crate::log!("asr_worker failure kind={kind}");
     }
 }
 

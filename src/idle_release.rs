@@ -124,9 +124,7 @@ pub(crate) fn start<T: Send + Sync + 'static>(
         .name(thread_name.into())
         .spawn(move || run(owner, tracker, release, Instant::now, || {}))
     {
-        crate::logger::log(format!(
-            "{log_prefix} idle release thread spawn failed: {error}"
-        ));
+        crate::log!("{log_prefix} idle release thread spawn failed: {error}");
     }
 }
 fn run<T>(

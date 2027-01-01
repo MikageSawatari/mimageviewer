@@ -187,7 +187,7 @@ fn run_pool_from(
             .name("flipbook-decode".into())
             .spawn(move || run_worker(&specs, start_index, &next, &cancel, &events, &load, &wake))
         {
-            crate::logger::log(format!("flipbook: decode thread unavailable: {error}"));
+            crate::log!("flipbook: decode thread unavailable: {error}");
         }
     }
     run_worker(&specs, start_index, &next, &cancel, &events, &load, &wake);
@@ -234,22 +234,21 @@ fn run_worker(
                 )
             }
             Err(message) => {
-                crate::logger::log(format!("flipbook: frame {index} failed: {message}"));
+                crate::log!("flipbook: frame {index} failed: {message}");
                 (Event::FrameFailed { index, message }, None, None)
             }
         };
-        crate::perf::event(
+        crate::perf_event!(
             "flipbook",
             "decode",
-            None,
-            0,
-            &[
-                ("index", index.into()),
-                ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ("success", output.is_some().into()),
-                ("source", serde_json::json!(source)),
-                ("output", serde_json::json!(output)),
-            ],
+            seq = 0,
+            {
+                "index": index,
+                "ms": (start.elapsed().as_secs_f64() * 1000.0),
+                "success": output.is_some(),
+                "source": source,
+                "output": output,
+            },
         );
         if events.send(event).is_err() {
             return;
@@ -320,12 +319,12 @@ fn run_ai(
                 }
             }
             Err(AiFrameError::Decode(message)) => {
-                crate::logger::log(format!("flipbook: frame {index} failed: {message}"));
+                crate::log!("flipbook: frame {index} failed: {message}");
                 outcome = "failed";
                 Event::FrameFailed { index, message }
             }
             Err(AiFrameError::Ai(message)) => {
-                crate::logger::log(format!("flipbook: AI preparation failed: {message}"));
+                crate::log!("flipbook: AI preparation failed: {message}");
                 outcome = "failed";
                 terminal = true;
                 Event::AiFailed { message }
@@ -340,18 +339,17 @@ fn run_ai(
             break;
         }
     }
-    crate::perf::event(
+    crate::perf_event!(
         "flipbook",
         "ai_prepare",
-        None,
-        0,
-        &[
-            ("frames", specs.len().into()),
-            ("upscaled", upscaled.into()),
-            ("unchanged", unchanged.into()),
-            ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-            ("result", outcome.into()),
-        ],
+        seq = 0,
+        {
+            "frames": specs.len(),
+            "upscaled": upscaled,
+            "unchanged": unchanged,
+            "ms": (started.elapsed().as_secs_f64() * 1000.0),
+            "result": outcome,
+        },
     );
 }
 

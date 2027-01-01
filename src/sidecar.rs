@@ -717,7 +717,7 @@ impl SidecarFile {
             Ok(s) => s,
             Err(ref e) if e.kind() == std::io::ErrorKind::NotFound => return me,
             Err(e) => {
-                crate::logger::log(format!("sidecar: read failed: {} ({})", path.display(), e));
+                crate::log!("sidecar: read failed: {} ({})", path.display(), e);
                 return me;
             }
         };
@@ -728,11 +728,7 @@ impl SidecarFile {
         let parsed: SidecarJson = match serde_json::from_str(&data) {
             Ok(v) => v,
             Err(e) => {
-                crate::logger::log(format!(
-                    "sidecar: JSON parse failed: {} ({})",
-                    path.display(),
-                    e
-                ));
+                crate::log!("sidecar: JSON parse failed: {} ({})", path.display(), e);
                 // parse 失敗 = 破損ファイル。空のまま返すと次の編集で flush() が単一エントリで
                 // 上書きし、手動回復し得たデータを消す。newer-version 経路と同様に disabled に
                 // して、このセッションでは上書きさせない (v1.0.0 データ整合性レビュー DI-7)。
@@ -741,11 +737,11 @@ impl SidecarFile {
             }
         };
         if parsed.version > CURRENT_VERSION {
-            crate::logger::log(format!(
+            crate::log!(
                 "sidecar: skipping newer-version file: {} (v{})",
                 path.display(),
                 parsed.version
-            ));
+            );
             // 上書きすると新バージョンのデータを失うので disabled にしておく
             me.disabled = true;
             return me;
@@ -755,11 +751,11 @@ impl SidecarFile {
         // 実測で 1 ページ 290MB になり、フォルダ切替のたびに UI を数秒止めていた。読めた
         // ものはメモリ上では新形式なので、dirty にしておけば次の書き出しで置き換わる。
         if local_adjust_core::mask_codec::legacy_decode_count() != legacy_before {
-            crate::logger::log(format!(
+            crate::log!(
                 "sidecar: rewriting legacy mask arrays ({} bytes): {}",
-                data.len(),
+                mimageviewer_safe_log::RoundedBytes::new(data.len() as u64),
                 path.display()
-            ));
+            );
             me.mark_dirty();
         }
         me
@@ -1548,7 +1544,7 @@ impl SidecarWriter {
                 }
             })
         {
-            crate::logger::log(format!("sidecar: writer thread spawn failed ({error})"));
+            crate::log!("sidecar: writer thread spawn failed ({error})");
         }
         Self { tx, state }
     }
@@ -1765,11 +1761,7 @@ fn write_sidecar_to_disk(folder: &Path, request: &WriteRequest) -> bool {
                 Ok(()) => true,
                 Err(ref e) if e.kind() == std::io::ErrorKind::NotFound => true,
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "sidecar: remove failed: {} ({})",
-                        path.display(),
-                        e
-                    ));
+                    crate::log!("sidecar: remove failed: {} ({})", path.display(), e);
                     false
                 }
             };
@@ -1788,7 +1780,7 @@ fn write_sidecar_to_disk(folder: &Path, request: &WriteRequest) -> bool {
     let json = match serde_json::to_string(&json_value) {
         Ok(s) => s,
         Err(e) => {
-            crate::logger::log(format!("sidecar: serialize failed: {e}"));
+            crate::log!("sidecar: serialize failed: {e}");
             return false;
         }
     };
@@ -1796,7 +1788,7 @@ fn write_sidecar_to_disk(folder: &Path, request: &WriteRequest) -> bool {
     // アトミック書き込み: temp → rename
     let tmp = folder.join(format!("{SIDECAR_FILENAME}.tmp"));
     if let Err(e) = std::fs::write(&tmp, &json) {
-        crate::logger::log(format!("sidecar: write failed: {} ({})", tmp.display(), e));
+        crate::log!("sidecar: write failed: {} ({})", tmp.display(), e);
         return false;
     }
     // 既存ファイルの属性を一度クリアしないと rename が失敗するケースがあるため、
@@ -1804,12 +1796,12 @@ fn write_sidecar_to_disk(folder: &Path, request: &WriteRequest) -> bool {
     #[cfg(windows)]
     clear_hidden_system(&path);
     if let Err(e) = std::fs::rename(&tmp, &path) {
-        crate::logger::log(format!(
+        crate::log!(
             "sidecar: rename failed: {} -> {} ({})",
             tmp.display(),
             path.display(),
             e
-        ));
+        );
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
@@ -2055,11 +2047,11 @@ pub(crate) fn clear_hidden_system_preserving_other_attributes(path: &Path) {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let attributes = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
     if attributes == INVALID_FILE_ATTRIBUTES {
-        crate::logger::log(format!(
+        crate::log!(
             "metadata bundle attribute read failed {}: {}",
             path.display(),
             std::io::Error::last_os_error()
-        ));
+        );
         return;
     }
     let cleared = attributes_without_hidden_system(attributes);
@@ -2069,10 +2061,10 @@ pub(crate) fn clear_hidden_system_preserving_other_attributes(path: &Path) {
     if let Err(error) =
         unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(cleared)) }
     {
-        crate::logger::log(format!(
+        crate::log!(
             "metadata bundle attribute clear failed {}: {error}",
             path.display()
-        ));
+        );
     }
 }
 

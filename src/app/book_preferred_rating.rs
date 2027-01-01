@@ -152,9 +152,7 @@ impl App {
     }
 
     pub(crate) fn report_book_preferred_unavailable(&mut self, reason: BookPreferredUnavailable) {
-        crate::logger::log(format!(
-            "[rating] book_preferred unavailable reason={reason:?}"
-        ));
+        crate::log!("[rating] book_preferred unavailable reason={reason:?}");
         self.show_feedback_toast("[この本は評価できません]".to_string());
     }
 }

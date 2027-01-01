@@ -1,5 +1,8 @@
 use super::{Event, Lane, Outcome, Owner, Role, Stage, event_span, owner, record_detail};
 use fs4::fs_std::FileExt;
+use mimageviewer_safe_log::{
+    SafeFields, SafeText, SafeValue, perf_fields, perf_value, safe_format,
+};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -50,10 +53,11 @@ pub(crate) fn spawn(o: Arc<Owner>) -> io::Result<()> {
         .map(|_| ())
 }
 fn run(o: &Owner) -> io::Result<bool> {
-    let directory = o.sink.as_ref().ok_or_else(|| {
+    let base = o.sink.as_ref().ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "diagnostic directory unavailable")
     })?;
-    std::fs::create_dir_all(directory)?;
+    let directory = base.join("v2");
+    std::fs::create_dir_all(&directory)?;
     let role = match o.role {
         Role::Launcher => "launcher",
         Role::Core => "core",
@@ -64,26 +68,33 @@ fn run(o: &Owner) -> io::Result<bool> {
         std::process::id()
     ));
     let (mut file, _lease) = open_log(&path)?;
-    let header = serde_json::json!({
-        "schema":1,"kind":"header","run":format!("{:016x}",o.run),"role":role,
-        "pid":std::process::id(),"version":o.version,"qpc_origin":o.origin,"qpc_frequency":o.frequency,
-        "wall_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
-        "args":o.args,"log_path":path,"APPDATA":std::env::var_os("APPDATA").map(|v|v.to_string_lossy().into_owned()),
-        "LOCALAPPDATA":std::env::var_os("LOCALAPPDATA").map(|v|v.to_string_lossy().into_owned())
-    });
+    let header = perf_fields!(
+        "schema": 1, "kind": "header", "run": safe_format!("{:016x}", o.run), "role": role,
+        "pid": std::process::id(), "version": version_text(&o.version),
+        "qpc_origin": o.origin, "qpc_frequency": o.frequency,
+        "wall_unix_ms": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+        "args": SafeValue::array(o.args.iter().map(|arg| perf_value!(arg))),
+        "log_path": safe_format!("present {}", path.as_path()),
+        "APPDATA": environment_value("APPDATA"),
+        "LOCALAPPDATA": environment_value("LOCALAPPDATA"),
+        "exe": match std::env::current_exe() { Ok(path) => safe_format!("present {path}"), Err(_) => safe_format!("absent") },
+    );
     let mut bytes = 0;
     write_line(&mut file, &header, &mut bytes)?;
     file.flush()?;
     // The new evidence is durable enough for a flush before best-effort pruning.
-    if let Err(error) = retain(directory, o.run) {
+    if let Err(error) = retain(&directory, o.run) {
         write_line(
             &mut file,
-            &serde_json::json!({"kind":"retention_error","error":error.to_string()}),
+            &perf_fields!("kind":"retention_error","error":safe_format!("{error}")),
             &mut bytes,
         )?;
         file.flush()?;
     }
     pump(o, &mut file, &mut bytes)
+}
+pub(crate) fn try_retention_lock(file: &std::fs::File) -> io::Result<bool> {
+    FileExt::try_lock_exclusive(file)
 }
 fn open_lease(path: &Path) -> io::Result<std::fs::File> {
     OpenOptions::new()
@@ -99,7 +110,7 @@ fn open_log(path: &Path) -> io::Result<(std::fs::File, std::fs::File)> {
     // Never byte-lock JSONL: Windows shared locks forbid even the owner's writes,
     // and exclusive locks would prevent collecting an active/hung run's evidence.
     let lease = open_lease(path)?;
-    if !FileExt::try_lock_exclusive(&lease)? {
+    if !try_retention_lock(&lease)? {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "diagnostic log lease busy",
@@ -108,25 +119,21 @@ fn open_log(path: &Path) -> io::Result<(std::fs::File, std::fs::File)> {
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     Ok((file, lease))
 }
-fn write_line(
-    sink: &mut impl Write,
-    value: &serde_json::Value,
-    bytes: &mut u64,
-) -> io::Result<bool> {
+fn write_line(sink: &mut impl Write, value: &SafeFields, bytes: &mut u64) -> io::Result<bool> {
     write_line_until(sink, value, bytes, MAX_FILE)
 }
 fn write_line_until(
     sink: &mut impl Write,
-    value: &serde_json::Value,
+    value: &SafeFields,
     bytes: &mut u64,
     limit: u64,
 ) -> io::Result<bool> {
-    let mut line = serde_json::to_vec(value)?;
-    line.push(b'\n');
+    let line = value.json_line();
+    let line = line.as_str().as_bytes();
     if *bytes + line.len() as u64 > limit {
         return Ok(false);
     }
-    sink.write_all(&line)?;
+    sink.write_all(line)?;
     *bytes += line.len() as u64;
     Ok(true)
 }
@@ -164,7 +171,7 @@ fn pump(o: &Owner, sink: &mut impl Write, bytes: &mut u64) -> io::Result<bool> {
         if dropped != dropped_written {
             if !write_line_until(
                 sink,
-                &serde_json::json!({"kind":"dropped","count":dropped}),
+                &perf_fields!("kind":"dropped","count":dropped),
                 bytes,
                 MAX_FILE - TERMINAL_RESERVE,
             )? {
@@ -189,7 +196,7 @@ fn pump(o: &Owner, sink: &mut impl Write, bytes: &mut u64) -> io::Result<bool> {
         }
     }
 }
-pub(crate) fn event_json(e: &Event) -> serde_json::Value {
+pub(crate) fn event_json(e: &Event) -> SafeFields {
     let kind = match e.kind & 0x7f {
         0 => "begin",
         1 => "end",
@@ -198,9 +205,32 @@ pub(crate) fn event_json(e: &Event) -> serde_json::Value {
         4 => "overdue",
         _ => "unknown",
     };
-    serde_json::json!({"kind":kind,"inherited":e.kind&0x80!=0,"lane":format!("{:?}",e.lane),"pid":e.source_pid,"tid":e.source_tid,"role":format!("{:?}",e.source_role),"qpc_ticks":e.qpc_ticks,
-        "stage":format!("{:?}",e.stage),"span":e.id,"parent":e.parent,"at_us":e.at,
-        "elapsed_us":e.elapsed,"correlation":e.correlation,"outcome":format!("{:?}",e.outcome),"name":e.name(),"detail":e.message()})
+    let lane = match e.lane {
+        Lane::Launcher => "Launcher",
+        Lane::Core => "Core",
+        Lane::Metadata => "Metadata",
+        Lane::Indexer => "Indexer",
+        Lane::Navigation => "Navigation",
+    };
+    let outcome = match e.outcome {
+        Outcome::Ok => safe_format!("Ok"),
+        Outcome::Error => safe_format!("Error"),
+        Outcome::Skipped => safe_format!("Skipped"),
+        Outcome::Cancelled => safe_format!("Cancelled"),
+        Outcome::SuspendedNotWatched => safe_format!("SuspendedNotWatched"),
+    };
+    perf_fields!("kind":kind,"inherited":e.kind&0x80!=0,"lane":lane,"pid":e.source_pid,"tid":e.source_tid,
+        "role":match e.source_role {Role::Launcher => "Launcher", Role::Core => "Core"}, "qpc_ticks":e.qpc_ticks,
+        "stage":e.stage.log_kind(),"span":e.id,"parent":e.parent,"at_us":e.at,
+        "elapsed_us":e.elapsed,"correlation":e.correlation,"outcome":outcome,
+        "name":e.name.to_safe_text(),"detail":e.text.to_safe_text())
+}
+fn version_text(value: &str) -> SafeText {
+    let parts: Vec<_> = value.split('.').map(str::parse::<u32>).collect();
+    match parts.as_slice() {
+        [Ok(a), Ok(b), Ok(c)] => safe_format!("{a}.{b}.{c}"),
+        _ => safe_format!("{}", value.to_owned()),
+    }
 }
 fn log_run(name: &str) -> Option<u64> {
     let stem = name.strip_suffix(".jsonl")?;
@@ -274,7 +304,7 @@ fn retain(directory: &Path, current_run: u64) -> io::Result<()> {
         // New writers lease the sidecar; old v4.4.0 writers shared-lock JSONL.
         // Keep both nonblocking locks until removal, including the sidecar.
         let lease = open_lease(&path)?;
-        if !matches!(FileExt::try_lock_exclusive(&lease), Ok(true)) {
+        if !matches!(try_retention_lock(&lease), Ok(true)) {
             continue;
         }
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
@@ -282,7 +312,7 @@ fn retain(directory: &Path, current_run: u64) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if !matches!(FileExt::try_lock_exclusive(&file), Ok(true)) {
+        if !matches!(try_retention_lock(&file), Ok(true)) {
             continue;
         }
         // Windows permits removing the pathname while our file is open with
@@ -309,38 +339,30 @@ pub(crate) fn environment(path: PathBuf, selection: String, runtime: Option<Path
     }
     if std::thread::Builder::new().name("startup-environment".into()).spawn(move|| {
         let query=event_span(Lane::Metadata,Stage::EnvironmentQuery,0);
-        record_path("data_dir",&path);record_detail("data_dir.selection",&selection);
-        if let Some(runtime)=runtime {record_path("runtime.path",&runtime);}
+        record_path("data_dir",safe_format!("present {path}"));record_detail("data_dir.selection",match selection.as_str() { "explicit" => safe_format!("explicit"), "portable" => safe_format!("portable"), "default" => safe_format!("default"), "appdata" => safe_format!("appdata"), "APPDATA" => safe_format!("APPDATA"), "normal APPDATA" => safe_format!("normal APPDATA"), _ => safe_format!("{selection}") });
+        if let Some(runtime)=runtime {record_path("runtime.path",safe_format!("present {runtime}"));} else {record_detail("runtime.path", safe_format!("absent"));}
         let unc=is_unc(&path.to_string_lossy());
         let reparse=ancestor_reparse(&path, path_is_reparse);
         let network=network_with_reparse(unc,drive_network(&path),reparse.as_ref().ok().copied());
-        let redirected=if matches!(reparse,Ok(true)) {"yes"} else {"unknown"};
-        record_detail("data_dir.environment",&format!("unc={unc};network={network};redirected={redirected};evidence=drive-type/ancestor-reparse;reparse-target=unqueried;unqueried-shell-location=unknown"));
+        let redirected=if matches!(reparse,Ok(true)) {safe_format!("yes")} else {safe_format!("unknown")};
+        let network = match network { "yes" => safe_format!("yes"), "no" => safe_format!("no"), _ => safe_format!("unknown") };
+        record_detail("data_dir.environment",safe_format!("unc={unc};network={network};redirected={redirected};evidence=drive-type/ancestor-reparse;reparse-target=unqueried;unqueried-shell-location=unknown"));
         query.finish(Outcome::Ok);
     }).is_err() {if let Some(o)=owner() {o.fail();}}
 }
-fn record_path(name: &'static str, path: &Path) {
-    let text = path.to_string_lossy();
-    if text.len() <= 256 {
-        record_detail(name, &text);
-        return;
+fn environment_value(name: &str) -> SafeText {
+    path_presence(std::env::var_os(name).map(PathBuf::from))
+}
+
+fn path_presence(path: Option<PathBuf>) -> SafeText {
+    match path {
+        Some(path) => safe_format!("present {path}"),
+        None => safe_format!("absent"),
     }
-    // Preserve long actual paths as ordered bounded records. This work is on
-    // the environment worker, never under the publisher's lock.
-    let mut start = 0;
-    let mut index = 0;
-    while start < text.len() && index < 160 {
-        let mut end = (start + 224).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        record_detail(name, &format!("chunk={index};{}", &text[start..end]));
-        start = end;
-        index += 1;
-    }
-    if start < text.len() {
-        record_detail(name, "path.truncated");
-    }
+}
+
+fn record_path(name: &'static str, path: SafeText) {
+    record_detail(name, path);
 }
 #[cfg(windows)]
 fn drive_network(path: &Path) -> &'static str {
@@ -425,7 +447,7 @@ mod tests {
         o.shutdown
             .store(super::super::ProcessState::Stopped as u8, Ordering::Release);
         run(&o).unwrap();
-        let path = std::fs::read_dir(directory.path())
+        let path = std::fs::read_dir(directory.path().join("v2"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
@@ -465,14 +487,13 @@ mod tests {
             .open(&path)
             .unwrap();
         assert!(FileExt::try_lock_shared(&file).unwrap());
-        let error =
-            write_line(&mut file, &serde_json::json!({"kind":"header"}), &mut 0).unwrap_err();
+        let error = write_line(&mut file, &perf_fields!("kind":"header"), &mut 0).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(33));
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         // The old shared byte-range lock is the cause, rather than permissions
         // or a failed sink. Releasing it makes the same handle writable.
         FileExt::unlock(&file).unwrap();
-        assert!(write_line(&mut file, &serde_json::json!({"kind":"header"}), &mut 0).unwrap());
+        assert!(write_line(&mut file, &perf_fields!("kind":"header"), &mut 0).unwrap());
         file.flush().unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
@@ -534,10 +555,11 @@ mod tests {
         super::super::terminal_for(&o, Outcome::Ok);
         spawn(o.clone()).unwrap();
         assert!(o.wait_writer_until(std::time::Instant::now() + Duration::from_secs(2)));
-        let path =
-            directory
-                .path()
-                .join(format!("{:016x}-core-{}.jsonl", o.run, std::process::id()));
+        let path = directory.path().join("v2").join(format!(
+            "{:016x}-core-{}.jsonl",
+            o.run,
+            std::process::id()
+        ));
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 194);
         let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
@@ -804,7 +826,7 @@ mod tests {
             let active_path = directory.path().join(format!("{0:016x}-{role}-1.jsonl", 0));
             let (mut active, lease) = open_log(&active_path).unwrap();
             let mut bytes = 0;
-            let header = serde_json::json!({"kind":"header","role":role});
+            let header = perf_fields!("kind":"header","role":role);
             write_line(&mut active, &header, &mut bytes).unwrap();
             active.flush().unwrap();
             active.set_modified(UNIX_EPOCH).unwrap();
@@ -812,7 +834,7 @@ mod tests {
             let read_header = std::fs::read_to_string(&active_path).unwrap();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&read_header).unwrap(),
-                header
+                header.into_value()
             );
             // Same-shaped launcher/core paths belonging to one run count once.
             for run in 1..12u64 {
@@ -847,7 +869,7 @@ mod tests {
                 }
             }
             // Retention did not lock the log body or stop subsequent events.
-            write_line(&mut active, &serde_json::json!({"kind":"end"}), &mut bytes).unwrap();
+            write_line(&mut active, &perf_fields!("kind":"end"), &mut bytes).unwrap();
             active.flush().unwrap();
             let records = std::fs::read_to_string(&active_path).unwrap();
             assert_eq!(records.lines().count(), 2);
@@ -884,17 +906,86 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"kind\":\"header\"}\n");
     }
     #[test]
+    fn startup_privacy_written_file_contains_only_safe_arguments_and_detail() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("startup/v2");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("0000000000000001-core-1.jsonl");
+        let marker = "日本語 空白🙂\u{202e}2024.jpg cafe".to_owned();
+        let args = super::super::bounded_args(&[
+            marker.clone(),
+            "--data-dir".to_owned(),
+            "--start-in-tray".to_owned(),
+            "--start-in-tray".to_owned(),
+            "--".to_owned(),
+            marker.clone(),
+        ]);
+        let header = perf_fields!("kind": "header", "args": SafeValue::array(args.iter().map(|arg| perf_value!(arg))),
+            "APPDATA": path_presence(Some(PathBuf::from(&marker))),
+            "LOCALAPPDATA": path_presence(None));
+        let event =
+            Event::new(3, Lane::Core, Stage::Args, 1, 0).text(safe_format!("value={marker}"));
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut bytes = 0;
+        write_line(&mut file, &header, &mut bytes).unwrap();
+        write_line(&mut file, &event_json(&event), &mut bytes).unwrap();
+        drop(file);
+        let output = std::fs::read_to_string(path).unwrap();
+        let mut rows = output.lines();
+        let header: serde_json::Value = serde_json::from_str(rows.next().unwrap()).unwrap();
+        assert_eq!(header["args"][1], "--data-dir");
+        assert!(header["args"][2].as_str().unwrap().starts_with("<s "));
+        assert_eq!(header["args"][3], "--start-in-tray");
+        for marker in ["日本語", "空白", "🙂", "\u{202e}", "2024.jpg"] {
+            assert!(!output.contains(marker));
+        }
+        // Ignore only numbers inside redaction tokens.
+        let plain = output
+            .split_inclusive('>')
+            .map(|part| {
+                if let Some((_, token)) = part.rsplit_once('<') {
+                    let mut words = token.trim_end_matches('>').split_whitespace();
+                    let kind = words.next();
+                    let number = words.next().unwrap_or_default();
+                    let hex = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
+                    let valid = match kind {
+                        Some("s") => {
+                            hex(number)
+                                && words.next().is_some_and(|w| {
+                                    w.starts_with('n') && w[1..].bytes().all(|b| b.is_ascii_digit())
+                                })
+                        }
+                        Some("p") => number.split_once('/').is_some_and(|(dir, file)| {
+                            hex(dir) && file.split_once('.').is_some_and(|(id, _)| hex(id))
+                        }),
+                        _ => false,
+                    };
+                    if valid
+                        && token.ends_with('>')
+                        && token.get(2..).is_some_and(|rest| rest.starts_with(number))
+                    {
+                        let number_start = part.len() - token.len() + 2;
+                        let number_end = number_start + number.len();
+                        let mut result = part[..number_start].to_owned();
+                        if kind == Some("p") {
+                            // Keep the extension and all remaining token fields visible.
+                            result.push_str(&number[33..]);
+                        }
+                        result.push_str(&part[number_end..]);
+                        return result;
+                    }
+                }
+                part.to_owned()
+            })
+            .collect::<String>();
+        assert!(!plain.contains("cafe"));
+    }
+
+    #[test]
     fn capped_sink_never_exceeds_two_mib() {
         let mut bytes = MAX_FILE - 2;
         let mut sink = Vec::new();
-        assert!(
-            !write_line(
-                &mut sink,
-                &serde_json::json!({"detail":"hello"}),
-                &mut bytes
-            )
-            .unwrap()
-        );
+        assert!(!write_line(&mut sink, &perf_fields!("detail":"hello"), &mut bytes).unwrap());
         assert!(sink.is_empty());
     }
 }

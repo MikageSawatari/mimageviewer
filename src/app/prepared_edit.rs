@@ -141,26 +141,21 @@ struct WorkerTrace {
 impl Drop for WorkerTrace {
     fn drop(&mut self) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "final_prepare_worker_finished",
-                None,
-                0,
-                &[
-                    ("request_id", self.request_id.into()),
-                    ("context", self.context.into()),
-                    ("idx", self.idx.into()),
-                    ("pipeline", "edit".into()),
-                    ("requested_position", "next".into()),
-                    ("demand_position", "unknown".into()),
-                    ("cancelled", self.cancel.load(Ordering::Relaxed).into()),
-                    (
-                        "worker_ms",
-                        self.started
-                            .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0)
-                            .into(),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "request_id": self.request_id,
+                    "context": self.context,
+                    "idx": self.idx,
+                    "pipeline": "edit",
+                    "requested_position": "next",
+                    "demand_position": "unknown",
+                    "cancelled": self.cancel.load(Ordering::Relaxed),
+                    "worker_ms": self.started
+                            .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
+                },
             );
         }
     }
@@ -298,17 +293,20 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     if let Some((path, preset)) = &input.conceal {
         let db = crate::conceal_db::ConcealDb::open_readonly(path).map_err(|e| e.to_string())?;
         let [w, h] = pixels.resolution();
-        let mask = db
-            .get_raw(&input.page_key)
-            .and_then(|raw| crate::conceal_db::ConcealDb::materialize_raw(raw, w, h, Some(cancel)));
-        let (bitmap, shapes) = mask.unwrap_or_else(|| (vec![false; w * h], Vec::new()));
+        let mask = db.get_raw(&input.page_key).and_then(|raw| {
+            crate::conceal_db::ConcealDb::decode_raw(raw, Some(cancel))
+                .ok()
+                .map(|(entry, _)| entry)
+        });
+        let (bitmap, shapes, size) =
+            mask.unwrap_or_else(|| (vec![false; w * h], Vec::new(), [w, h]));
         pixels = crate::edit_source::materialize_conceal(
             &pixels,
             crate::edit_source::ConcealMaterialize {
                 mask: crate::edit_source::MaskSnapshot {
                     bitmap,
                     shapes,
-                    size: [w, h],
+                    size,
                 },
                 preset: preset.clone(),
             },
@@ -449,59 +447,62 @@ impl App {
                 options.mipmap_mode.is_some(),
             ))
         });
-        crate::perf::event(
+        let filter_name = |filter| match filter {
+            egui::TextureFilter::Nearest => "Nearest",
+            egui::TextureFilter::Linear => "Linear",
+        };
+        let texture_value = texture.map(|texture| {
+            let (kind, id) = match texture.id() {
+                egui::TextureId::Managed(id) => ("Managed", id),
+                egui::TextureId::User(id) => ("User", id),
+            };
+            crate::perf_fields!("kind": kind, "id": id).into_safe_value()
+        });
+        let mut fields = crate::perf_fields!(
+            "request_id": pending.gpu_diagnostics.request_id(),
+            "context": self.projected_viewer_context_id().serial(),
+            "idx": key.edit_key.idx,
+            "pipeline": "edit",
+            "stage": stage,
+            "requested_position": pending.gpu_diagnostics.requested_position(),
+            "demand_position": self.final_prepare_key_position(key)
+                .map_or("unknown", crate::ui_fullscreen::FinalUnitPosition::as_str),
+            "renderer": self.wgpu_render_state.as_ref().map(|state| state.renderer.read().diag_id()),
+
+
+            "items_generation": pending.items_generation,
+            "source_generation": key.edit_key.source_gen,
+            "origin": "speculative",
+            "speculative": !display,
+            "display_takeover": display,
+            "shared": shared,
+            "bytes": bytes,
+            "new_bytes": if shared { 0 } else { bytes },
+            "options": {
+                "magnification": filter_name(options.magnification),
+                "minification": filter_name(options.minification),
+                "wrap_mode": match options.wrap_mode {
+                    egui::TextureWrapMode::ClampToEdge => "ClampToEdge",
+                    egui::TextureWrapMode::Repeat => "Repeat",
+                    egui::TextureWrapMode::MirroredRepeat => "MirroredRepeat",
+                },
+                "mipmap_mode": options.mipmap_mode.map(filter_name),
+            },
+            "outer_frame": self.speculative_gpu_frame.frame,
+            "load_texture_ms": load_texture_ms,
+            "worker_ms": worker_ms,
+            "clamp_ms": clamp_ms,
+            "published": false,
+        );
+        fields.insert(
+            "texture",
+            texture_value.unwrap_or_else(|| crate::perf_value!(None::<u64>)),
+        );
+        crate::perf_event!(
             "fs",
             "final_prepare_registered",
-            None,
-            self.input_seq,
-            &[
-                ("request_id", pending.gpu_diagnostics.request_id().into()),
-                (
-                    "context",
-                    self.projected_viewer_context_id().serial().into(),
-                ),
-                ("idx", key.edit_key.idx.into()),
-                ("pipeline", "edit".into()),
-                ("stage", stage.into()),
-                (
-                    "requested_position",
-                    pending.gpu_diagnostics.requested_position().into(),
-                ),
-                (
-                    "demand_position",
-                    self.final_prepare_key_position(key)
-                        .map_or("unknown", crate::ui_fullscreen::FinalUnitPosition::as_str)
-                        .into(),
-                ),
-                (
-                    "renderer",
-                    self.wgpu_render_state
-                        .as_ref()
-                        .map(|state| state.renderer.read().diag_id().into())
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                (
-                    "texture",
-                    texture
-                        .map(|texture| format!("{:?}", texture.id()).into())
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("params_hash", key.params_hash.into()),
-                ("items_generation", pending.items_generation.into()),
-                ("source_generation", key.edit_key.source_gen.into()),
-                ("origin", "speculative".into()),
-                ("speculative", (!display).into()),
-                ("display_takeover", display.into()),
-                ("shared", shared.into()),
-                ("bytes", bytes.into()),
-                ("new_bytes", (if shared { 0 } else { bytes }).into()),
-                ("options", format!("{options:?}").into()),
-                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-                ("load_texture_ms", load_texture_ms.into()),
-                ("worker_ms", worker_ms.into()),
-                ("clamp_ms", clamp_ms.into()),
-                ("published", false.into()),
-            ],
+            seq = self.input_seq,
+            fields
         );
     }
     /// An editing request always revokes B's publication before handing control
@@ -652,7 +653,7 @@ impl App {
                 {
                     owner.record_page_complete("failed", Some(error));
                 }
-                crate::logger::log(format!("[edit-prepare] idx={}: {error}", key.edit_key.idx));
+                crate::log!("[edit-prepare] idx={}: {error}", key.edit_key.idx);
                 self.cancel_final_effect_key(key, PreparedEditCancel::WorkerFailed);
                 self.show_feedback_toast("編集画像の先読みを完了できませんでした".to_owned());
                 return true;
@@ -1046,38 +1047,52 @@ impl App {
         }
         self.invalidate_final_prepare_decision(ctx);
         if crate::perf::is_enabled() {
-            let mut fields: Vec<(&'static str, serde_json::Value)> = vec![
-                ("request_id", pending.gpu_diagnostics.request_id().into()),
+            let mut fields: Vec<(&'static str, mimageviewer_safe_log::SafeValue)> = vec![
+                (
+                    "request_id",
+                    crate::perf_value!(pending.gpu_diagnostics.request_id()),
+                ),
                 (
                     "context",
-                    self.projected_viewer_context_id().serial().into(),
+                    crate::perf_value!(self.projected_viewer_context_id().serial()),
                 ),
-                ("idx", idx.into()),
-                ("pipeline", "edit".into()),
-                ("worker", true.into()),
-                ("display_takeover", display.into()),
-                ("prefetch", (!display).into()),
-                ("complete", true.into()),
-                ("ms", (worker_ms + load_texture_ms).into()),
-                ("worker_ms", worker_ms.into()),
-                ("clamp_ms", out.clamp_ms.into()),
-                ("load_texture_ms", load_texture_ms.into()),
-                ("upload_ms", load_texture_ms.into()),
-                ("w", base.resolution()[0].into()),
-                ("h", base.resolution()[1].into()),
+                ("idx", crate::perf_value!(idx)),
+                ("pipeline", crate::perf_value!("edit")),
+                ("worker", crate::perf_value!(true)),
+                ("display_takeover", crate::perf_value!(display)),
+                ("prefetch", crate::perf_value!((!display))),
+                ("complete", crate::perf_value!(true)),
+                ("ms", crate::perf_value!((worker_ms + load_texture_ms))),
+                ("worker_ms", crate::perf_value!(worker_ms)),
+                ("clamp_ms", crate::perf_value!(out.clamp_ms)),
+                ("load_texture_ms", crate::perf_value!(load_texture_ms)),
+                ("upload_ms", crate::perf_value!(load_texture_ms)),
+                ("w", crate::perf_value!(base.resolution()[0])),
+                ("h", crate::perf_value!(base.resolution()[1])),
             ];
             fields.extend([
                 (
                     "colorize_context",
-                    format!("{:?}", self.projected_viewer_context_id()).into(),
+                    crate::perf_value!(self.projected_viewer_context_id().serial()),
                 ),
-                ("items_generation", self.items_generation.into()),
-                ("texture_id", format!("{:?}", final_texture_id).into()),
+                (
+                    "items_generation",
+                    crate::perf_value!(self.items_generation),
+                ),
+                (
+                    "texture_id",
+                    crate::perf_value!(crate::log_words::texture_id(final_texture_id)),
+                ),
             ]);
             if let Some(stats) = out.timing.colorize_stats {
                 fields.extend(stats.perf_fields());
             }
-            crate::perf::event("fs", "final_effect_worker", None, self.input_seq, &fields);
+            crate::perf_event!(
+                "fs",
+                "final_effect_worker",
+                seq = self.input_seq,
+                mimageviewer_safe_log::SafeFields::from_pairs(fields)
+            );
         }
         true
     }
@@ -1647,27 +1662,25 @@ impl App {
                         elapsed_ms,
                     });
                     if sent.is_ok() && crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "final_prepare_cpu_ready",
-                            None,
-                            0,
-                            &[
-                                ("request_id", request_id.into()),
-                                ("context", context.into()),
-                                ("idx", idx.into()),
-                                ("pipeline", "edit".into()),
-                                ("requested_position", "next".into()),
-                                ("demand_position", "unknown".into()),
-                                ("items_generation", key.edit_key.items_generation.into()),
-                                ("source_generation", key.edit_key.source_gen.into()),
-                                ("params_hash", key.params_hash.into()),
-                                ("worker_ms", elapsed_ms.into()),
-                                ("clamp_ms", clamp_ms.into()),
-                                ("w", size[0].into()),
-                                ("h", size[1].into()),
-                                ("reservation_bytes", bytes.into()),
-                            ],
+                            seq = 0,
+                            {
+                                "request_id": request_id,
+                                "context": context,
+                                "idx": idx,
+                                "pipeline": "edit",
+                                "requested_position": "next",
+                                "demand_position": "unknown",
+                                "items_generation": key.edit_key.items_generation,
+                                "source_generation": key.edit_key.source_gen,
+                                "worker_ms": elapsed_ms,
+                                "clamp_ms": clamp_ms,
+                                "w": size[0],
+                                "h": size[1],
+                                "reservation_bytes": bytes,
+                            },
                         );
                     }
                 }
@@ -1679,7 +1692,7 @@ impl App {
             {
                 owner.record_page_complete("failed", Some("prepared_edit_worker_spawn_failed"));
             }
-            crate::logger::log(format!("[edit-prepare] spawn failed idx={idx}: {error}"));
+            crate::log!("[edit-prepare] spawn failed idx={idx}: {error}");
             self.show_feedback_toast("編集画像の先読みを開始できませんでした".to_owned());
             return false;
         }
@@ -1687,24 +1700,22 @@ impl App {
         // existing ownership boundary; its worker keeps any execution leases.
         self.cancel_prepared_edit_for_idx(idx, PreparedEditCancel::RequestSuperseded);
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "final_prepare_cpu_started",
-                None,
-                self.input_seq,
-                &[
-                    ("request_id", request_id.into()),
-                    ("context", context.into()),
-                    ("idx", idx.into()),
-                    ("pipeline", "edit".into()),
-                    ("requested_position", "next".into()),
-                    ("demand_position", "next".into()),
-                    ("items_generation", self.items_generation.into()),
-                    ("params_hash", input.key.params_hash.into()),
-                    ("source_generation", input.key.edit_key.source_gen.into()),
-                    ("reservation_bytes", bytes.into()),
-                    ("unit_pages", format!("{:?}", unit.pages).into()),
-                ],
+                seq = self.input_seq,
+                {
+                    "request_id": request_id,
+                    "context": context,
+                    "idx": idx,
+                    "pipeline": "edit",
+                    "requested_position": "next",
+                    "demand_position": "next",
+                    "items_generation": self.items_generation,
+                    "source_generation": input.key.edit_key.source_gen,
+                    "reservation_bytes": bytes,
+                    "unit_pages": mimageviewer_safe_log::SafeValue::array(unit.pages.iter().map(|page| crate::perf_fields!("idx": page.idx, "role": page.role, "navigation_anchor_idx": page.navigation_anchor_idx).into_safe_value())),
+                },
             );
         }
         self.final_effect_pending.insert(

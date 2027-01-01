@@ -699,7 +699,7 @@ impl JournalQuarantineTask {
         if let Some(handle) = self.handle.take()
             && handle.join().is_err()
         {
-            crate::logger::log("[RENAME-MIG] quarantine worker panicked after terminal result");
+            crate::log!("[RENAME-MIG] quarantine worker panicked after terminal result");
         }
     }
 
@@ -996,7 +996,7 @@ impl RenameMigrationJournalWriter {
         if handle.is_none() {
             shared.as_ref().0.lock().unwrap().worker_stopped = true;
             shared.as_ref().1.notify_all();
-            crate::logger::log("[RENAME-MIG] journal writer spawn failed");
+            crate::log!("[RENAME-MIG] journal writer spawn failed");
         }
         Self { shared, handle }
     }
@@ -1038,7 +1038,7 @@ impl RenameMigrationJournalWriter {
 impl Drop for RenameMigrationJournalWriter {
     fn drop(&mut self) {
         if let Err(error) = self.flush() {
-            crate::logger::log(format!("[RENAME-MIG] final journal flush failed: {error}"));
+            crate::log!("[RENAME-MIG] final journal flush failed: {error}");
         }
         {
             let (state, cv) = self.shared.as_ref();
@@ -1047,7 +1047,7 @@ impl Drop for RenameMigrationJournalWriter {
         }
         if let Some(handle) = self.handle.take() {
             if handle.join().is_err() {
-                crate::logger::log("[RENAME-MIG] journal writer panicked during shutdown");
+                crate::log!("[RENAME-MIG] journal writer panicked during shutdown");
             }
         }
     }
@@ -1084,10 +1084,10 @@ fn run_journal_writer(shared: JournalWriterShared) {
         match journal_save(&snapshot.data_dir, &snapshot.entries) {
             Ok(()) => state.lock().unwrap().complete_saved(snapshot.revision),
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-MIG] journal save failed revision={}: {error}",
                     snapshot.revision
-                ));
+                );
                 state
                     .lock()
                     .unwrap()
@@ -1982,10 +1982,10 @@ pub(crate) fn ledger_keys_with_restorable_rows_at(
             Ok(found) => backed.extend(found),
             Err(error) => {
                 // 読めない store は「この key に行が無い」と言い切れない。全部残す。
-                crate::logger::log(format!(
+                crate::log!(
                     "content_identity: restorable probe unusable for {}: {error}",
                     descriptor.file
-                ));
+                );
                 backed.extend(pending);
             }
         }
@@ -2518,9 +2518,9 @@ pub(crate) fn park_stale_destination_in_range_with_probes_at(
         match other_drive_has_item(destination) {
             Ok(value) => value,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-PARK] other fixed drive inaccessible; preserve shared rows: {error}"
-                ));
+                );
                 true
             }
         }
@@ -2528,9 +2528,9 @@ pub(crate) fn park_stale_destination_in_range_with_probes_at(
         false
     };
     if shared_in_use {
-        crate::logger::log(format!(
+        crate::log!(
             "[RENAME-PARK] shared fixed-drive rows preserved; converted={converted}, range={range:?}"
-        ));
+        );
     }
     result.scope = if shared_in_use && converted {
         if range.file_only() {
@@ -2993,10 +2993,10 @@ fn fixed_drive_candidate_has_item(
     match probe(candidate) {
         Ok(exists) => exists,
         Err(error) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "[RENAME-PARK] fixed drive item inaccessible {}; preserve shared rows: {error}",
                 candidate.display()
-            ));
+            );
             true
         }
     }
@@ -5498,10 +5498,10 @@ fn migrate_sidecar_file(old_path: &Path, new_path: &Path, report: &mut RenameMig
     }
     let new_sidecar = crate::xmp_writer::sidecar_path_for(new_path);
     if new_sidecar.exists() {
-        crate::logger::log(format!(
+        crate::log!(
             "[RENAME-MIG] sidecar already exists at new path, keeping both: {}",
             new_sidecar.display()
-        ));
+        );
         return;
     }
     match std::fs::rename(&old_sidecar, &new_sidecar) {

@@ -486,7 +486,7 @@ fn process_png_text<const CHUNK: usize, const FILE: usize>(
             encoder.finish()
         })();
         replacement.extend(encoded.map_err(|err| {
-            crate::logger::log(&format!("export raw profile compression: {err}"));
+            crate::log!("export raw profile compression: {err}");
             SaveError::EncodingFailed(format!("PNG raw profile: {err}"))
         })?);
     } else {

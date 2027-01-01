@@ -51,6 +51,83 @@ impl std::fmt::Display for TileOutputError {
 
 impl std::error::Error for TileOutputError {}
 
+impl TileOutputError {
+    pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
+        let shape = |dimensions: &[i64]| match dimensions {
+            [a, b, c, d] => crate::safe_format!("[{a}, {b}, {c}, {d}]"),
+            other => {
+                let mut text = crate::safe_format!("rank={} dims=[", other.len());
+                for (i, dimension) in other.iter().take(8).enumerate() {
+                    if i != 0 {
+                        text.push(&crate::safe_format!(", "));
+                    }
+                    text.push(&crate::safe_format!("{dimension}"));
+                }
+                text.push(&crate::safe_format!("]"));
+                text
+            }
+        };
+        match self {
+            Self::InvalidContract => crate::safe_format!("InvalidContract"),
+            Self::Shape { expected, actual } => crate::safe_format!(
+                "Shape expected={} actual={}",
+                shape(expected),
+                shape(actual)
+            ),
+            Self::ElementType { expected, actual } => crate::safe_format!(
+                "ElementType expected={} actual={}",
+                match expected {
+                    ModelPrecision::Fp32 => "Fp32",
+                    ModelPrecision::Fp16 => "Fp16",
+                },
+                match actual {
+                    Some(TensorElementType::Float32) => "Float32",
+                    Some(TensorElementType::Uint8) => "Uint8",
+                    Some(TensorElementType::Int8) => "Int8",
+                    Some(TensorElementType::Uint16) => "Uint16",
+                    Some(TensorElementType::Int16) => "Int16",
+                    Some(TensorElementType::Int32) => "Int32",
+                    Some(TensorElementType::Int64) => "Int64",
+                    Some(TensorElementType::String) => "String",
+                    Some(TensorElementType::Bool) => "Bool",
+                    Some(TensorElementType::Float16) => "Float16",
+                    Some(TensorElementType::Float64) => "Float64",
+                    Some(TensorElementType::Uint32) => "Uint32",
+                    Some(TensorElementType::Uint64) => "Uint64",
+                    Some(TensorElementType::Bfloat16) => "Bfloat16",
+                    Some(TensorElementType::Complex64) => "Complex64",
+                    Some(TensorElementType::Complex128) => "Complex128",
+                    Some(TensorElementType::Float8E4M3FN) => "Float8E4M3FN",
+                    Some(TensorElementType::Float8E4M3FNUZ) => "Float8E4M3FNUZ",
+                    Some(TensorElementType::Float8E5M2) => "Float8E5M2",
+                    Some(TensorElementType::Float8E5M2FNUZ) => "Float8E5M2FNUZ",
+                    Some(TensorElementType::Uint4) => "Uint4",
+                    Some(TensorElementType::Int4) => "Int4",
+                    Some(TensorElementType::Float4E2M1) => "Float4E2M1",
+                    Some(TensorElementType::Uint2) => "Uint2",
+                    Some(TensorElementType::Int2) => "Int2",
+                    Some(TensorElementType::Float8E8M0) => "Float8E8M0",
+                    Some(TensorElementType::Undefined) => "Undefined",
+                    // ort marks the enum non-exhaustive.
+                    Some(_) => "Other",
+                    None => "None",
+                },
+            ),
+            Self::ElementCount { expected, actual } => {
+                crate::safe_format!("ElementCount expected={expected} actual={actual}")
+            }
+            Self::InvalidCrop {
+                width,
+                height,
+                output,
+            } => crate::safe_format!(
+                "InvalidCrop width={width} height={height} output={}",
+                shape(output)
+            ),
+        }
+    }
+}
+
 /// Pure boundary check, shared by local inference and the TensorRT worker.
 pub fn validate_tile_output(
     contract: TileTensorContract,
@@ -172,6 +249,38 @@ mod tests {
                 Err(TileOutputError::Shape { .. })
             ));
         }
+    }
+
+    #[test]
+    fn tile_output_diagnostic_preserves_type_and_dimensions() {
+        let error = TileOutputError::ElementType {
+            expected: ModelPrecision::Fp32,
+            actual: Some(TensorElementType::Int64),
+        };
+        assert_eq!(
+            error.log_detail().as_str(),
+            "ElementType expected=Fp32 actual=Int64"
+        );
+        let error = TileOutputError::Shape {
+            expected: [1, 3, 32, 32],
+            actual: vec![1, 3, 64, 64],
+        };
+        assert_eq!(
+            error.log_detail().as_str(),
+            "Shape expected=[1, 3, 32, 32] actual=[1, 3, 64, 64]"
+        );
+    }
+
+    #[test]
+    fn tile_output_diagnostic_keeps_rank_and_first_eight_dimensions() {
+        let error = TileOutputError::Shape {
+            expected: [1, 3, 32, 32],
+            actual: vec![1, 2, 3, 4, 5, 6, 7, 8, 999],
+        };
+        assert_eq!(
+            error.log_detail().as_str(),
+            "Shape expected=[1, 3, 32, 32] actual=rank=9 dims=[1, 2, 3, 4, 5, 6, 7, 8]"
+        );
     }
 
     #[test]

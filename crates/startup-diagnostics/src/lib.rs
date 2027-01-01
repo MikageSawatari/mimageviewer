@@ -4,7 +4,7 @@ mod clock;
 mod output;
 mod watch;
 
-pub use output::is_unc;
+pub use mimageviewer_safe_log::{SafeText, SafeTextBuffer, safe_format};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,7 @@ macro_rules! stages {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u16)]
         pub enum Stage { $($name),+ }
+        impl Stage { fn log_kind(self) -> &'static str { match self { $(Self::$name => stringify!($name)),+ } } }
         impl Stage {
             fn from_id(id:u16)->Option<Self> { $(if id==Self::$name as u16 {return Some(Self::$name);})+ None }
         }
@@ -115,10 +116,8 @@ struct Event {
     at: u64,
     elapsed: u64,
     correlation: u64,
-    text: [u8; TEXT],
-    len: u16,
-    name: [u8; 64],
-    name_len: u8,
+    text: SafeTextBuffer<TEXT>,
+    name: SafeTextBuffer<64>,
 }
 impl Event {
     fn new(kind: u8, lane: Lane, stage: Stage, id: u64, at: u64) -> Self {
@@ -143,35 +142,25 @@ impl Event {
             at,
             elapsed: 0,
             correlation: 0,
-            text: [0; TEXT],
-            len: 0,
-            name: [0; 64],
-            name_len: 0,
+            text: SafeTextBuffer::empty(),
+            name: SafeTextBuffer::empty(),
         }
     }
-    fn text(mut self, text: &str) -> Self {
-        let mut n = text.len().min(TEXT);
-        while !text.is_char_boundary(n) {
-            n -= 1;
-        }
-        self.text[..n].copy_from_slice(&text.as_bytes()[..n]);
-        self.len = n as u16;
+    fn text(mut self, text: SafeText) -> Self {
+        self.text = SafeTextBuffer::from_text(&text);
         self
     }
+    #[cfg(test)]
     fn message(&self) -> &str {
-        std::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("")
+        self.text.as_str()
     }
-    fn named(mut self, name: &str) -> Self {
-        let mut n = name.len().min(64);
-        while !name.is_char_boundary(n) {
-            n -= 1;
-        }
-        self.name[..n].copy_from_slice(&name.as_bytes()[..n]);
-        self.name_len = n as u8;
+    fn named(mut self, name: SafeText) -> Self {
+        self.name = SafeTextBuffer::from_text(&name);
         self
     }
+    #[cfg(test)]
     fn name(&self) -> &str {
-        std::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
+        self.name.as_str()
     }
 }
 struct Journal {
@@ -192,7 +181,7 @@ struct Owner {
     origin: u64,
     frequency: u64,
     version: String,
-    args: Vec<String>,
+    args: Vec<SafeText>,
     sink: Option<PathBuf>,
     journal: Mutex<Journal>,
     dropped: AtomicU64,
@@ -295,6 +284,15 @@ pub fn process_identity() -> Option<ProcessIdentity> {
         started_utc_ms: owner.process_started_utc_ms,
         started_ticks: owner.process_started_ticks,
     })
+}
+
+/// The old JSONL location, from the already selected startup sink.
+pub fn legacy_log_directory() -> Option<PathBuf> {
+    owner()?.sink.clone()
+}
+
+pub fn try_retention_lock(file: &std::fs::File) -> std::io::Result<bool> {
+    output::try_retention_lock(file)
 }
 
 /// Reuse startup's normal/portable/explicit-data-dir selection, while keeping
@@ -410,7 +408,7 @@ fn initialize(role: Role, version: &str, args: &[String], portable: bool, entry:
         0,
         clock::relative_us(entry, origin, frequency),
     )
-    .named("process.entry");
+    .named(safe_format!("process.entry"));
     entry_event.qpc_ticks = entry;
     o.publish(entry_event);
     if role != Role::Core || !non_gui_args(args) {
@@ -424,20 +422,102 @@ fn initialize(role: Role, version: &str, args: &[String], portable: bool, entry:
         o.fail();
     }
 }
-fn bounded_args(args: &[String]) -> Vec<String> {
+pub const VALUE_OPTIONS: &[&str] = &[
+    "--browser-view",
+    "--view",
+    "--data-dir",
+    "--gpu-backend",
+    "--gpu-test-fail-device",
+    "--window-size",
+    "--perf-log-path",
+    "--play-test",
+    "--play-duration",
+    "--play-test-start",
+    "--dcomp-presenter-test",
+    "--dcomp-duration",
+    "--dcomp-window-size",
+    "--dcomp-sync-interval",
+    "--dcomp-start",
+    "--test-script",
+    "--test-evidence-dir",
+    "--settings-override",
+    "--miv-sound-migration-source",
+    "--miv-sound-migration-checkpoints",
+    "--miv-sound-migration-original-browser",
+    "--miv-sound-migration-close-file",
+    "--whatsnew-from",
+];
+
+pub fn known_option(arg: &str) -> Option<SafeText> {
+    Some(match arg {
+        "--browser-view" => safe_format!("--browser-view"),
+        "--view" => safe_format!("--view"),
+        "--data-dir" => safe_format!("--data-dir"),
+        "--gpu-backend" => safe_format!("--gpu-backend"),
+        "--gpu-test-fail-device" => safe_format!("--gpu-test-fail-device"),
+        "--window-size" => safe_format!("--window-size"),
+        "--perf-log-path" => safe_format!("--perf-log-path"),
+        "--play-test" => safe_format!("--play-test"),
+        "--play-duration" => safe_format!("--play-duration"),
+        "--play-test-start" => safe_format!("--play-test-start"),
+        "--dcomp-presenter-test" => safe_format!("--dcomp-presenter-test"),
+        "--dcomp-duration" => safe_format!("--dcomp-duration"),
+        "--dcomp-window-size" => safe_format!("--dcomp-window-size"),
+        "--dcomp-sync-interval" => safe_format!("--dcomp-sync-interval"),
+        "--dcomp-start" => safe_format!("--dcomp-start"),
+        "--test-script" => safe_format!("--test-script"),
+        "--test-evidence-dir" => safe_format!("--test-evidence-dir"),
+        "--settings-override" => safe_format!("--settings-override"),
+        "--miv-sound-migration-source" => safe_format!("--miv-sound-migration-source"),
+        "--miv-sound-migration-checkpoints" => safe_format!("--miv-sound-migration-checkpoints"),
+        "--miv-sound-migration-original-browser" => {
+            safe_format!("--miv-sound-migration-original-browser")
+        }
+        "--miv-sound-migration-close-file" => safe_format!("--miv-sound-migration-close-file"),
+        "--whatsnew-from" => safe_format!("--whatsnew-from"),
+        "--pdf-worker" => safe_format!("--pdf-worker"),
+        "--tensorrt-build" => safe_format!("--tensorrt-build"),
+        "--tensorrt-infer-worker" => safe_format!("--tensorrt-infer-worker"),
+        "--trt-smoke-test" => safe_format!("--trt-smoke-test"),
+        "--start-in-tray" => safe_format!("--start-in-tray"),
+        "--diag-startup-windows" => safe_format!("--diag-startup-windows"),
+        "--miv-sound-migrate-only" => safe_format!("--miv-sound-migrate-only"),
+        "--log" => safe_format!("--log"),
+        "--perf-log" => safe_format!("--perf-log"),
+        "--help" => safe_format!("--help"),
+        "-h" => safe_format!("-h"),
+        "--version" => safe_format!("--version"),
+        "-V" => safe_format!("-V"),
+        "--" => safe_format!("--"),
+        _ => return None,
+    })
+}
+
+fn bounded_args(args: &[String]) -> Vec<SafeText> {
     let mut left = 4096;
-    args.iter()
-        .take(64)
-        .map(|s| {
-            let n = s.len().min(left);
-            let mut n = n;
-            while !s.is_char_boundary(n) {
-                n -= 1;
+    let mut options = true;
+    let mut value_next = false;
+    let mut result = Vec::new();
+    for (index, arg) in args.iter().take(64).enumerate() {
+        let text = if index == 0 || !options || value_next {
+            value_next = false;
+            safe_format!("{arg}")
+        } else if let Some(text) = known_option(arg) {
+            if arg == "--" {
+                options = false;
             }
-            left -= n;
-            s[..n].to_owned()
-        })
-        .collect()
+            value_next = VALUE_OPTIONS.contains(&arg.as_str()) || arg == "--tensorrt-build";
+            text
+        } else {
+            safe_format!("{arg}")
+        };
+        if text.len() > left {
+            break;
+        }
+        left -= text.len();
+        result.push(text);
+    }
+    result
 }
 fn non_gui_args(args: &[String]) -> bool {
     args.iter()
@@ -589,7 +669,7 @@ impl Span {
     pub fn id(&self) -> u64 {
         self.id
     }
-    pub fn detail(self, text: &str) -> Self {
+    pub fn detail(self, text: SafeText) -> Self {
         if let Some(o) = &self.o {
             o.publish(Event::new(3, self.lane, self.stage, self.id, o.now()).text(text));
         }
@@ -695,10 +775,11 @@ fn lane_snapshot_for(o: &Owner, lane: Lane, now: u64) -> LaneSnapshot {
     }
 }
 pub fn milestone(name: &'static str) {
-    record_detail(name, "");
+    record_detail(name, safe_format!(""));
 }
-pub fn record_detail(name: &'static str, value: &str) {
+pub fn record_detail(name: &'static str, value: SafeText) {
     if let Some(o) = owner() {
+        let name = mimageviewer_safe_log::legacy_word(name);
         let mut e = Event::new(
             2,
             if o.role == Role::Launcher {
@@ -711,8 +792,8 @@ pub fn record_detail(name: &'static str, value: &str) {
             o.now(),
         )
         .text(value)
-        .named(name);
-        e.id = hash_name(name);
+        .named(name.clone());
+        e.id = hash_name(name.as_str());
         o.publish(e);
     }
 }
@@ -735,12 +816,16 @@ pub fn mark_present(normal: bool) {
 fn mark_present_for(o: &Owner, normal: bool) {
     if !o.first_present.swap(true, Ordering::AcqRel) {
         o.publish(
-            Event::new(2, Lane::Core, Stage::Present, 0, o.now()).named("first_present.returned"),
+            Event::new(2, Lane::Core, Stage::Present, 0, o.now())
+                .named(safe_format!("first_present.returned")),
         );
         watch::retire(o, WatchSlot::CoreStartup, Outcome::Ok);
     }
     if normal && !o.normal_present.swap(true, Ordering::AcqRel) {
-        o.publish(Event::new(2, Lane::Core, Stage::Present, 0, o.now()).named("normal_ui.ready"));
+        o.publish(
+            Event::new(2, Lane::Core, Stage::Present, 0, o.now())
+                .named(safe_format!("normal_ui.ready")),
+        );
         watch::retire(o, WatchSlot::NormalPresent, Outcome::Ok);
     }
 }
@@ -777,7 +862,7 @@ fn terminal_for(o: &Owner, outcome: Outcome) {
         0,
         o.now(),
     )
-    .named("process.terminal");
+    .named(safe_format!("process.terminal"));
     e.outcome = outcome;
     let _ = o.terminal.set(e);
     o.shutdown
@@ -1138,7 +1223,7 @@ mod tests {
         assert_eq!(inherited.qpc_ticks, ticks);
         assert_eq!(inherited.correlation, u64::MAX);
         inherited.kind |= 0x80;
-        let json = output::event_json(&inherited);
+        let json = output::event_json(&inherited).into_value();
         assert_eq!(json["pid"], 1234);
         assert_eq!(json["tid"], 5678);
         assert_eq!(json["role"], "Launcher");

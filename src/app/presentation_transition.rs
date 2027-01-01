@@ -332,7 +332,7 @@ impl PresentationTransitionOwner {
         let Some(PresentationTransitionEffect::TerminalSessionClose { close_owner, .. }) = effect
         else {
             debug_assert!(false, "deferred user close has no terminal effect");
-            crate::logger::log("deferred user close has no terminal effect");
+            crate::log!("deferred user close has no terminal effect");
             return;
         };
         debug_assert!(close_owner.is_none());

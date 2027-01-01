@@ -2872,16 +2872,15 @@ impl App {
         } = prepared;
         let entry_count = items.len();
         if perf_on {
-            crate::perf::event(
+            crate::perf_event!(
                 "subfolder",
                 "install_begin",
-                None,
-                seq,
-                &[
-                    ("items", serde_json::Value::from(entry_count)),
-                    ("roots", serde_json::Value::from(snapshot.roots.len())),
-                    ("show_toast", serde_json::Value::from(show_toast)),
-                ],
+                seq = seq,
+                {
+                    "items": entry_count,
+                    "roots": snapshot.roots.len(),
+                    "show_toast": show_toast,
+                },
             );
         }
         let root = snapshot.root.clone();
@@ -2940,18 +2939,14 @@ impl App {
             self.show_feedback_warning("評価順を読み込めなかったため名前順で表示しました".into());
         }
         if perf_on {
-            crate::perf::event(
+            crate::perf_event!(
                 "subfolder",
                 "install_start_loading",
-                None,
-                seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(start_loading_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("items", serde_json::Value::from(item_count)),
-                ],
+                seq = seq,
+                {
+                    "ms": start_loading_t0.elapsed().as_secs_f64() * 1000.0,
+                    "items": item_count,
+                },
             );
         }
         let state_t0 = Instant::now();
@@ -2970,15 +2965,13 @@ impl App {
             self.apply_local_search_replay(ctx, replay);
         }
         if perf_on {
-            crate::perf::event(
+            crate::perf_event!(
                 "subfolder",
                 "install_state",
-                None,
-                seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(state_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = seq,
+                {
+                    "ms": state_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         let restored = position
@@ -2998,18 +2991,14 @@ impl App {
         self.move_grid_cursor(selected, crate::app::GridCursorIntent::Automatic);
         self.grid_scroll.set_reveal_requested(selected.is_some());
         if perf_on {
-            crate::perf::event(
+            crate::perf_event!(
                 "subfolder",
                 "install_end",
-                None,
-                seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(install_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("items", serde_json::Value::from(item_count)),
-                ],
+                seq = seq,
+                {
+                    "ms": install_t0.elapsed().as_secs_f64() * 1000.0,
+                    "items": item_count,
+                },
             );
         }
 

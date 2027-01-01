@@ -286,6 +286,7 @@ impl VlmWorkerClient {
     }
 
     fn fail<T>(&mut self, error: VlmError) -> Result<T, VlmError> {
+        crate::log!("vlm_worker failure kind={}", error.log_kind());
         self.state = State::Dead;
         let _ = self.kill.kill();
         self.writer.take();
@@ -494,7 +495,7 @@ impl VlmWorkerClient {
             WaitForSingleObject(HANDLE(self._child.process_handle().as_raw_handle()), 5000)
         } != WAIT_OBJECT_0
         {
-            crate::logger::log("idle_prepare: caption process did not exit within 5 seconds");
+            crate::log!("idle_prepare: caption process did not exit within 5 seconds");
         }
     }
 }

@@ -9,7 +9,7 @@
 #
 # このスクリプトは mImageViewer (core) をフォアグラウンドで起動するだけ。実際のシナリオ
 # 操作 (Ctrl+↓ 連打 / Ctrl+G で検索 / 完全終了) はユーザーが手動で行う。終了後に
-# %APPDATA%\mimageviewer\logs\perf_events.jsonl を analyze_perf.py に流して結果を出す。
+# %APPDATA%\mimageviewer\logs\v2\perf_events.jsonl を analyze_perf.py に流して結果を出す。
 #
 # 配布用 mimageviewer.exe はランチャーで、core を spawn した直後に自身は終了するため
 # フォアグラウンド待機に使えない。よってここでは mimageviewer-core.exe を直接起動する。
@@ -20,7 +20,7 @@ set -euo pipefail
 
 RELEASE_DIR="target/release"
 EXE="$RELEASE_DIR/mimageviewer-core.exe"
-LOG_DIR_WIN="${APPDATA:-$USERPROFILE/AppData/Roaming}/mimageviewer/logs"
+LOG_DIR_WIN="${APPDATA:-$USERPROFILE/AppData/Roaming}/mimageviewer/logs/v2"
 PERF_LOG="$LOG_DIR_WIN/perf_events.jsonl"
 THRESHOLD_MS=${PERF_HITCH_MS:-16}
 

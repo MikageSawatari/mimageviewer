@@ -61,11 +61,11 @@ pub(super) fn prepare_previous(h: &mut Harness, case: &Case) {
     // context_menu::apply_delete_confirm_action(Cancel), without dispatching any input.
     h.env.show_delete_confirm = false;
     h.env.delete_targets.clear();
-    h.env.delete_confirm_label = None;
+    h.env.delete_confirm_stage = None;
     for _ in 0..2 {
         h.tick(&previous, Vec::new(), &mut discarded);
         assert!(!h.env.show_delete_confirm && h.env.delete_pending.is_none());
-        assert!(h.env.delete_targets.is_empty() && h.env.delete_confirm_label.is_none());
+        assert!(h.env.delete_targets.is_empty() && h.env.delete_confirm_stage.is_none());
     }
     // Reset observations only; the App, Context, monotonic clock and Area size survive.
     h.first_visible = None;
@@ -248,8 +248,9 @@ fn group(
     safe(&h.env);
     assert!(
         h.env
-            .delete_confirm_label
+            .delete_confirm_stage
             .as_ref()
+            .and_then(crate::ui_dialogs::context_menu::DeleteConfirmStage::label)
             .is_some_and(|s| s.contains("120"))
     );
     let initial = h.snapshot.clone();

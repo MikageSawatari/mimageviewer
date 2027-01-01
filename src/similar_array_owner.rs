@@ -268,10 +268,10 @@ impl SimilarArrayOwner {
                 operation: ArrayOperation::Worker,
                 detail: format!("array owner worker start failed: {error}"),
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "similar array owner: owner_id={} terminal=Failed detail={failure}",
                 shared.id
-            ));
+            );
             *shared.state.lock().unwrap_or_else(|e| e.into_inner()) =
                 ArrayOwnerState::Closed(OwnerTerminal::Failed(failure));
         }
@@ -544,11 +544,11 @@ impl Shared {
                 .unwrap_or_else(|e| e.into_inner())
                 .published()
                 .map(PublishedArray::stamp);
-            crate::logger::log(format!(
+            crate::log!(
                 "similar array ack: owner_id={} operation_id={} required={goal:?} observed={observed:?} terminal={result:?}",
                 self.id,
                 self.operation_id.load(Ordering::Relaxed)
-            ));
+            );
         }
         let _ = reply.send(result);
     }
@@ -588,10 +588,10 @@ impl Shared {
             #[cfg(test)]
             self.operations.fetch_add(1, Ordering::AcqRel);
             let started = Instant::now();
-            crate::logger::log(format!(
+            crate::log!(
                 "similar array operation: owner_id={} operation_id={operation_id} operation={operation:?} terminal=Start",
                 self.id
-            ));
+            );
             let result = self.execute(&access, operation, snapshot);
             match result {
                 Ok(result) => {
@@ -604,26 +604,32 @@ impl Shared {
             let observation = {
                 let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 match &*state {
-                    ArrayOwnerState::Closing { .. } => "Stopped".to_owned(),
-                    ArrayOwnerState::Faulted { published, failure } => format!(
-                        "Failed observed={:?} detail={failure}",
-                        published.as_ref().map(PublishedArray::stamp)
+                    ArrayOwnerState::Closing { .. } => crate::safe_format!("Stopped"),
+                    ArrayOwnerState::Faulted { published, failure } => crate::safe_format!(
+                        "Failed observed_seq={:?} operation={:?} detail={}",
+                        published
+                            .as_ref()
+                            .map(|array| array.stamp().through_change_seq),
+                        failure.operation,
+                        failure.detail
                     ),
                     ArrayOwnerState::Open(OpenArray {
                         view: ArrayView::Missing,
                         ..
-                    }) => "Missing".to_owned(),
-                    _ => format!(
-                        "Completed observed={:?}",
-                        state.published().map(PublishedArray::stamp)
+                    }) => crate::safe_format!("Missing"),
+                    _ => crate::safe_format!(
+                        "Completed observed_seq={:?}",
+                        state
+                            .published()
+                            .map(|array| array.stamp().through_change_seq)
                     ),
                 }
             };
-            crate::logger::log(format!(
+            crate::log!(
                 "similar array operation: owner_id={} operation_id={operation_id} operation={operation:?} terminal={observation} elapsed_ms={:.1}",
                 self.id,
                 started.elapsed().as_secs_f64() * 1000.0
-            ));
+            );
         }
     }
     fn execute(
@@ -662,7 +668,7 @@ impl Shared {
             }
             (ArrayOperation::Demand(_), None) => {
                 if let Err(error) = array::retire_legacy_sidecar(&self.data_dir) {
-                    crate::logger::log(error);
+                    crate::log!("similar array legacy sidecar retirement failed: {error}");
                 }
                 let loaded = array::load_for_owner(access, &db, &path)?;
                 let diagnostic = format!(
@@ -843,11 +849,11 @@ impl Shared {
         } = &result
         {
             if changed {
-                crate::logger::log(format!(
+                crate::log!(
                     "similar {diagnostic} adopted_seq={} elapsed_ms={:.1}",
                     snapshot.applied_seq,
                     started.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
             }
             if let BasePersistence::Written(cutoff) = persistence {
                 #[cfg(test)]
@@ -933,11 +939,11 @@ impl Shared {
         self.probe(OwnerPhase::AfterFault);
     }
     fn close_worker(&self, terminal: OwnerTerminal) {
-        crate::logger::log(format!(
+        crate::log!(
             "similar array owner: owner_id={} operation_id={} terminal={terminal:?}",
             self.id,
             self.operation_id.load(Ordering::Relaxed)
-        ));
+        );
         // Drop all arrays/requests before Closed: no worker-held DB, file or buffer can resume I/O.
         let mut old = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

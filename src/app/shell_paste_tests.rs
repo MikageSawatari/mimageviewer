@@ -130,11 +130,15 @@ impl ForegroundApi for HandlerForeground {
         }
     }
 
-    fn emit_after_invoke(&self, kind: &'static str, fields: &[(&str, serde_json::Value)]) {
+    fn emit_after_invoke(
+        &self,
+        kind: &'static str,
+        fields: &[(&str, mimageviewer_safe_log::SafeValue)],
+    ) {
         self.record("emit", 0);
         let fields = fields
             .iter()
-            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .map(|(key, value)| ((*key).to_owned(), value.as_value().clone()))
             .collect::<serde_json::Map<_, _>>();
         self.events
             .send(serde_json::json!({"kind": kind, "fields": fields}))
@@ -210,8 +214,8 @@ fn assert_handler_foreground_diagnostics(
                 event["fields"],
                 serde_json::json!({
                     "started_from_main": started_from_main,
-                    "foreground_class": if is_null { "<none>" } else { "fake-2" },
-                    "root_owner_class": if is_null { "<none>" } else { "fake-1" },
+                    "foreground_class": crate::perf_value!(if is_null { "<none>".to_owned() } else { "fake-2".to_owned() }).into_value(),
+                    "root_owner_class": crate::perf_value!(if is_null { "<none>".to_owned() } else { "fake-1".to_owned() }).into_value(),
                     "root_owner_is_main": !is_null,
                     "foreground_visible": !is_null,
                     "main_enabled": main_enabled,

@@ -605,7 +605,7 @@ impl App {
                     }
                 })
             {
-                crate::logger::log(format!("favorite model query: {error}"));
+                crate::log!("favorite model query: {error}");
             }
         }
         // 初回はキャッシュがまだ無いので、ブロックせずに空表示で進める

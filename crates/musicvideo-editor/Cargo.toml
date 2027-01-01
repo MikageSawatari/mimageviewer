@@ -18,6 +18,7 @@ path = "src/bin/musicvideo-dev.rs"
 required-features = ["dev-tools"]
 
 [dependencies]
+mimageviewer-safe-log = { path = "../safe-log" }
 comic-core = { path = "../comic-core" }
 cpal = "0.18.2"
 eframe = { version = "0.38.0", features = ["wgpu"] }

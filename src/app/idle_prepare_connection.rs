@@ -153,12 +153,12 @@ impl App {
         }
         if !self.idle_prepare.can_start(self.indexer_init.is_some()) {
             if self.indexer_init.is_none() {
-                crate::logger::log("idle_prepare: index manager unavailable");
+                crate::log!("idle_prepare: index manager unavailable");
             }
             return;
         }
         let Some(manager) = self.indexer_init.as_ref() else {
-            crate::logger::log("idle_prepare: index manager unavailable");
+            crate::log!("idle_prepare: index manager unavailable");
             return;
         };
         let Some(root) = self.idle_prepare.resolved_books_root.as_ref() else {

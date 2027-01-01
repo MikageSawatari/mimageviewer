@@ -296,26 +296,22 @@ pub(crate) fn run(
         errors,
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    crate::logger::log(format!(
+    crate::log!(
         "metadata import refresh: contexts={context_count} items={item_count} \
          errors={} elapsed_ms={elapsed_ms:.1}",
         result.errors.len()
-    ));
+    );
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "metadata_import",
             "terminal_refresh",
-            None,
-            0,
-            &[
-                ("contexts", serde_json::Value::from(context_count as u64)),
-                ("items", serde_json::Value::from(item_count as u64)),
-                (
-                    "errors",
-                    serde_json::Value::from(result.errors.len() as u64),
-                ),
-                ("ms", serde_json::Value::from(elapsed_ms)),
-            ],
+            seq = 0,
+            {
+                "contexts": context_count as u64,
+                "items": item_count as u64,
+                "errors": result.errors.len() as u64,
+                "ms": elapsed_ms,
+            },
         );
     }
     Some(result)
@@ -582,9 +578,7 @@ fn build_context_result(
             {
                 Ok(value) => value.unwrap_or_default(),
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "spread: metadata refresh endpoint read failed: {error}"
-                    ));
+                    crate::log!("spread: metadata refresh endpoint read failed: {error}");
                     return None;
                 }
             };
@@ -594,9 +588,7 @@ fn build_context_result(
             {
                 Ok(value) => value.unwrap_or_default(),
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "spread: metadata refresh page-alone read failed: {error}"
-                    ));
+                    crate::log!("spread: metadata refresh page-alone read failed: {error}");
                     return None;
                 }
             };

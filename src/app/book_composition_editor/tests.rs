@@ -1348,7 +1348,7 @@ fn corrupt_saved_record_blocks_save_remove_and_ignore_is_this_open_only() {
         });
     f.app.view_trim_page_overrides.insert(1, trim);
     f.app.view_trim_dirty_page_overrides.insert(1);
-    f.app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    f.app.mark_current_view_trim_pending_for_test();
     let old_order: Vec<_> = f
         .app
         .items

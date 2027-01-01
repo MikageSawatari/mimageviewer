@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 use crate::video::engine::actor::state_code;
@@ -241,17 +240,32 @@ pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
     log_event(
         "open",
         &[
-            ("path", Value::from(config.path.display().to_string())),
-            ("width", Value::from(info.width as i64)),
-            ("height", Value::from(info.height as i64)),
-            ("avg_fps", Value::from(info.avg_fps)),
-            ("video_codec", Value::from(info.video_codec.clone())),
-            ("video_decoder", Value::from(info.video_decoder.clone())),
-            ("hw_decode_active", Value::from(info.hw_decode_active)),
-            ("gpu_path_active", Value::from(info.gpu_path_active)),
-            ("sync_interval", Value::from(config.sync_interval as i64)),
-            ("force_sw", Value::from(config.force_sw)),
-            ("pixel_probe_strict", Value::from(config.pixel_probe_strict)),
+            (
+                "path",
+                crate::perf_value!(config.path.display().to_string()),
+            ),
+            ("width", crate::perf_value!(info.width as i64)),
+            ("height", crate::perf_value!(info.height as i64)),
+            ("avg_fps", crate::perf_value!(info.avg_fps)),
+            ("video_codec", crate::perf_value!(info.video_codec.clone())),
+            (
+                "video_decoder",
+                crate::perf_value!(info.video_decoder.clone()),
+            ),
+            (
+                "hw_decode_active",
+                crate::perf_value!(info.hw_decode_active),
+            ),
+            ("gpu_path_active", crate::perf_value!(info.gpu_path_active)),
+            (
+                "sync_interval",
+                crate::perf_value!(config.sync_interval as i64),
+            ),
+            ("force_sw", crate::perf_value!(config.force_sw)),
+            (
+                "pixel_probe_strict",
+                crate::perf_value!(config.pixel_probe_strict),
+            ),
         ],
     );
 
@@ -280,7 +294,7 @@ pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
                 timeline_started_at = Some(Instant::now());
                 log_event(
                     "timeline_latch",
-                    &[("base_pts", Value::from(frame.pts_secs))],
+                    &[("base_pts", crate::perf_value!(frame.pts_secs))],
                 );
             }
             frame_queue.push_back(frame);
@@ -300,9 +314,9 @@ pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
                 log_event(
                     "late_drop",
                     &[
-                        ("pts", Value::from(frame.pts_secs)),
-                        ("late_ms", Value::from(late_ms)),
-                        ("queue_len", Value::from(frame_queue.len() as i64)),
+                        ("pts", crate::perf_value!(frame.pts_secs)),
+                        ("late_ms", crate::perf_value!(late_ms)),
+                        ("queue_len", crate::perf_value!(frame_queue.len() as i64)),
                     ],
                 );
                 continue;
@@ -321,17 +335,17 @@ pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
             log_event(
                 "present",
                 &[
-                    ("pts", Value::from(frame.pts_secs)),
-                    ("frame_elapsed", Value::from(frame_elapsed)),
-                    ("late_ms", Value::from(late_ms)),
-                    ("queue_len", Value::from(frame_queue.len() as i64)),
-                    ("path", Value::from(outcome.path)),
-                    ("wait_ms", Value::from(outcome.wait_ms)),
-                    ("fence_wait_ms", Value::from(outcome.fence_wait_ms)),
-                    ("copy_ms", Value::from(outcome.copy_ms)),
-                    ("present_ms", Value::from(outcome.present_ms)),
-                    ("total_ms", Value::from(total_ms)),
-                    ("interval_ms", Value::from(interval_ms)),
+                    ("pts", crate::perf_value!(frame.pts_secs)),
+                    ("frame_elapsed", crate::perf_value!(frame_elapsed)),
+                    ("late_ms", crate::perf_value!(late_ms)),
+                    ("queue_len", crate::perf_value!(frame_queue.len() as i64)),
+                    ("path", crate::perf_value!(outcome.path)),
+                    ("wait_ms", crate::perf_value!(outcome.wait_ms)),
+                    ("fence_wait_ms", crate::perf_value!(outcome.fence_wait_ms)),
+                    ("copy_ms", crate::perf_value!(outcome.copy_ms)),
+                    ("present_ms", crate::perf_value!(outcome.present_ms)),
+                    ("total_ms", crate::perf_value!(total_ms)),
+                    ("interval_ms", crate::perf_value!(interval_ms)),
                 ],
             );
         } else {
@@ -410,18 +424,18 @@ impl PresentStats {
         log_event(
             "summary",
             &[
-                ("presented", Value::from(self.presented as i64)),
-                ("gpu_frames", Value::from(self.gpu as i64)),
-                ("cpu_frames", Value::from(self.cpu as i64)),
-                ("late_drop", Value::from(self.late_drop as i64)),
-                ("wait_timeout", Value::from(self.wait_timeout as i64)),
-                ("actual_fps", Value::from(actual_fps)),
-                ("max_late_ms", Value::from(self.max_late_ms)),
-                ("max_total_ms", Value::from(self.max_total_ms)),
-                ("max_interval_ms", Value::from(self.max_interval_ms)),
+                ("presented", crate::perf_value!(self.presented as i64)),
+                ("gpu_frames", crate::perf_value!(self.gpu as i64)),
+                ("cpu_frames", crate::perf_value!(self.cpu as i64)),
+                ("late_drop", crate::perf_value!(self.late_drop as i64)),
+                ("wait_timeout", crate::perf_value!(self.wait_timeout as i64)),
+                ("actual_fps", crate::perf_value!(actual_fps)),
+                ("max_late_ms", crate::perf_value!(self.max_late_ms)),
+                ("max_total_ms", crate::perf_value!(self.max_total_ms)),
+                ("max_interval_ms", crate::perf_value!(self.max_interval_ms)),
             ],
         );
-        crate::logger::log(format!(
+        crate::log!(
             "dcomp-presenter-test summary: presented={} fps={:.1} gpu={} cpu={} late_drop={} max_late_ms={:.1} max_interval_ms={:.1}",
             self.presented,
             actual_fps,
@@ -430,10 +444,15 @@ impl PresentStats {
             self.late_drop,
             self.max_late_ms,
             self.max_interval_ms
-        ));
+        );
     }
 }
 
-fn log_event(kind: &str, fields: &[(&str, Value)]) {
-    crate::perf::event("native_presenter", kind, None, 0, fields);
+fn log_event(kind: &str, fields: &[(&str, mimageviewer_safe_log::SafeValue)]) {
+    crate::perf_event!(
+        "native_presenter",
+        kind,
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned())
+    );
 }

@@ -246,7 +246,7 @@ fn push_line(line: String, write_log: bool) {
             .push_back(KeyDebugEntry { line: line.clone() });
     }
     if write_log {
-        crate::logger::log(format!("[key-debug] {line}"));
+        crate::log!("[key-debug] {line}");
     }
 }
 

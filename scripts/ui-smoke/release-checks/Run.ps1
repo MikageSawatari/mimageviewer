@@ -82,7 +82,7 @@ function Save-ReleaseLogs {
     param([string]$Directory)
     Assert-NoReparseTree (Join-Path $data 'logs') 'release-logs'
     foreach($name in @('perf_events.jsonl','mimageviewer.log')){
-        $source=Join-Path $data ('logs\'+$name)
+        $source=Join-Path $data ('logs\names\'+$name)
         if(Test-Path -LiteralPath $source -PathType Leaf){Copy-Item -LiteralPath $source -Destination (Join-Path $Directory $name)}
     }
 }
@@ -91,7 +91,7 @@ function Clear-ReleaseLogs {
     # logs must never masquerade as a new session, even on an early launch crash.
     Assert-NoReparseTree (Join-Path $data 'logs') 'release-logs'
     foreach($name in @('perf_events.jsonl','mimageviewer.log')){
-        $source=Join-Path $data ('logs\'+$name)
+        $source=Join-Path $data ('logs\names\'+$name)
         if(Test-Path -LiteralPath $source -PathType Leaf){Remove-Item -LiteralPath $source -Force}
     }
 }
@@ -181,7 +181,7 @@ function Invoke-ReleaseSession {
     $metadata.window_size[$CaseId]=@($geometry.window_size)
     Write-ReleaseCheckJson (Join-Path $dir 'window-plan.json') $geometry
     Write-ReleaseCheckJson (Join-Path $dir 'settings-override.json') $sessionOverlay
-    $arguments=@('--data-dir',$data,'--perf-log','--test-script',$scriptPath,'--test-evidence-dir',$dir,'--settings-override',(Join-Path $dir 'settings-override.json'),'--window-size',($geometry.window_size -join 'x'))
+    $arguments=@('--data-dir',$data,'--perf-log','--log-names','--test-script',$scriptPath,'--test-evidence-dir',$dir,'--settings-override',(Join-Path $dir 'settings-override.json'),'--window-size',($geometry.window_size -join 'x'))
     Clear-ReleaseLogs
     $script:owned=Start-Process -FilePath $exe -ArgumentList (Join-NativeArguments $arguments) -WorkingDirectory $smoke -PassThru
     $script:activeDir=$dir # only a successfully launched session owns app logs

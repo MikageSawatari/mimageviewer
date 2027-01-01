@@ -100,6 +100,116 @@ pub(crate) fn take_quit_after_finish() -> bool {
         .and_then(|mut s| s.as_mut().map(|s| std::mem::take(&mut s.quit_after_finish)))
         .unwrap_or(false)
 }
+fn qa_perf_fields(value: &Value) -> mimageviewer_safe_log::SafeFields {
+    use mimageviewer_safe_log::{SafeFields, SafeValue};
+
+    fn scalar(value: &Value) -> Option<SafeValue> {
+        match value {
+            Value::Null => Some(crate::perf_value!(None::<u64>)),
+            Value::Bool(value) => Some(crate::perf_value!(value)),
+            Value::Number(value) => {
+                if let Some(value) = value.as_u64() {
+                    Some(crate::perf_value!(value))
+                } else if let Some(value) = value.as_i64() {
+                    Some(crate::perf_value!(value))
+                } else {
+                    value.as_f64().map(|value| crate::perf_value!(value))
+                }
+            }
+            Value::String(value) => Some(crate::perf_value!(value)),
+            _ => None,
+        }
+    }
+
+    fn fields(value: &Value, names: &[&'static str]) -> SafeFields {
+        let mut fields = SafeFields::empty();
+        for &name in names {
+            if let Some(value) = value.get(name).and_then(scalar) {
+                fields.insert(name, value);
+            }
+        }
+        fields
+    }
+
+    let mut proof = fields(
+        value,
+        &[
+            "case_id",
+            "pid",
+            "executable",
+            "data_dir",
+            "seed_kind",
+            "normal_producer",
+            "pin_saved",
+            "saved_cache",
+            "folder_path",
+            "key",
+            "completed",
+            "actual_hits",
+            "granted",
+            "app_pid",
+            "root_hwnd",
+            "runner_pid",
+            "flush_complete",
+            "request_id",
+            "idx",
+            "items_gen",
+            "evaluated_display_px",
+            "input_seq",
+            "worker_pending",
+            "image_backlog_contains_request",
+            "window_visible",
+            "close_sequence",
+            "origin",
+            "from_cache",
+            "should_save",
+            "force_cache",
+            "pressed",
+            "repeat",
+            "ctrl",
+            "shift",
+            "alt",
+            "target_viewport",
+            "target_hwnd",
+            "text",
+            "loading_complete",
+            "cache_check_unix_ms",
+            "native_message",
+            "included",
+            "first",
+            "started",
+            "start_t",
+            "end_t",
+            "model",
+            "backend",
+            "pack",
+        ],
+    );
+    if let Some(targets) = value.get("targets").and_then(Value::as_array) {
+        proof.insert(
+            "targets",
+            SafeValue::array(targets.iter().map(|target| {
+                fields(
+                    target,
+                    &[
+                        "key",
+                        "idx",
+                        "items_gen",
+                        "cache_base_key",
+                        "catalog_absent",
+                        "catalog_scope",
+                        "catalog_row_key",
+                        "catalog_folder_path",
+                        "cache_map_absent",
+                    ],
+                )
+                .into_safe_value()
+            })),
+        );
+    }
+    proof
+}
+
 pub(crate) fn trace(kind: &str, mut value: Value) {
     let id = session()
         .lock()
@@ -108,11 +218,7 @@ pub(crate) fn trace(kind: &str, mut value: Value) {
         .or_else(|| STARTUP.get().map(|s| s.case_id.clone()));
     if let (Some(id), Some(fields)) = (id, value.as_object_mut()) {
         fields.insert("case_id".into(), Value::String(id));
-        let extras: Vec<_> = fields
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        crate::perf::event("qa", kind, None, 0, &extras);
+        crate::perf_event!("qa", kind, seq = 0, qa_perf_fields(&value));
         // Record after publishing: this conservative clock cannot place evidence
         // earlier than its perf event. Setup polling reads memory, never the log.
         if let Some(t) = crate::perf::program_start().map(|start| start.elapsed().as_secs_f64()) {
@@ -323,7 +429,9 @@ fn plain_path(path: &Path) -> Result<PathBuf, String> {
         canonical
     })
 }
-fn validate_layout(exe: &Path, data: &Path, directory: &Path) -> Result<PathBuf, String> {
+const DISPOSABLE_SMOKE_MARKER: &str = "mimageviewer-disposable-smoke-v1;test-script=true";
+
+fn validate_portable_data_layout<'a>(exe: &'a Path, data: &Path) -> Result<&'a Path, String> {
     let sandbox = exe
         .parent()
         .ok_or("environment: missing executable parent")?;
@@ -340,6 +448,28 @@ fn validate_layout(exe: &Path, data: &Path, directory: &Path) -> Result<PathBuf,
             "environment: release checks require the exact portable-smoke core/data layout".into(),
         );
     }
+    Ok(sandbox)
+}
+#[cfg(feature = "test-script")]
+pub(crate) fn validate_log_names_data(exe: &Path, data: &Path) -> Result<(), String> {
+    let exe = plain_path(exe)?;
+    let data = plain_path(data)?;
+    let sandbox = validate_portable_data_layout(&exe, &data)?;
+    let marker = plain_path(&data.join(".disposable-smoke-data"))?;
+    if !plain_path(&sandbox.join(".test-script-build.json"))?.is_file() {
+        return Err("environment: diagnostic build marker missing".into());
+    }
+    if std::fs::read_to_string(marker)
+        .map_err(|error| error.to_string())?
+        .trim()
+        != DISPOSABLE_SMOKE_MARKER
+    {
+        return Err("environment: disposable smoke marker missing".into());
+    }
+    Ok(())
+}
+fn validate_layout(exe: &Path, data: &Path, directory: &Path) -> Result<PathBuf, String> {
+    let sandbox = validate_portable_data_layout(exe, data)?;
     let target = sandbox.parent().unwrap();
     super::evidence_path::release_fixture(target, directory)
         .map_err(|error| format!("environment: {error}"))
@@ -359,7 +489,7 @@ fn isolated_context(directory: &Path) -> Result<(PathBuf, PathBuf, PathBuf, Path
     let marker =
         std::fs::read_to_string(data.join(".disposable-smoke-data")).map_err(|e| e.to_string())?;
     if !explicit
-        || marker.trim() != "mimageviewer-disposable-smoke-v1;test-script=true"
+        || marker.trim() != DISPOSABLE_SMOKE_MARKER
         || !exe
             .parent()
             .unwrap()

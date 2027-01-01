@@ -138,10 +138,12 @@ impl App {
         #[cfg(windows)]
         self.sync_all_native_display_mirror();
         let notification = self.display_mirror_notification();
-        crate::logger::log(&format!(
+        crate::log!(
             "[display-mirror] source={source:?} enabled={} notification={notification:?} fullscreen_idx={:?} presentation={:?}",
-            self.display_mirror.0, self.fullscreen_idx, self.viewer_presentation,
-        ));
+            self.display_mirror.0,
+            self.fullscreen_idx,
+            self.viewer_presentation,
+        );
         if notification == DisplayMirrorNotification::Published {
             self.show_feedback_toast(if self.display_mirror.0 {
                 "左右反転: オン".to_owned()

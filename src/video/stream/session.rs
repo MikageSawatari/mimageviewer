@@ -152,7 +152,7 @@ pub(crate) struct RemoteNormalizeSnapshot {
 
 struct GenerationWorkerCompletion {
     status: StreamGenerationStatus,
-    log_line: Option<String>,
+    log_line: Option<mimageviewer_safe_log::SafeText>,
 }
 
 fn generation_worker_completion(
@@ -170,7 +170,9 @@ fn generation_worker_completion(
         Err(error) => error,
     };
     GenerationWorkerCompletion {
-        log_line: Some(format!("remote-stream generation worker failed: {error}")),
+        log_line: Some(crate::safe_format!(
+            "remote-stream generation worker failed: {error}"
+        )),
         status: StreamGenerationStatus::Failed(error),
     }
 }
@@ -193,7 +195,7 @@ fn publish_generation_worker_completion(
     }
     let completion = generation_worker_completion(result, cancel.load(Ordering::Acquire));
     if let Some(line) = completion.log_line {
-        crate::logger::log(line);
+        crate::logger::write(line);
     }
     set_generation_status(status, completion.status);
 }
@@ -963,7 +965,7 @@ fn remote_generation_normalize_gain(
             boost: BoostSource::Missing,
         },
         Err(error) => {
-            crate::logger::log(format!("remote-stream Norm lookup failed: {error}"));
+            crate::log!("remote-stream Norm lookup failed: {error}");
             NormalizeInput {
                 gain: 1.0,
                 boost: BoostSource::Missing,
@@ -1422,8 +1424,11 @@ mod tests {
             StreamGenerationStatus::Failed(reason.to_owned())
         );
         assert_eq!(
-            completion.log_line.as_deref(),
-            Some("remote-stream generation worker failed: video tap disconnected")
+            completion.log_line,
+            Some(crate::safe_format!(
+                "remote-stream generation worker failed: {}",
+                reason.to_owned()
+            ))
         );
     }
 
@@ -1455,8 +1460,10 @@ mod tests {
         assert!(reason.contains("allowed_lead_secs=0.091560333"));
         assert!(reason.contains("excess_secs=0.908439667"));
         assert_eq!(
-            completion.log_line.as_deref(),
-            Some(format!("remote-stream generation worker failed: {reason}").as_str())
+            completion.log_line,
+            Some(crate::safe_format!(
+                "remote-stream generation worker failed: {reason}"
+            ))
         );
     }
 

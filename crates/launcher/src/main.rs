@@ -159,12 +159,18 @@ fn main() {
 fn complete_launcher(result: Result<&str, String>, present_error: impl FnOnce(&str)) -> i32 {
     let (code, error) = match result {
         Ok(reason) => {
-            miv_startup::record_detail("launcher_terminal", reason);
+            miv_startup::record_detail(
+                "launcher_terminal",
+                mimageviewer_safe_log::safe_format!("{reason}"),
+            );
             miv_startup::terminal(Outcome::Ok);
             (0, None)
         }
         Err(error) => {
-            miv_startup::record_detail("launcher_terminal", &error);
+            miv_startup::record_detail(
+                "launcher_terminal",
+                mimageviewer_safe_log::safe_format!("launcher-error"),
+            );
             miv_startup::terminal(Outcome::Error);
             (1, Some(error))
         }
@@ -180,15 +186,39 @@ fn complete_launcher(result: Result<&str, String>, present_error: impl FnOnce(&s
 
 /// Observe the existing operation at its ownership boundary; diagnostics never
 /// changes its result or adds a wait for the writer.
-fn trace<T, E>(
+fn trace<T, E: 'static>(
     stage: Stage,
-    detail: &str,
+    detail: mimageviewer_safe_log::SafeText,
     operation: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
     let span = miv_startup::span(Lane::Launcher, stage)
         .detail(detail)
         .watched_optional(miv_startup::watch_handle(WatchSlot::Launcher));
     let result = operation();
+    let span = if let Err(error) = &result {
+        let error = error as &dyn std::any::Any;
+        let detail = if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            mimageviewer_safe_log::safe_format!(
+                "io-error kind={:?} os={:?}",
+                error.kind(),
+                error.raw_os_error()
+            )
+        } else {
+            #[cfg(windows)]
+            let native = error
+                .downcast_ref::<windows::core::Error>()
+                .map(|error| error.code().0);
+            #[cfg(not(windows))]
+            let native = None::<i32>;
+            match native {
+                Some(code) => mimageviewer_safe_log::safe_format!("windows-error os={code}"),
+                None => mimageviewer_safe_log::safe_format!("operation-error"),
+            }
+        };
+        span.detail(detail)
+    } else {
+        span
+    };
     span.finish(if result.is_ok() {
         Outcome::Ok
     } else {
@@ -198,18 +228,28 @@ fn trace<T, E>(
 }
 
 fn run() -> Result<&'static str, String> {
-    let user_args = trace(Stage::Args, "launcher arguments", || {
-        Ok::<_, String>(std::env::args_os().skip(1).collect::<Vec<OsString>>())
-    })?;
-    let browser_request = mimageviewer_browser_view_ipc::parse_cli(&user_args)
-        .map_err(|error| format!("Invalid external-view arguments: {error}"))?;
+    let user_args = trace(
+        Stage::Args,
+        mimageviewer_safe_log::safe_format!("launcher arguments"),
+        || Ok::<_, String>(std::env::args_os().skip(1).collect::<Vec<OsString>>()),
+    )?;
+    let browser_request =
+        mimageviewer_browser_view_ipc::parse_cli(&user_args).map_err(|error| {
+            miv_startup::record_detail(
+                "browser_view",
+                mimageviewer_safe_log::safe_format!("invalid-external-view-arguments {error}"),
+            );
+            format!("Invalid external-view arguments: {error}")
+        })?;
 
     // --version / -V / --help / -h: 版 / usage を表示して終了 (core を spawn しない)。
     // 既存インスタンスの activate より前に処理する。
     if browser_request.is_none()
-        && trace(Stage::Args, "help/version decision", || {
-            Ok::<_, String>(maybe_handle_version_or_help(&user_args))
-        })?
+        && trace(
+            Stage::Args,
+            mimageviewer_safe_log::safe_format!("help/version decision"),
+            || Ok::<_, String>(maybe_handle_version_or_help(&user_args)),
+        )?
     {
         return Ok("help_or_version");
     }
@@ -219,22 +259,33 @@ fn run() -> Result<&'static str, String> {
     #[cfg(windows)]
     if let Some(request) = &browser_request {
         if !has_data_dir_option(&user_args)
-            && trace(Stage::Instance, "existing instance", || {
-                browser_view::try_existing(request)
-            })? == mimageviewer_browser_view_ipc::StartupRoute::Forwarded
+            && trace(
+                Stage::Instance,
+                mimageviewer_safe_log::safe_format!("existing instance"),
+                || browser_view::try_existing(request),
+            )? == mimageviewer_browser_view_ipc::StartupRoute::Forwarded
         {
             return Ok("browser_view_forwarded");
         }
     } else if !has_data_dir_option(&user_args)
-        && trace(Stage::Instance, "existing instance", || {
-            try_activate_existing(&user_args)
-        })?
+        && trace(
+            Stage::Instance,
+            mimageviewer_safe_log::safe_format!("existing instance"),
+            || try_activate_existing(&user_args),
+        )?
     {
         return Ok("existing_instance_activated");
     }
 
-    let runtime_dir = trace(Stage::RuntimePath, "APPDATA runtime", appdata_runtime_dir)?;
-    miv_startup::record_detail("runtime_path", &runtime_dir.to_string_lossy());
+    let runtime_dir = trace(
+        Stage::RuntimePath,
+        mimageviewer_safe_log::safe_format!("APPDATA runtime"),
+        appdata_runtime_dir,
+    )?;
+    miv_startup::record_detail(
+        "runtime_path",
+        mimageviewer_safe_log::safe_format!("present {runtime_dir}"),
+    );
     let runtime_parent = runtime_dir.parent().ok_or("runtime has no parent")?;
     // Mirror core's existing data-dir argument choice without resolving paths or
     // querying the filesystem merely for diagnostics.
@@ -247,35 +298,45 @@ fn run() -> Result<&'static str, String> {
     } else if let Some(path) = runtime_parent.parent() {
         miv_startup::record_data_dir(path, "normal APPDATA", Some(&runtime_dir));
     }
-    trace(Stage::RuntimeParentCreate, "runtime parent", || {
-        std::fs::create_dir_all(runtime_parent)
-    })
+    trace(
+        Stage::RuntimeParentCreate,
+        mimageviewer_safe_log::safe_format!("runtime parent"),
+        || std::fs::create_dir_all(runtime_parent),
+    )
     .map_err(|e| format!("create runtime parent failed: {e}"))?;
     // Lock before creating the deletable version directory. A concurrent
     // collector must not remove a directory we created before acquiring its lease.
     // Lease the real resource while preserving existing redirected APPDATA use.
     // Cleanup's reparse refusal must not turn a runnable install into an error.
-    let lock_dir = trace(Stage::RuntimeCanonicalize, "runtime identity", || {
-        std::fs::canonicalize(runtime_parent)
-    })
+    let lock_dir = trace(
+        Stage::RuntimeCanonicalize,
+        mimageviewer_safe_log::safe_format!("runtime identity"),
+        || std::fs::canonicalize(runtime_parent),
+    )
     .map_err(|e| format!("runtime identity failed: {e}"))?
     .join(VERSION);
-    let _runtime_lease = trace(Stage::RuntimeLease, "runtime in-use lease", || {
-        effetune_bundle::wait_for_shared_lock(
-            runtime_locks::open(&lock_dir, runtime_locks::IN_USE)?,
-            std::time::Duration::from_secs(60),
-        )
-    })
+    let _runtime_lease = trace(
+        Stage::RuntimeLease,
+        mimageviewer_safe_log::safe_format!("runtime in-use lease"),
+        || {
+            effetune_bundle::wait_for_shared_lock(
+                runtime_locks::open(&lock_dir, runtime_locks::IN_USE)?,
+                std::time::Duration::from_secs(60),
+            )
+        },
+    )
     .map_err(|e| format!("runtime lease failed: {e}"))?;
-    trace(Stage::RuntimeVersionDir, "version directory", || {
-        std::fs::create_dir_all(&runtime_dir)
-    })
+    trace(
+        Stage::RuntimeVersionDir,
+        mimageviewer_safe_log::safe_format!("version directory"),
+        || std::fs::create_dir_all(&runtime_dir),
+    )
     .map_err(|e| format!("create runtime dir failed ({}): {e}", runtime_dir.display()))?;
     // Main assets had no extraction lock before this change. Serialize writers,
     // and share this lock with the collector of other versions.
     let extraction = trace(
         Stage::RuntimeExtractionLock,
-        "asset extraction lock",
+        mimageviewer_safe_log::safe_format!("asset extraction lock"),
         || {
             effetune_bundle::wait_for_publish_lock(
                 runtime_locks::open(&lock_dir, runtime_locks::EXTRACTION)?,
@@ -290,7 +351,7 @@ fn run() -> Result<&'static str, String> {
     // damaged/old bundle silently when this launcher's preparation failed.
     let (effetune_lease, effetune) = match trace(
         Stage::EffeTunePrepare,
-        "optional EffeTune preparation",
+        mimageviewer_safe_log::safe_format!("optional EffeTune preparation"),
         || effetune_bundle::ensure_pinned_bundle(&runtime_dir, EFFETUNE_FILES, EFFETUNE_MANIFEST),
     ) {
         Ok(pin) => {
@@ -307,7 +368,7 @@ fn run() -> Result<&'static str, String> {
     #[cfg(windows)]
     let handoff = trace(
         Stage::RuntimeHandoff,
-        "handoff setup",
+        mimageviewer_safe_log::safe_format!("handoff setup"),
         runtime_locks::Handoff::new,
     )
     .map_err(|e| format!("runtime handoff: {e}"))?;
@@ -325,6 +386,13 @@ fn run() -> Result<&'static str, String> {
         cmd.env_remove(miv_startup::HANDOFF_ENV);
     }
     let child_result = cmd.spawn();
+    let spawn = if let Err(error) = &child_result {
+        spawn.detail(mimageviewer_safe_log::safe_format!(
+            "spawn-core error={error}"
+        ))
+    } else {
+        spawn
+    };
     spawn.finish(if child_result.is_ok() {
         Outcome::Ok
     } else {
@@ -337,19 +405,28 @@ fn run() -> Result<&'static str, String> {
         mimageviewer_browser_view_ipc::grant_child_foreground(
             child.id(),
             mimageviewer_browser_view_ipc::transport::allow_foreground,
-            browser_view::log,
+            browser_view::foreground_log,
         );
     }
     drop(extraction);
-    miv_startup::record_detail("child_pid", &child.id().to_string());
+    miv_startup::record_detail(
+        "child_pid",
+        mimageviewer_safe_log::safe_format!("{}", child.id()),
+    );
     #[cfg(windows)]
-    trace(Stage::RuntimeHandoff, "runtime lease handoff", || {
-        handoff.wait(&mut child)
-    })
+    trace(
+        Stage::RuntimeHandoff,
+        mimageviewer_safe_log::safe_format!("runtime lease handoff"),
+        || handoff.wait(&mut child),
+    )
     .map_err(|e| format!("runtime handoff: {e}"))?;
     #[cfg(not(windows))]
-    trace(Stage::RuntimeHandoff, "wait core", || child.wait())
-        .map_err(|e| format!("wait core: {e}"))?;
+    trace(
+        Stage::RuntimeHandoff,
+        mimageviewer_safe_log::safe_format!("wait core"),
+        || child.wait(),
+    )
+    .map_err(|e| format!("wait core: {e}"))?;
     drop(effetune_lease);
 
     Ok(if is_worker_invocation(&user_args) {
@@ -426,7 +503,10 @@ fn extract_asset(runtime_dir: &Path, asset: &(&str, &[u8], &str)) -> Result<(), 
     let (name, bytes, expected_hash) = *asset;
     let path = runtime_dir.join(name);
     let span = miv_startup::span(Lane::Launcher, Stage::AssetVerify)
-        .detail(&format!("asset={name} bytes={}", bytes.len()))
+        .detail(mimageviewer_safe_log::safe_format!(
+            "asset={name} bytes={}",
+            bytes.len()
+        ))
         .watched_optional(miv_startup::watch_handle(WatchSlot::Launcher));
     let result = ensure_asset(
         &path,
@@ -439,12 +519,15 @@ fn extract_asset(runtime_dir: &Path, asset: &(&str, &[u8], &str)) -> Result<(), 
         Ok(false) => "extracted",
         Err(_) => "error",
     };
-    span.detail(&format!("asset={name} bytes={} {disposition}", bytes.len()))
-        .finish(if result.is_ok() {
-            Outcome::Ok
-        } else {
-            Outcome::Error
-        });
+    span.detail(mimageviewer_safe_log::safe_format!(
+        "asset={name} bytes={} {disposition}",
+        bytes.len()
+    ))
+    .finish(if result.is_ok() {
+        Outcome::Ok
+    } else {
+        Outcome::Error
+    });
     result.map(|_| ()).map_err(|e| {
         format!(
             "extract {name} failed: {e}\n(runtime dir: {})",
@@ -561,9 +644,11 @@ fn ensure_asset(
 ) -> std::io::Result<bool> {
     let hash_path = sidecar_hash_path(path);
 
-    if let Ok(meta) = trace(Stage::AssetVerify, &path.to_string_lossy(), || {
-        std::fs::metadata(path)
-    }) {
+    if let Ok(meta) = trace(
+        Stage::AssetVerify,
+        mimageviewer_safe_log::safe_format!("present {path}"),
+        || std::fs::metadata(path),
+    ) {
         if meta.len() == bytes.len() as u64
             && asset_hash_matches(path, &hash_path, expected_hash, always_verify_contents)?
         {
@@ -582,32 +667,40 @@ fn asset_hash_matches(
     expected_hash: &str,
     always_verify_contents: bool,
 ) -> std::io::Result<bool> {
-    trace(Stage::AssetHash, &path.to_string_lossy(), || {
-        // Core, remote, and FFmpeg assets retain the versioned sidecar shortcut. The EPUB
-        // worker, MCP, editor, browser host and four loader-critical app-local CRT files are hashed on every launch, so a
-        // current sidecar cannot bless same-length corruption in those assets.
-        if !always_verify_contents && let Ok(stored) = std::fs::read_to_string(hash_path) {
-            return Ok(stored.trim().eq_ignore_ascii_case(expected_hash));
-        }
-
-        let actual_hash = sha256_file_hex(path)?;
-        if actual_hash.eq_ignore_ascii_case(expected_hash) {
-            let sidecar_is_current = std::fs::read_to_string(hash_path)
-                .is_ok_and(|stored| stored.trim().eq_ignore_ascii_case(expected_hash));
-            if !sidecar_is_current {
-                write_atomic(hash_path, expected_hash.as_bytes())?;
+    trace(
+        Stage::AssetHash,
+        mimageviewer_safe_log::safe_format!("present {path}"),
+        || {
+            // Core, remote, and FFmpeg assets retain the versioned sidecar shortcut. The EPUB
+            // worker, MCP, editor, browser host and four loader-critical app-local CRT files are hashed on every launch, so a
+            // current sidecar cannot bless same-length corruption in those assets.
+            if !always_verify_contents && let Ok(stored) = std::fs::read_to_string(hash_path) {
+                return Ok(stored.trim().eq_ignore_ascii_case(expected_hash));
             }
-            return Ok(true);
-        }
-        Ok(false)
-    })
+
+            let actual_hash = sha256_file_hex(path)?;
+            if actual_hash.eq_ignore_ascii_case(expected_hash) {
+                let sidecar_is_current = std::fs::read_to_string(hash_path)
+                    .is_ok_and(|stored| stored.trim().eq_ignore_ascii_case(expected_hash));
+                if !sidecar_is_current {
+                    write_atomic(hash_path, expected_hash.as_bytes())?;
+                }
+                return Ok(true);
+            }
+            Ok(false)
+        },
+    )
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp_path = tmp_path_for(path);
     trace(
         Stage::AssetWrite,
-        &format!("{} bytes={}", path.display(), bytes.len()),
+        mimageviewer_safe_log::safe_format!(
+            "{} bytes={}",
+            path.display(),
+            mimageviewer_safe_log::RoundedBytes::new(bytes.len() as u64)
+        ),
         || std::fs::write(&tmp_path, bytes),
     )?;
 
@@ -617,9 +710,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // rename` は Windows でも同名既存ファイルを atomic replace するので remove_file は不要
     // (version-scoped runtime dir のおかげで発火確率は低かったが、他所で修正済の旧パターン
     // を残さないために統一する)。
-    trace(Stage::AssetRename, &path.to_string_lossy(), || {
-        std::fs::rename(&tmp_path, path)
-    })?;
+    trace(
+        Stage::AssetRename,
+        mimageviewer_safe_log::safe_format!("present {path}"),
+        || std::fs::rename(&tmp_path, path),
+    )?;
     Ok(())
 }
 
@@ -688,7 +783,10 @@ fn settle_existing() -> Result<
         },
     );
     if let Some(start) = wait_started {
-        miv_startup::record_detail("instance_wait_ms", &start.elapsed().as_millis().to_string());
+        miv_startup::record_detail(
+            "instance_wait_ms",
+            mimageviewer_safe_log::safe_format!("{}", start.elapsed().as_millis()),
+        );
     }
     result
 }
@@ -699,13 +797,17 @@ fn try_activate_existing(user_args: &[OsString]) -> Result<bool, String> {
         user_args,
         settle_existing,
         |path| {
-            trace(Stage::Ipc, "existing-instance open path", || {
-                if send_open_path_to_existing(path) {
-                    Ok(())
-                } else {
-                    Err(())
-                }
-            })
+            trace(
+                Stage::Ipc,
+                mimageviewer_safe_log::safe_format!("existing-instance open path"),
+                || {
+                    if send_open_path_to_existing(path) {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                },
+            )
             .is_ok()
         },
         signal_activate_existing,
@@ -729,7 +831,10 @@ fn activate_existing_after_settle(
     match settle() {
         Ok(SettledState::Absent) => return Ok(false),
         Err(SettleError::Probe(error)) => {
-            miv_startup::record_detail("instance_probe", &error.to_string());
+            miv_startup::record_detail(
+                "instance_probe",
+                mimageviewer_safe_log::safe_format!("{}", error),
+            );
             return Ok(false);
         }
         Err(SettleError::TimedOut) => return Err(EXIT_TIMEOUT_MESSAGE.to_owned()),
@@ -1618,7 +1723,7 @@ mod final_boundary_tests {
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(code), "{:?}", output);
-            let log = std::fs::read_dir(directory.path().join("mimageviewer/startup-logs"))
+            let log = std::fs::read_dir(directory.path().join("mimageviewer/startup-logs/v2"))
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
                 .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
@@ -1648,7 +1753,10 @@ mod final_boundary_tests {
         let outcome = std::env::var("MIV_LAUNCHER_EXIT_TEST").unwrap();
         miv_startup::init_process(miv_startup::Role::Launcher, super::VERSION, false);
         for _ in 0..512 {
-            miv_startup::record_detail("exit-fixture", "pending-before-exit");
+            miv_startup::record_detail(
+                "exit-fixture",
+                mimageviewer_safe_log::safe_format!("pending-before-exit"),
+            );
         }
         let result = if outcome == "ok" {
             Ok("test-success")

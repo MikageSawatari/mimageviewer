@@ -638,7 +638,7 @@ prefix preview、CPU 完成済み `edit_result` の lazy texture 化も含む。
 | --- | --- | --- |
 | `db_read` | `local` / `conceal` | SQLite の read-only open とページ payload 取得 |
 | `decode` | `local_json` | local-adjust の `layers_json` deserialize |
-| `decode` | `conceal_memory_rescale` / `conceal_deflate_json` | in-memory shape の寸法変換、または DB payload の展開・deserialize |
+| `decode` | `conceal_deflate_json` | DB payload の展開・deserialize (作業用マスクの寸法決定は `conceal_enter`、比較は `conceal_compare` と `conceal_compare_decode`、保存は `conceal_save` に記録) |
 | `raster` | `local_mask_resize` / `conceal` | local mask の source 寸法合わせ、conceal shape rasterize |
 | `compose` | `local` / `conceal` | source 解像度での各 edit 合成 |
 | `upload` | `local` / `conceal` / `local_bypass_preview` / `local_prefix_preview` / `edit_result` | UI スレッドでの `load_texture` |
@@ -1483,7 +1483,7 @@ core の private bytes に含まれない。WER の P1 が core だった利用�
 .\mimageviewer.exe --perf-log
 # launcher の展開完了後、core が起動してから別の PowerShell で記録する
 # PDF ワーカーも同じ core exe なので、プロセス名では選ばない。perf ログの session start の PID で確定する
-$Perf = "$env:APPDATA\mimageviewer\logs\perf_events.jsonl"
+$Perf = "$env:APPDATA\mimageviewer\logs\v2\perf_events.jsonl"
 $Session = Get-Content $Perf -Encoding utf8 | ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.cat -eq 'session' -and $_.kind -eq 'start' } | Select-Object -Last 1
 $Core = Get-Process -Id $Session.pid

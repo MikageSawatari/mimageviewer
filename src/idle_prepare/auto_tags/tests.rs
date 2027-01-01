@@ -2,6 +2,7 @@ use super::*;
 use crate::ai::auto_tag_job_worker::MODEL_ID;
 use crate::ai::idle_release::AiUseTracker;
 use crate::idle_prepare::decision::{KindSet, Observation, Policy, Power, WaitReason};
+use crate::idle_prepare::observations::Conditions;
 use crate::idle_prepare::owner::{Admission, IdlePrepareOwner, Search, Status, Work};
 use crate::page_edit_write_epoch::{TestEpochHandle, TestEpochScope};
 use crate::settings::{IdlePrepareRange, Settings};
@@ -83,10 +84,25 @@ fn row(path: &Path) -> Row {
         body_size: Some(stamp.body_size),
     }
 }
-fn test_conditions() -> Arc<dyn crate::idle_prepare::observations::Conditions> {
-    Arc::new(crate::idle_prepare::observations::SystemConditions::new(
-        Arc::new(crate::activity_gate::ActivityGate::new(0)),
-    ))
+/// Never read the real input here: a user moving the mouse during the test
+/// would interrupt creation. `None` means no input was observed.
+struct FakeInput(Option<Duration>);
+impl Conditions for FakeInput {
+    fn last_input_elapsed(&self) -> Option<Duration> {
+        self.0
+    }
+    fn power(&self) -> Power {
+        Power::Ac
+    }
+    fn free_bytes(&self, _: &Path) -> std::io::Result<u64> {
+        Ok(u64::MAX)
+    }
+    fn wall_ms(&self) -> i64 {
+        0
+    }
+}
+fn no_input() -> Arc<dyn Conditions> {
+    Arc::new(FakeInput(None))
 }
 struct Fixture {
     dir: tempfile::TempDir,
@@ -168,6 +184,14 @@ impl Fixture {
         });
     }
     fn create(&mut self, db: &mut IdlePrepareDb) -> Result<Creation, Failure> {
+        self.create_with(&Admission::for_test(), &no_input(), db)
+    }
+    fn create_with(
+        &mut self,
+        admission: &Admission,
+        conditions: &Arc<dyn Conditions>,
+        db: &mut IdlePrepareDb,
+    ) -> Result<Creation, Failure> {
         if self.backend.stopping.load(Ordering::Acquire) {
             return Ok(Creation::Outcome(CreateOutcome::Cancelled));
         }
@@ -183,8 +207,8 @@ impl Fixture {
             &self.candidate,
             Some(&self.target),
             &self.settings,
-            &Admission::for_test(),
-            &test_conditions(),
+            admission,
+            conditions,
             db,
         )
     }
@@ -269,11 +293,22 @@ fn auto_tag_review_checks_versions_rotation_and_signatures_without_source_io() {
     );
     assert_eq!(f.backend.source_reads, reads);
     drop(rotations);
-    std::fs::write(f.dir.path().join("tags.db"), b"fictional invalid sqlite").unwrap();
-    assert!(matches!(
-        f.backend.check_rows(&rows, &snapshot),
-        Err(Failure::Work(_))
-    ));
+    // Use a fresh folder: a write-ahead log left beside the store above can still
+    // serve its old rows after the main file is overwritten.
+    let unreadable = tempfile::tempdir().unwrap();
+    std::fs::write(
+        unreadable.path().join("tags.db"),
+        b"fictional invalid sqlite",
+    )
+    .unwrap();
+    f.backend.data = unreadable.path().to_owned();
+    match f.backend.check_rows(&rows, &snapshot) {
+        Err(Failure::Work(_)) => {}
+        Err(error) => panic!("expected a work failure, got {error:?}"),
+        Ok(Read::Ready(done)) => panic!("read an unreadable store: {done:?}"),
+        Ok(Read::Bad) => panic!("expected a work failure, got Bad"),
+        Ok(Read::Cancelled) => panic!("expected a work failure, got Cancelled"),
+    }
 }
 
 #[test]
@@ -456,7 +491,7 @@ impl Work for OneTag {
             Some(&self.target),
             &self.settings,
             &Admission::for_test(),
-            &test_conditions(),
+            &no_input(),
             db,
         )? {
             Creation::Outcome(outcome) => Ok(outcome),
@@ -769,6 +804,40 @@ fn auto_tag_model_probe_interrupted_is_unconsumed_and_leaves_no_skip() {
     stop.store(true, Ordering::Release);
     resume.send(()).unwrap();
     worker.join().unwrap();
+}
+
+#[test]
+fn auto_tag_new_input_interrupts_before_source_io_and_earlier_input_does_not() {
+    let _epochs = TestEpochScope::fresh();
+    let mut f = Fixture::new(true);
+    let mut db = IdlePrepareDb::open(f.dir.path()).unwrap();
+    let admission = Admission::for_test();
+    // Let the clock pass the admission, so input "just now" is newer than it.
+    let admitted = Instant::now();
+    while Instant::now() <= admitted {
+        std::hint::spin_loop();
+    }
+    let input_now: Arc<dyn Conditions> = Arc::new(FakeInput(Some(Duration::ZERO)));
+    assert!(matches!(
+        f.create_with(&admission, &input_now, &mut db).unwrap(),
+        Creation::Outcome(CreateOutcome::Interrupted)
+    ));
+    assert!(admission.flag().load(Ordering::Acquire));
+    assert_eq!(f.backend.source_reads, 0);
+    assert!(!f.backend.has_resources());
+    assert!(f.requests.lock().unwrap().is_empty());
+    assert_eq!(db.skipped_count().unwrap(), 0);
+    f.marker_empty();
+
+    // Input that ended before the next admission does not interrupt it.
+    let earlier: Arc<dyn Conditions> = Arc::new(FakeInput(Some(Duration::from_secs(3600))));
+    let admission = Admission::for_test();
+    assert!(matches!(
+        f.create_with(&admission, &earlier, &mut db).unwrap(),
+        Creation::Outcome(CreateOutcome::Created)
+    ));
+    assert!(!admission.flag().load(Ordering::Acquire));
+    assert!(f.backend.source_reads > 0);
 }
 
 #[test]

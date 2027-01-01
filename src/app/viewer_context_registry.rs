@@ -930,7 +930,7 @@ impl App {
 pub(crate) struct ViewerContextId(u64);
 
 impl ViewerContextId {
-    pub(in crate::app) fn serial(self) -> u64 {
+    pub(crate) fn serial(self) -> u64 {
         self.0
     }
 
@@ -1837,9 +1837,7 @@ impl App {
             }
         }
         if cancelled {
-            crate::logger::log(format!(
-                "local-adjust producer superseded by content change: key={key}"
-            ));
+            crate::log!("local-adjust producer superseded by content change: key={key}");
             self.show_feedback_warning(
                 "LUT／マスク生成結果を破棄しました。レイヤーが変更されています".to_owned(),
             );
@@ -7035,7 +7033,7 @@ impl App {
     ) -> Result<(), BindError> {
         let result = self.viewer_contexts.table.bind_window(id, window_id);
         let caller = std::panic::Location::caller();
-        crate::logger::log(format!(
+        crate::log!(
             "[active-detached-session] t_us={} kind=binding action=bind window_id={} context={id:?} result={:?} caller={}:{} session={:?} transition={}",
             crate::logger::elapsed_micros(),
             window_id,
@@ -7045,7 +7043,7 @@ impl App {
             self.active_detached_session
                 .map(|session| session.window_id),
             crate::presentation_observer::active_transition_id().unwrap_or(0),
-        ));
+        );
         result
     }
 
@@ -7058,7 +7056,7 @@ impl App {
         );
         let result = self.viewer_contexts.table.unbind_window(window_id);
         let caller = std::panic::Location::caller();
-        crate::logger::log(format!(
+        crate::log!(
             "[active-detached-session] t_us={} kind=binding action=unbind window_id={} context={:?} caller={}:{} session={:?} last_setter={}/{} transition={}",
             crate::logger::elapsed_micros(),
             window_id,
@@ -7070,7 +7068,7 @@ impl App {
             self.active_detached_session_probe.owner,
             self.active_detached_session_probe.reason,
             crate::presentation_observer::active_transition_id().unwrap_or(0),
-        ));
+        );
         result
     }
 
@@ -7096,7 +7094,7 @@ impl App {
             .table
             .reserve_window_binding_for_build(window_id);
         let caller = std::panic::Location::caller();
-        crate::logger::log(format!(
+        crate::log!(
             "[active-detached-session] t_us={} kind=binding action=reserve window_id={} caller={}:{} session={:?} transition={}",
             crate::logger::elapsed_micros(),
             window_id,
@@ -7105,7 +7103,7 @@ impl App {
             self.active_detached_session
                 .map(|session| session.window_id),
             crate::presentation_observer::active_transition_id().unwrap_or(0),
-        ));
+        );
     }
 
     pub(in crate::app) fn with_viewer_context<R>(
@@ -7239,7 +7237,7 @@ impl App {
             self.viewer_context_window_binding_probe(value.window_id)
                 .map(|(id, residence)| format!("{id:?}/{residence:?}"))
         });
-        crate::logger::log(format!(
+        crate::log!(
             "[active-detached-session] t_us={} kind=binding action=abort_build session={:?} binding={} last_setter={}/{} transition={}",
             crate::logger::elapsed_micros(),
             session.map(|value| value.window_id),
@@ -7247,7 +7245,7 @@ impl App {
             self.active_detached_session_probe.owner,
             self.active_detached_session_probe.reason,
             crate::presentation_observer::active_transition_id().unwrap_or(0),
-        ));
+        );
     }
 
     fn finish_viewer_context_build(
@@ -7264,7 +7262,7 @@ impl App {
                 let finished = self.viewer_contexts.table.finish_commit_build();
                 self.publish_mounted_context_rating_writes_at_boundary("commit_incoming");
                 if let Some(window_id) = self.viewer_contexts.table.window_for_context(finished) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[active-detached-session] t_us={} kind=binding action=publish_build window_id={} context={finished:?} reason={} session={:?} transition={}",
                         crate::logger::elapsed_micros(),
                         window_id,
@@ -7272,14 +7270,15 @@ impl App {
                         self.active_detached_session
                             .map(|session| session.window_id),
                         crate::presentation_observer::active_transition_id().unwrap_or(0),
-                    ));
+                    );
                 }
                 Some(finished)
             }
             BuildOutcome::Abort(abort_reason) => {
-                crate::logger::log(format!(
-                    "viewer_context_build_aborted id={reserved:?} reason={reason} abort={abort_reason}"
-                ));
+                crate::log!(
+                    "viewer_context_build_aborted id={} reason={reason} abort={abort_reason}",
+                    reserved.serial()
+                );
                 self.abort_viewer_context_build();
                 None
             }
@@ -7411,18 +7410,18 @@ impl App {
             })
             .expect("freshly forked live-media context must be mountable");
         if !presenter_owner_transferred {
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] live-media context transfer cancelled stale presenter owner from={source:?} to={parked:?}"
-            ));
+            );
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[active-detached-session] t_us={} kind=binding action=transfer_live window_id={} from={source:?} to={parked:?} session={:?} transition={}",
             crate::logger::elapsed_micros(),
             window_id,
             self.active_detached_session
                 .map(|session| session.window_id),
             crate::presentation_observer::active_transition_id().unwrap_or(0),
-        ));
+        );
         self.transfer_native_video_open_pending_context(source, parked);
         parked
     }

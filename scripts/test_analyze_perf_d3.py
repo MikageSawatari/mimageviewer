@@ -25,6 +25,13 @@ def curl(t, frame, output_ms, **fields):
 
 
 class PageTurnD3Tests(unittest.TestCase):
+    def test_numeric_context_and_window_are_correlated(self):
+        rows = [animation(1, "opportunity", context=0, window=17),
+                animation(1.1, "skip", context=0, window=17, reason="not_ready")]
+        report = analyze_page_turn_d3(rows)
+        self.assertEqual(len(report["operations"]), 1)
+        self.assertTrue(report["operations"][0]["skipped"])
+
     def test_per_operation_unique_curls_and_precise_clock_exclude_canonical(self):
         events = [animation(1, "opportunity"),
                   animation(1.005, "start", frame=10, reason="curl_submitted",

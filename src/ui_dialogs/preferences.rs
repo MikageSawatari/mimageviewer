@@ -2629,7 +2629,7 @@ impl PreferencesState {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.trt_sizes_pending = None;
                 let message = "TensorRT パックの大きさを確認できませんでした".to_owned();
-                crate::logger::log(format!("[AI] {message}"));
+                crate::log!("[AI] {message}");
                 return Some(message);
             }
         }
@@ -3951,7 +3951,7 @@ impl App {
                         ctx,
                         crate::app::ViewerCloseCause::Replaced,
                     ) {
-                        crate::logger::log(format!("ui_font_viewer_close_failed: {error:?}"));
+                        crate::log!("ui_font_viewer_close_failed: {error:?}");
                     }
                     self.request_main_font_update();
                 }
@@ -3966,7 +3966,7 @@ impl App {
             if old_keymap_settings != self.settings.keymap {
                 let keymap = crate::keymap::Keymap::from_settings(&self.settings.keymap);
                 for warning in keymap.warnings() {
-                    crate::logger::log(format!("[keymap] {warning}"));
+                    crate::log!("[keymap] {warning}");
                 }
                 keymap.install_global_native_video_shortcuts();
                 self.keymap = keymap;
@@ -3998,7 +3998,7 @@ impl App {
                     writer.prune(self.settings.reading_history_limit);
                 } else if let Some(db) = self.reading_history_db.as_ref() {
                     if let Err(e) = db.prune(self.settings.reading_history_limit) {
-                        crate::logger::log(format!("reading-history prune failed: {e}"));
+                        crate::log!("reading-history prune failed: {e}");
                     }
                 }
                 if self.items_are_reading_history_view {
@@ -4591,18 +4591,17 @@ impl App {
             let state = self.pref_state.as_ref().unwrap();
             let (page, search_results) =
                 dialog_page.unwrap_or((state.selected, state.showing_results));
-            crate::perf::event(
+            crate::perf_event!(
                 "ui",
                 "dialog_frame",
-                None,
-                self.input_seq,
-                &[
-                    ("n", self.frame_counter.into()),
-                    ("dialog", "preferences".into()),
-                    ("page", format!("{page:?}").into()),
-                    ("search_results", search_results.into()),
-                    ("dialog_ms", dialog_ms.into()),
-                ],
+                seq = self.input_seq,
+                {
+                    "n": self.frame_counter,
+                    "dialog": "preferences",
+                    "page": page,
+                    "search_results": search_results,
+                    "dialog_ms": dialog_ms,
+                },
             );
         }
 
@@ -4776,9 +4775,7 @@ impl App {
                 Some(db) => match db.clear_all() {
                     Ok(deleted) => {
                         let remaining = db.count();
-                        crate::logger::log(format!(
-                            "[audio_normalize] cleared {deleted} cached measurements"
-                        ));
+                        crate::log!("[audio_normalize] cleared {deleted} cached measurements");
                         Ok((deleted, remaining))
                     }
                     Err(e) => Err(format!("{e}")),
@@ -4930,21 +4927,17 @@ impl App {
             keys_allowed,
         );
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "ui",
                 "dialog_frame",
-                None,
-                self.input_seq,
-                &[
-                    ("n", self.frame_counter.into()),
-                    ("dialog", "operation_customize".into()),
-                    ("tab", state.operation_screen.tab.label().into()),
-                    ("page", state.operation_screen.small.kind().into()),
-                    (
-                        "dialog_ms",
-                        (started.elapsed().as_secs_f64() * 1000.0).into(),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "n": self.frame_counter,
+                    "dialog": "operation_customize",
+                    "tab": state.operation_screen.tab.label(),
+                    "page": state.operation_screen.small.kind(),
+                    "dialog_ms": (started.elapsed().as_secs_f64() * 1000.0),
+                },
             );
         }
         use operation_customize::screen::Outcome;
@@ -5047,7 +5040,7 @@ impl App {
         if old_keymap_settings != self.settings.keymap {
             let keymap = crate::keymap::Keymap::from_settings(&self.settings.keymap);
             for warning in keymap.warnings() {
-                crate::logger::log(format!("[keymap] {warning}"));
+                crate::log!("[keymap] {warning}");
             }
             keymap.install_global_native_video_shortcuts();
             self.keymap = keymap;
@@ -5087,9 +5080,8 @@ impl App {
         // ピクセルも無効化する (mark_comic_dirty は現在ページしか落とさない、Codex P2)。
         self.invalidate_all_compare_prepared();
         self.refresh_subject_matte_path();
-        crate::logger::log(
+        crate::log!(
             "[editing pack] 削除を開始 (active.json 解除 + フォント/被写体マットキャッシュ無効化)"
-                .to_string(),
         );
         // 3. mIV が取得したファイルの削除は背景 thread で行う。
         crate::editing_addon::start_removal(crate::editing_addon::addon_root());
@@ -5115,9 +5107,7 @@ impl App {
             return;
         }
         if self.trt_install_state.is_some() {
-            crate::logger::log(
-                "[AI] TensorRT 取得の画面があるため削除・取得・更新の要求を破棄しました",
-            );
+            crate::log!("[AI] TensorRT 取得の画面があるため削除・取得・更新の要求を破棄しました");
             return;
         }
         if self
@@ -5132,7 +5122,7 @@ impl App {
                 // 最終passの累積番号を持つcallbackをeframeへ渡す。
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             } else {
-                crate::logger::log("[AI] TensorRT 削除中のため削除・更新の要求を破棄しました");
+                crate::log!("[AI] TensorRT 削除中のため削除・更新の要求を破棄しました");
             }
             return;
         }
@@ -5173,14 +5163,14 @@ impl App {
         // a pre-existing install dialog race that publish with directory removal. New install
         // install requests remain on the preferences draft until PackUninstalling ends.
         if self.trt_install_state.is_some() {
-            crate::logger::log("[AI] TensorRT インストール処理中のためパック削除を開始しません");
+            crate::log!("[AI] TensorRT インストール処理中のためパック削除を開始しません");
             return false;
         }
         // 1. 新しい route/start を先に止める。permit の barrier は既存 route lease と
         // lifecycle start task、reaper の child shutdown がすべて終わった時だけ開く。
         let lifecycle = self.ai_runtime_init.trt_worker_lifecycle();
         let Some(uninstall_permit) = lifecycle.begin_pack_uninstall() else {
-            crate::logger::log("[AI] TensorRT 削除は既に終了処理中のため開始しません");
+            crate::log!("[AI] TensorRT 削除は既に終了処理中のため開始しません");
             return false;
         };
         self.trt_worker_notice = None;
@@ -5191,9 +5181,7 @@ impl App {
         if was_trt {
             self.settings.ai_backend = Some(crate::ai::AiBackend::DirectMl.as_str().to_string());
             self.settings.save();
-            crate::logger::log(
-                "[AI] AI バックエンドを DirectML に切替しました (TRT パック削除後)".to_string(),
-            );
+            crate::log!("[AI] AI バックエンドを DirectML に切替しました (TRT パック削除後)");
         }
         if let Some(state) = self.pref_state.as_mut() {
             state.trt_pack_installed = false;
@@ -5229,41 +5217,28 @@ impl App {
                 };
                 permit.wait_for_retirement();
                 if !permit.is_current() {
-                    crate::logger::log(
-                        "[AI] TensorRT 削除は lifecycle revision 更新後のため破棄しました",
-                    );
+                    crate::log!("[AI] TensorRT 削除は lifecycle revision 更新後のため破棄しました");
                     return;
                 }
                 if let Err(error) = crate::ai::tensorrt_pack::remove_pack_files(&pack_dir) {
-                    crate::logger::log(format!(
-                        "[AI] TensorRT 削除に失敗: {} ({error})",
-                        pack_dir.display()
-                    ));
+                    crate::log!("[AI] TensorRT 削除に失敗: {} ({error})", pack_dir.display());
                 }
                 {
                     let dir = engine_cache_dir;
                     match std::fs::remove_dir_all(&dir) {
                         Ok(()) => {
-                            crate::logger::log(format!(
-                                "[AI] TensorRT を削除しました: {}",
-                                dir.display()
-                            ));
+                            crate::log!("[AI] TensorRT を削除しました: {}", dir.display());
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => {
-                            crate::logger::log(format!(
-                                "[AI] TensorRT 削除に失敗: {} ({e})",
-                                dir.display()
-                            ));
+                            crate::log!("[AI] TensorRT 削除に失敗: {} ({e})", dir.display());
                         }
                     }
                 }
                 permit.complete();
             });
         if let Err(error) = spawned {
-            crate::logger::log(format!(
-                "[AI] TensorRT 削除 worker を開始できませんでした: {error}"
-            ));
+            crate::log!("[AI] TensorRT 削除 worker を開始できませんでした: {error}");
             if let Some((permit, _, _)) = uninstall_work
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

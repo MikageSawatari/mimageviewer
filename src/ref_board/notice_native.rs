@@ -272,10 +272,10 @@ impl NoticeWindow {
                 0,
                 SET_WINDOW_POS_FLAGS(super::pointer_feedback::REASSERT_FLAGS),
             ) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RefBoard] {}",
                     api_error("SetWindowPos notice keep_on_top", error)
-                ));
+                );
             }
         }
     }
@@ -293,10 +293,7 @@ impl Drop for NoticeWindow {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
         if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
-            crate::logger::log(format!(
-                "[RefBoard] {}",
-                api_error("DestroyWindow notice", error)
-            ));
+            crate::log!("[RefBoard] {}", api_error("DestroyWindow notice", error));
         }
     }
 }
@@ -340,7 +337,7 @@ fn handle_hide_timer(
     buttons: impl FnOnce() -> u8,
     set_timer: impl FnOnce(u32) -> Result<(), String>,
     hide_notice: impl FnOnce(),
-    log: impl FnOnce(String),
+    log: impl FnOnce(mimageviewer_safe_log::SafeText),
 ) {
     let now = now();
     let down = if now >= expires { buttons() } else { 0 };
@@ -348,7 +345,7 @@ fn handle_hide_timer(
         TimerAction::Hide => hide_notice(),
         TimerAction::Rearm(millis) | TimerAction::Recheck(millis) => {
             if let Err(error) = set_timer(millis) {
-                log(format!("[RefBoard] {error}"));
+                log(crate::safe_format!("[RefBoard] {error}"));
                 hide_notice();
             }
         }
@@ -361,7 +358,10 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
         if dc.0.is_null() {
-            crate::logger::log(format!("[RefBoard] {}", win32_error("BeginPaint notice")));
+            {
+                let __log_arg_0 = &(win32_error("BeginPaint notice"));
+                crate::log!("[RefBoard] {}", __log_arg_0)
+            };
             return;
         }
         let mut client = RECT::default();
@@ -408,7 +408,7 @@ unsafe fn paint(hwnd: HWND, state: *mut WindowState) {
         })();
         let _ = EndPaint(hwnd, &ps);
         if let Err(error) = result {
-            crate::logger::log(format!("[RefBoard] {error}"));
+            crate::log!("[RefBoard] {error}");
         }
     }
 }
@@ -564,13 +564,17 @@ mod tests {
                         hide(window.hwnd);
                     }
                 },
-                |message| events.borrow_mut().push(message),
+                |message| events.borrow_mut().push(message.into_string()),
             );
             assert_eq!(
                 *events.borrow(),
                 vec![
                     format!("set:{expected_ms}"),
-                    "[RefBoard] SetTimer notice: injected failure".into(),
+                    crate::safe_format!(
+                        "[RefBoard] {}",
+                        String::from("SetTimer notice: injected failure")
+                    )
+                    .into_string(),
                     "hide".into(),
                 ]
             );
@@ -747,7 +751,7 @@ unsafe extern "system" fn window_proc(
                         }
                     },
                     || hide(hwnd),
-                    |message| crate::logger::log(message),
+                    crate::logger::write,
                 );
                 LRESULT(0)
             }
@@ -765,7 +769,7 @@ unsafe extern "system" fn window_proc(
     match outcome {
         Ok(result) => result,
         Err(_) => {
-            crate::logger::log("[RefBoard] notice window callback panicked");
+            crate::log!("[RefBoard] notice window callback panicked");
             // Drop the raw-state access before invoking the driver's terminal route;
             // it may synchronously destroy this HWND and its state.
             let callback = unsafe {

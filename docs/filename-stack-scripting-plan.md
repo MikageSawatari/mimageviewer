@@ -323,11 +323,15 @@ global namespace に登録され、標準パッケージより先に解決され
   既存の `スクリプトの実行に失敗: {e}` で包まれ、既存の失敗経路でログ・
   「スタックのスクリプトでエラー。既定ルールで表示します (詳細はヘルプ参照)」の
   トーストと既定ルールへのフォールバックに進む。新しい失敗経路は足さない。
-- `on_print` / `on_debug` を `crate::logger::log` へ配線し、行頭を
-  `stack script print: ` / `stack script debug: ` とする。debug は source / position も記録する。
+- `on_print` / `on_debug` を専用の出力 (`src/filename_stack_script/output.rs`) へ配線し、行頭を
+  `print: ` / `debug (行 L, 列 C): ` とする。
   1 `CompiledStackScript` (親フォルダごとの複数呼び出しも共有) の合計 20 行まで。
   複数行の print も行ごとに数え、超過時だけ 1 回
-  `stack script print/debug: 21 行目以降は省略しました` を記録し、以後は捨てる。
+  `21 行目以降は省略しました` を書き、以後は捨てる。
+  §1.1372 (v6.11) から、書き先はログではなく `<data>\logs\script-output\stack-script.txt` (文にファイル名が入り得るため。
+  「ログを zip にする」には入らない)。起動ごとに前のファイルを消し、処理ごとに日時の区切りを 1 行書く (20 行に数えない)。
+  合計 1 MB で、その事を 1 行書いて次の起動まで止める。書けない時は通常のログに 1 行だけ出し、分類は続ける。
+  保存前の確認のコンパイルでは何も書かない。
   新しいコンパイルで枠が戻る。出力先を差し替える同じ配線 helper で 30 回の print、
   print/debug 混在・親別呼び出し・source/position・複数行と枠の再作成をテストする。
 - 修正前の再現専用 ignore テスト:

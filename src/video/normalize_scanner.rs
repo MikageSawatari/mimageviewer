@@ -279,7 +279,7 @@ fn scan_audio_loudness_impl(
         let (stream, packet) = match pkt_result {
             Ok(p) => p,
             Err(e) => {
-                crate::logger::log(format!("normalize_scanner packet error (continuing): {e}"));
+                crate::log!("normalize_scanner packet error (continuing): {e}");
                 continue;
             }
         };
@@ -299,7 +299,7 @@ fn scan_audio_loudness_impl(
             }
         }
         if let Err(e) = decoder.send_packet(&packet) {
-            crate::logger::log(format!("normalize_scanner send_packet: {e}"));
+            crate::log!("normalize_scanner send_packet: {e}");
             continue;
         }
         let mut frame = Audio::empty();

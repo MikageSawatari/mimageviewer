@@ -890,6 +890,69 @@ fn byte_accounting_is_checked_and_shared_unclamped_outputs_are_not_reserved_twic
 }
 
 #[test]
+fn section1453_prepared_worker_matches_display_db_and_memory_with_odd_pixel() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.conceal_pages.insert(1);
+    let mut input = app.prepared_edit_input(1).unwrap();
+    let path = app.tmp.path().join("conceal-large-input.db");
+    let db = crate::conceal_db::ConcealDb::open_at(&path).unwrap();
+    let [w, h] = input.source.resolution();
+    let size = [w * 2 + 1, h * 2 + 1];
+    let mut bitmap = vec![false; size[0] * size[1]];
+    *bitmap.last_mut().unwrap() = true;
+    db.set(&input.page_key, &bitmap, &[], size[0], size[1])
+        .unwrap();
+    drop(db);
+    let preset = crate::conceal::ConcealPreset {
+        conceal_type: crate::conceal::ConcealType::BlackFill,
+        fill_opacity_percent: 100,
+        ..Default::default()
+    };
+    input.conceal = Some((path.clone(), preset.clone()));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let output = execute(&input, &cancel).unwrap();
+    let prepared = output.conceal.unwrap();
+    let request = EditMaterializeRequest {
+        items_generation: app.items_generation,
+        input_seq: app.input_seq,
+        kind: EditMaterializeKind::Conceal {
+            key: app.current_edit_result_key(1),
+            purpose: ConcealMaterializePurpose::Display,
+        },
+    };
+    for mask_source in [
+        ConcealMaterializeMask::Database {
+            path,
+            page_key: input.page_key.clone(),
+        },
+        ConcealMaterializeMask::Memory {
+            bitmap,
+            shapes: vec![],
+            size,
+        },
+    ] {
+        let result = run_conceal_materialize(
+            request,
+            input.source.clone(),
+            "fs",
+            mask_source,
+            Some(preset.clone()),
+            cancel.clone(),
+        );
+        let EditMaterializeResult::Ready {
+            payload: EditMaterializePayload::ConcealDisplayReady { image, .. },
+            ..
+        } = result
+        else {
+            panic!("covered pixel must produce a display result")
+        };
+        assert_eq!(&image, prepared.as_ref());
+    }
+    assert_eq!(prepared.pixels().last(), Some(&egui::Color32::BLACK));
+}
+
+#[test]
 fn local_conceal_final_and_comic_use_the_same_cumulative_cpu_chain() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
@@ -1745,6 +1808,23 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
         .filter(|row| row["kind"] == "final_prepare_registered" && row["request_id"] == b_id)
         .collect();
     assert_eq!(registrations.len(), 2);
+    for row in &registrations {
+        assert!(matches!(
+            row["texture"]["kind"].as_str(),
+            Some("Managed" | "User")
+        ));
+        assert!(row["texture"]["id"].is_u64());
+        assert!(matches!(
+            row["options"]["magnification"].as_str(),
+            Some("Linear" | "Nearest")
+        ));
+        assert!(matches!(
+            row["options"]["minification"].as_str(),
+            Some("Linear" | "Nearest")
+        ));
+        assert_eq!(row["options"]["wrap_mode"], "ClampToEdge");
+        assert!(row["options"].get("mipmap_mode").is_some());
+    }
     assert!(
         registrations
             .iter()
@@ -1785,7 +1865,23 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
     assert_eq!(disposition["reason"], "Cancelled(NextPriority)");
     assert_eq!(disposition["disposition"], "cancelled");
     assert_eq!(disposition["state"], "computing");
-    assert_eq!(disposition["composite_key"], format!("{cancelled_key:?}"));
+    assert_eq!(
+        disposition["composite_key"],
+        serde_json::json!({
+            "edit_key": disposition["edit_key"],
+            "params_hash": disposition["params_hash"],
+            "bg": cancelled_key.bg
+        })
+    );
+    assert!(
+        disposition["params_hash"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("<s "))
+    );
+    assert_ne!(
+        disposition["params_hash"],
+        serde_json::json!(cancelled_key.params_hash)
+    );
     let started = events
         .iter()
         .find(|row| row["kind"] == "final_prepare_cpu_started" && row["request_id"] == cancelled_id)
@@ -1795,11 +1891,18 @@ fn actual_b_perf_events_share_legacy_request_ids_and_record_takeover_and_cancel_
         disposition["context"], started["context"],
         "main context serial zero is valid"
     );
-    assert!(
-        disposition["edit_key"]
-            .as_str()
-            .unwrap()
-            .contains("EditResultKey")
+    assert_eq!(
+        disposition["edit_key"],
+        serde_json::json!({
+            "item_id": cancelled_key.edit_key.item_id.serial(),
+            "items_generation": cancelled_key.edit_key.items_generation,
+            "idx": cancelled_key.edit_key.idx,
+            "source_gen": cancelled_key.edit_key.source_gen,
+            "erase_mask_gen": cancelled_key.edit_key.erase_mask_gen,
+            "local_gen": cancelled_key.edit_key.local_gen,
+            "conceal_mask_gen": cancelled_key.edit_key.conceal_mask_gen,
+            "conceal_gen": cancelled_key.edit_key.conceal_gen
+        })
     );
     assert!(
         disposition["entry"]

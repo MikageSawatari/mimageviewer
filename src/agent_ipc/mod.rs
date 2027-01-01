@@ -194,17 +194,17 @@ struct LaneLog {
 }
 
 impl LaneLog {
-    fn emit(&mut self, line: String) {
+    fn emit(&mut self, line: mimageviewer_safe_log::SafeText) {
         #[cfg(test)]
-        self.lines.push(line.clone());
-        crate::logger::log(line);
+        self.lines.push(line.as_str().to_owned());
+        crate::logger::write(line);
     }
 
     fn permission(&mut self, observed: &Result<PermissionGrant, AgentError>) {
         let observed = observed.as_ref().copied().map_err(|error| error.code);
         if self.permission.as_ref() != Some(&observed) {
             self.permission = Some(observed);
-            self.emit("agent_ipc: state=permission_changed".into());
+            self.emit(crate::safe_format!("agent_ipc: state=permission_changed"));
         }
     }
 
@@ -697,19 +697,15 @@ impl Connection {
 fn record_perf(tool: &'static str, started: Instant, result: &Result<Payload, AgentError>) {
     let (count, error_kind) = result_summary(result);
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "agent_ipc",
             tool,
-            None,
-            0,
-            &[
-                ("count", serde_json::json!(count)),
-                (
-                    "duration_ms",
-                    serde_json::json!(started.elapsed().as_millis() as u64),
-                ),
-                ("error", serde_json::json!(error_kind)),
-            ],
+            seq = 0,
+            {
+                "count": count,
+                "duration_ms": started.elapsed().as_millis() as u64,
+                "error": error_kind,
+            },
         );
     }
 }
@@ -717,7 +713,7 @@ fn request_log_line(
     tool: &'static str,
     started: Instant,
     result: &Result<Payload, AgentError>,
-) -> String {
+) -> mimageviewer_safe_log::SafeText {
     let (count, error_kind) = result_summary(result);
     let outcome = match result {
         Ok(Payload::Opened(_))
@@ -728,7 +724,7 @@ fn request_log_line(
         Ok(Payload::SoundChain(Err(_))) | Err(_) => "refused",
         _ => "ok",
     };
-    format!(
+    crate::safe_format!(
         "agent_ipc: tool={tool} duration_ms={} count={count} error={error_kind} outcome={outcome}",
         started.elapsed().as_millis()
     )

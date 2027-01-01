@@ -1019,10 +1019,10 @@ pub fn clamp_dynamic_for_gpu(image: image::DynamicImage) -> image::DynamicImage 
         new_height,
         crate::fast_resize::Quality::Bilinear,
     );
-    crate::logger::log(format!(
+    crate::log!(
         "  clamp_dynamic_for_gpu: {width}x{height} → {new_width}x{new_height} (limit {CANONICAL_RASTER_MAX_LONG_EDGE}) in {:.0}ms",
         started.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
     resized
 }
 

@@ -118,6 +118,7 @@ impl PerSourceText {
     ///
     /// `combined()` は検索互換用の一時文字列なので含めず、実際に個別保存する
     /// 10 source field の総量だけを数える。
+    #[cfg(test)]
     pub(crate) fn stored_text_byte_sizes(&self) -> (usize, usize) {
         let png_prompt_bytes = self.png_prompt.len();
         let total_bytes = self.name.len()

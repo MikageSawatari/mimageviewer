@@ -29,7 +29,7 @@ impl AiFailureReport {
             owner,
             summary: format!("AI処理に失敗（{label}）・クリックでコピー"),
             body: format!(
-                "AI処理に失敗しました（{label}）。\n観測時刻: {observed_at}\nエラー番号: {code}\n画面番号 {owner} / 更新番号 {generation} / 処理番号 {job}\nページ {page}/{total} / 入力画像の寸法 {}x{}\nこの記録は処理の失敗です。異常終了やGPUの喪失を示すものではありません。\nエラーの原文は既存の詳細ログに残ります。",
+                "AI処理に失敗しました（{label}）。\n観測時刻: {observed_at}\nエラー番号: {code}\n画面番号 {owner} / 更新番号 {generation} / 処理番号 {job}\nページ {page}/{total} / 入力画像の寸法 {}x{}\nこの記録は処理の失敗です。異常終了やGPUの喪失を示すものではありません。",
                 source[0], source[1]
             ),
         }

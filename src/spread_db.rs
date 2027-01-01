@@ -201,9 +201,9 @@ impl SpreadDb {
                 {
                     return Err(migration_error);
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "spread.db migration failed; using read-only released endpoint rows: {migration_error}"
-                ));
+                );
                 Ok(db)
             }
         }

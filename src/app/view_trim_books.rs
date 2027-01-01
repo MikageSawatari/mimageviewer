@@ -15,8 +15,8 @@ use std::sync::mpsc;
 pub(crate) enum PendingViewTrimSave {
     #[default]
     None,
-    CurrentBook,
-    SourceBook {
+    PagesOnly,
+    Book {
         key: SpreadContainerKey,
         normalized_exact: String,
         state: ViewTrimBookState,
@@ -27,9 +27,9 @@ impl PendingViewTrimSave {
         !matches!(self, Self::None)
     }
 
-    pub(crate) fn source_book(key: SpreadContainerKey, state: ViewTrimBookState) -> Self {
+    pub(crate) fn book(key: SpreadContainerKey, state: ViewTrimBookState) -> Self {
         let normalized_exact = crate::path_key::normalize(&key.exact);
-        Self::SourceBook {
+        Self::Book {
             key,
             normalized_exact,
             state,
@@ -193,7 +193,7 @@ fn state_from_rows(
     pending: &PendingViewTrimSave,
     mut get: impl FnMut(&str) -> Option<ViewTrimBookState>,
 ) -> ViewTrimBookState {
-    if let PendingViewTrimSave::SourceBook {
+    if let PendingViewTrimSave::Book {
         normalized_exact,
         state,
         ..
@@ -257,7 +257,7 @@ impl App {
         }
     }
     pub(crate) fn view_trim_prepare_draft(&mut self, idx: usize) -> bool {
-        if let PendingViewTrimSave::SourceBook {
+        if let PendingViewTrimSave::Book {
             normalized_exact, ..
         } = &self.view_trim_save_pending
             && self.view_trim_editor_book_key(idx).is_none_or(|current| {
@@ -275,26 +275,51 @@ impl App {
         state: ViewTrimBookState,
         changed: bool,
     ) {
-        if self.view_trim_uses_source_books() {
-            if changed && let Some(key) = self.view_trim_source_book(idx) {
-                self.view_trim_save_pending = PendingViewTrimSave::source_book(key, state);
-            }
-        } else {
-            self.view_trim_book_preference = state.preference;
-            self.view_trim_book_settings = state.book_settings;
-            if changed {
-                self.view_trim_save_pending = PendingViewTrimSave::CurrentBook;
-            }
+        if !self.view_trim_uses_source_books() {
+            self.update_ordinary_view_trim_book_state(state);
+        }
+        if changed {
+            self.view_trim_save_pending = match self.view_trim_editor_book_key(idx) {
+                Some(key) => PendingViewTrimSave::book(key, state),
+                None => PendingViewTrimSave::PagesOnly,
+            };
         }
     }
+
+    pub(super) fn update_ordinary_view_trim_book_state(&mut self, state: ViewTrimBookState) {
+        self.view_trim_book_preference = state.preference;
+        self.view_trim_book_settings = state.book_settings;
+        if !matches!(
+            self.view_trim_save_pending,
+            PendingViewTrimSave::Book { .. }
+        ) || self.view_trim_uses_source_books()
+        {
+            return;
+        }
+        if let Some(current) = self.spread_container_key_with_fallback()
+            && let PendingViewTrimSave::Book {
+                normalized_exact,
+                state: pending_state,
+                ..
+            } = &mut self.view_trim_save_pending
+            && *normalized_exact == crate::path_key::normalize(&current.exact)
+        {
+            *pending_state = state;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_current_view_trim_pending_for_test(&mut self) {
+        self.view_trim_save_pending = match self.spread_container_key_with_fallback() {
+            Some(key) => PendingViewTrimSave::book(key, self.view_trim_current_book_state()),
+            None => PendingViewTrimSave::PagesOnly,
+        };
+    }
+
     pub(crate) fn pending_view_trim_book(&self) -> Option<(SpreadContainerKey, ViewTrimBookState)> {
         match &self.view_trim_save_pending {
-            PendingViewTrimSave::None => None,
-            PendingViewTrimSave::CurrentBook => Some((
-                self.spread_container_key_with_fallback()?,
-                self.view_trim_current_book_state(),
-            )),
-            PendingViewTrimSave::SourceBook { key, state, .. } => Some((key.clone(), *state)),
+            PendingViewTrimSave::None | PendingViewTrimSave::PagesOnly => None,
+            PendingViewTrimSave::Book { key, state, .. } => Some((key.clone(), *state)),
         }
     }
     pub(super) fn record_view_trim_source_book_identity(&self, path: &std::path::Path) {
@@ -303,10 +328,10 @@ impl App {
         };
         let cache = if crate::archive_cache::is_under_cache_root(path) {
             let Some(cache) = self.archive_cache_db.clone() else {
-                crate::logger::log(format!(
+                crate::log!(
                     "view trim: cannot record original archive identity for {}",
                     path.display()
-                ));
+                );
                 return;
             };
             Some(cache)
@@ -415,7 +440,7 @@ impl App {
                                     Ok(Err(error)) => error,
                                     _ => "worker disconnected".to_string(),
                                 };
-                                crate::logger::log(format!("view trim books: {error}"));
+                                crate::log!("view trim books: {error}");
                                 self.show_feedback_warning(
                                     "表示トリムの設定を読み込めませんでした".to_string(),
                                 );
@@ -456,7 +481,7 @@ impl App {
                 .unwrap_or_default();
             self.apply_shared_view_trim_book_state(state);
         } else {
-            self.apply_view_trim_for_key_with_pending(&key.exact, key.fallback.as_deref(), true);
+            self.apply_view_trim_for_key_with_fallback(&key.exact, key.fallback.as_deref());
         }
     }
 

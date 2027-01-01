@@ -1504,7 +1504,7 @@ impl App {
             }
         };
         if let Err(error) = selected {
-            crate::logger::log(format!("[Depth] {error}"));
+            crate::log!("[Depth] {error}");
         }
         state.advance(
             &render.device,

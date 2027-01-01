@@ -177,17 +177,16 @@ struct UploadBudget {
 impl UploadBudget {
     fn emit(&self) {
         if self.count > 0 {
-            crate::perf::event(
+            crate::perf_event!(
                 "flipbook",
                 "upload",
-                None,
-                0,
-                &[
-                    ("frame", self.frame.unwrap_or_default().into()),
-                    ("frames", self.count.into()),
-                    ("bytes", self.bytes.into()),
-                    ("ms", self.millis.into()),
-                ],
+                seq = 0,
+                {
+                    "frame": self.frame.unwrap_or_default(),
+                    "frames": self.count,
+                    "bytes": self.bytes,
+                    "ms": self.millis,
+                },
             );
         }
     }
@@ -259,19 +258,15 @@ impl App {
                 result.indices.push(idx);
             }
         }
-        crate::perf::event(
+        crate::perf_event!(
             "flipbook",
             "admission",
-            None,
-            self.input_seq,
-            &[
-                ("scanned", result.scanned.into()),
-                ("targets", result.count.into()),
-                (
-                    "ms",
-                    start.elapsed().as_secs_f64().mul_add(1000.0, 0.0).into(),
-                ),
-            ],
+            seq = self.input_seq,
+            {
+                "scanned": result.scanned,
+                "targets": result.count,
+                "ms": start.elapsed().as_secs_f64().mul_add(1000.0, 0.0),
+            },
         );
         result
     }
@@ -402,16 +397,15 @@ impl App {
             }
         };
         let now = Instant::now();
-        crate::perf::event(
+        crate::perf_event!(
             "flipbook",
             "open",
-            None,
-            self.input_seq,
-            &[
-                ("targets", specs.len().into()),
-                ("surface", serde_json::json!(surface)),
-                ("frame_texels", cap.into()),
-            ],
+            seq = self.input_seq,
+            {
+                "targets": specs.len(),
+                "surface": surface,
+                "frame_texels": cap,
+            },
         );
         ctx.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -559,13 +553,7 @@ impl App {
             self.settings.save();
         }
         session.upload.emit();
-        crate::perf::event(
-            "flipbook",
-            "close",
-            None,
-            self.input_seq,
-            &[("reason", format!("{reason:?}").into())],
-        );
+        crate::perf_event!("flipbook", "close", seq = self.input_seq, {"reason": reason});
         drop(session); // Connection cancels; neither a join nor a receive wait belongs here.
         if let Some(idx) = target {
             match reason {
@@ -598,7 +586,7 @@ impl App {
         if let Some((message, failed)) = session.0.export.as_mut().and_then(export::Operation::poll)
         {
             if failed {
-                crate::logger::log(format!("[FlipbookExport] {message}"));
+                crate::log!("[FlipbookExport] {message}");
                 self.show_feedback_error(message);
             } else {
                 self.show_feedback_toast(message);
@@ -620,7 +608,7 @@ impl App {
         let now = Instant::now();
         let failed = session.0.poll(ctx, now);
         if let Some(message) = failed.ai_error {
-            crate::logger::log(format!("flipbook: AI preparation failed: {message}"));
+            crate::log!("flipbook: AI preparation failed: {message}");
             self.show_feedback_error(format!("AI 拡大できませんでした: {message}"));
         }
         for message in failed.messages {
@@ -691,7 +679,7 @@ impl App {
         match worker::spawn(state.specs.clone(), options, ctx.clone()) {
             Ok(connection) => state.begin_preparation(ctx, purpose, started, connection),
             Err(message) => {
-                crate::logger::log(format!("flipbook: preparation failed: {message}"));
+                crate::log!("flipbook: preparation failed: {message}");
                 self.show_feedback_error(message);
                 return false;
             }
@@ -824,7 +812,7 @@ impl Session {
                     *completed += 1;
                 }
                 Ok(worker::Event::FrameFailed { index, message }) => {
-                    crate::logger::log(format!("flipbook: frame {index} failed: {message}"));
+                    crate::log!("flipbook: frame {index} failed: {message}");
                     *completed += 1;
                     *failed += 1;
                     pass[index] = PassSlot::Failed;
@@ -849,7 +837,7 @@ impl Session {
                             *slot = PassSlot::Failed;
                         }
                     }
-                    crate::logger::log("flipbook: preparation worker disconnected".to_owned());
+                    crate::log!("flipbook: preparation worker disconnected");
                 }
             }
         }
@@ -907,18 +895,14 @@ impl Session {
                     }
                 }
             }
-            crate::perf::event(
+            crate::perf_event!(
                 "flipbook",
                 "ready",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        (now.saturating_duration_since(self.opened).as_secs_f64() * 1000.0).into(),
-                    ),
-                    ("failed", failed_count.into()),
-                ],
+                seq = 0,
+                {
+                    "ms": (now.saturating_duration_since(self.opened).as_secs_f64() * 1000.0),
+                    "failed": failed_count,
+                },
             );
             if self.frames.len() < 2 {
                 result.fatal = true;

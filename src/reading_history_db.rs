@@ -415,7 +415,7 @@ impl ReadingHistoryWriter {
                 let db = match ReadingHistoryDb::open_at(path) {
                     Ok(db) => db,
                     Err(e) => {
-                        crate::logger::log(format!("reading-history writer: DB open failed: {e}"));
+                        crate::log!("reading-history writer: DB open failed: {e}");
                         return;
                     }
                 };
@@ -461,7 +461,7 @@ impl ReadingHistoryWriter {
                         }
                     };
                     if let Err(e) = result {
-                        crate::logger::log(format!("reading-history writer: write failed: {e}"));
+                        crate::log!("reading-history writer: write failed: {e}");
                     }
                     worker_pending.fetch_sub(1, Ordering::AcqRel);
                 }
@@ -473,7 +473,7 @@ impl ReadingHistoryWriter {
                 handle: Some(handle),
             }),
             Err(e) => {
-                crate::logger::log(format!("reading-history writer: thread spawn failed: {e}"));
+                crate::log!("reading-history writer: thread spawn failed: {e}");
                 None
             }
         }

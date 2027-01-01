@@ -490,18 +490,17 @@ impl<'a> MediaRequest<'a> {
 
 impl Drop for MediaRequest<'_> {
     fn drop(&mut self) {
-        crate::perf::event(
+        crate::perf_event!(
             "agent",
             "media_tags",
-            None,
-            0,
-            &[
-                ("count", self.count.into()),
-                ("cache_hits", self.hits.into()),
-                ("reads", self.opens.into()),
-                ("failed", self.failed.into()),
-                ("ms", (self.started.elapsed().as_secs_f64() * 1000.0).into()),
-            ],
+            seq = 0,
+            {
+                "count": self.count,
+                "cache_hits": self.hits,
+                "reads": self.opens,
+                "failed": self.failed,
+                "ms": (self.started.elapsed().as_secs_f64() * 1000.0),
+            },
         );
     }
 }

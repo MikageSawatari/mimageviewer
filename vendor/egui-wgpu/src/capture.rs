@@ -1,5 +1,6 @@
 use egui::ScreenshotCallback;
 use epaint::ColorImage;
+use mimageviewer_safe_log::{SafeText, safe_format};
 use std::sync::Arc;
 use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 
@@ -232,8 +233,10 @@ impl CaptureState {
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => [2, 1, 0, 3],
             _ => {
                 if crate::atlas_diag::capture_probe_active() {
-                    crate::atlas_diag::log_line(format!(
-                        "[capture-probe] wgpu_capture_image viewport={viewport_id:?} produced=false unsupported_format={format:?} callbacks={}",
+                    crate::atlas_diag::log_line(safe_format!(
+                        "[capture-probe] wgpu_capture_image viewport={} produced=false unsupported_format={} callbacks={}",
+                        capture_viewport_number(viewport_id),
+                        capture_format_name(format),
                         callbacks.len()
                     ));
                 }
@@ -246,9 +249,9 @@ impl CaptureState {
         buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
             if let Err(err) = result {
                 if crate::atlas_diag::capture_probe_active() {
-                    crate::atlas_diag::log_line(format!(
-                        "[capture-probe] wgpu_capture_image viewport={viewport_id:?} produced=false map_error={err}"
-                    ));
+                    crate::atlas_diag::log_line(safe_format!(
+                        "[capture-probe] wgpu_capture_image viewport={} produced=false map_error={err}",
+                        capture_viewport_number(viewport_id)));
                 }
                 log::error!("Failed to map buffer for reading: {err}");
                 return;
@@ -260,9 +263,9 @@ impl CaptureState {
                 Ok(range) => range,
                 Err(err) => {
                     if crate::atlas_diag::capture_probe_active() {
-                        crate::atlas_diag::log_line(format!(
-                            "[capture-probe] wgpu_capture_image viewport={viewport_id:?} produced=false mapped_range_error={err}"
-                        ));
+                        crate::atlas_diag::log_line(safe_format!(
+                            "[capture-probe] wgpu_capture_image viewport={} produced=false mapped_range_error={err}",
+                        capture_viewport_number(viewport_id)));
                     }
                     log::error!("Failed to get mapped range for reading: {err}");
                     return;
@@ -291,8 +294,9 @@ impl CaptureState {
                 callback.complete(Arc::clone(&image));
             }
             if crate::atlas_diag::capture_probe_active() {
-                crate::atlas_diag::log_line(format!(
-                    "[capture-probe] wgpu_capture_image viewport={viewport_id:?} produced=true size={}x{} callback_requests={callback_count}",
+                crate::atlas_diag::log_line(safe_format!(
+                    "[capture-probe] wgpu_capture_image viewport={} produced=true size={}x{} callback_requests={callback_count}",
+                        capture_viewport_number(viewport_id),
                     tex_extent.width, tex_extent.height
                 ));
             }
@@ -300,10 +304,36 @@ impl CaptureState {
     }
 }
 
+fn capture_viewport_number(id: Option<egui::ViewportId>) -> SafeText {
+    match id {
+        Some(id) => safe_format!("Some({})", crate::atlas_diag::viewport_number(id)),
+        None => safe_format!("None"),
+    }
+}
+
+fn capture_format_name(format: wgpu::TextureFormat) -> SafeText {
+    use wgpu::TextureFormat::*;
+    match format {
+        Rgba8Unorm => safe_format!("Rgba8Unorm"),
+        Rgba8UnormSrgb => safe_format!("Rgba8UnormSrgb"),
+        Bgra8Unorm => safe_format!("Bgra8Unorm"),
+        Bgra8UnormSrgb => safe_format!("Bgra8UnormSrgb"),
+        Rgba16Float => safe_format!("Rgba16Float"),
+        Rgb10a2Unorm => safe_format!("Rgb10a2Unorm"),
+        _ => safe_format!("{format:?}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn capture_format_diagnostic_preserves_other_known_formats() {
+        assert_eq!(capture_format_name(wgpu::TextureFormat::R8Unorm).as_str(), "R8Unorm");
+        assert_eq!(capture_format_name(wgpu::TextureFormat::Depth32Float).as_str(), "Depth32Float");
+    }
 
     #[test]
     fn capture_headless_callback_readback_preserves_rgba_and_unpads_bgra() {

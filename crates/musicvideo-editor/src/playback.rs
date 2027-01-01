@@ -169,7 +169,9 @@ impl AudioPlayer {
             let error = "音声スレッドが終了しました".to_owned();
             crate::persistence::log(
                 self.diagnostics.as_ref(),
-                format!("音楽ビデオの音声出力エラー: {error}"),
+                mimageviewer_safe_log::safe_format!(
+                    "音楽ビデオの音声出力エラー: 音声スレッドが終了しました"
+                ),
             );
             self.published.lock().unwrap().error = Some(error);
         }
@@ -297,7 +299,10 @@ where
 
     fn note_error(&mut self, error: String) {
         pause_state(&mut self.shared.lock().unwrap(), Instant::now());
-        eprintln!("音楽ビデオの音声出力エラー: {error}");
+        eprintln!(
+            "{}",
+            mimageviewer_safe_log::safe_format!("音楽ビデオの音声出力エラー: {error}")
+        );
         self.error = Some(error);
     }
 

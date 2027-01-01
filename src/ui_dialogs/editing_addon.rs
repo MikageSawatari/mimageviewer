@@ -256,9 +256,7 @@ impl App {
         // ピクセルも無効化する (mark_comic_dirty は現在ページしか落とさない、Codex P2)。
         self.invalidate_all_compare_prepared();
         self.refresh_subject_matte_path();
-        crate::logger::log(
-            "[editing pack] install 完了、フォント / 被写体マットキャッシュを無効化".to_string(),
-        );
+        crate::log!("[editing pack] install 完了、フォント / 被写体マットキャッシュを無効化");
     }
 
     /// インストールダイアログ本体。`update()` から毎フレーム呼ぶ。

@@ -367,70 +367,68 @@ pub(crate) fn inspect_for_direct_read_cancelable_traced(
     }
     let started = std::time::Instant::now();
     let archive_key = crate::path_key::normalize_keep_drive(path);
-    crate::perf::event(
+    crate::perf_event!(
         "rar",
         "inspection_begin",
-        Some(&archive_key),
-        input_seq,
-        &[("origin", serde_json::Value::from(origin.diagnostic_label()))],
+        optional_key = Some(&archive_key),
+        seq = input_seq,
+        {
+            "origin": origin.diagnostic_label(),
+        },
     );
     let (result, cache_outcome, scanned_entries) = inspect_for_direct_read_run(path, cancel);
     match cache_outcome {
-        InspectionCacheOutcome::Hit | InspectionCacheOutcome::Miss => crate::perf::event(
+        InspectionCacheOutcome::Hit | InspectionCacheOutcome::Miss => crate::perf_event!(
             "rar",
             if cache_outcome == InspectionCacheOutcome::Hit {
                 "decision_cache_hit"
             } else {
                 "decision_cache_miss"
             },
-            Some(&archive_key),
-            input_seq,
-            &[("origin", serde_json::Value::from(origin.diagnostic_label()))],
+            optional_key = Some(&archive_key),
+            seq = input_seq,
+            {
+                "origin": origin.diagnostic_label(),
+            },
         ),
         InspectionCacheOutcome::Unknown => {}
     }
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     match &result {
-        Ok(inspection) => crate::perf::event(
+        Ok(inspection) => crate::perf_event!(
             "rar",
             "inspection_end",
-            Some(&archive_key),
-            input_seq,
-            &[
-                ("origin", serde_json::Value::from(origin.diagnostic_label())),
-                ("ms", serde_json::Value::from(elapsed_ms)),
-                ("scanned_entries", serde_json::Value::from(scanned_entries)),
-                (
-                    "decision",
-                    serde_json::Value::from(inspection.decision.diagnostic_label()),
-                ),
-            ],
+            optional_key = Some(&archive_key),
+            seq = input_seq,
+            {
+                "origin": origin.diagnostic_label(),
+                "ms": elapsed_ms,
+                "scanned_entries": scanned_entries,
+                "decision": inspection.decision.diagnostic_label(),
+            },
         ),
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => crate::perf::event(
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => crate::perf_event!(
             "rar",
             "inspection_cancel",
-            Some(&archive_key),
-            input_seq,
-            &[
-                ("origin", serde_json::Value::from(origin.diagnostic_label())),
-                ("ms", serde_json::Value::from(elapsed_ms)),
-                ("scanned_entries", serde_json::Value::from(scanned_entries)),
-            ],
+            optional_key = Some(&archive_key),
+            seq = input_seq,
+            {
+                "origin": origin.diagnostic_label(),
+                "ms": elapsed_ms,
+                "scanned_entries": scanned_entries,
+            },
         ),
-        Err(error) => crate::perf::event(
+        Err(error) => crate::perf_event!(
             "rar",
             "inspection_error",
-            Some(&archive_key),
-            input_seq,
-            &[
-                ("origin", serde_json::Value::from(origin.diagnostic_label())),
-                ("ms", serde_json::Value::from(elapsed_ms)),
-                ("scanned_entries", serde_json::Value::from(scanned_entries)),
-                (
-                    "error_kind",
-                    serde_json::Value::from(format!("{:?}", error.kind())),
-                ),
-            ],
+            optional_key = Some(&archive_key),
+            seq = input_seq,
+            {
+                "origin": origin.diagnostic_label(),
+                "ms": elapsed_ms,
+                "scanned_entries": scanned_entries,
+                "error_kind": error.kind(),
+            },
         ),
     }
     result
@@ -605,42 +603,39 @@ pub(crate) fn enumerate_image_entries_detailed_traced(
     }
     let started = std::time::Instant::now();
     let archive_key = crate::path_key::normalize_keep_drive(path);
-    crate::perf::event(
+    crate::perf_event!(
         "rar",
         "image_enumeration_begin",
-        Some(&archive_key),
-        input_seq,
-        &[],
+        optional_key = Some(&archive_key),
+        seq = input_seq
     );
     let result = enumerate_image_entries_detailed(path);
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     match &result {
-        Ok(enumeration) => crate::perf::event(
-            "rar",
-            "image_enumeration_end",
-            Some(&archive_key),
-            input_seq,
-            &[
-                ("ms", serde_json::Value::from(elapsed_ms)),
-                (
-                    "image_entries",
-                    serde_json::Value::from(enumeration.entries.len()),
-                ),
-            ],
-        ),
-        Err(error) => crate::perf::event(
-            "rar",
-            "image_enumeration_error",
-            Some(&archive_key),
-            input_seq,
-            &[
-                ("ms", serde_json::Value::from(elapsed_ms)),
-                (
-                    "error_kind",
-                    serde_json::Value::from(format!("{:?}", error.kind())),
-                ),
-            ],
-        ),
+        Ok(enumeration) => {
+            crate::perf_event!(
+                "rar",
+                "image_enumeration_end",
+                optional_key = Some(&archive_key),
+                seq = input_seq,
+                {
+                    "ms": elapsed_ms,
+                    "image_entries": enumeration.entries.len(),
+                },
+            )
+        }
+        Err(error) => {
+            crate::perf_event!(
+                "rar",
+                "image_enumeration_error",
+                optional_key = Some(&archive_key),
+                seq = input_seq,
+                {
+                    "ms": elapsed_ms,
+                    "error_kind": error.kind(),
+                },
+            )
+        }
     }
     result
 }

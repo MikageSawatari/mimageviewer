@@ -2,6 +2,7 @@
 ///
 /// ログは mimageviewer.log に出力される。
 /// 書式: [経過秒数][スレッドID] メッセージ
+use mimageviewer_safe_log::{SafeText, legacy_text, safe_format};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -10,14 +11,14 @@ use std::time::Instant;
 static START: OnceLock<Instant> = OnceLock::new();
 static CONFIGURED: OnceLock<()> = OnceLock::new();
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 std::thread_local! {
     static CAPTURED_LINES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Observe existing logger messages on this test thread without replacing the
 /// process writer, changing its configuration, or collecting another test's logs.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 pub(crate) fn capture_for_test<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     struct Reset;
     impl Drop for Reset {
@@ -51,18 +52,42 @@ impl log::Log for ProductDiagnostics {
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            let line = format!(
-                "[{}] {}: {}",
-                record.level(),
-                record.target(),
-                record.args()
-            );
-            if record.level() == log::Level::Error
+            let gpu_body = if record.level() == log::Level::Error
                 && crate::gpu_startup_diagnostics::is_gpu_target(record.target())
             {
+                let mut body = String::new();
+                let _ = std::fmt::write(&mut body, *record.args());
+                let line = format!("[{}] {}: {body}", record.level(), record.target());
                 crate::gpu_startup_diagnostics::error_line(&line);
-            }
-            log(line);
+                Some(body)
+            } else {
+                None
+            };
+            let target = record.target();
+            let component = if target.starts_with("tantivy::") {
+                "tantivy"
+            } else if target == "egui_winit::pointer_input_observer::diagnostic" {
+                "egui_winit::pointer_input_observer::diagnostic"
+            } else if target == "eframe::native_window_input::diagnostic" {
+                "eframe::native_window_input::diagnostic"
+            } else if target == "egui_wgpu::surface_window_limit" {
+                "egui_wgpu::surface_window_limit"
+            } else if target == "wgpu_hal" || target.starts_with("wgpu_hal::") {
+                "wgpu_hal"
+            } else if target == "wgpu_core" || target.starts_with("wgpu_core::") {
+                "wgpu_core"
+            } else {
+                "gpu_allocator"
+            };
+            let level = record.level().as_str();
+            crate::log!(
+                "[{level}] {component}: {}",
+                match gpu_body {
+                    Some(body) if record.args().as_str().is_none() =>
+                        mimageviewer_safe_log::dependency_length(body.chars().count()),
+                    _ => mimageviewer_safe_log::dependency_message(*record.args()),
+                }
+            );
         }
     }
     fn flush(&self) {}
@@ -142,10 +167,32 @@ fn gpu_startup_fake_logger_routes_complete_lines_but_attributes_only_root_thread
     })
     .join()
     .unwrap();
+    struct Counted<'a>(&'a std::cell::Cell<usize>);
+    impl std::fmt::Display for Counted<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.set(self.0.get() + 1);
+            f.write_str("\u{79d8}\u{5bc6}")
+        }
+    }
+    let calls = std::cell::Cell::new(0);
+    let (_, lines) = capture_for_test(|| {
+        PRODUCT_DIAGNOSTICS.log(
+            &log::Record::builder()
+                .level(log::Level::Error)
+                .target("wgpu_hal")
+                .args(format_args!("{}", Counted(&calls)))
+                .build(),
+        );
+    });
+    assert_eq!(calls.get(), 1);
+    assert_eq!(lines, ["[ERROR] wgpu_hal: <v n2>"]);
     let snapshot = gpu::stop_snapshot();
     assert_eq!(
         snapshot.lines,
-        ["[ERROR] wgpu_hal: enumeration failure before device"]
+        [
+            "[ERROR] wgpu_hal: enumeration failure before device",
+            "[ERROR] wgpu_hal: \u{79d8}\u{5bc6}"
+        ]
     );
     assert!(!PRODUCT_DIAGNOSTICS.enabled(&metadata));
     gpu::begin(crate::wgpu_backend_policy::GpuBackendRequest::Auto);
@@ -207,15 +254,15 @@ impl LogRetention {
         }
     }
 
-    fn description(self) -> String {
+    fn description(self) -> SafeText {
         if let Some(env) = self.debug_env {
-            format!(
+            safe_format!(
                 "logger: debug retention mode ({}MB x{} generations) via {env}",
                 self.max_bytes / 1024 / 1024,
                 self.rotated_generations
             )
         } else {
-            format!(
+            safe_format!(
                 "logger: normal retention mode ({}MB x{} generation)",
                 self.max_bytes / 1024 / 1024,
                 self.rotated_generations
@@ -294,7 +341,9 @@ fn init_inner(file_name: &str, truncate: bool) {
     if log::set_logger(&PRODUCT_DIAGNOSTICS).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
-    log(LogRetention::from_environment().description());
+    write(crate::__log_format!(
+        LogRetention::from_environment().description()
+    ));
 }
 
 impl LogFile {
@@ -302,12 +351,11 @@ impl LogFile {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if truncate && path.exists() {
-            let mut name = path.as_os_str().to_os_string();
-            name.push(".prev");
-            let _ = std::fs::copy(path, PathBuf::from(name));
-        }
-        let file = open_log_path(path, truncate)?;
+        let file = if truncate {
+            open_truncated_log(path, true)?
+        } else {
+            open_log_path(path, false)?
+        };
         let bytes_written = if truncate { 0 } else { file.metadata()?.len() };
         Ok(Self {
             path: path.to_owned(),
@@ -317,7 +365,11 @@ impl LogFile {
             retention: LogRetention::from_environment(),
         })
     }
-    pub(crate) fn write(&mut self, line: &[u8]) -> std::io::Result<()> {
+    pub(crate) fn write(
+        &mut self,
+        line: crate::log_writer::AcceptedLine<'_>,
+    ) -> std::io::Result<()> {
+        let line = line.as_bytes();
         self.rotate_if_needed(line.len())?;
         self.file
             .as_mut()
@@ -389,15 +441,110 @@ pub(crate) fn remove_old_generation(path: &std::path::Path) -> std::io::Result<(
 }
 
 fn open_log_path(path: &std::path::Path, truncate: bool) -> std::io::Result<std::fs::File> {
+    if truncate {
+        return open_truncated_log(path, false);
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).write(true);
     allow_live_log_reading(&mut opts);
-    if truncate {
-        opts.truncate(true);
-    } else {
-        opts.append(true);
-    }
+    opts.append(true);
     opts.open(path)
+}
+
+pub(crate) fn no_follow_log_open(opts: &mut std::fs::OpenOptions) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x00200000 | 0x02000000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(any(windows, unix)))]
+    let _ = opts;
+}
+
+pub(crate) fn ordinary_single_link(file: &std::fs::File) -> std::io::Result<bool> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+            .map_err(std::io::Error::other)?;
+        Ok(info.nNumberOfLinks == 1 && info.dwFileAttributes & 0x400 == 0)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(metadata.nlink() == 1)
+    }
+    #[cfg(not(any(windows, unix)))]
+    Ok(false)
+}
+
+fn remove_log_name(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Remove a directory reparse point itself, without traversing it.
+        if std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.file_attributes() & (0x400 | 0x10) == (0x400 | 0x10))
+        {
+            return std::fs::remove_dir(path);
+        }
+    }
+    remove_old_generation(path)
+}
+
+fn open_truncated_log(
+    path: &std::path::Path,
+    keep_previous: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::io::{Seek, SeekFrom};
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true);
+    no_follow_log_open(&mut opts);
+    allow_live_log_reading(&mut opts);
+    match opts.open(path) {
+        Ok(mut file) if ordinary_single_link(&file)? => {
+            if keep_previous {
+                let mut name = path.as_os_str().to_os_string();
+                name.push(".prev");
+                let previous = PathBuf::from(name);
+                let _ = (|| -> std::io::Result<()> {
+                    remove_log_name(&previous)?;
+                    let mut copy = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(previous)?;
+                    std::io::copy(&mut file, &mut copy)?;
+                    Ok(())
+                })();
+            }
+            file.set_len(0)?;
+            file.seek(SeekFrom::Start(0))?;
+            return Ok(file);
+        }
+        Ok(file) => {
+            drop(file);
+            remove_log_name(path)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => remove_log_name(path)?,
+        Err(error) => return Err(error),
+    }
+    opts.create_new(true).open(path)
 }
 
 pub(crate) fn allow_live_log_reading(opts: &mut std::fs::OpenOptions) {
@@ -415,9 +562,42 @@ pub(crate) fn allow_live_log_reading(opts: &mut std::fs::OpenOptions) {
     let _ = opts;
 }
 
+pub fn is_enabled() -> bool {
+    #[cfg(test)]
+    if crate::log_cost_bench::discarding() || CAPTURED_LINES.with_borrow(|lines| lines.is_some()) {
+        return true;
+    }
+    crate::log_writer::is_enabled(crate::log_writer::Sink::Normal)
+}
+
 #[track_caller]
 pub fn log(msg: impl AsRef<str>) {
-    #[cfg(all(test, windows))]
+    if is_enabled() {
+        #[cfg(all(feature = "test-script", windows))]
+        if crate::log_names::directory().is_some() {
+            write(crate::__log_format!(
+                mimageviewer_safe_log::test_names::text(msg.as_ref())
+            ));
+            return;
+        }
+        write(legacy_text(
+            std::panic::Location::caller(),
+            msg.as_ref().chars().count(),
+        ));
+    }
+}
+
+/// ```compile_fail
+/// mimageviewer::logger::write(String::from("unredacted"));
+/// ```
+#[track_caller]
+pub fn write(msg: SafeText) {
+    #[cfg(test)]
+    if crate::log_cost_bench::discarding() {
+        std::hint::black_box(msg);
+        return;
+    }
+    #[cfg(test)]
     CAPTURED_LINES.with_borrow_mut(|lines| {
         if let Some(lines) = lines {
             lines.push(msg.as_ref().to_owned());
@@ -431,13 +611,12 @@ pub fn log(msg: impl AsRef<str>) {
         .map(|s| s.elapsed().as_secs_f64())
         .unwrap_or(0.0);
     let tid = current_thread_id_num().unwrap_or(0);
-    let tid_text = if tid == 0 {
-        "?".to_owned()
-    } else {
-        tid.to_string()
-    };
     publication.submit(
-        format!("[{elapsed:>8.3}s][t{tid_text:>3}] {}\n", msg.as_ref()),
+        if tid == 0 {
+            safe_format!("[{elapsed:>8.3}s][t  ?] {msg}\n")
+        } else {
+            safe_format!("[{elapsed:>8.3}s][t{tid:>3}] {msg}\n")
+        },
         elapsed,
         tid,
         std::panic::Location::caller(),
@@ -492,6 +671,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn previous_copy_is_made_from_an_ordinary_log_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mimageviewer.log");
+        let previous = directory.path().join("mimageviewer.log.prev");
+        std::fs::write(&path, "previous run").unwrap();
+        drop(LogFile::open(&path, true).unwrap());
+        assert_eq!(std::fs::read_to_string(&previous).unwrap(), "previous run");
+
+        #[cfg(windows)]
+        {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_file(&previous).unwrap();
+            let outside = directory.path().join("outside.txt");
+            std::fs::write(&outside, "private cafe 2024.jpg").unwrap();
+            match std::os::windows::fs::symlink_file(&outside, &path) {
+                Ok(()) => {}
+                // Creating a link needs a privilege that not every machine grants.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(1314) =>
+                {
+                    return;
+                }
+                Err(error) => panic!("symlink fixture: {error}"),
+            }
+            drop(LogFile::open(&path, true).unwrap());
+            assert!(!previous.exists());
+            assert_eq!(
+                std::fs::read_to_string(&outside).unwrap(),
+                "private cafe 2024.jpg"
+            );
+        }
+    }
+
+    #[test]
     fn realmachine55_pointer_diagnostics_reach_normal_sink() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -540,7 +754,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let mut state = egui_winit::State::new(
-            ctx,
+            ctx.clone(),
             egui::ViewportId::ROOT,
             &NoDisplay,
             Some(1.0),
@@ -576,14 +790,14 @@ mod tests {
             "tantivy::indexer",
             "egui_wgpu::surface_window_limit",
         ] {
-            log::info!(target: target, "rm55 filtered ordinary info {target}");
+            log::info!(target: target, "rm55 filtered ordinary info");
         }
         for target in [
             "egui_winit::pointer_input_observer::diagnostic",
             "eframe::native_window_input::diagnostic",
         ] {
-            log::warn!(target: target, "rm55 filtered diagnostic warning {target}");
-            log::debug!(target: target, "rm55 filtered diagnostic debug {target}");
+            log::warn!(target: target, "rm55 filtered diagnostic warning");
+            log::debug!(target: target, "rm55 filtered diagnostic debug");
         }
         for target in ["tantivy::indexer", "egui_wgpu::surface_window_limit"] {
             log::warn!(target: target, "rm55 retained warning {target}");
@@ -598,26 +812,51 @@ mod tests {
         assert!(crate::log_writer::shutdown_until(
             Instant::now() + std::time::Duration::from_secs(5)
         ));
-        let text = std::fs::read_to_string(directory.path().join("logs/mimageviewer.log")).unwrap();
+        let text =
+            std::fs::read_to_string(directory.path().join("logs/v2/mimageviewer.log")).unwrap();
+        let pointer_lines: Vec<_> = text
+            .lines()
+            .filter(|line| {
+                line.contains("[INFO] egui_winit::pointer_input_observer::diagnostic: <v n")
+            })
+            .collect();
+        assert_eq!(pointer_lines.len(), 2);
         for reason in ["PointerPositionUnavailable", "ObserverNotInstalled"] {
+            let expected = format!(
+                "[detached-activation] boundary=normalized_input source=ClientClick decision={reason} input=Pressed(Mouse) viewport={:?} registration={:?}",
+                egui::ViewportId::ROOT,
+                ctx.viewport_registration(egui::ViewportId::ROOT)
+            );
             assert!(
-                text.lines().any(|line| {
-                    line.contains("[INFO] egui_winit::pointer_input_observer::diagnostic:")
-                        && line.contains(&format!("decision={reason}"))
-                }),
-                "real pointer diagnostic {reason} did not reach normal sink:\n{text}"
+                pointer_lines
+                    .iter()
+                    .any(|line| line.contains(&format!("<v n{}>", expected.chars().count())))
             );
         }
+        assert!(!text.contains("decision=PointerPositionUnavailable"));
+        assert!(!text.contains("decision=ObserverNotInstalled"));
         assert!(
             text.contains(
                 "[INFO] eframe::native_window_input::diagnostic: rm55 backend diagnostic"
             )
         );
-        for target in ["tantivy::indexer", "egui_wgpu::surface_window_limit"] {
-            assert!(text.contains(&format!("[WARN] {target}: rm55 retained warning")));
-            assert!(text.contains(&format!("[ERROR] {target}: rm55 retained error")));
+        for (target, component) in [
+            ("tantivy::indexer", "tantivy"),
+            (
+                "egui_wgpu::surface_window_limit",
+                "egui_wgpu::surface_window_limit",
+            ),
+        ] {
+            assert!(text.contains(&format!(
+                "[WARN] {component}: <v n{}>",
+                format!("rm55 retained warning {target}").len()
+            )));
+            assert!(text.contains(&format!(
+                "[ERROR] {component}: <v n{}>",
+                format!("rm55 retained error {target}").len()
+            )));
         }
-        assert!(text.contains("[ERROR] wgpu_hal::dx12: rm55 retained startup error"));
+        assert!(text.contains("[ERROR] wgpu_hal: rm55 retained startup error"));
         assert!(
             !text.contains("rm55 filtered"),
             "unexpected vendor log:\n{text}"
@@ -696,14 +935,14 @@ mod tests {
         crate::log_writer::test_support::install_global(&writer);
         let enqueue = writer.pause_dequeue();
         let stalled_sink = writer.pause_write();
-        log("reach stalled write");
+        crate::log!("reach stalled write");
         drop(enqueue);
         stalled_sink.entered();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
         let producer = std::thread::spawn(move || {
             entered_tx.send(()).unwrap();
-            log("facade producer while sink is stalled");
+            crate::log!("facade producer while sink is stalled");
             for (target, level, message) in [
                 (
                     "egui_wgpu::surface_window_limit",
@@ -735,13 +974,7 @@ mod tests {
                         .build(),
                 );
             }
-            crate::perf::event(
-                "test",
-                "facade",
-                None,
-                17,
-                &[("kind", serde_json::json!("cannot_override_reserved_field"))],
-            );
+            crate::perf_event!("test", "facade", seq = 17, {"kind": "cannot_override_reserved_field"});
             flush();
             crate::perf::flush();
             finished_tx.send(()).unwrap();
@@ -756,9 +989,23 @@ mod tests {
         producer.join().unwrap();
         assert!(writer.shutdown());
         let text = std::fs::read_to_string(directory.path().join("mimageviewer.log")).unwrap();
-        assert!(text.contains("[WARN] egui_wgpu::surface_window_limit: Limiting test HWND"));
-        assert!(
-            text.contains("[ERROR] egui_wgpu::surface_window_limit: Failed to constrain test HWND")
+        assert!(text.contains(&format!(
+            "[WARN] egui_wgpu::surface_window_limit: <v n{}>",
+            "Limiting test HWND".len()
+        )));
+        assert!(text.contains(&format!(
+            "[ERROR] egui_wgpu::surface_window_limit: <v n{}>",
+            "Failed to constrain test HWND".len()
+        )));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.contains("] [WARN] ")
+                    || line.contains("] [ERROR] ")
+                    || line.contains("] [INFO] ")
+                    || line.contains("] [DEBUG] ")
+                    || line.contains("] [TRACE] "))
+                .count(),
+            2
         );
         assert!(!text.contains("unrelated renderer warning"));
         assert!(!text.contains("filtered informational message"));

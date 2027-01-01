@@ -70,6 +70,23 @@ pub(crate) enum Admission {
     Suspended(SuspensionReason),
     Closed(ClosedReason),
 }
+impl Admission {
+    fn log_reason(&self) -> &'static str {
+        match self {
+            Self::Accepting(_) => "accepting",
+            Self::Suspended(SuspensionReason::Remote) => "remote",
+            Self::Closed(reason) => match reason {
+                ClosedReason::Checking => "checking",
+                ClosedReason::NotInstalled => "not_installed",
+                ClosedReason::RemovalPending => "removal_pending",
+                ClosedReason::ModeRestricted => "mode_restricted",
+                ClosedReason::DirectMlUnavailable(_) => "directml_unavailable",
+                ClosedReason::WorkerStopped => "worker_stopped",
+                ClosedReason::Shutdown => "shutdown",
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Priority {
@@ -205,7 +222,7 @@ impl SubscriptionPriority {
     pub(crate) fn attach_page_trace(
         &self,
         idx: usize,
-        context: String,
+        context: u64,
         composite_key: String,
         items_generation: u64,
         display: bool,
@@ -226,11 +243,11 @@ impl SubscriptionPriority {
         }
     }
 
-    pub(crate) fn perf_fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+    pub(crate) fn perf_fields(&self) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
         if crate::perf::is_enabled() {
             if let Some(trace) = self.0.trace.get() {
                 let mut fields = trace.perf_fields();
-                fields.push(("priority", self.get().label().into()));
+                fields.push(("priority", crate::perf_value!(self.get().label())));
                 return fields;
             }
         }
@@ -266,7 +283,7 @@ impl SubscriptionPriority {
     pub(crate) fn record_adopted_texture(&self, texture: egui::TextureId) {
         if crate::perf::is_enabled() {
             if let Some(trace) = self.0.trace.get() {
-                trace.adopted_texture(format!("{texture:?}"));
+                trace.adopted_texture(texture);
             }
         }
     }
@@ -284,18 +301,18 @@ impl SubscriptionPriority {
             if let Some(trace) = self.0.trace.get() {
                 trace.submitted(key.hex(), request_id, coalesced, self.get().label());
             } else {
-                crate::perf::event(
+                crate::perf_event!(
                     "ai_colorize",
                     "submit",
-                    Some(&key.hex()),
-                    0,
-                    &[
-                        ("request_id", request_id.into()),
-                        ("coalesced", coalesced.into()),
-                        ("model", model.into()),
-                        ("priority", self.get().label().into()),
-                        ("display", (self.get() == Priority::Display).into()),
-                    ],
+                    optional_key = Some(&key.hex()),
+                    seq = 0,
+                    {
+                        "request_id": request_id,
+                        "coalesced": coalesced,
+                        "model": model,
+                        "priority": self.get().label(),
+                        "display": (self.get() == Priority::Display),
+                    },
                 );
             }
         }
@@ -420,10 +437,10 @@ impl TicketSlot {
                     }
                     TicketState::Cancelled(reason) => self
                         .priority
-                        .record_page_complete("cancelled", Some(&format!("{reason:?}"))),
+                        .record_page_complete("cancelled", Some(reason.log_reason())),
                     TicketState::Rejected(reason) => self
                         .priority
-                        .record_page_complete("unavailable", Some(&format!("{reason:?}"))),
+                        .record_page_complete("unavailable", Some(reason.log_reason())),
                     _ => {}
                 }
             }
@@ -1479,10 +1496,10 @@ impl Drop for WorkerExitGuard {
         };
         self.0.changed.notify_all();
         admission_event(self.0.model_id(), &admission, revision, cancelled);
-        crate::logger::log(format!(
+        crate::log!(
             "[AI colorize] worker stopped (panic={})",
             std::thread::panicking()
-        ));
+        );
         publish_cancelled(slots, &admission);
     }
 }
@@ -1618,9 +1635,9 @@ fn cancelled(shared: &Shared, id: u64) -> bool {
 }
 
 fn cache_event_for(
-    model: &str,
+    model: &'static str,
     key: AiColorizeKey,
-    source: &str,
+    source: &'static str,
     request_id: u64,
     priority: Option<&SubscriptionPriority>,
 ) {
@@ -1629,10 +1646,16 @@ fn cache_event_for(
             .map(SubscriptionPriority::perf_fields)
             .unwrap_or_default();
         fields.retain(|(name, _)| *name != "request_id");
-        fields.push(("request_id", request_id.into()));
-        fields.push(("source", source.into()));
-        fields.push(("model", model.into()));
-        crate::perf::event("ai_colorize", "cache", Some(&key.hex()), 0, &fields);
+        fields.push(("request_id", crate::perf_value!(request_id)));
+        fields.push(("source", crate::perf_value!(source)));
+        fields.push(("model", crate::perf_value!(model)));
+        crate::perf_event!(
+            "ai_colorize",
+            "cache",
+            optional_key = Some(&key.hex()),
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(fields)
+        );
     }
 }
 
@@ -1640,17 +1663,17 @@ fn admission_event(model: &str, admission: &Admission, revision: u64, cancelled:
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "ai_colorize",
         "admission",
-        None,
-        0,
-        &[
-            ("model", model.into()),
-            ("state", format!("{admission:?}").into()),
-            ("revision", revision.into()),
-            ("cancelled", cancelled.into()),
-        ],
+        seq = 0,
+        {
+            "model": model,
+            "state": admission,
+            "reason": admission.log_reason(),
+            "revision": revision,
+            "cancelled": cancelled,
+        },
     );
 }
 
@@ -1724,15 +1747,14 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                                 super::telemetry::emit,
                             );
                         }
-                        crate::perf::event(
+                        crate::perf_event!(
                             "ai_colorize",
                             "session_release",
-                            None,
-                            0,
-                            &[
-                                ("reason", reason.into()),
-                                ("model", shared.model_id().into()),
-                            ],
+                            seq = 0,
+                            {
+                                "reason": reason,
+                                "model": shared.model_id(),
+                            },
                         );
                     }
                     state.loaded_sessions = None;
@@ -1744,10 +1766,10 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                         "idle_timeout" => Some("idle_60sec"),
                         _ => None,
                     } {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] idle release: reason={reason} models=[{}] external=0 trt_worker=false",
                             shared.model_id()
-                        ));
+                        );
                     }
                     state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 }
@@ -1864,21 +1886,18 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 let load = runner.load_sessions(&model_dir);
                 drop(loading);
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "ai_colorize",
                         "session_load",
-                        Some(&request.key.hex()),
-                        0,
-                        &[
-                            ("request_id", request.id.into()),
-                            ("ms", (load_started.elapsed().as_secs_f64() * 1000.0).into()),
-                            ("success", load.is_ok().into()),
-                            (
-                                "includes_warmup",
-                                (shared.kind == AiColorizeInputKind::Sana).into(),
-                            ),
-                            ("model", shared.model_id().into()),
-                        ],
+                        optional_key = Some(&request.key.hex()),
+                        seq = 0,
+                        {
+                            "request_id": request.id,
+                            "ms": (load_started.elapsed().as_secs_f64() * 1000.0),
+                            "success": load.is_ok(),
+                            "includes_warmup": (shared.kind == AiColorizeInputKind::Sana),
+                            "model": shared.model_id(),
+                        },
                     );
                 }
                 match load {
@@ -1895,9 +1914,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                         })
                     }
                     Err(SessionLoadError::DirectMlUnavailable(reason)) => {
-                        crate::logger::log(format!(
-                            "[AI colorize] DirectML session load failed: {reason}"
-                        ));
+                        crate::log!("[AI colorize] DirectML session load failed: {reason}");
                         provider_failure = Some(reason);
                     }
                     Err(SessionLoadError::Failed(reason)) => model_failure = Some(reason),
@@ -1935,9 +1952,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                 // changed during inference. Release before resolving RunStop.
                 if device_lost {
                     runner.release_sessions();
-                    crate::logger::log(
-                        "[AI colorize] device lost during inference: sessions released",
-                    );
+                    crate::log!("[AI colorize] device lost during inference: sessions released");
                 }
                 inference_ms = finished_at.duration_since(started).as_secs_f64() * 1000.0;
                 result.map_err(|error| error.reason)
@@ -1946,24 +1961,24 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         if inferred && crate::perf::is_enabled() {
             let (full, skipped) = inference_steps;
             let (queued_display, queued_background) = queued_counts.unwrap_or_default();
-            crate::perf::event(
+            crate::perf_event!(
                 "ai_colorize",
                 "infer",
-                Some(&request.key.hex()),
-                0,
-                &[
-                    ("w", request.input.w.into()),
-                    ("h", request.input.h.into()),
-                    ("model", shared.model_id().into()),
-                    ("full_steps", full.into()),
-                    ("skipped_steps", skipped.into()),
-                    ("ms", inference_ms.into()),
-                    ("priority", priority.label().into()),
-                    ("display", (priority == Priority::Display).into()),
-                    ("request_id", request.id.into()),
-                    ("queued_display", queued_display.into()),
-                    ("queued_background", queued_background.into()),
-                ],
+                optional_key = Some(&request.key.hex()),
+                seq = 0,
+                {
+                    "w": request.input.w,
+                    "h": request.input.h,
+                    "model": shared.model_id(),
+                    "full_steps": full,
+                    "skipped_steps": skipped,
+                    "ms": inference_ms,
+                    "priority": priority.label(),
+                    "display": (priority == Priority::Display),
+                    "request_id": request.id,
+                    "queued_display": queued_display,
+                    "queued_background": queued_background,
+                },
             );
         }
         diagnostic_stage(JobStage::ResultWaiting, inferred, backend);
@@ -2006,7 +2021,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                     }
                     Ok(None) => None, // No subscribers is cancellation, never failure.
                     Err(reason) => {
-                        crate::logger::log(format!("[AI colorize] inference failed: {reason}"));
+                        crate::log!("[AI colorize] inference failed: {reason}");
                         state.failed.insert(request.key, reason.clone());
                         Some(TicketState::Failed(reason))
                     }

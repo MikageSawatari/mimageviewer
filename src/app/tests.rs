@@ -11568,13 +11568,15 @@ fn update_perf_timer_does_not_read_clock_or_cycles_when_disabled() {
 
 #[test]
 fn update_perf_cycle_event_fields_pair_with_wall_clock_fields() {
-    let cycle_fields = UpdatePerfBreakdown::EVENT_FIELDS.map(|(field, _)| {
-        format!(
+    let cycle_fields = UpdatePerfBreakdown::EVENT_FIELDS.map(|(field, cycle_field, _)| {
+        let expected = format!(
             "{}_cycles",
             field
                 .strip_suffix("_ms")
                 .expect("wall-clock field must end in _ms")
-        )
+        );
+        assert_eq!(cycle_field, expected);
+        cycle_field
     });
 
     assert_eq!(cycle_fields.len(), UPDATE_PERF_STAGE_COUNT);
@@ -12224,6 +12226,68 @@ fn metadata_panel_page_star_records_undo_and_ctrl_z_restores_previous_rating() {
     assert_eq!(app.rating_cache.get(&0), Some(&2));
     assert_eq!(app.meta_undo.undo_len(), 0);
     assert_eq!(app.meta_undo.redo_len(), 1);
+}
+
+/// Called only by the isolated real-writer privacy test.
+pub(crate) fn privacy_app_navigation_and_tag_undo(folder: &Path, image: &Path, tag: &str) {
+    let mut app = phase_c_support::setup_app_with_fresh_data_dir();
+    app.load_folder(folder.to_owned());
+    let key = crate::tags_db::item_key_for_path(image);
+    let idx = app
+        .items
+        .iter()
+        .position(|item| matches!(item, GridItem::Image(path) if crate::tags_db::item_key_for_path(path) == key))
+        .expect("fixture image adopted by the real folder loader");
+    let target = app.tag_target_for_path(image.to_owned(), false);
+    let settle = |app: &mut App| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.poll_tag_write_results();
+            if !app.tag_writer_has_unpublished_jobs() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tag worker did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    app.request_tag_add_for_targets(tag, vec![target], ActionSurface::MainWindow);
+    settle(&mut app);
+    assert_eq!(
+        crate::tags_db::TagsDb::open()
+            .unwrap()
+            .get_item_tags(&key)
+            .len(),
+        1
+    );
+    assert_eq!(app.meta_undo.undo_len(), 1);
+    app.apply_meta_undo();
+    settle(&mut app);
+    assert!(
+        crate::tags_db::TagsDb::open()
+            .unwrap()
+            .get_item_tags(&key)
+            .is_empty()
+    );
+    assert_eq!(app.meta_undo.redo_len(), 1);
+
+    #[cfg(windows)]
+    {
+        app.fullscreen_idx = Some(idx);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.fs_viewport_output = Some(crate::app::ShownViewportOutput::Standalone {
+            owner: app.projected_viewer_context_id(),
+            generation: app.fs_viewport_generation,
+            recreate_after_hide: false,
+        });
+        app.toggle_detached_viewer_mode();
+        assert!(app.settings.detached_viewer_enabled);
+        assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+    }
+    #[cfg(not(windows))]
+    let _ = idx;
 }
 
 #[test]
@@ -13486,7 +13550,19 @@ impl App {
         settings: crate::settings::Settings,
         ai_runtime: AiRuntimeFixture,
     ) -> Self {
-        let app = App::new_from_settings(settings);
+        Self::from_settings_with_load_meta_for_test(
+            settings,
+            crate::settings::SettingsLoadMeta::default(),
+            ai_runtime,
+        )
+    }
+
+    pub(crate) fn from_settings_with_load_meta_for_test(
+        settings: crate::settings::Settings,
+        load_meta: crate::settings::SettingsLoadMeta,
+        ai_runtime: AiRuntimeFixture,
+    ) -> Self {
+        let app = App::new_from_settings_with_load_meta(settings, load_meta);
         ai_runtime.configure(&app);
         app
     }
@@ -43703,7 +43779,7 @@ mod favorite_adjustment_defaults_tests {
             )
             .unwrap();
         app.view_trim_book_preference = P::FollowGlobal;
-        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+        app.mark_current_view_trim_pending_for_test();
         let pending = app.take_pending_view_trim_transfer().unwrap();
         assert_eq!(
             pending
@@ -43794,7 +43870,8 @@ mod favorite_adjustment_defaults_tests {
         // 保存した手動余白も、FollowGlobal への切替で保持する。
         app.view_trim_book_settings.single.left = 0.08;
         app.view_trim_book_settings.spread_linked.outer = 0.06;
-        app.persist_current_view_trim_book_state();
+        app.mark_current_view_trim_pending_for_test();
+        app.persist_pending_view_trim_state();
         let book = app.view_trim_book_settings;
         select_mode(&mut app, "全体設定に従う（現在: トリムなし）");
         let ViewTrimBookLoad::Stored(inherited, _) = app
@@ -57893,7 +57970,11 @@ mod favorite_adjustment_defaults_tests {
         app.show_delete_confirm = true;
         app.delete_targets =
             vec![DeleteTarget::from_grid_item(&GridItem::Image("C:/pics/old.jpg".into())).unwrap()];
-        app.delete_confirm_label = Some("old label".to_owned());
+        app.delete_confirm_stage = Some(
+            crate::ui_dialogs::context_menu::DeleteConfirmStage::ask_with_label_for_test(
+                "old label".to_owned(),
+            ),
+        );
 
         app.request_delete_confirm(vec![
             DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap(),
@@ -57905,7 +57986,7 @@ mod favorite_adjustment_defaults_tests {
             vec![DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap()]
         );
         assert!(
-            app.delete_confirm_label.is_none(),
+            app.delete_confirm_stage.is_none(),
             "new delete targets must force the warning label to be recomputed"
         );
     }
@@ -114978,7 +115059,7 @@ fn continuous_reanchor_preserves_pointer_panels_and_page_trim_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(first, page_override);
-    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    app.mark_current_view_trim_pending_for_test();
     app.fs_vertical_scroll = 125.0;
 
     app.reanchor_continuous_reading_viewer(
@@ -115040,7 +115121,7 @@ fn file_change_persists_trim_when_panel_is_hidden_and_keeps_page_override() {
             ..Default::default()
         });
     app.view_trim_page_overrides.insert(idx, page_override);
-    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    app.mark_current_view_trim_pending_for_test();
 
     app.reset_fs_side_panel_runtime_for_file_change();
 

@@ -135,9 +135,7 @@ impl App {
     ) {
         let result = self.install_detached_window_seed(id, linked, seed);
         if let Err(error) = result {
-            crate::logger::log(format!(
-                "detached_creation_contract_mismatch error={error:?}"
-            ));
+            crate::log!("detached_creation_contract_mismatch error={error:?}");
             debug_assert!(false, "detached creation contract mismatch: {error:?}");
         }
     }
@@ -268,7 +266,7 @@ impl App {
                     hwnd,
                     slot,
                     ctx,
-                    "browser open refusal",
+                    "browser_open_refusal",
                 );
                 if state == crate::window_activation::ActivationState::TrayHidden {
                     self.sync_after_restore(ctx);
@@ -292,7 +290,7 @@ impl App {
                 hwnd,
                 slot,
                 ctx,
-                "browser overlay",
+                "browser_overlay",
                 MainRestorePolicy::PreserveForeground,
             );
         }

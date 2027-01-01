@@ -861,9 +861,7 @@ impl crate::app::App {
                         })
                     }
                     None => {
-                        crate::logger::log(
-                            "stack deletion: retained projection could not be prepared",
-                        );
+                        crate::log!("stack deletion: retained projection could not be prepared");
                         self.show_feedback_warning("スタックの保存情報を読み取れませんでした。最新の情報に更新してください".into());
                         // There is no accepted aggregate to expose. Keep the survivor flat
                         // order until the ordinary deferred reload prepares a new list.
@@ -1086,9 +1084,7 @@ impl crate::app::App {
                         )
                     }
                     Err(error) => {
-                        crate::logger::log(format!(
-                            "stack script failed (async), fallback to builtin: {error}"
-                        ));
+                        crate::log!("stack script failed (async), fallback to builtin: {error}");
                         let groups = if worker_source.group_per_parent {
                             let keys = crate::filename_stack::parent_scoped_group_keys(
                                 &media,
@@ -1432,7 +1428,7 @@ impl crate::app::App {
             Ok(Some(ready)) => ready,
             outcome => {
                 if let Err(error) = outcome {
-                    crate::logger::log(format!("stack grouping failed: {error}"));
+                    crate::log!("stack grouping failed: {error}");
                 }
                 self.schedule_stack_retry(
                     ctx,
@@ -1465,7 +1461,7 @@ impl crate::app::App {
         if !valid {
             let failed = read.result.is_err();
             if let Err(problem) = &read.result {
-                crate::logger::log(format!("stack prepare failed: {problem}"));
+                crate::log!("stack prepare failed: {problem}");
             }
             self.schedule_stack_retry(
                 ctx,
@@ -1793,7 +1789,7 @@ impl crate::app::App {
         .into_iter()
         .flatten()
         {
-            crate::logger::log(format!("stack view prepare failed: {error}"));
+            crate::log!("stack view prepare failed: {error}");
         }
         self.schedule_stack_retry(
             ctx,

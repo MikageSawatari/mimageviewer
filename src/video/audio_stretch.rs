@@ -325,24 +325,17 @@ impl TimeStretcher {
         let output_latency_samples = self.inner.output_latency();
 
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "audio",
                 "stretch",
-                None,
-                0,
-                &[
-                    ("speed", serde_json::Value::from(speed)),
-                    ("input_frames", serde_json::Value::from(input_frames as i64)),
-                    (
-                        "output_frames",
-                        serde_json::Value::from(output_frames as i64),
-                    ),
-                    (
-                        "output_latency_samples",
-                        serde_json::Value::from(output_latency_samples as i64),
-                    ),
-                    ("process_ms", serde_json::Value::from(stretch_ms)),
-                ],
+                seq = 0,
+                {
+                    "speed": speed,
+                    "input_frames": input_frames as i64,
+                    "output_frames": output_frames as i64,
+                    "output_latency_samples": output_latency_samples as i64,
+                    "process_ms": stretch_ms,
+                },
             );
         }
 

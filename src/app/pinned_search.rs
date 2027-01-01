@@ -1049,7 +1049,7 @@ impl App {
             self.search_history_departure_hold = Some((kind, text.to_owned()));
         }
         if !self.settings.save_checked() {
-            crate::logger::log("[search_input_history] entry deletion could not be saved");
+            crate::log!("[search_input_history] entry deletion could not be saved");
             self.show_feedback_warning("検索欄の入力履歴の削除を保存できませんでした".into());
         }
     }

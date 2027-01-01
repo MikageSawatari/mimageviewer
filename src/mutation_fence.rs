@@ -49,7 +49,7 @@ pub(crate) fn begin_with_releases(folders: &[PathBuf], release: impl FnOnce()) -
         .filter_map(|folder| {
             let key = key(folder);
             if key.is_none() {
-                crate::logger::log(format!("mutation_fence: cannot spell folder {folder:?}"));
+                crate::log!("mutation_fence: cannot spell folder {folder:?}");
             }
             key
         })

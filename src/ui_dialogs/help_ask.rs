@@ -252,7 +252,7 @@ impl crate::app::App {
         window.input_context = Some(ctx.clone());
         if !window.poll() {
             self.help_ask.take();
-            crate::logger::log("help: session disconnected");
+            crate::log!("help: session disconnected");
             self.show_feedback_toast(
                 "マニュアルの検索を続けられませんでした。窓を開き直してください".into(),
             );
