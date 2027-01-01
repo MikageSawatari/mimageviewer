@@ -1259,7 +1259,7 @@ fn section1182_any_tag_refresh_keeps_checks_until_ai_listing_is_adopted() {
     let automatic = app.auto_tag_listing_key(1).unwrap();
     let loses_match = app.auto_tag_listing_key(2).unwrap();
     app.tags_db
-        .as_ref()
+        .as_mut()
         .unwrap()
         .set_item_tags(&manual, ["manual"], crate::tags_db::source::EDIT)
         .unwrap();
