@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -1585,7 +1585,7 @@
    ]
   },
   "faq.html#data": {
-   "hash": "f232d650ebc1c684",
+   "hash": "7b3a6d1193884399",
    "aliases": [
     "オフライン PC で AI モデルを使いたいけど、どうやって導入すればいい？",
     "PC 間で AI モデルをコピーして使いたいんだけど、どこに保存すればいい？",
@@ -1605,7 +1605,7 @@
    ]
   },
   "faq.html#features": {
-   "hash": "7b365e0623a45778",
+   "hash": "b5bbbc39f42e8c37",
    "aliases": [
     "AI アップスケールでレトロ CG を見たい",
     "ZIP 変換して画像をフルスクリーンで見たい",
@@ -1705,13 +1705,13 @@
    ]
   },
   "formats.html#editor-files": {
-   "hash": "9ceebd5932bbfd44",
+   "hash": "a523598be28fa78c",
    "aliases": [
-    "PSD ファイルを開きたいけど、追加ソフト入れなくていい？",
-    "CLIP STUDIO PAINT の作品、mIV で見たいんだけど",
-    "縮小版しか出ない、元の大きさで見たい",
-    "同じ名前の画像が混在して、どれが先か分からない",
-    "ZIP に入ってる画像は、mIV で直接開ける？"
+    "PSD ファイルを開く方法が知りたい",
+    "縮小版しか表示されないのはなぜ？",
+    "同じ名前の画像で優先順位を変えたい",
+    "CLIP STUDIO PAINT の作品が見たい",
+    "PSD ファイルをどこで探すか"
    ]
   },
   "formats.html#export-formats": {
@@ -2693,13 +2693,13 @@
    ]
   },
   "index.html#0": {
-   "hash": "a38d873e0d253be6",
+   "hash": "6929dfcb20d82697",
    "aliases": [
     "画像を右クリックしてメニューを開けない",
     "動画の再生速度を変えたい",
-    "3D 表示で立体的に動かしたい",
-    "お気に入りを検索して見たい",
-    "スクリプトで自動実行したい"
+    "3D 写真の動きを調整したい",
+    "お気に入りを検索したい",
+    "フォルダを整理したい"
    ]
   },
   "index.html#ask-manual": {
@@ -3261,17 +3261,17 @@
    ]
   },
   "music.html#controls": {
-   "hash": "30e24696a02feb03",
+   "hash": "c3d1b89879bc6ead",
    "aliases": [
-    "再生ボタンが押しても動きません",
-    "音量を上げたいのに効かない",
-    "曲の先頭に飛ばしたい",
-    "再生速度を 2 倍にしたい",
-    "音声だけ聞きたい"
+    "再生ボタンを押しても音が鳴らない",
+    "音量を上げても音が小さすぎる",
+    "再生速度を 1.5 倍にしたい",
+    "曲の途中まで飛ばしたい",
+    "ミュート状態から再生したい"
    ]
   },
   "music.html#layout": {
-   "hash": "152184aae53453e3",
+   "hash": "8ccee02fe84d50c3",
    "aliases": [
     "波形の表示範囲を狭くしたい",
     "再生位置をシークバーで動かしたい",
@@ -3299,6 +3299,16 @@
     "再生順を変えたい"
    ]
   },
+  "music.html#part-volume": {
+   "hash": "006c5ab2629a115f",
+   "aliases": [
+    "歌の音量だけ調整したい",
+    "楽器の練習モードが知りたい",
+    "パートごとの音量分け方教えて",
+    "黄色いつまみって何？",
+    "M と S ボタンは誰に使うの？"
+   ]
+  },
   "music.html#rating": {
    "hash": "1a60575cf262930f",
    "aliases": [
@@ -3310,13 +3320,13 @@
    ]
   },
   "music.html#settings": {
-   "hash": "714c472a751e78d8",
+   "hash": "c56151fee1c1a386",
    "aliases": [
-    "曲の音量がバラバラで聞きにくい",
-    "測定中なのに矢印が動かない",
-    "音量を合わせる設定が見つからない",
-    "測定中に別の曲を測るとどうなる？",
-    "続きから再生したいけど設定がわからない"
+    "曲の音量がバラバラで聞き取りにくい",
+    "静かな部分も聞こえるようにしたい",
+    "音量の自動調整をオフにしたい",
+    "測定中に別の曲が始まっちゃった",
+    "音量の調整が画面外でできない"
    ]
   },
   "music.html#vst3": {
@@ -3585,13 +3595,13 @@
    ]
   },
   "remote.html#cannot": {
-   "hash": "4f93c981b83aa312",
+   "hash": "884ca896ad472228",
    "aliases": [
-    "リモートから EPUB を変換したいけどできない",
-    "ファイルをコピーや削除したいけどできない",
-    "リモートでタグ付けしたいけどできない",
-    "共有フォルダをそのまま開きたいけどできない",
-    "画像を編集したいけどできない"
+    "リモートで EPUB を変換したいけどできない",
+    "ファイルの削除や名前変更がリモートではできない",
+    "リモートでタグ付けや外したいができない",
+    "共有フォルダをそのままリモートで開こうとするとできない",
+    "リモートで画像を消しゴムで消したいができない"
    ]
   },
   "remote.html#connect": {
@@ -3933,7 +3943,7 @@
    ]
   },
   "settings.html#data-paths": {
-   "hash": "3c7073e89618a60f",
+   "hash": "b4cec36da8fbe938",
    "aliases": [
     "画像の回転角度が保存されない",
     "付箋の位置がリセットされてしまう",
@@ -4083,13 +4093,13 @@
    ]
   },
   "settings.html#menu-items": {
-   "hash": "2968df506ef35898",
+   "hash": "9316317f2c3b3c4e",
    "aliases": [
     "画面が小さくて見にくいので倍率を変えたい",
-    "画像の並び順を自分で並べ替えて保存したい",
-    "サムネイルの縦横比を自動で変えてくれる機能がある",
-    "設定メニューからチェックを入れると画面が最前面になる",
-    "表示されるサムネイルの列数を増やしたい"
+    "画像の並び順を自分で動かしたい",
+    "サムネイルの並びが乱れて戻したい",
+    "画像の縦横比に合わせてグリッドを変えたい",
+    "常に一番前に表示させたい"
    ]
   },
   "settings.html#menu-layout": {
@@ -4160,6 +4170,26 @@
     "にしたい",
     "画像が横にスライドして入れ替わる設定は？",
     "紙をめくる演出で余白が黒くなるのはなぜ？"
+   ]
+  },
+  "settings.html#part-volume-addon": {
+   "hash": "4c08a37af5e0a379",
+   "aliases": [
+    "曲の歌と伴奏を分けて再生したい",
+    "PC のメモリ不足で音が切れる",
+    "分音モデルをダウンロードする方法",
+    "保存した分音データを消したい",
+    "歌だけと 4 パートの違いが知りたい"
+   ]
+  },
+  "settings.html#part-volume-cache": {
+   "hash": "bc0d5314945ddf95",
+   "aliases": [
+    "再生時に音の分岐がうまくいかない",
+    "曲の分岐数が増えすぎて容量が足りなくなる",
+    "使っていない古い分岐を消したい",
+    "容量の上限を大きくしたい",
+    "分岐した音の削除方法がわからない"
    ]
   },
   "settings.html#playback-resume": {
@@ -4363,23 +4393,23 @@
    ]
   },
   "settings.html#ui-theme": {
-   "hash": "385f5c903858f11a",
+   "hash": "91f0f1ff140f49e5",
    "aliases": [
     "画像の白黒漫画を AI で着色したい",
-    "画面の文字が暗くて見にくい",
+    "画面の文字が暗くて見えない",
     "アプリのアイコン色を変えたい",
-    "動画のノイズを除去したい",
-    "画像を拡大して見たい"
+    "動画のノイズを消したい",
+    "画像を大きく見たい"
    ]
   },
   "settings.html#video-settings": {
-   "hash": "e29d7d251d5398f8",
+   "hash": "459ef9e5ee6087fa",
    "aliases": [
-    "音が出ない",
-    "スピーカーが選べない",
-    "音量が調整できない",
-    "アプリを閉じても消えない",
-    "再生速度を変えたい"
+    "再生音声を特定のスピーカーに送りたい",
+    "音楽と動画の音声を別々に聞きたい",
+    "特定のスピーカーで音を出したい",
+    "音質を調整したい",
+    "音が出ない"
    ]
   },
   "settings.html#vst3": {
@@ -4473,7 +4503,7 @@
    ]
   },
   "shortcuts.html#fullscreen": {
-   "hash": "162ccebcf0ee0c89",
+   "hash": "bde1cf7fd76758ad",
    "aliases": [
     "画像を全画面で見る方法がわかりません",
     "ページ一覧を開いてからどうすればいいか",
@@ -4503,13 +4533,13 @@
    ]
   },
   "shortcuts.html#media-speed": {
-   "hash": "587137ec4538f790",
+   "hash": "4207f6f0ad5732fb",
    "aliases": [
-    "再生速度を上げたいけどキーがわからない",
-    "動画の倍速を下げたい",
-    "再生速度を元に戻したい",
-    "好きな速度で順送りしたい",
-    "速度ボタンの使い方がわからない"
+    "再生速度を上げる方法が知りたい",
+    "動画の速度を少しだけ上げる",
+    "再生速度を戻す方法がわからない",
+    "速度を順に切り替える手順",
+    "再生速度を調整したい"
    ]
   },
   "shortcuts.html#ref-board": {
@@ -12740,13 +12770,13 @@
    ]
   },
   "tut-music.html#3": {
-   "hash": "1ee8dd5cc56f53ba",
+   "hash": "2f873b7fed8a06ac",
    "aliases": [
     "再生ボタンを押しても音が鳴らない",
     "波形をクリックしても位置が変わらない",
     "音量を上げても音が小さく聞こえる",
-    "次へ進むキーを押しても曲が変わらない",
-    "ミュートを切っても音が消えている"
+    "曲の途中まで飛ばしたいけどできない",
+    "歌の練習で楽器音を消したい"
    ]
   },
   "tut-navigation.html#0": {
@@ -12787,6 +12817,56 @@
     "お気に入り登録で開く方法",
     "画像をフルスクリーン表示したい",
     "親フォルダに戻るキーは？"
+   ]
+  },
+  "tut-practice.html#0": {
+   "hash": "819b29655d89a775",
+   "aliases": [
+    "曲の音だけ消して練習したい",
+    "耳コピする時に必要な手順が知りたい",
+    "歌だけを残して弾きたい",
+    "速度を落として練習したい",
+    "GPU が必要かどうか知りたい"
+   ]
+  },
+  "tut-practice.html#1": {
+   "hash": "8419b09c022c95b0",
+   "aliases": [
+    "伴奏だけ残して歌いたい",
+    "歌の音だけ消したい",
+    "ドラムだけ鳴らしたい",
+    "耳コピしたい",
+    "自分のパートだけ聴きたい"
+   ]
+  },
+  "tut-practice.html#2": {
+   "hash": "9d7cc68a20b6d394",
+   "aliases": [
+    "区間を繰り返したい",
+    "練習したい",
+    "A-B ボタンを押す",
+    "区間を消したい",
+    "練習の区間を直す"
+   ]
+  },
+  "tut-practice.html#3": {
+   "hash": "e952c2161c1e555c",
+   "aliases": [
+    "速度を遅くしたい",
+    "弾ける速さにしたい",
+    "音の高さが変わるの？",
+    "つまみで調整したい",
+    "0.05 刻みで変えたい"
+   ]
+  },
+  "tut-practice.html#4": {
+   "hash": "b63bb301d813896c",
+   "aliases": [
+    "弾けるようになったら、元の速さに戻したい",
+    "消したパートの音、もう一度聴き比べたい",
+    "操作をキーで割り当てて、楽にしたい",
+    "分けた音の残響や音色の変化、気になる",
+    "長い曲の音量調整、面倒くさい"
    ]
   },
   "tut-rating.html#0": {
@@ -13432,7 +13512,7 @@
    ]
   },
   "tut-video.html#2": {
-   "hash": "2bb9d73cefcb4b56",
+   "hash": "11c1d496ab464f2d",
    "aliases": [
     "動画の再生と一時停止が切れない",
     "進めたり戻ったりしたいけどキーが効かない",
@@ -13442,13 +13522,13 @@
    ]
   },
   "tut-video.html#3": {
-   "hash": "9617dab1b933baa5",
+   "hash": "ead5099277081984",
    "aliases": [
-    "再生速度を上げたい",
-    "動画を繰り返したい",
-    "次へ自動で進みたい",
-    "声が荒くならないようにしたい",
-    "動画の順番を戻したい"
+    "再生速度を早めたい",
+    "音声が変質しない再生したい",
+    "ループ再生の設定方法",
+    "動画の続きから再生したい",
+    "フォルダ内の動画を順に流したい"
    ]
   },
   "tut-video.html#4": {
@@ -13512,13 +13592,13 @@
    ]
   },
   "tutorial.html#5": {
-   "hash": "8b4d059949b57e83",
+   "hash": "2f3ccc8a5262da9d",
    "aliases": [
-    "動画の再生画面を隠したい",
-    "音楽の波形表示が見たい",
-    "動画の倍速再生がしたい",
-    "動画の一時停止で音だけ聞きたい",
-    "動画のブックマークがしたい"
+    "動画の再生速度を変えたい",
+    "映像だけ見たい",
+    "音楽の波形が見たい",
+    "歌を消して練習したい",
+    "動画の特定の場所へ飛ばしたい"
    ]
   },
   "tutorial.html#6": {
@@ -13542,13 +13622,13 @@
    ]
   },
   "video.html#audio": {
-   "hash": "97e5e4b80fc2de86",
+   "hash": "885048064698bd4c",
    "aliases": [
-    "再生音声が小さくて聞こえない",
-    "音声をミュートしたい",
+    "再生音の大きさを変えたい",
+    "動画の音声を消したい",
     "再生速度を早めたい",
-    "再生速度を遅くしたい",
-    "再生速度を元に戻したい"
+    "再生速度を戻したい",
+    "音の割れを防ぎたい"
    ]
   },
   "video.html#loop": {
@@ -13582,7 +13662,7 @@
    ]
   },
   "video.html#playback": {
-   "hash": "8ae53d1710f2ea0c",
+   "hash": "2eb076686a2181bc",
    "aliases": [
     "フルスクリーンで動画再生したい",
     "カクつく動画もスムーズに再生したい",
