@@ -456,7 +456,7 @@ impl App {
                 .unwrap_or_default();
             self.apply_shared_view_trim_book_state(state);
         } else {
-            self.apply_view_trim_for_key_with_pending(&key.exact, key.fallback.as_deref(), true);
+            self.apply_view_trim_for_key_with_fallback(&key.exact, key.fallback.as_deref());
         }
     }
 
