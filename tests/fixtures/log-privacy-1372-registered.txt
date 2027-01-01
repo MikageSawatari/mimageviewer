@@ -704,6 +704,7 @@ register_words!(crate::ui_dialogs::preferences::PreferencesPage {
     crate::ui_dialogs::preferences::PreferencesPage::DepthAddon => "DepthAddon",
     crate::ui_dialogs::preferences::PreferencesPage::MangaAddon => "MangaAddon",
     crate::ui_dialogs::preferences::PreferencesPage::SanaColorizeAddon => "SanaColorizeAddon",
+    crate::ui_dialogs::preferences::PreferencesPage::StemAddon => "StemAddon",
     crate::ui_dialogs::preferences::PreferencesPage::Cache => "Cache",
     crate::ui_dialogs::preferences::PreferencesPage::Folder => "Folder",
     crate::ui_dialogs::preferences::PreferencesPage::Book => "Book",
