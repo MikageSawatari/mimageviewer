@@ -158,17 +158,40 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v6" aria-controls="v6" data-major="v6"><span class="ver-tab-name">v6</span><span class="ver-tab-count">11 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v6" aria-controls="v6" data-major="v6"><span class="ver-tab-name">v6</span><span class="ver-tab-count">12 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">21 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">105 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">106 版</span></button>
     </div>
 
     <section class="ver-group" id="v6">
+      <h2 id="v6.11.0">v6.11.0 <span class="ver-date">2027-01-02</span></h2>
+
+      <ul>
+        <li><strong>曲や動画の音を歌と楽器に分けて、音量を別々に変えられるようにしました。</strong> 再生中に下のバーの「Part」を押します。「歌だけ」は歌とそれ以外に、「4 パート」は歌・ドラム・ベース・その他に分けます。歌や自分のパートを消して、練習に使えます。最初に追加モデルの取得が必要です。専用メモリが「歌だけ」は 4 GB 以上、「4 パート」は 16 GB 以上の GPU で使えます。</li>
+        <li><strong>Photoshop（PSD・PSB）、CLIP STUDIO PAINT（.clip）、Krita（.kra）、OpenRaster（.ora）のファイルを表示できるようにしました。</strong> 追加のソフトは要りません。ファイルに保存されている完成の絵を表示します。レイヤーごとの表示はできません。小さい絵しか保存されていないときは、その絵を出して「縮小版を表示中」と表示します。同じ名前の PNG や JPEG などがあるときは、最初の設定では PNG や JPEG のほうを表示し、PSD などは隠します。</li>
+        <li><strong>音量ノーマライズで、静かな所を持ち上げられるようにしました。</strong> クラシックなど、強弱の大きい曲が聴き取りやすくなります。下のバーの「Norm」を押し、「静かな所を持ち上げる」のつまみで強さを選びます。最初は「なし」です。</li>
+        <li>動画と音楽の再生速度を、0.05 倍刻みで変えられるようにしました。速度のボタンを押すと、つまみが出ます。音楽の下のバーで変えた速度も、次の再生や再起動の後に引き継ぎます。</li>
+        <li>速度を 0.05 倍ずつ変える操作と、音量ノーマライズ・パート別の音量をオン・オフする操作を、キーやマウスなどに割り当てられるようにしました。最初は割り当てがありません。</li>
+        <li>下のバーの「Norm」を押すと、オンになって小窓が開くようにしました。オフにするには、小窓のチェックを外します。動画の「Norm」を右クリックしてオフにする操作は無くなりました。</li>
+        <li>まとめて削除するとき、合計がごみ箱に入る大きさを超える場合は、完全に削除される可能性があることを先に知らせるようにしました。フォルダを含むときと 101 件以上のときは、削除を始める前に大きさを調べます。</li>
+        <li>ごみ箱に入らない大きなファイルの削除で、Windows の警告に「いいえ」と答えても、同じ警告が繰り返し出ることがある問題を修正しました。</li>
+        <li>「複数ウィンドウ」をオンにしているとき、ページの並べ替えや非表示などを保存した本をエクスプローラーなどから開くと、mIV が強制終了することがある問題を修正しました。</li>
+        <li>隠蔽加工や文字の編集の途中で mIV を終了しても、それまでの編集が保存されるようにしました。</li>
+        <li>PDF や EPUB のページを拡大して隠蔽加工をかけた後、普段の大きさで編集画面を開いて閉じると、細い塗りの一部が消えることがある問題を修正しました。縮めて表示・書き出しするときも、細い塗りが抜けなくなりました。保存済みの隠蔽加工も、隠れる範囲の縁がわずかに広く見えることがあります。</li>
+        <li>空き時間の用意で、GPU の状態を一度読み取れなかっただけで「GPU の状態を確認できません」と表示され、約 1 分待つことがある問題を修正しました。</li>
+        <li>設定ファイルを読めずに既定の設定で起動したとき、お気に入りごとの補正の標準と表示の状態が消える問題を修正しました。</li>
+        <li>別のウィンドウで本の表示トリムを変えた直後に同じ本を開くと、変える前の余白で表示され、そのまま編集すると新しい設定が元に戻ることがある問題を修正しました。</li>
+        <li>ZIP の中の本で表示トリムの余白のスライダーを動かしている間に次の本へ移ると、変えた余白が元の本ではなく次の本に保存されることがある問題を修正しました。</li>
+        <li>絞り込みの結果から外れて見えなくなった項目のチェックが、並べ替えやコレクションの再読み込みの後も残り、削除・移動・コピーなどの対象になることがある問題を修正しました。</li>
+        <li>スタック用のスクリプトの <code>print</code>・<code>debug</code> の出力を、専用のファイルに書くようにしました。</li>
+        <li>不具合の報告に使うログに、ファイルやフォルダの名前を書かないようにしました。以前の版のログは、更新後に起動したときに自動で削除します。</li>
+      </ul>
+
       <h2 id="v6.10.0">v6.10.0 <span class="ver-date">2026-12-31</span></h2>
 
       <ul>
