@@ -1299,7 +1299,13 @@ fn trim1396_06_ordinary_book_open_preserves_other_window_queued_save() {
         }
     }
 
-    for (zip, reset) in [(false, false), (true, false), (false, true)] {
+    let reset = ViewTrimBookState::default();
+    for (zip, previous, saved) in [
+        (false, manual(0.20), manual(0.17)),
+        (true, manual(0.20), manual(0.17)),
+        (false, manual(0.20), reset),
+        (false, reset, reset),
+    ] {
         let mut f = Fixture::new();
         f.app.settings.auto_fullscreen_zip_pdf = false;
         f.app.settings.auto_fullscreen_image_folders = false;
@@ -1323,11 +1329,6 @@ fn trim1396_06_ordinary_book_open_preserves_other_window_queued_save() {
                 app.spread_container_key_with_fallback().unwrap()
             })
             .unwrap();
-        let (previous, saved) = if reset {
-            (ViewTrimBookState::default(), ViewTrimBookState::default())
-        } else {
-            (manual(0.20), manual(0.17))
-        };
         f.seed(&key.exact, key.fallback.as_deref(), previous);
         let (entered, release) = f.service.hold_worker_for_test();
         entered.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -1348,8 +1349,11 @@ fn trim1396_06_ordinary_book_open_preserves_other_window_queued_save() {
             .unwrap()
             .load_book_preference_with_fallback(&key.exact, key.fallback.as_deref());
         assert_eq!(stored.state_or_default(), previous);
-        assert_eq!(stored.allows_legacy_margin_fit_migration(), reset);
-        if reset {
+        assert_eq!(
+            stored.allows_legacy_margin_fit_migration(),
+            previous == reset
+        );
+        if saved == reset {
             // Without the queued reset the missing DB row would migrate to Auto.
             f.app.settings.fullscreen_fit_mode = crate::settings::FullscreenFitMode::MarginFit;
             f.app.settings.margin_fit_enabled = true;
