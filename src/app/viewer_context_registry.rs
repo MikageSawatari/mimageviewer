@@ -6246,6 +6246,16 @@ impl App {
         detached.page_alone_preferences = self.page_alone_preferences;
         detached.spread_shift = self.spread_shift.fork_accepted();
         detached.book_composition = self.book_composition.clone();
+        // The materialized fork copies the accepted rows and page identities as
+        // a unit, but allocates a new generation for its independent owner.
+        // Rebase only an accepted projection that actually owns those rows.
+        if let super::book_composition_runtime::ViewerBookComposition::Accepted {
+            generation, ..
+        } = &mut detached.book_composition
+            && *generation == detached.items_generation
+        {
+            *generation = items_generation;
+        }
         detached.composition_editor = Default::default();
         detached.book_composition_permission = self.book_composition_permission.clone();
         detached.reading_flow = self.reading_flow;
