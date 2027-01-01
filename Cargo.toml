@@ -245,6 +245,12 @@ bench = false
 required-features = ["dev-tools"]
 
 [[bin]]
+name = "compare_editor_files"
+path = "src/bin/compare_editor_files.rs"
+bench = false
+required-features = ["dev-tools"]
+
+[[bin]]
 name = "gen_bucket_figures"
 path = "src/bin/gen_bucket_figures.rs"
 test = false

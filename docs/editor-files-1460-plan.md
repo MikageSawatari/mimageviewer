@@ -246,6 +246,8 @@ psd.rs    clip.rs    zip_based.rs (kra / ora)
 
 **自分で作ったファイルでは、本物のソフトが書くファイルとの違いは分からない。** 取り込みの前に、利用者が持っている PSD / .clip (と、できれば Krita で保存した .kra) で、実機の確認を 1 回お願いする。特に CMYK の色、透明の縁、.clip の知らせ。
 
+見比べの道具 (開発用、製品には入らない): `scripts/compare-editor-files.ps1`。Photoshop に見本と正解の PNG を作らせ、内蔵の読み取りの画素と比べる。`-AllowPhotoshop` を付けない限り Photoshop は起動しない。`compare_editor_files survey <フォルダ>` は、手元のファイルの種類・時間・縮小版かどうかを、ファイル名を出さずに表にする。
+
 実装の独立レビューは GPT-6.3 Astra / high で 1 回。
 
 ## 10. 画像だけのフォルダを読む時の決定

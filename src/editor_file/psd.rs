@@ -11,23 +11,23 @@ const JPEG_EDGE: u32 = 2048;
 const MAX_CHANNELS: u16 = 56;
 
 #[derive(Clone, Copy)]
-struct Resource {
+pub(super) struct Resource {
     pos: u64,
     len: u64,
 }
-struct Header {
-    dims: [u32; 2],
-    version: u16,
-    channels: u16,
-    depth: u16,
-    mode: u16,
-    len: u64,
-    composite: u64,
-    real: bool,
-    alpha: bool,
+pub(super) struct Header {
+    pub(super) dims: [u32; 2],
+    pub(super) version: u16,
+    pub(super) channels: u16,
+    pub(super) depth: u16,
+    pub(super) mode: u16,
+    pub(super) len: u64,
+    pub(super) composite: u64,
+    pub(super) real: bool,
+    pub(super) alpha: bool,
     palette: Option<[u8; 768]>,
-    transparent: Option<u16>,
-    icc: Option<Resource>,
+    pub(super) transparent: Option<u16>,
+    pub(super) icc: Option<Resource>,
     thumb: Option<(Resource, bool)>,
 }
 fn length(r: &mut impl Read, version: u16) -> Result<u64> {
@@ -37,7 +37,7 @@ fn length(r: &mut impl Read, version: u16) -> Result<u64> {
         be32(r).map(u64::from)
     }
 }
-fn header(
+pub(super) fn header(
     r: &mut (impl Read + Seek),
     composite: bool,
     cancel: Option<&AtomicBool>,

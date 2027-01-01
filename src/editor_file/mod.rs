@@ -1,5 +1,7 @@
 //! Read-only composite extraction. Every reader is positioned at the start on entry.
 mod clip;
+#[cfg(feature = "dev-tools")]
+pub mod inspect;
 mod psd;
 mod zip_based;
 

@@ -203,6 +203,20 @@ fn original(db: &Connection) -> Option<[u32; 2]> {
         .all(|n| n.is_finite() && *n > 0. && *n <= 300_000.)
         .then(|| dims.map(|n| n as u32))
 }
+/// Development survey only: canvas width, height, unit, resolution and the
+/// size of the embedded database.
+#[cfg(feature = "dev-tools")]
+pub(super) fn canvas_fields(r: &mut (impl Read + Seek)) -> Result<((f64, f64, i32, f64), u64)> {
+    r.rewind()?;
+    let (pos, size) = sql_chunk(r, None)?;
+    let db = db(r, pos, size, None)?;
+    let fields = db.query_row(
+        "SELECT CanvasWidth, CanvasHeight, CanvasUnit, CanvasResolution FROM main.Canvas LIMIT 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    Ok((fields, size))
+}
 fn with_preview<T>(db: &Connection, run: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
     let names = columns(db, "CanvasPreview")?;
     let mut sql = String::from("SELECT ");
