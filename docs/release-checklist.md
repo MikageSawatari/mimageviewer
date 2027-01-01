@@ -1081,7 +1081,10 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
   `LICENSE` (1,213 bytes) / `NOTICE` (1,386 bytes) / `stem-vocal-model-index.json` (724 bytes)。GitHub 側の digest が手元と一致し、
   公開した場所から 4 点を取り直して `--verify-assets` が通ったことを統括が確認済み (12-31 10:34)。
   重みの許諾の根拠が、配布元のページの「license: mit」の 1 行だけであることは、了承の前に統括が利用者へ伝えた。
-- **4 パートは未公開。公開の前に、統括が利用者に確かめる。**
+- **4 パートも公開済み (2027-01-01、利用者の了承「公開してよい」を得て統括が実施)**: https://github.com/MikageSawatari/mimageviewer/releases/tag/stem-four-model-v1
+  (target `13876fd37`)。資産 5 点: `stem_fission_v1_small_fp16.onnx` (909,972,511 bytes、SHA-256 `4f1baa6320dd…2d82265a`) /
+  `LICENSE` (1,109 bytes) / `LICENSE_PupuM2D` (1,098 bytes) / `NOTICE` (1,645 bytes) / `stem-four-model-index.json` (938 bytes)。
+  GitHub 側の大きさと digest が手元の 5 点と一致することを、統括と担当がそれぞれ見た。
 - 公開済みのタグ・資産は上書きも削除もしない。直す時は新しいタグ (`…-v2`) にし、`src/stem_addon.rs`・`src/addon.rs` の固定値も合わせる。
 
 本体に「パート別の音量」を入れて出す前に、選べる分け方のモデルを取得できる状態にしておく。
