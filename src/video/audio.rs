@@ -2812,9 +2812,7 @@ fn run_pump(
                         .table
                         .fail_if_current(raw.stream_index, &failed)
                     {
-                        crate::logger::log(
-                            "audio-pump: stem decode failed; continuing original audio",
-                        );
+                        crate::log!("audio-pump: stem decode failed; continuing original audio");
                     }
                 }
                 #[cfg(all(test, windows))]

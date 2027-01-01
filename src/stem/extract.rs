@@ -302,10 +302,10 @@ pub(super) fn extract(
     }
     extractor.flush(cancel, &mut sink)?;
     if extractor.skipped > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "[stem] skipped {} audio packets or frames",
             extractor.skipped
-        ));
+        );
     }
     check_cancel(cancel)?;
     extractor.origin.ok_or(StemError::NoAudio)

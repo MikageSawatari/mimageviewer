@@ -6,7 +6,7 @@ use ort::{session::Session, value::Tensor};
 
 use super::{StemError, StemMode};
 use crate::ai::runtime::{
-    directml::{self, DirectMlOnlyError, DirectMlSessionLogs},
+    directml::{self, DirectMlOnlyError},
     sana_ort_environment,
 };
 
@@ -94,12 +94,8 @@ impl StemModel for FourPartModel {
 fn load_session(path: &Path) -> Result<Session, StemError> {
     let result = (|| {
         let environment = sana_ort_environment().map_err(|_| StemError::GpuUnavailable)?;
-        directml::create_session_directml_only_typed(
-            environment,
-            path,
-            DirectMlSessionLogs::Redacted,
-        )
-        .map_err(|error| match error {
+        directml::create_session_directml_only_typed(environment, path).map_err(|error| match error
+        {
             DirectMlOnlyError::Provider(_) => StemError::GpuUnavailable,
             DirectMlOnlyError::Model(_) => StemError::Model,
         })

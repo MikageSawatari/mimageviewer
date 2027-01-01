@@ -419,7 +419,7 @@ impl StemSetup {
                     }) {
                     Ok(_) => Phase::OpeningFolder(rx),
                     Err(error) => {
-                        crate::logger::log(format!("[Stem addon] start open folder: {error}"));
+                        crate::log!("[Stem addon] start open folder: {error}");
                         Phase::Error(error.to_string())
                     }
                 }
@@ -458,14 +458,14 @@ impl StemSetup {
             Some(AddonEvent::Cancelled) if running => self.dialog = Some((kind, Phase::Cancelled)),
             Some(AddonEvent::Removed) if running => self.dialog = None,
             Some(AddonEvent::Error { message }) => {
-                crate::logger::log(format!("[Stem addon] {message}"));
+                crate::log!("[Stem addon] {message}");
                 if running || self.dialog.is_none() {
                     self.dialog = Some((kind, Phase::Error(message)));
                 }
             }
             Some(AddonEvent::StatusChanged) => {
                 if let AddonStatus::Corrupt(message) = self.model(kind).owner.status() {
-                    crate::logger::log(format!("[Stem addon] {message}"));
+                    crate::log!("[Stem addon] {message}");
                 }
             }
             _ => {}
@@ -482,11 +482,11 @@ impl StemSetup {
             match rx.try_recv() {
                 Ok(Ok(())) => self.dialog = None,
                 Ok(Err(error)) => {
-                    crate::logger::log(format!("[Stem addon] open folder: {error}"));
+                    crate::log!("[Stem addon] open folder: {error}");
                     self.dialog = Some((*kind, Phase::Error(error)));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    crate::logger::log("[Stem addon] open folder worker stopped");
+                    crate::log!("[Stem addon] open folder worker stopped");
                     self.dialog = Some((*kind, Phase::Error("フォルダを開けませんでした".into())))
                 }
                 Err(mpsc::TryRecvError::Empty) => {
@@ -628,7 +628,7 @@ impl App {
                 phase = match addon.start_install(gpu) {
                     Ok(()) => Phase::Running(Some(origin)),
                     Err(error) => {
-                        crate::logger::log(format!("[Stem addon] {error}"));
+                        crate::log!("[Stem addon] {error}");
                         Phase::Error(error)
                     }
                 };
@@ -637,7 +637,7 @@ impl App {
                 phase = match addon.owner.start_remove() {
                     Ok(()) => Phase::Running(None),
                     Err(error) => {
-                        crate::logger::log(format!("[Stem addon] {error}"));
+                        crate::log!("[Stem addon] {error}");
                         Phase::Error(error)
                     }
                 };

@@ -66,6 +66,17 @@ impl StemError {
     pub(crate) fn other(message: &'static str) -> Self {
         Self::Other(message.into())
     }
+
+    pub(crate) fn log_detail(&self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::Cancelled => crate::safe_format!("Cancelled"),
+            Self::NoAudio => crate::safe_format!("NoAudio"),
+            Self::TooLong => crate::safe_format!("TooLong"),
+            Self::GpuUnavailable => crate::safe_format!("GpuUnavailable"),
+            Self::Model => crate::safe_format!("Model"),
+            Self::Other(detail) => crate::safe_format!("Other detail={detail}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -96,7 +107,7 @@ pub(crate) fn ffmpeg_error(error: ffmpeg_the_third::Error) -> StemError {
 
 fn log_error(error: &StemError) {
     if !matches!(error, StemError::Cancelled) {
-        crate::logger::log(format!("[stem] {error:?}"));
+        crate::log!("[stem] {}", error.log_detail());
     }
 }
 

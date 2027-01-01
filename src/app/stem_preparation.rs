@@ -698,7 +698,7 @@ impl App {
         let (work, failed_to_start) = match self.stem_control.worker.start(request) {
             Ok(work) => (work, false),
             Err(error) => {
-                crate::logger::log(format!("stem worker start failed: {error:?}"));
+                crate::log!("stem worker start failed: {}", error.log_detail());
                 let (tx, rx) = mpsc::channel();
                 let _ = tx.send((0, Err(error)));
                 (

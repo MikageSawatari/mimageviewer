@@ -1044,11 +1044,9 @@ pub(crate) fn create_session_directml_only(
     environment: &Environment,
     path: &Path,
 ) -> Result<Session, AiError> {
-    create_session_directml_only_typed(environment, path, DirectMlSessionLogs::Standard).map_err(
-        |error| match error {
-            DirectMlOnlyError::Provider(error) | DirectMlOnlyError::Model(error) => error,
-        },
-    )
+    create_session_directml_only_typed(environment, path).map_err(|error| match error {
+        DirectMlOnlyError::Provider(error) | DirectMlOnlyError::Model(error) => error,
+    })
 }
 
 /// Preserve the distinction at the session-creation boundary: an unusable
@@ -1060,20 +1058,11 @@ pub(crate) enum DirectMlOnlyError {
     Model(AiError),
 }
 
-/// Session diagnostics may contain paths supplied by the caller. Stem
-/// separation uses the redacted policy for all messages from its session.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DirectMlSessionLogs {
-    Standard,
-    Redacted,
-}
-
 pub(crate) fn create_session_directml_only_typed(
     environment: &Environment,
     path: &Path,
-    logs: DirectMlSessionLogs,
 ) -> Result<Session, DirectMlOnlyError> {
-    create_session_directml_only_inner(environment, path, None, logs)
+    create_session_directml_only_profiled(environment, path, None)
 }
 
 /// Explicit CPU execution for Light V6. This is a construction choice, never
@@ -1137,20 +1126,6 @@ pub(crate) fn create_session_directml_only_profiled(
     path: &Path,
     profile_prefix: Option<&Path>,
 ) -> Result<Session, DirectMlOnlyError> {
-    create_session_directml_only_inner(
-        environment,
-        path,
-        profile_prefix,
-        DirectMlSessionLogs::Standard,
-    )
-}
-
-fn create_session_directml_only_inner(
-    environment: &Environment,
-    path: &Path,
-    profile_prefix: Option<&Path>,
-    logs: DirectMlSessionLogs,
-) -> Result<Session, DirectMlOnlyError> {
     let observed = std::cell::Cell::new(Target::Default);
     let result = create_without_cpu_fallback(
         selected_device_id(),
@@ -1161,17 +1136,7 @@ fn create_session_directml_only_inner(
                     .with_profiling(prefix)
                     .map_err(|e| AiError::ort_status(&e, format!("Sana profiling: {e}")))?;
             }
-            if logs == DirectMlSessionLogs::Redacted {
-                builder = builder
-                    .with_logger(std::sync::Arc::new(|level, _, _, _, _| {
-                        if level >= ort::logging::LogLevel::Warning {
-                            crate::logger::log(format!("[stem] ORT diagnostic: {level:?}"));
-                        }
-                    }))
-                    .map_err(|e| AiError::ort_status(&e, "stem session logger".into()))?
-                    .with_log_level(ort::logging::LogLevel::Warning)
-                    .map_err(|e| AiError::ort_status(&e, "stem session log level".into()))?;
-            } else if std::env::var_os("MIV_SANA_PLACEMENT_LOG").as_deref()
+            if std::env::var_os("MIV_SANA_PLACEMENT_LOG").as_deref()
                 == Some(std::ffi::OsStr::new("1"))
             {
                 let id = path

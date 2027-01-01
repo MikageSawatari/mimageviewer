@@ -311,10 +311,11 @@ impl App {
                 PreparationStep::Stem(_) => self.finish_stem_preparation(preparation, reason),
             }
         } else {
-            crate::logger::log(format!(
-                "playback preparation owner discarded: {:?} idx={} reason={reason:?}",
-                preparation.owner_context_id, preparation.fs_idx
-            ));
+            crate::log!(
+                "playback preparation owner discarded: context={} idx={} reason={reason:?}",
+                preparation.owner_context_id.serial(),
+                preparation.fs_idx
+            );
         }
         #[cfg(not(windows))]
         let _ = reason;
@@ -429,7 +430,7 @@ impl App {
                 match db.upsert(path, stream, &measured) {
                     Ok(scanned_at) => scanned_at,
                     Err(error) => {
-                        crate::logger::log(format!("normalize measurement save failed: {error}"));
+                        crate::log!("normalize measurement save failed: {error}");
                         None
                     }
                 }

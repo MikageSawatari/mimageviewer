@@ -155,11 +155,7 @@ impl SanaSessions {
                     Some(&prefix),
                 )
             } else {
-                crate::ai::runtime::directml::create_session_directml_only_typed(
-                    environment,
-                    path,
-                    crate::ai::runtime::directml::DirectMlSessionLogs::Standard,
-                )
+                crate::ai::runtime::directml::create_session_directml_only_typed(environment, path)
             }
             .map_err(SessionLoadError::from);
             crate::log!(

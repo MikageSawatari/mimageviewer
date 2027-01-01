@@ -2072,7 +2072,7 @@ impl App {
         use crate::app::normalize::RangeFillOutcome;
         use crate::video::normalize_gain::TrackRange;
         if let RangeFillOutcome::Failed(error) = &outcome {
-            crate::logger::log(format!("normalize range_fill failed: {error}"));
+            crate::log!("normalize range_fill failed: {error}");
         }
         if request.owner_context_id != self.projected_viewer_context_id() {
             return;
@@ -9056,7 +9056,7 @@ impl App {
             }),
         });
         if let Some(error) = error {
-            crate::logger::log(format!("normalize-scan thread spawn failed: {error}"));
+            crate::log!("normalize-scan thread spawn failed: {error}");
             self.finish_preparation(PreparationFinishReason::Failed("spawn_error"));
         } else {
             self.normalize_ui_states.insert(
@@ -9092,7 +9092,7 @@ impl App {
                 Ok(NormalizeMessage::Done(result)) => PreparationFinishReason::Done(result),
                 Ok(NormalizeMessage::Cancelled) => PreparationFinishReason::Failed("cancelled"),
                 Ok(NormalizeMessage::Error(message)) => {
-                    crate::logger::log(format!("normalize-scan error: {message}"));
+                    crate::log!("normalize-scan error: {message}");
                     PreparationFinishReason::Failed("error")
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -9106,7 +9106,7 @@ impl App {
                     PreparationFinishReason::StemDone(key, data)
                 }
                 Ok((id, Err(error))) if id == job.work.id => {
-                    crate::logger::log(format!("stem preparation failed: {error:?}"));
+                    crate::log!("stem preparation failed: {}", error.log_detail());
                     PreparationFinishReason::StemFailed(match error {
                         crate::stem::StemError::TooLong => {
                             crate::video::stem_source::StemOriginalReason::Unavailable
