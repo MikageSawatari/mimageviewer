@@ -1390,7 +1390,7 @@ mod tests {
         app.items = vec![GridItem::Image(folder.join("0001.jpg"))];
         app.view_trim_page_overrides.insert(0, Default::default());
         app.view_trim_dirty_page_overrides.insert(0);
-        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+        app.mark_current_view_trim_pending_for_test();
         let blocked = app.tmp.path().join("not-a-directory");
         std::fs::write(&blocked, b"blocked").unwrap();
         app.rename_migration_data_dir_override = Some(blocked);

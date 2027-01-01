@@ -782,7 +782,7 @@ fn still_left_lock_resize_or_f11_suppression_finishes_pending_edits_at_render_bo
             true,
             false,
         );
-        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+        app.mark_current_view_trim_pending_for_test();
         assert!(app.adjustment_drag_session.is_some());
         assert!(app.adjustment_dragging);
         app.viewer_presentation = ViewerPresentation::Fullscreen;
