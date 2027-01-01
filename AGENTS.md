@@ -1,9 +1,9 @@
 # mimageviewer - Codex Instructions
 
 This file is the compact entry point for Codex (and other agents that read
-`AGENTS.md`, such as the Antigravity CLI). `CLAUDE.md` contains the broader
-project context and operational notes; read only the sections relevant to the
-current task instead of treating the whole file as always-active guidance.
+`AGENTS.md`, such as the Antigravity CLI). `CLAUDE.md` is the ClaudeCode entry
+point: a short summary plus the tables of documents to read per area and per
+task. The full rules live in `docs/`; read the documents that match the task.
 Keep this file under 23,000 bytes as checked out (CRLF): the Antigravity CLI
 truncates rule files past about 24,000 bytes (`docs/agy-cli-usage.md`). Move
 detail into linked documents instead of growing it.
@@ -20,76 +20,41 @@ detail into linked documents instead of growing it.
 
 ## Model Roles And Coordination
 
-- Default development roles (2026-09-23 decision, implementer model updated 2026-12-29):
-  ClaudeCode Opus 5.6 / `high` leads overall management, design, task assignment,
-  and acceptance; Codex `gpt-6.2-sol` / `high` implements and tests; a separate
-  `gpt-6.3-astra` / `high` reviewer independently checks design and implementation
-  (user decision 2026-12-16 after a 3-case Sol/Astra comparison; before that the
-  reviewer was `gpt-6.1-sol` / `xhigh`).
-  (Before 2026-09-30 both used `gpt-6-sol` / `xhigh`; rationale in CLAUDE.md
-  "開発・公開担当とレビューの既定".) Opus verifies findings and acceptance
-  evidence; its own review does not replace the independent reviewer. Later
-  explicit user instructions override these defaults.
-- Every first independent implementation review of Codex work also gets a read-only agy third opinion run in parallel by the implementation owner (user decision 2026-12-15); it never replaces the Astra review. See `docs/agy-cli-usage.md` (実装レビューに毎回付ける第 3 の意見).
-- From 2026-12-24 (user decision 2026-12-23, usage saving) Astra reviews are limited
-  to important changes, with normally one re-review; other changes are reviewed by a
-  separate Sol / `xhigh` plus agy. Scope and acceptance rules:
-  `docs/codex-cli-usage.md` (Astra のレビューを絞る).
-- Use `gpt-6-astra` / `medium` only for bounded second opinions on difficult
-  structural designs, unresolved root causes, or material disagreements between
-  the design lead and reviewer. State the unresolved question and provide the
-  relevant code, findings, and evidence. Astra is not a standing coordinator or
-  an automatic extra review gate. Do not automatically raise Opus above `high`
-  or Astra above `medium`, or substitute Fable, during this usage-saving trial.
-- Release preparation and publishing remain led by ClaudeCode Opus 5.6 / `high`
-  (the 2026-09-09 split): changelog/version updates through distribution builds,
-  signing, GitHub Release, website updates, and distribution-channel submissions.
-  See [the release handoff](docs/release-operations.md#開発と公開の担当・引き継ぎ).
-  Routine release operations need no Codex coordinator, subagent team, or
-  automatic Codex review; Opus follows the release gates and user approvals,
-  reusing valid development evidence. Product-code fixes, dependency upgrades,
-  and build/signing/deployment logic changes found during release work return
-  to the development workflow; routine version, changelog, and release-metadata
-  edits stay with the release lead.
-- This policy authorizes bounded subagents for substantial implementation and
-  independent review. Handle simple questions and minor documentation changes
-  locally; do not create a team solely to satisfy the role table.
-- Codex implementation/review tasks execute bounded handoffs from the design
-  lead; do not create an additional Astra parent solely to coordinate them.
-  When substantial work is delegated inside Codex, use the implementer/reviewer settings above
-  and keep implementation and independent review in separate contexts.
-- Instructions do not change the running model; the user selects the parent in
-  the GUI. Use explicit model/effort overrides where supported, with a bounded
-  handoff rather than full-history inheritance. Report a mismatch or unavailable
-  override without claiming it is active; do not silently change personal
-  config or substitute a more expensive model.
-- At a role change, finish the current safe checkpoint and hand off the diff,
-  rationale, open findings, and valid verification evidence. Reconfigure the
-  reviewer if supported, otherwise use a new one with the requested settings.
-  Do not repeat completed work or keep assigning work to the old role.
-- The design lead defines scope, invariants, acceptance criteria, and file
-  ownership once per coherent chunk. Implementers verify key premises and make
-  routine decisions within that scope; report contradictions, scope changes, and
-  blockers. One writer owns each shared file. Do not require approval for every
-  small edit.
-- Review important ownership/asynchronous/multi-window designs before substantial
-  implementation, and review coherent changes at completion. Check the design
-  itself, not just compliance with the brief. Follow-up review focuses on
-  findings and their affected paths; broaden when new evidence warrants it. Do
-  not waive important defects or cap necessary correction rounds.
-- Keep internal messages to decisions, material discoveries, blockers, handoffs,
-  and completion; no repeated status queries or unchanged acknowledgements;
-  continue useful independent work or wait. Keep user-facing progress updates.
-- Assign verification ownership and reuse valid results under
-  [the build/test policy](docs/development-build-and-test.md#検証の担当と結果の再利用).
-  Required regression/full gates, verification builds, interactive approval,
-  real-data protection, and feature preservation remain mandatory.
-- Historical ClaudeCode design/acceptance and Codex implementation/review duties
-  map to the roles above (also for explicit Codex-led tasks: the requested lead
-  and independent reviewer; do not infer an Astra coordinator). Required
-  structural agreement means agreement between the design lead and independent
-  reviewer, with premise checks by the implementer. Preserve historical records,
-  detached plan constraints, and decision recording.
+Full text: [docs/model-roles.md](docs/model-roles.md) (read it before a new
+development task, a role change, delegation, or an independent review). Explicit
+user instructions override these defaults.
+
+- ClaudeCode Opus 5.6 / `high` leads management, design, task assignment,
+  acceptance, and releases. Codex `gpt-6.2-sol` / `high` implements and tests.
+  Important changes are reviewed by a separate `gpt-6.3-astra` / `high`
+  (normally one re-review), other changes by a separate `gpt-6.1-sol` / `xhigh`
+  plus agy; scope: `docs/codex-cli-usage.md` (Astra のレビューを絞る). Every first
+  independent implementation review of Codex work also gets a read-only agy
+  third opinion, run in parallel by the implementation owner; it never replaces
+  the independent review (`docs/agy-cli-usage.md`). `gpt-6-astra` / `medium` is only for bounded second
+  opinions on difficult structural designs, unresolved root causes, or material
+  design/review disagreements. Use the prescribed
+  model/effort overrides where supported. Do not automatically raise Opus above
+  `high` or that Astra second opinion above `medium`, or substitute Fable; do not
+  silently change personal config or substitute a more expensive model.
+- Implementers: verify the key premises of the brief in code, decide routine
+  matters within its scope, and report contradictions, scope changes, and
+  blockers to the design lead. One writer owns each shared file.
+- Reviewers: work in a context separate from the implementation, check the
+  design itself and not only compliance with the brief, and focus follow-up
+  reviews on the findings and their affected paths. Never claim or record a
+  review verdict that the named reviewer did not give.
+- Important ownership/asynchronous/multi-window designs are reviewed before
+  substantial implementation; coherent changes are reviewed at completion.
+- Bounded subagents are authorized for substantial implementation and
+  independent review only; do not create an additional parent coordinator.
+- Reuse valid verification results under
+  [the build/test policy](docs/development-build-and-test.md#検証の担当と結果の再利用);
+  required gates, interactive approval, real-data protection, and feature
+  preservation remain mandatory.
+- Keep internal messages to decisions, discoveries, blockers, handoffs, and
+  completion. At a role change, hand off the diff, rationale, open findings, and
+  valid verification evidence.
 
 ## Before Editing
 
@@ -98,14 +63,11 @@ detail into linked documents instead of growing it.
   For display, fullscreen, thumbnail loading, folder scanning, virtual folders,
   presets, adjustments, AI features, or UI responsiveness, read the document
   listed in CLAUDE.md "作業開始時に必読".
-- `CLAUDE.md` keeps only always-active rules and their summaries. Procedures
-  and reference details live in task-specific documents listed in its
-  "作業の種類ごとに読む文書" table (coding conventions, native dependencies,
-  build/test for native verification, git workflow, public wording, release
-  checklist, Codex CLI usage). When a task matches a row, read that document
-  in full; the CLAUDE.md summary alone is not enough. Old references to a
-  `CLAUDE.md` section that no longer exists resolve through its
-  "移した節の行き先" table.
+- `CLAUDE.md` keeps only always-active rules and summaries. When a task matches
+  a row of its "作業の種類ごとに読む文書" table, read that document in full; the
+  summary alone is not enough. For design, bug fixes, or stored data, that is
+  `docs/dev-policy.md`. Old references to a `CLAUDE.md` section that no longer
+  exists resolve through `docs/claude-code-notes.md` (移した節の行き先).
 - If a task touches keyboard shortcuts, key events, or shortcut documentation,
   read `docs/keymap-spec.md` and `docs/key-customization-impl-plan.md`. New
   keyboard operations go through `KeyAction` / keymap helpers unless the
@@ -154,7 +116,7 @@ detail into linked documents instead of growing it.
   reloading a shown window/panel through an existing path when a setting
   changes, rather than adding a dedicated live-rebuild path. Record in the
   design document which simplification was considered and why it was or was
-  not used. (User direction 2026-09-28; see CLAUDE.md "設計の簡素化".)
+  not used. (User direction 2026-09-28; see `docs/dev-policy.md`.)
 - Rare failures that ordinary use almost never hits (disk/DB write failures,
   disk full, abrupt termination mid-operation) are handled crudely **by
   default, without asking**: do not design retry loops, preserved partial
@@ -169,12 +131,29 @@ detail into linked documents instead of growing it.
   structurally. Never add handling for a failure inside a recovery path. As a
   reviewer, do not ask for machinery for rare-failure combinations; note them
   as covered by the default crude policy unless they fall under (1) or (2).
-  (User direction 2026-10-02, made the default 2026-10-10; see CLAUDE.md
-  "まれな失敗は既定で割り切る".)
+  (User direction 2026-10-02, made the default 2026-10-10; see
+  `docs/dev-policy.md`.)
 - If a new feature or fix would make ordinary use slower, add steps, or remove
   released behavior, stop before implementing and ask the design owner/user
   with the options and costs. Do not choose the behavior-removing option on
   your own; check in code what released behavior an option would remove.
+
+## Persistent Data
+
+- Before changing the schema, format, or meaning of stored data (SQLite, settings,
+  caches, files on disk), establish whether that data has shipped (CHANGELOG.md,
+  GitHub Releases, git tags); ask if unclear. Shipped data needs a migration
+  (version gate, reading of old forms, backward-compatibility tests). Unshipped
+  data needs none and may change freely; say so in the commit message.
+  Full text: `docs/dev-policy.md` (永続データ・スキーマ変更時の判断).
+
+## Reports And Observations
+
+- Never write, with yourself as the subject, that you reproduced or confirmed
+  runtime behavior, whether or not you ran something. Every statement about runtime behavior names its observer (user, reporter, log)
+  or says it is unverified. Open questions stay questions in drafts.
+  After writing, trace the source of each factual sentence once.
+  Full text: `docs/dev-policy.md` (観測の出どころを落とさない).
 
 ## Bug Fix Policy
 
@@ -226,6 +205,8 @@ detail into linked documents instead of growing it.
 - UI-change reviews look at the snapshot images first: `docs/ui-review-checklist.md`.
 - Before deciding or reviewing user-visible behavior, read `docs/behavior-principles.md`; cite the principle (K1-K5).
   If none decides it, propose a principle change, not a one-off answer.
+- For mouse actions, dialogs and shared controls, read and follow
+  [docs/ui-rules.md](docs/ui-rules.md) and copy the listed model; state any deviation.
 - Run the narrowest relevant tests first, then broaden when the change touches
   shared behavior. During iteration use `scripts/test-focused.ps1` or an
   explicit filter (`cargo check -p mimageviewer --bin mimageviewer-core`,
@@ -318,6 +299,12 @@ Details: `docs/development-build-and-test-native.md`.
 - For dependency DLLs, PDFium, ONNX Runtime, FFmpeg, Susie, VST3, distribution,
   or release work, consult `docs/native-dependencies.md` and the release
   documents before editing or building.
+- Never write names, URLs, or examples of external downloaders in public
+  documents, commit messages, or design documents. In UI text and public
+  documents about mosaic features, never write image-posting site names, their
+  standards, or compliance verdicts (`docs/public-wording-policies.md`).
+- Commands handed to the user are PowerShell (`.\scripts\foo.ps1`), and new
+  `.ps1` files are ASCII only.
 - For release tasks, follow `docs/release-checklist.md` rather than memory.
 
 ## Git
@@ -333,5 +320,7 @@ Details: `docs/development-build-and-test-native.md`.
   relevant automated checks pass. This keeps rollback points easy to identify.
 - For long-running work, avoid letting many unrelated fixes accumulate in the
   working tree; split them into focused commits as soon as each piece is safe.
+- Never call `git worktree remove` directly; use
+  `scripts/safe-worktree-remove.ps1`.
 - Follow `docs/git-workflow.md` when a task involves review, release, or
   multi-step coordination.
