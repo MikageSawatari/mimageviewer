@@ -1847,6 +1847,28 @@ const TABLE: &[VersionHighlights] = &[
             },
         ],
     },
+    VersionHighlights {
+        version: "6.11.0",
+        must_read: &[HighlightItem {
+            title: "音量ノーマライズは、小窓のチェックでオフにします",
+            body: "下のバーの「Norm」を押すと、オンになって小窓が開きます。オフにするには、小窓のチェックを外します。\
+                   動画の「Norm」を右クリックしてオフにする操作は無くなりました。",
+        }],
+        highlights: &[
+            HighlightItem {
+                title: "曲や動画の音を歌と楽器に分けて、音量を変える",
+                body: "再生中に下のバーの「Part」を押します。最初に追加モデルの取得が必要で、使える GPU に条件があります。",
+            },
+            HighlightItem {
+                title: "PSD・CLIP STUDIO PAINT・Krita などのファイルを表示",
+                body: "ファイルに保存されている完成の絵を表示します。同じ名前の PNG や JPEG があるときは、最初の設定では PNG や JPEG のほうを表示します。",
+            },
+            HighlightItem {
+                title: "静かな所を持ち上げる音量ノーマライズと、0.05 倍刻みの再生速度",
+                body: "どちらも、下のバーのボタンを押すと出るつまみで調整します。",
+            },
+        ],
+    },
 ];
 
 #[cfg(test)]
