@@ -1255,6 +1255,137 @@ fn trim1396_06_snapshot_restore_preserves_queued_save_and_reset() {
 }
 
 #[test]
+fn trim1396_06_ordinary_book_open_preserves_other_window_queued_save() {
+    fn write_zip(path: &std::path::Path, entries: &[&str]) {
+        use std::io::Write;
+        let page = image::RgbImage::new(2, 3);
+        let mut png = std::io::Cursor::new(Vec::new());
+        page.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for name in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(png.get_ref()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn drain_all(app: &mut App) {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            app.poll_book_composition_service_for_test(&ctx);
+            app.poll_book_composition_read(&ctx);
+            app.poll_book_presentation_permission(&ctx);
+            let busy = app.top_level_grid_view.open_path_classification().is_some()
+                || app
+                    .top_level_grid_view
+                    .history_navigation_transition()
+                    .is_some()
+                || app.zip_enumerate_pending.is_some()
+                || app.pdf_enumerate_pending.is_some()
+                || app.sidecar_restore_active()
+                || app.book_deferred_open_wait_active();
+            if !busy {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "drain timed out");
+            app.poll_open_path_classification(&ctx);
+            app.poll_collection_history_transition(&ctx);
+            app.poll_zip_enumerate();
+            app.poll_pdf_enumerate();
+            app.poll_sidecar_restore(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    for (zip, reset) in [(false, false), (true, false), (false, true)] {
+        let mut f = Fixture::new();
+        f.app.settings.auto_fullscreen_zip_pdf = false;
+        f.app.settings.auto_fullscreen_image_folders = false;
+        let book = if zip {
+            let archive = f.a.join("book.zip");
+            write_zip(&archive, &["wrapper/01.png", "wrapper/02.png"]);
+            archive
+        } else {
+            f.a.clone()
+        };
+        let writer = f.app.build_window_context_for_test(139606, |app| {
+            if zip {
+                install_archive_for_fixed(app, &book, "wrapper");
+            } else {
+                install_normal(app, &book);
+            }
+        });
+        let key = f
+            .app
+            .with_viewer_context_state(writer, |app| {
+                app.spread_container_key_with_fallback().unwrap()
+            })
+            .unwrap();
+        let (previous, saved) = if reset {
+            (ViewTrimBookState::default(), ViewTrimBookState::default())
+        } else {
+            (manual(0.20), manual(0.17))
+        };
+        f.seed(&key.exact, key.fallback.as_deref(), previous);
+        let (entered, release) = f.service.hold_worker_for_test();
+        entered.recv_timeout(Duration::from_secs(30)).unwrap();
+        f.app
+            .with_viewer_context_state(writer, |app| {
+                app.set_view_trim_editor_state(0, saved, true);
+                app.persist_pending_view_trim_state();
+            })
+            .unwrap();
+        assert_eq!(
+            f.service.pending_view_trim_book_state(&key.exact),
+            Some(saved)
+        );
+        let stored = f
+            .app
+            .view_trim_db
+            .as_ref()
+            .unwrap()
+            .load_book_preference_with_fallback(&key.exact, key.fallback.as_deref());
+        assert_eq!(stored.state_or_default(), previous);
+        assert_eq!(stored.allows_legacy_margin_fit_migration(), reset);
+        if reset {
+            // Without the queued reset the missing DB row would migrate to Auto.
+            f.app.settings.fullscreen_fit_mode = crate::settings::FullscreenFitMode::MarginFit;
+            f.app.settings.margin_fit_enabled = true;
+        }
+
+        f.app.load_folder(book.clone());
+        f.app.finish_physical_navigation_for_test();
+        drain_all(&mut f.app);
+        assert_eq!(f.app.current_folder.as_ref(), Some(&book));
+        assert_eq!(
+            f.app.spread_container_key_with_fallback(),
+            Some(key.clone())
+        );
+        assert_eq!(f.app.items.len(), 2);
+        assert_eq!(f.app.view_trim_current_book_state(), saved);
+        assert_eq!(
+            f.service.pending_view_trim_book_state(&key.exact),
+            Some(saved)
+        );
+        let (page_key, page) = save_restored_page(&mut f.app, 1);
+
+        release.send(()).unwrap();
+        assert_eq!(f.reopen(&key.exact, key.fallback.as_deref()), saved);
+        assert_eq!(
+            f.app
+                .view_trim_db
+                .as_ref()
+                .unwrap()
+                .get_page_override(&page_key),
+            Some(page)
+        );
+        f.finish();
+    }
+}
+
+#[test]
 fn trim1396_06_bulk_reload_updates_clean_windows_only() {
     let mut f = Fixture::new();
     install_normal(&mut f.app, &f.a);
