@@ -2021,6 +2021,11 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     ) {
         legacy_log_cleanup::spawn(paths);
     }
+    // The forwarding-only secondary exits before reaching this point.
+    // The DComp-only probe bypasses admission and does not run stack scripts.
+    if !skip_single_instance || scripted_run {
+        filename_stack_script::spawn_output_initialization();
+    }
 
     #[cfg(all(windows, not(feature = "portable")))]
     {

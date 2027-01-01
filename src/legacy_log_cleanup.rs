@@ -422,6 +422,7 @@ mod tests {
         "MIMAGEVIEWER.LOG.BAK3",
     ];
     const KEEP: &[&str] = &[
+        "stack-script.txt",
         "perf_events.9999.jsonl",
         "perf_events.5.jsonl",
         "perf_events.2024.jsonl",

@@ -297,6 +297,8 @@
       検索した言葉や画像の中のプロンプトは書きません。拡張子、名前の長さ、おおよその大きさ、画像の寸法、GPU の名前などは残ります
       （<a href="manual/settings.html#log-contents">ログに残るもの</a>）。
       外部へ送信されることはなく、不要になれば削除できます。
+      スタック表示のスクリプトが出力した文は、ログとは別のファイル（<code>logs\script-output\stack-script.txt</code>）に書きます。
+      ファイル名などが入ることがありますが、診断ZIPには入れず、起動するたびに新しくします。
       以前の版が書いたログには名前が入っていることがあるため、起動したときに、決まった場所にある決まった名前のものを自動で削除します。
       以前に作った診断ZIP、自分で名前を変えたり写したりしたログ、自分で指定した保存先にある以前のログは残ります。
         診断ZIPを保存すると、保存済みログと保存完了・欠落の説明もPC内にまとめます。保存確認用の接続は同じPCの利用者だけが使えるもので、外部へ送信しません。
@@ -659,6 +661,8 @@
       are kept in the <code>logs</code> folder on your PC. Names of files, folders, and tags are replaced with
       numbers, and search queries and prompts stored in images are not written. File extensions, name lengths, approximate
       sizes, image dimensions, and GPU names remain. The records are not sent anywhere, and you can delete them once you no longer need them.
+      Text printed by your stack script is written to a separate file (<code>logs\script-output\stack-script.txt</code>). It may
+      contain file names, but it is not included in diagnostic ZIP files and starts empty each time the App starts.
       Logs written by earlier versions may contain names, so at startup the App automatically deletes those with
       known names in known locations. Diagnostic ZIP files you created earlier, logs you renamed or copied, and
       earlier logs in a location you specified yourself are not deleted.

@@ -26,7 +26,9 @@ use rhai::{
 
 use crate::filename_stack::StackMember;
 
+mod output;
 mod writer;
+pub(crate) use output::spawn_output_initialization;
 pub(crate) use writer::rename_script_temporary;
 pub use writer::{
     ScriptDocument, ScriptWriteOutcome, enqueue_open_user_script, enqueue_reset_user_script,
@@ -61,7 +63,16 @@ pub struct CompiledStackScript {
 
 impl CompiledStackScript {
     pub fn compile(source: &str, cancel: Arc<AtomicBool>) -> Result<Self, String> {
+        Self::compile_with_output(source, cancel, output::write)
+    }
+
+    fn compile_with_output(
+        source: &str,
+        cancel: Arc<AtomicBool>,
+        sink: impl Fn(bool, &str, &str) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
         let mut engine = build_engine();
+        install_script_output(&mut engine, sink);
         // 数万 op ごとにキャンセルを確認する (per-op で atomic load すると interpreter が重く
         // なるので下位ビットでマスクして間引く)。`Some(..)` を返すと Rhai が ErrorTerminated で
         // 即座に評価を打ち切る。
@@ -159,8 +170,7 @@ const SLEEP_ERROR: &str = "スタックのスクリプトでは sleep は使え�
 const EMPTY_PAD_ERROR: &str =
     "スタックのスクリプトでは、空の文字列を詰める pad は使えません (処理が終わらなくなるため)";
 const SCRIPT_OUTPUT_LIMIT: usize = 20;
-#[cfg(test)]
-const SCRIPT_OUTPUT_OMITTED: &str = "stack script print/debug: 21 行目以降は省略しました";
+const SCRIPT_OUTPUT_OMITTED: &str = "21 行目以降は省略しました";
 
 /// Rhai 1.27 の文字列版 pad。進まない空文字のループだけを拒否し、サイズ検査も維持する。
 fn stack_pad_string(
@@ -308,47 +318,36 @@ fn stack_pad_array(
 /// 出力先の配線はここに集約する。親フォルダごとの呼び出しでも同じ計算の枠を共有する。
 fn install_script_output(
     engine: &mut Engine,
-    sink: impl Fn(mimageviewer_safe_log::SafeText) + Send + Sync + 'static,
+    sink: impl Fn(bool, &str, &str) + Send + Sync + 'static,
 ) {
     let count = Arc::new(AtomicUsize::new(0));
     let sink = Arc::new(sink);
     let print_count = Arc::clone(&count);
     let print_sink = Arc::clone(&sink);
     engine.on_print(move |text| {
-        emit_script_output(
-            &print_count,
-            &*print_sink,
-            &crate::safe_format!("stack script print"),
-            text,
-        );
+        emit_script_output(&print_count, &*print_sink, "print: ", text);
     });
     engine.on_debug(move |text, _source, position| {
-        emit_script_output(
-            &count,
-            &*sink,
-            &crate::safe_format!(
-                "stack script debug: line={:?} column={:?}",
-                position.line(),
-                position.position()
-            ),
-            text,
-        );
+        if let (Some(line), Some(column)) = (position.line(), position.position()) {
+            let prefix = format!("debug (行 {line}, 列 {column}): ");
+            emit_script_output(&count, &*sink, &prefix, text);
+        } else {
+            emit_script_output(&count, &*sink, "debug: ", text);
+        }
     });
 }
 
 fn emit_script_output(
     count: &AtomicUsize,
-    sink: &impl Fn(mimageviewer_safe_log::SafeText),
-    prefix: &mimageviewer_safe_log::SafeText,
+    sink: &impl Fn(bool, &str, &str),
+    prefix: &str,
     text: &str,
 ) {
     // 複数行の print でも実際のログ行数で数える。空の print も 1 行分を使う。
-    for _ in text.split('\n') {
+    for line in text.split('\n') {
         match count.fetch_add(1, Ordering::Relaxed) {
-            n if n < SCRIPT_OUTPUT_LIMIT => sink(prefix.clone()),
-            SCRIPT_OUTPUT_LIMIT => sink(crate::safe_format!(
-                "stack script print/debug: 21 行目以降は省略しました"
-            )),
+            n if n < SCRIPT_OUTPUT_LIMIT => sink(n == 0, prefix, line.trim_end_matches('\r')),
+            SCRIPT_OUTPUT_LIMIT => sink(false, "", SCRIPT_OUTPUT_OMITTED),
             _ => break,
         }
     }
@@ -386,7 +385,9 @@ fn build_engine() -> Engine {
         .with_purity(false)
         .with_volatility(false)
         .register_into_engine(&mut engine, stack_pad_array);
-    install_script_output(&mut engine, crate::logger::write);
+    // 配線を持たないエンジンでも Rhai の既定の標準出力へ流さない。
+    engine.on_print(|_| {});
+    engine.on_debug(|_, _, _| {});
     // 暴走 backstop (自動実行されるユーザースクリプト用)。実測 (perf_10k) では native
     // ヘルパー化後の 100k camera で ~数百万 op なので、100M はその ~30 倍の余裕。無限ループ
     // 等は確実に止めつつ、10 万件の正当な処理は通す。スクリプトはワーカーで走るので UI は
@@ -935,13 +936,18 @@ mod tests {
     }
 
     fn script_with_output(source: &str) -> (CompiledStackScript, Arc<Mutex<Vec<String>>>) {
-        let mut script = CompiledStackScript::compile(source, Arc::new(AtomicBool::new(false)))
-            .expect("コンパイル成功");
         let lines = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&lines);
-        install_script_output(&mut script.engine, move |line| {
-            captured.lock().unwrap().push(line.into_string())
-        });
+        let script = CompiledStackScript::compile_with_output(
+            source,
+            Arc::new(AtomicBool::new(false)),
+            move |first, prefix, text| {
+                let mut lines = captured.lock().unwrap();
+                assert_eq!(first, lines.is_empty());
+                lines.push(format!("{prefix}{text}"));
+            },
+        )
+        .expect("コンパイル成功");
         (script, lines)
     }
 
@@ -953,8 +959,8 @@ mod tests {
             script.group_keys(&[]).expect("出力を省略しても分類は成功");
             let lines = lines.lock().unwrap();
             assert_eq!(lines.len(), 21);
-            for line in &lines[..20] {
-                assert_eq!(line, "stack script print");
+            for (i, line) in lines[..20].iter().enumerate() {
+                assert_eq!(line, &format!("print: {i}"));
             }
             assert_eq!(lines[20], SCRIPT_OUTPUT_OMITTED);
         });
@@ -963,19 +969,19 @@ mod tests {
     #[test]
     fn section1863_print_debug_share_limit_across_group_calls_and_include_location() {
         within_timeout(|| {
-            let (mut script, lines) = script_with_output(
-                r#"fn group(files) { for i in 0..6 { print(i); debug(i); } [] }"#,
-            );
+            let source = r#"fn group(files) { for i in 0..6 { print(i); debug(i); } [] }"#;
+            let (mut script, lines) = script_with_output(source);
             script.ast.set_source("stack-test");
             for _ in 0..3 {
                 script.group_keys(&[]).expect("親フォルダごとの呼び出し");
             }
             let lines = lines.lock().unwrap();
             assert_eq!(lines.len(), 21);
-            for pair in lines[..20].chunks_exact(2) {
-                assert_eq!(pair[0], "stack script print");
-                assert!(pair[1].starts_with("stack script debug: line=Some("));
-                assert!(pair[1].contains("column=Some("));
+            let column = source.find("debug").unwrap() + 1;
+            for (i, pair) in lines[..20].chunks_exact(2).enumerate() {
+                let value = i % 6;
+                assert_eq!(pair[0], format!("print: {value}"));
+                assert_eq!(pair[1], format!("debug (行 1, 列 {column}): {value}"));
                 assert!(!pair[1].contains("stack-test"));
             }
             assert_eq!(lines[20], SCRIPT_OUTPUT_OMITTED);
@@ -987,12 +993,14 @@ mod tests {
         within_timeout(|| {
             for _ in 0..2 {
                 let (script, lines) = script_with_output(
-                    r#"fn group(files) { for i in 0..15 { print("a\nb"); } [] }"#,
+                    r#"fn group(files) { for i in 0..15 { print("a\r\nb"); } [] }"#,
                 );
                 script.group_keys(&[]).unwrap();
                 let lines = lines.lock().unwrap();
                 assert_eq!(lines.len(), 21);
-                assert!(lines[..20].iter().all(|line| !line.contains('\n')));
+                for pair in lines[..20].chunks_exact(2) {
+                    assert_eq!(pair, ["print: a", "print: b"]);
+                }
                 assert_eq!(lines[20], SCRIPT_OUTPUT_OMITTED);
             }
         });
