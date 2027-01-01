@@ -6303,6 +6303,13 @@ impl App {
         self.maybe_show_x_picker_hint(ctx, context);
     }
 
+    fn ring_picker_playback_speed(&self, fs_idx: Option<usize>) -> f64 {
+        fs_idx
+            .and_then(|idx| self.fs_video_player(idx))
+            .map(|player| player.playback_speed())
+            .unwrap_or(self.video_playback_speed)
+    }
+
     pub(crate) fn build_ring_picker_state(
         &mut self,
         context: RingShortcutContext,
@@ -6400,7 +6407,7 @@ impl App {
         let post_filter = Self::picker_shown_post_filter(actual_post_filter, &colorize);
         let upscale_model_key = params.and_then(|p| p.upscale_model);
         let video_volume = self.settings.video_volume;
-        let video_playback_speed = self.video_playback_speed;
+        let video_playback_speed = self.ring_picker_playback_speed(fs_idx);
         let video_continuous_mode = self.video_continuous_mode;
         // **保存先も開いた時点で固定する。** 確定時に「いまのフォルダ」を引き直すと、
         // リングを開いたまま前面の窓が変わったときに別のフォルダへ書く (レビュー Q01)。
@@ -7651,7 +7658,10 @@ impl App {
                 }
             }
             RingPickerRowId::VideoPlaybackSpeed
-                if (self.video_playback_speed - picker.video_playback_speed).abs() > 1.0e-9 =>
+                if (self.ring_picker_playback_speed(Some(fs_idx))
+                    - picker.video_playback_speed)
+                    .abs()
+                    > 1.0e-9 =>
             {
                 #[cfg(windows)]
                 self.handle_video_playback_speed_command(ctx, fs_idx, picker.video_playback_speed);
@@ -9166,7 +9176,8 @@ impl App {
         if picker
             .dirty_rows
             .contains(&RingPickerRowId::VideoPlaybackSpeed)
-            && (self.video_playback_speed - picker.video_playback_speed).abs() > 1.0e-9
+            && (self.ring_picker_playback_speed(Some(fs_idx)) - picker.video_playback_speed).abs()
+                > 1.0e-9
         {
             #[cfg(windows)]
             self.handle_video_playback_speed_command(ctx, fs_idx, picker.video_playback_speed);
@@ -9638,6 +9649,33 @@ impl App {
             ctx, slot, surface, source, false, opened,
         )
     }
+    /// Resolve the same screen-owned or legacy binding used by button delivery.
+    fn resolve_mouse_button_action(
+        &self,
+        context: RingShortcutContext,
+        slot: MouseButtonSlot,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> (crate::assigned_route::AssignmentOrigin, RingActionId) {
+        let screen = self.assignment_screen(context);
+        self.resolve_input_origin(
+            screen,
+            crate::assigned_route::AssignmentSlot::Button(slot),
+            crate::assigned_route::screen_for_context(context),
+            opened,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn mouse_button_allows_volume_off(&self, slot: MouseButtonSlot) -> bool {
+        let context = self.ring_shortcut_context_for_surface(crate::app::ActionSurface::Viewer);
+        let (_, action) = self.resolve_mouse_button_action(
+            context,
+            slot,
+            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+        );
+        matches!(action, RingActionId::Key(key) if self.preparation_allows_volume_off(key))
+    }
+
     pub(crate) fn dispatch_mouse_button_with_repeat_and_screens(
         &mut self,
         ctx: &egui::Context,
@@ -9649,13 +9687,7 @@ impl App {
     ) -> MouseButtonDispatchResult {
         self.note_input_surface(surface);
         let context = self.ring_shortcut_context_for_surface(surface);
-        let screen = self.assignment_screen(context);
-        let (origin, action) = self.resolve_input_origin(
-            screen,
-            crate::assigned_route::AssignmentSlot::Button(slot),
-            crate::assigned_route::screen_for_context(context),
-            opened,
-        );
+        let (origin, action) = self.resolve_mouse_button_action(context, slot, opened);
         if repeat && action.script_slot_key_action().is_some() {
             return MouseButtonDispatchResult::default();
         }
@@ -13468,24 +13500,21 @@ fn mark_picker_dirty(picker: &mut RingPickerState, row: RingPickerRowId) {
 }
 
 fn cycle_video_playback_speed(current: f64, delta: i32) -> f64 {
-    let values = &crate::video::clock::PLAYBACK_SPEED_CHOICES;
-    let current = values
-        .iter()
-        .position(|&v| (v - current).abs() < 1.0e-6)
-        .unwrap_or_else(|| {
-            values
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| {
-                    (*a - current)
-                        .abs()
-                        .partial_cmp(&(*b - current).abs())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|(idx, _)| idx)
-                .unwrap_or(0)
-        });
-    values[cycle_index(values.len(), current, delta)]
+    use crate::video::clock::{PLAYBACK_SPEED_CHOICES, step_playback_speed};
+    if delta == 0 {
+        return current;
+    }
+    let wrap = if delta > 0 {
+        PLAYBACK_SPEED_CHOICES[0]
+    } else {
+        PLAYBACK_SPEED_CHOICES[PLAYBACK_SPEED_CHOICES.len() - 1]
+    };
+    let mut speed = current;
+    let steps = 1 + (delta.unsigned_abs() - 1) % PLAYBACK_SPEED_CHOICES.len() as u32;
+    for _ in 0..steps {
+        speed = step_playback_speed(speed, delta).unwrap_or(wrap);
+    }
+    speed
 }
 
 #[cfg(test)]
@@ -13700,6 +13729,44 @@ mod tests {
         FAVORITE_PICKER_HELP, GAMEPAD_LIST_VISIBLE_ROWS, GamepadListPickerHeading,
         draw_gamepad_list_picker_overlay_layout, draw_gamepad_ring_picker_overlay_layout,
     };
+
+    #[cfg(windows)]
+    #[test]
+    fn prep_1406_button_resolver_shares_legacy_and_screen_owned_bindings() {
+        use crate::assigned_route::{AssignmentOrigin, NEW_ASSIGNMENT_SCREENS, ScreenAssignments};
+        use crate::keymap::{KeyAction, OperationScreenId as Screen};
+        use crate::ring_shortcut::{MouseButtonSlot, RingActionId, RingShortcutContext};
+        let mut app = crate::app::setup_app_for_test();
+        let norm = RingActionId::Key(KeyAction::VideoNormalizeToggle);
+        app.settings.ring_shortcuts.mouse_buttons_video.back = norm.clone();
+        let (origin, action) = app.resolve_mouse_button_action(
+            RingShortcutContext::VideoFullscreen,
+            MouseButtonSlot::Back,
+            NEW_ASSIGNMENT_SCREENS,
+        );
+        assert_eq!(origin, AssignmentOrigin::Legacy(Screen::Video));
+        assert_eq!(action, norm);
+        app.settings.audio_normalize_enabled = true;
+        app.items = vec![crate::grid_item::GridItem::Image(
+            app.tmp.path().join("binding.png"),
+        )];
+        app.fullscreen_idx = Some(0);
+        app.erase_mode = true;
+        app.settings.ring_shortcuts.screens.insert(
+            Screen::Erase.name().into(),
+            ScreenAssignments {
+                back: Some(RingActionId::None),
+                ..Default::default()
+            },
+        );
+        let (origin, action) = app.resolve_mouse_button_action(
+            RingShortcutContext::ImageFullscreen,
+            MouseButtonSlot::Back,
+            NEW_ASSIGNMENT_SCREENS,
+        );
+        assert_eq!(origin, AssignmentOrigin::Own(Screen::Erase));
+        assert_eq!(action, RingActionId::None);
+    }
 
     #[test]
     fn auto_aspect_gamepad_start_accept_keeps_same_root_guard_and_other_root_navigation() {
@@ -16406,6 +16473,166 @@ mod tests {
     fn video_speed_picker_uses_hud_choices() {
         assert_eq!(cycle_video_playback_speed(1.0, 1), 1.25);
         assert_eq!(cycle_video_playback_speed(0.5, -1), 3.0);
+    }
+
+    #[test]
+    fn speed_fine_1438_gamepad_picker_uses_adjacent_preset_and_wraps() {
+        use crate::video::clock::PLAYBACK_SPEED_CHOICES;
+        for (current, delta, expected) in [
+            (0.9, 1, 1.0),
+            (1.1, -1, 1.0),
+            (3.0, 1, 0.5),
+            (0.5, -1, 3.0),
+            (4.0, 1, 0.5),
+            (0.25, -1, 3.0),
+            (0.25, 1, 0.5),
+            (4.0, -1, 3.0),
+            (0.9, 2, 1.25),
+            (1.1, -2, 0.75),
+        ] {
+            assert_eq!(cycle_video_playback_speed(current, delta), expected);
+        }
+        for (index, &current) in PLAYBACK_SPEED_CHOICES.iter().enumerate() {
+            assert_eq!(
+                cycle_video_playback_speed(current, 1),
+                PLAYBACK_SPEED_CHOICES[(index + 1) % PLAYBACK_SPEED_CHOICES.len()],
+            );
+            assert_eq!(
+                cycle_video_playback_speed(current, -1),
+                PLAYBACK_SPEED_CHOICES
+                    [(index + PLAYBACK_SPEED_CHOICES.len() - 1) % PLAYBACK_SPEED_CHOICES.len()],
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn speed_fine_1438_gamepad_commit_preserves_latest_value_with_pending_save() {
+        use crate::fs_animation::FsCacheEntry;
+        use crate::grid_item::GridItem;
+        use crate::ring_shortcut::RingShortcutContext;
+        use crate::video::clock::PlaybackSpeedChange;
+        use std::time::Duration;
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let path = app.tmp.path().join("speed-fine-picker.mp4");
+        app.items = vec![GridItem::Video(path.clone())];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        let now = Instant::now();
+        app.handle_video_playback_speed_change(&ctx, 0, PlaybackSpeedChange::Continuous(0.9), now);
+        assert!(app.scheduled_settings_save_deadline_for_test().is_some());
+        let mut picker = app.build_ring_picker_state(RingShortcutContext::VideoFullscreen);
+        let row = RingPickerRowId::VideoPlaybackSpeed;
+        assert_eq!(picker.video_playback_speed, 0.9);
+        assert_eq!(
+            super::picker_row_value_len(&picker, row, app.settings.ai_feature_mode),
+            11
+        );
+        assert_eq!(
+            super::picker_row_value_index(&picker, row, app.settings.ai_feature_mode),
+            2
+        );
+        picker.video_playback_speed = cycle_video_playback_speed(picker.video_playback_speed, 1);
+        mark_picker_dirty(&mut picker, row);
+        app.apply_video_picker_state(&ctx, 0, picker);
+        app.poll_scheduled_settings_save(&ctx, now + Duration::from_secs(2));
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
+        assert_eq!(app.settings.video_playback_speed, 1.0);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.0);
+    }
+
+    #[cfg(windows)]
+    fn speed_fine_1438_picker_fixture(audio: bool) -> crate::app::AppTestEnvForTest {
+        use crate::fs_animation::FsCacheEntry;
+        use crate::grid_item::GridItem;
+
+        let mut app = crate::app::setup_app_for_test();
+        let path = app
+            .tmp
+            .path()
+            .join(if audio { "picker.flac" } else { "picker.mp4" });
+        let item = if audio {
+            GridItem::Audio(path.clone())
+        } else {
+            GridItem::Video(path.clone())
+        };
+        app.items = vec![item];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.video_playback_speed = 1.5;
+        app.settings.video_playback_speed = 1.5;
+        let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        player.set_playback_speed(1.0);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        app
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn speed_fine_1438_gamepad_picker_opens_at_player_speed_and_closes_unchanged() {
+        for audio in [false, true] {
+            let mut app = speed_fine_1438_picker_fixture(audio);
+            let ctx = egui::Context::default();
+            let picker = app.build_ring_picker_state(RingShortcutContext::VideoFullscreen);
+            assert_eq!(picker.video_playback_speed, 1.0);
+            assert_eq!(picker.original.video_playback_speed, 1.0);
+            assert_eq!(app.picker_owner_fullscreen_idx(&picker), Some(0));
+            let saves = crate::settings::save_attempts_for_test();
+            let _ = app.apply_ring_picker_state(&ctx, picker);
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
+            assert_eq!(app.video_playback_speed, 1.5);
+            assert_eq!(app.settings.video_playback_speed, 1.5);
+            assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn speed_fine_1438_gamepad_picker_preview_applies_value_equal_to_global() {
+        for audio in [false, true] {
+            let mut app = speed_fine_1438_picker_fixture(audio);
+            let ctx = egui::Context::default();
+            let mut picker = app.build_ring_picker_state(RingShortcutContext::VideoFullscreen);
+            picker.video_playback_speed = 1.5;
+            let row = RingPickerRowId::VideoPlaybackSpeed;
+            mark_picker_dirty(&mut picker, row);
+            app.preview_video_picker_row(&ctx, 0, &picker, row);
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.5);
+            assert_eq!(app.settings.video_playback_speed, 1.5);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn speed_fine_1438_gamepad_picker_commit_applies_value_equal_to_global() {
+        for audio in [false, true] {
+            let mut app = speed_fine_1438_picker_fixture(audio);
+            let ctx = egui::Context::default();
+            let mut picker = app.build_ring_picker_state(RingShortcutContext::VideoFullscreen);
+            picker.video_playback_speed = 1.5;
+            mark_picker_dirty(&mut picker, RingPickerRowId::VideoPlaybackSpeed);
+            app.apply_video_picker_state(&ctx, 0, picker);
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.5);
+            assert_eq!(app.settings.video_playback_speed, 1.5);
+        }
     }
 
     #[test]

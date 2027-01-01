@@ -4,6 +4,7 @@ use crate::ui_dialogs::preferences::PreferencesOpenRequest;
 pub(crate) enum MainWindowDialogRequest {
     Preferences(PreferencesOpenRequest),
     FavoritesEditor,
+    StemModelDownload(crate::stem::StemMode),
 }
 
 #[must_use]
@@ -37,6 +38,11 @@ impl App {
                 }
             }
             MainWindowDialogRequest::FavoritesEditor => self.show_favorites_editor = true,
+            MainWindowDialogRequest::StemModelDownload(mode) => {
+                if !self.request_stem_download_confirmation(ctx, mode) {
+                    return MainWindowDialogOpen::Refused;
+                }
+            }
         }
         self.reveal_minimized_main_for_root_dialog(ctx);
         if close_requester {

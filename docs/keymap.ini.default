@@ -756,6 +756,8 @@
 # VideoPrevFile = Up ; 前のファイルへ移動する
 # VideoMute = M ; 動画のミュートを切り替える
 # VideoAudioEffectsToggle = Shift+M ; 音響調整 (mIV Sound・VST3) の効果を一時的にオン・オフする
+# VideoNormalizeToggle = none ; 音量ノーマライズをオン・オフする
+# VideoPartVolumeToggle = none ; パート別の音量をオン・オフする
 # VideoLoop = L ; 動画のループ方式を順に切り替える
 # VideoAbRepeat = Shift+L ; A-B リピートの A・B を決める / 解除する
 # VideoAbRepeatSetStart = none ; A-B リピートの始点 (A) を今の位置にする
@@ -763,6 +765,8 @@
 # VideoAbRepeatClear = none ; A-B リピートを解除する
 # VideoSpeedUp = ] ; 再生速度を上げる
 # VideoSpeedDown = [ ; 再生速度を下げる
+# VideoSpeedFineUp = none ; 再生速度を少し上げる (0.05)
+# VideoSpeedFineDown = none ; 再生速度を少し下げる (0.05)
 # VideoSpeedReset = none ; 再生速度を x1 に戻す
 # VideoSpeedCycle = none ; 決めた再生速度を順に切り替える
 # VideoRotateCw = R ; 現在の動画を右に90度回転する

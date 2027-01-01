@@ -1716,6 +1716,7 @@ control channel で video に `Flush { serial, trim_before_secs, frame_step }`�
 `Flush { serial, seek_target_secs, trim_before_secs, replace_setup }` を enqueue する。decode thread は
 `select_biased!` で control を優先受信するため、packet queue が満杯でも Flush が古い
 compressed packet の後ろに埋もれない。
+audio は packet／EOF の受信直後にも control を確認し、先着の Flush があれば受信済みの一件を預かって Flush を先に処理する。
 audio の `seek_target_secs` はユーザー要求 target (= timeline / engine anchor 用)、
 `trim_before_secs` は各 worker の post-seek trim 下限。すべての seek は video/audio とも
 `trim_before_secs=Some(target)` で target まで preroll drop する。target 前の keyframe
@@ -2405,7 +2406,7 @@ RemoteHeadless は出力だけの失敗ではエラーにせず、配信用の h
 初回 metadata の採用では同 epoch の readiness latch を残して再評価する。
 warm-up の stream も service が所有し、150ms の保持期限を FIFO の受信待ちで管理するため、待機時間は後続 Open を塞がない。
 
-- EffeTune 適用時の DSP 順序は normalize → ユーザー VST3 → 任意の EffeTune 前段
+- EffeTune 適用時の DSP 順序は normalize → 強弱の持ち上げ (`NormalizeBoost`) → ユーザー VST3 → 任意の EffeTune 前段
   SafetyLimiter → EffeTune → 手動 boost → 常時有効の最終 SafetyLimiter → 出力音量。
   前段は別 instance の ceiling 0 dBFS / lookahead 5 ms / release 100 ms で、
   `effetune_pre_limiter_enabled`（既定 ON）は App の `EffetuneAudioSlot` の atomic に公開し、
@@ -2417,20 +2418,25 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   codec / resampler / timeline / DSP graph は設定切替で reset しない。
   原音を保持した scratch だけを制限するため、EffeTune 失敗時はユーザー VST3 後へ戻り、
   前段・EffeTune の遅延をともに除外する。成功時だけ前段の実サンプル数による遅延を PDC に加算。
-  2 秒 admission は従来どおり plugin のみ（両 limiter と stretch は上限外）。
+  2 秒 admission は従来どおり plugin のみ（強弱の持ち上げ、両 limiter と stretch は上限外）。
   seek / 非適用 / EffeTune 世代変更では前段 delay を reset。Remote 世代ごとの再作成も初期化する。
   最終 limiter はエフェクト・音量・normalize gain に関係なく毎ブロック処理し、実 lookahead
   frames / rate（約 5ms）を常に PDC に加える。前段の非適用・失敗でも最終段は残る。
   HUD ピーク表示は最終 limiter の 1dB 以上の低減のみ。詳細は `effetune-integration-plan.md` §13。
   EOS 排出・完了 wake・Remote の終端予約拡張・最終段常時適用は公開済み v4.3.0 には未収録。
 
-- 通常 EOS は `AudioDspTail` が前段 limiter の保持音声を同じ EffeTune generation へ流し、
+- 通常 EOS は、まず強弱の持ち上げの固定遅延分の無音を速度変更後の通常 DSP 経路に一度流す。
+  VST3 と mIV Sound は最後の実ブロックで適用され、報告遅延（mIV Sound は世代も）が一致する場合だけ通す。
+  手元の再生・Remote ともに、排出ブロックの時刻補正には最後の実ブロックのプラグイン遅延の合計を使う。飛ばした段の排出フレーム数は 0 とし、残音の排出時刻はその補正を引き継ぐ。
+  続いて `AudioDspTail` が前段 limiter の保持音声を同じ EffeTune generation へ流し、
   常時有効の最終 limiter の保持音声も必ず出力する。上流段の排出（前段 lookahead + EffeTune の報告遅延）と、
   最終 limiter に直接無音を入れる排出を分け、最大 10ms 相当のブロックで処理する。
   local は既存の processed cap / permit / trim / seek 確認 / tap / commit を使い、Remote は
-  decoder・resampler drain 後、AAC encoder finish 前に同じ処理を行う。PDC は最後の実ブロックの
-  値を維持し、audible PTS を連続させる。ユーザー VST3 / stretch / 任意長の残響は排出しない。
+  decoder・resampler drain 後、AAC encoder finish 前に同じ処理を行う。通常 DSP 経路を通した
+  最終ブロックの PDC を後続の `AudioDspTail` が引き継ぐ。ユーザー VST3 自体の遅延・stretch・
+  任意長の残響を追加で排出する処理はない。
   seek / cancel / stop / Remote source-limit は保持音声を捨てる。
+  強弱の持ち上げに残る音の排出時刻・速度・トラックは直前の実ブロックから引き継ぐ。
   audio packet EOF は demux serial 付きで stale EOF を拒否し、`AvClock` が所有する `AudioEos` の
   Decoding → Decoded → Draining → Complete を共有する。native / 非 native の EOF・loop 判定は、
   音声 lane がある限り Complete と出力 drain を待つ（lane 喪失は既存の例外）。
@@ -2452,7 +2458,8 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
 - ringbuffer 経由で decoder からのサンプルを取り込み
 - AvClock の audio PTS anchor を更新 (内部は `engine::clock::MasterClock` 経由)
 - audio 出力失敗時はクロックを wall-clock fallback に切替
-- 音声バッファ ≥100ms に達したら `EngineEvent::Audio(AudioEvent::BufferReady)` を発火
+- 処理済み音声バッファが 100ms から持ち上げ段の実遅延を引いた長さに達したら
+  `EngineEvent::Audio(AudioEvent::BufferReady)` を発火
   (Phase 8.K で 500ms から下げた、典型的 audio_buf hover 帯に合わせた)
 - remote headless player も同じ default device、audio pump、cpal callback を起動する。
   remote local mute は `output_volume` だけを 0 にし、Playing 中の processed queue 消費と
@@ -2470,11 +2477,29 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   video/audio readiness が揃った `Playing` で callback drain と pump intake が継続する。
   pump は seek 世代で最初に受け取った current `AudioFrame` を、serial/PTS/残 queue/state とともに
   通常ログへ残す
+- §1.1406 のパート混合は `run_pump` が `raw_pending` の先頭を取り出す時、Norm と
+  `AvClock::stem_playback` の答えを同じ buffer lock 内で確定する。オンで `Lookup` の間は
+  取り出さず、EOF でも `BufferReady` を出さない。`Ready` の読み手と音量の写しを持ち出し、
+  buffer と表の lock を放してから `StemMixer` で PCM だけを差し替える。速度変更・Norm・VST3
+  より前で、サンプル数と時刻は維持する。オフの定常再生は元の PCM のまま。
+  オンと4パートの音量は、オン1 bit と各15 bit を収めた一つの atomic 値で公開・取得する。
+  オン時の demux EOF による `BufferReady` は、同じ seek 世代の音声展開終了と受信待ちの空も条件とする。
+  段階 1b-2 では再生側だけを接続し、製品からオンにする操作は段階 1c で接続する。
 - 再生速度が 1.0x 以外の場合は、VST3 plugin chain の前段で
   `audio_stretch.rs` の Signalsmith Stretch wrapper を通し、pitch を維持したまま
   output/wall 秒の音声へ変換する。`ProcessedChunk::source_secs_per_output_sec` で
   「出力 1 秒が source timeline 何秒ぶんか」を保持し、`fill_output` はこの値で
   audio PTS を進める。
+  §1.1438 B は元の音の履歴から伸縮を温め、`seek` に渡す履歴は末尾の 150 ms までとし、既に鳴らした分の出力を捨てて最初の 5 ms を混ぜる。
+  1.0x に戻る時は未再生の元の音を先に出し、1 回に追いつく量を 2,048 フレームと入力フレーム数の 2 倍の大きい方までに制限する。
+  追いついた後の 1.0x は入力をそのまま渡す。seek / track 変更では履歴を消去する。
+  伸縮中は入口と出口の遅延 (source 秒で I + O × s) とフレームの端数を `source_offset_secs` に反映する。
+  前の切替が済むまで現在の速度で処理し、済んだ次の入力塊でその時点の設定を読む。1.0x からの切替は出力の捨て終わりと最初の 5 ms の混ぜ終わり、非等速同士は新しい速度で O フレームの生成、1.0x への切替は元の音への追いつきで完了する。途中の速度設定は保持しない。
+  1.0x に戻る際の未再生量は、入口遅延 I、出口遅延 O × 現在速度、端数の元の音の長さの合計から決める。速度の切替時には端数も元の音の長さが変わらないよう換算する。
+  非等速同士の切替時の報告時刻は従来どおり現在速度の遅延を使い、O フレーム後には位置が揃う。それまでの時刻のずれは時計の単調増加で吸収する。
+  pump は `source_offset_secs` を `BoostBlock.pts` に足し、PDC は後続の DSP と limiter の遅延だけを保持する。
+  割り切りとして、伸縮の出力を捨てている間に入力 PTS に空きがある短い音声の開始は保証しない。
+  遅延の合計を保ったままユーザー VST3 の組み合わせが変わった時の最後の 10 ms の音の違いも割り切る。
 - VST3 plugin chain 統合 (v0.9.0+): `audio-pump` thread が `audio_rx` から受領した
   AudioFrame を必要なら Signalsmith Stretch で time-stretch した後、
   `DspBridge::process_block` 経由で bridge プロセスに送り、戻ってきた処理済みサンプルを
@@ -2663,15 +2688,17 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   - 現在は presenter が 1 frame 取り出すたびに decoder が 1 frame push する直列化が
     成立し、起動直後でもフレーム列が連続性を保つ。Playing 中の drop 経路はそのまま
     残してあるので、定常時の遅刻追従挙動は不変。
-- `playback_speed` は AvClock と EngineActor の anchor speed に伝搬し、`now_secs()` は
-  source timeline を `speed` 倍で進める。速度変更時は現在 PTS で anchor を張り直し、
+- `playback_speed` は設定の速度として直ちに更新し、Wall / Frozen の anchor は現在 PTS で張り直す。
+  Audio の anchor は callback が最後に出した塊の速度で補間し、設定変更時もその anchor を保持する。
+  再生中の callback が音声を一切消費しなかった場合は、Audio の anchor の現在位置を保ったまま設定速度で進める。
+  次の映像フレームまでの待ち時間と再生位置の期限は、現在の anchor の速度を使って計算する。
   `audio_tx_accounting_epoch` を進めて旧速度で enqueue 済みの tx 会計を無効化する。
   epoch は偶数を安定状態、奇数を速度変更中として使い、decoder の enqueue 会計 snapshot は
   安定状態だけを採用する。
 - `set_audio_pts` の wall-rate cap: defensive safety net として保持。bookkeeping は
   上流 (`fill_output`) で `source_secs_per_output_sec` により正確化済だが、buffer 非空での
   pre-fill burst (= callback 連続 pop が wall 進行を超える) シナリオへの保険として
-  `wall_dt * playback_speed` を基準に頭打ちにする。0.5x など低速時は callback jitter で
+  `wall_dt * callback 内で消費した塊の最大速度` を基準に頭打ちにする。0.5x など低速時は callback jitter で
   過剰発火しないよう、speed<1.0 の cap だけ少し広めに取る。
 - ⚠️ **新規コードからは AvClock を直接呼び出さない**。新しい状態を扱う処理は必ず
   `EngineActor` 経由 (= `apply_command` / `handle_seek_request` / イベント送信) で書く。
@@ -2841,6 +2868,8 @@ fixtureの制御時計は単調に進めるが、実GPU出力・USER32配送や�
 検証の完了範囲は [v3.7.0 作業台帳](v3.7.0-priority-work.md) を参照。
 
 #### シークの再生意図（§1.791）
+
+§1.1406 の App 側の準備は `PlaybackPreparation` が所有する。Stem の段を始める時、保留の利用者シークや DSP が預かる位置を停止シークで先に確定し、準備継続のシークがまだ有効ならその行き先を読む。段は位置と世代を保持し、成功後は `Internal(Normalize)` で同じ位置へシークする。DSP がシークを後から発行する場合は、既存の引き継ぎ経路を通る。モデルの照会と準備の結果はエンジンの外で表に反映し、再判定は表のロックを放してから行う。
 
 `seek` / `seek_relative` / strip 確定用 `seek_immediate` は必須の
 `SeekPlayback::PreserveIntent` / `StartPlayback` と `SeekOrigin` を受ける。
@@ -4775,6 +4804,25 @@ lookup の完了通知は開始元の `ViewerContextId` に振り分け、所有
 測定値は `audio_normalize_track` に保存し、旧 `audio_normalize` の行は既定トラック
 についてのみ後方互換として読む。open 時の同期 lookup と autoplay の一時 false は廃止した。
 
+§1.1377 段 1 では確定測定の LRA (LU) と復号サンプル数による音声長を、同一キーの
+`audio_normalize_range` に基礎行と同じ transaction で保存する。基礎行の `scanned_at` と
+一致する幅だけを使い、幅の無い再測定・測定値消去・ファイル変更時の無効化では幅の行も消す。
+旧 DB の読み取り専用接続でこの表が無ければ幅なしとして扱う。仮ゲインに幅は付かない。
+
+幅なしの確定ゲインを補う `range_fill` は App 全体で 1 件の仕事で、`PlaybackPreparation` と独立。
+通常の測定を優先し、poll における開始条件が満たされた時だけ worker が自身の DB 接続で
+幅を取得・条件付き保存する。基礎行が変わっていれば保存しない。結果は開始元の context が
+現在の曲・トラック・表の世代・`scanned_at` を照合してトラック表に添える。
+失敗の印も同じ player のトラック表に保持する。ゲイン・再生・表示の変更は行わない。
+段 2 では App の共有の `NormalizeBoostLevel` を読み、各 player の `AvClock` に同じ値を渡す。
+共有値は設定 `audio_normalize_boost_level` (0〜100、初期値 0) の写しで、変更時と `service_app_logic` で写す。正本は設定だけ。各トラックのゲイン・幅・音声長・ピークを同じ表の読み取りで取得する。
+持ち上げは 60 秒以上の測定かつ幅 5 LU 超で有効になり、量は最大 16 dB に制限する。
+遅い段と速い段はそれぞれ floor(0.005 × rate) フレームを先読みし、単調キューでピーク比を求める。
+合計の固定遅延を常に PDC に含め、混ぜ具合 0 では遅延後の元のサンプルをそのまま出力する。
+ローカルの再生開始閾値は従来の 100 ms からこの実遅延を引き、伸縮器が実際に使用している速度 s が 1.0x 以外なら入口遅延 I ÷ s も引く (§1.1438 B)。下限は 20 ms とし、伸縮の端数持ち越しと先頭の切り詰めの丸めを合わせて 2 フレームの余裕を持って比較する。1.0x の閾値は従来の 90 ms となる。
+先頭の切り詰め量は世代の最初に残っている後続 DSP の遅延からフレーム数で決め、以後は残数を数える。遅延の合計・速度の変化、または予想時刻から 2 出力フレーム（速度換算）を超える入力の空きがある時だけ決め直す。許容範囲内の空きが続く間は予想時刻に塊の長さを足して進め、決め直した時にだけ実際の時刻を基準にする。伸縮器が自分で捨てた分はその時刻の補正に反映済みとなる。
+Remote は配信開始時の Boost 値を写し、世代ごとのゲイン・幅・ピークの DB 読み込みを共用する。
+
 Norm 全体 OFF は main・F12・ParkedLive を含む各 viewer context の player 表を
 unity に reset し、全 request を epoch で失効させる。全体 ON では操作中の player の
 既存の同期 lookup / scan 経路を保ち、他の context と player は Pending に reset して
@@ -4795,19 +4843,19 @@ seek / play toggle 等で `VideoPlayer::intent_playing()` が true になった�
 正しく再開できる。ユーザーキャンセルや scan 失敗後は所有 context の fs_idx・path・stream 単位で
 自動再発火を抑止する。別 context に scan を譲った時も、測定対象が適用中の stream と一致し、
 再生中だった場合 (`was_playing` または復帰前の `intent_playing()`) は同じ抑止を行う。
-動画の Norm ボタンは仮 gain 未適用ならクリックで
-再試行できる。音楽の Norm ボタンでは OFF → ON で再試行する。別 context へ譲った時に
+動画・音楽とも、小窓の「測定する」(`measure_normalize_current_track`) で再試行できる。
+対象は押した時に実際に聴こえているトラックで、状態の判定と開始に同じキーを使う。別 context へ譲った時に
 一時停止中で仮 gain 未適用だった対象は、次回再生時の自動 scan を許可する。同 fs_idx への新規
 open / source swap、fullscreen 終了、または全体 OFF で解除する。
 
 未測定かつ open/source-swap 時点で autoplay する動画は、worker lookup の結果を
 受け取った時に既存の deferred-play scan 経路へ渡す。scan の suspension を立ててから
-その stream を `Gain(1.0)` に解決する。この経路では `NormalizeScanState.was_playing=true`
+その stream を `Gain(1.0)` に解決する。この経路では `PlaybackPreparation.resume_owed=true`
 を保持する。長尺動画では scanner が
 `PROVISIONAL_SCAN_AFTER_SECS` (= 10 分) に到達した時点で `Provisional` を返し、App は
 仮 gain を DB 保存せず現在 player へ適用して再生 intent と `audio_preroll_suspended` を
 復帰する。scanner はそのまま継続し、最終 `Done` のみ `audio_normalize.db` に保存して
-`OnApplied` へ遷移する。`ProvisionalApplied` 後も `NormalizeScanState` は残るが、
+`OnApplied` へ遷移する。`ProvisionalApplied` 後も `PlaybackPreparation` は残るが、
 この段階は確定値待ちのバックグラウンド scan として扱い、キー入力 / seek / deferred-play
 経路でモーダル blocker や `audio_preroll_suspended` を再度立てない。確定 gain への差分は
 audio-pump の 4 秒 ramp で追従する。
@@ -4832,12 +4880,12 @@ raw→processed 先読みを一時停止し、旧 gain の `processed` を作ら
 同フラグ中は silence を返して buffer を drain しない。scan 完了 / cancel / error 後に
 再生 intent を復帰してから解除し、その時点の Norm gain で preroll を再開する。
 source-swap / `fs_cache` evict で旧 `VideoPlayer` を drop するときは、同じ fs_idx の
-`NormalizeScanState` も cancel + cleanup する。これを怠ると次動画の deferred scan が
-`normalize_state.is_some()` で開始できず、`audio_preroll_suspended` が解除されないまま
+`PlaybackPreparation` も cancel + cleanup する。これを怠ると次動画の deferred scan が
+古い準備に阻まれ、`audio_preroll_suspended` が解除されないまま
 Buffering に残る。既に同じ動画の仮 gain 適用前 scan が進行中に再生 intent が来た場合は、
-`NormalizeScanState.was_playing=true` に更新して playback / preroll を抑止したまま
+`PlaybackPreparation.resume_owed=true` に更新して playback / preroll を抑止したまま
 scan 完了または仮 gain 適用後に再開する。仮 gain 適用後のバックグラウンド scan は再生 intent
-を再度横取りしない。仮 gain で実際に再生を戻した時点で `was_playing` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
+を再度横取りしない。仮 gain で実際に再生を戻した時点で `resume_owed` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
 cancel して旧対象の再生と preroll を復帰してから、現在動画の scan を開始する。同じ context 内の切り替え、
 または旧対象が適用中の stream と異なる場合は UI state を `OnUnmeasured` に戻し、自動 scan の抑止は行わない。別 context への譲渡では、
 旧対象が適用中の stream と一致する場合に仮 gain 適用済みの `ProvisionalApplied` を維持し (K2)、
@@ -4845,6 +4893,15 @@ cancel して旧対象の再生と preroll を復帰してから、現在動画�
 auto-scan 抑止などで deferred scan を開始できない場合だけ、保険として再生 intent と
 preroll suspension を復帰し、未補正でも再生不能にしない。
 全体 OFF も in-flight scan を cancel して同じ復帰処理を行う。
+
+§1.1406 段階 1c-1 では `src/app/playback_preparation.rs` の `PlaybackPreparation` が
+再生準備を所有し、`finish_preparation` が終了理由による結果の適用、抑止、再生と先読みの解除を
+一元的に処理する。準備の持ち主の窓・ファイル・トラックを照合し、進捗板の表示値を導く。
+一覧の再配置で番号が移る時は所有窓だけ追随する。仮の値が届いた後は、測定を続けながら
+再生を戻す権利を使い切る。停止の要求があった際も権利を消す。終了後に残る player の
+先読み停止は権利の有無にかかわらず解除する。Remote 開始では測定を終了し、先読みを
+解除して再生を戻さない。割り当ての Norm 切り替え操作では進捗板を表示中でも OFF を許可する (K1)。
+ON と操作スクリプトは従来のモーダル規則に従う。
 
 修正前の旧仕様 (= Norm でも `clear_audio_output_buffer` を呼んでいた頃) は、
 `raw_pending` 5 秒分を捨てて audio audible PTS が clock から 5 秒先行し、
@@ -5356,7 +5413,7 @@ HEAD修正前の同じ入口は`:13062` / `:13139` / `:13171` / `:13597`。
 
 `native_presenter/bottom_hud.rs`のフレーム内`Metrics` / `Layout`を唯一の下段配置ownerとする。
 HUDの実フォントで時間・速度・Norm・dB・「音声 N」を測定し、全項目が収まる場合だけ
-従来座標を使う。それ以外は固定順で FX → リミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
+従来座標を使う。それ以外は固定順で Part → FX → リミッター → dB → 速度 → Norm → 連続再生 → A-B → ループ →
 音量スライダー → フレーム送り / capture一組 → マーカー一組 → 頭出しを省略する。
 まだ足りなければ時間を現在位置に短縮、次に時間を省略、最後に基本操作の幅・隙間を縮める。
 残るボタンのアイコン・ラベルは割当矩形にclipする。幅の拡大では同じ計算により復帰する。
@@ -5393,12 +5450,12 @@ FX の追加後は、狭い Limiter と続く dB の2組が同時に早く板へ
 配置結果が隠れた項目、元の幅、時間の完全版と短縮版を持つ。時間が短縮された場合も板には完全版を出す。
 
 動画の落ちる部品は Replay、Loop、A-B、Continuous、前後マーカー、フレーム送り / capture 4個、
-Time、Speed、Norm、FX、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
-Time、Speed、Norm、FX、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
-FX は最初に省略する操作部品なので、FX だけが省略対象になっても More を予約する。板でも Norm と音量の間の順を保ち、
+Time、Speed、Norm、Part、FX、Volume、Db、Limiter。音楽は Start、Loop、A-B、Continuous、前後マーカー、
+Time、Speed、Norm、Part、FX、Volume、Db、Limiter。各部品の描画・入力関数をバーと板で共用する。
+Part は最初に省略する操作部品なので、Part だけが省略対象になっても More を予約する。板でも Norm と音量の間の順を保ち、
 同じ切り替え入口を呼ぶ。FX の機能・状態は[音響調整の設計 §2.4](audio-effects-bypass-1142-plan.md#24-操作と表示)に従う。
-音楽の既定測定値では885ptは圧縮配置、886ptは従来座標。885ptではまだ全操作が収まり More は不要で、
-さらに狭めて FX が落ちると More を予約する（予約によりリミッター表示も先に板へ移る場合がある）。
+Part 追加後の音楽の既定測定値では921ptは圧縮配置、922ptは従来座標。921ptではまだ全操作が収まり More は不要で、
+さらに狭めて Part が落ちると More を予約する（More の予約幅が Part と同じ場合、FX も同時に板へ移る）。
 板の順はバーの順なので A-B はループの右隣に置く。A-B の省略順も連続再生の次、ループの前を保つ。
 動画の Play、前後ファイル、Track、Mute、Strip、Lock、More（音楽は対応するバー専用部品）は板に移さない。
 `overflow_panel_layout` が折り返し・組の保持・狭幅での分割と縮小・高さ上限を求め、Foreground の Area 内を
@@ -5410,14 +5467,19 @@ FX は最初に省略する操作部品なので、FX だけが省略対象に�
 フレーム送りの hold を解除する。後の移動・release を新しい操作へ転用せず、他の ID の drag は止めない。
 バーと板の双方を描いた外側で、どちらにも無い部品の後始末を一度だけ行う。
 
-速度選択と板は共通の `PlaybackPopup { Closed, BarSpeed, Overflow, OverflowSpeed }` で管理する。
-バーの速度ボタンは BarSpeed をトグルし、「…」は Closed / BarSpeed から Overflow、
-Overflow / OverflowSpeed から Closed へ移る。板の速度ボタンは Overflow と OverflowSpeed をトグルする。
-速度を選ぶと BarSpeed は Closed、OverflowSpeed は Overflow に戻る。速度の置き場所が変わると選択を閉じ、
+速度選択と板は共通の `PlaybackPopup { Closed, Overflow, Child { kind, place } }` で管理する (§1.1438 A)。
+`kind` は `PlaybackChildKind::Speed` / `Norm` (§1.1377) / `Part` (§1.1406)、`place` はバー (`Bar`) または板 (`Panel`)。
+バーの速度ボタンはバーの子をトグルし、「…」は Closed / バーの子から Overflow、
+Overflow / 板の子から Closed へ移る。板の速度ボタンは Overflow と板の子をトグルする。
+速度を選ぶとバーの子は Closed、板の子は Overflow に戻る。開いている種類の置き場所が変わると選択を閉じ、
 板がまだあれば板だけ残す。More 消失、外側 press、source 切替、音声モード離脱、タイル入場、移動プレビュー、
-測定開始、HUD 非表示で閉じる。音楽では music view の離脱でも閉じる。
-外側 press は `any_button_press_origin` で判定し、More とバー / 板の速度ボタン自身を除く。
-共有速度 helper の bool は前後で変化した場合だけ `write_speed` で書き戻し、同じフレームの別メニューへの遷移を上書きしない。
+測定開始、HUD 非表示で閉じる。Norm と Part の子は準備の画面の間も値を残し (`survives_modal`)、描画・入力・矩形には
+`visible(modal)` の `Closed` を渡す。測定が終わるか取り消されると同じ曲なら再び見える。
+測定中に幅が変わると、残した子の `place` を `reconcile_child_place` で実際のボタンの場所へ合わせる。音楽では music view の離脱でも閉じる。
+外側 press は `any_button_press_origin` で判定し、More と開いている種類のバー / 板のボタン自身、
+板および子の実描画矩形を除く。板だけが開いている間は子を開けるボタン自身も除く。
+各種類のボタンの可視矩形は `child_buttons` に記録する。
+共有速度 helper の bool は前後で変化した場合だけ `write_child` で書き戻し、同じフレームの別メニューへの遷移を上書きしない。
 音声トラック、ストリップ、上部 More とは開く地点で排他にする。板を閉じればその子の速度選択も閉じる。
 
 native の前面入力矩形は `native_bottom_front_regions` に集約する。前フレームの実描画矩形を使い、
@@ -5431,10 +5493,20 @@ wheel の優先順位は次のとおり。
 
 wheel 所有とストリップの wheel 消費・hover preview・drag 開始・シーク行 hover は同じ前面矩形を使う。
 ストリップが raw wheel を全て消費した場合だけ `smooth_scroll_delta` を0にし、一部が前面用に残る場合は維持する。
-板と子の実矩形を `last_drawn_overflow_panel_rect` / `last_drawn_speed_popup_rect` に残し、
+板と子の実矩形を `last_drawn_overflow_panel_rect` / `last_drawn_child_popup_rect` に残し、
 HUD の SetWindowRgn、デバッグ矩形、CVD indicator の障害物へ音声トラックメニューと同じ形で加える。
+音楽も子の実矩形を `MusicHudRuntime::last_drawn_child_popup_rect` に残す。
+子に共通する位置・枠・縦スクロール・暗い配色は `draw_child_popup` と `child_popup_layout` が担当し、
+呼び出し側が希望幅、内容幅から自然な高さを測る関数、内容の描画を渡す。
 速度選択の幅は min(356, コンテナ幅−16)、46pt の選択肢と隙間から列数・行数・高さを求める。
 バーまたは板の上に置き、空き高さを超えれば内部を縦スクロールにする。入力領域には実矩形を使う。
+§1.1438 B では同じ ScrollArea 内の11段の下へ、現在値 (小数2桁) と − / つまみ / ＋ を置く。
+説明文は幅に収まるときだけ描く。高さの測定も同じ条件を使う。
+`draw_quantized_slider` は指の位置を等間隔の段にし、描画中の位置を求める。速度では
+0.5〜3.0 の51段を整数の20分の1 (`playback_speed_fine_value`) として扱う。
+範囲外の旧設定値は端に表示し、操作で変更されるまで元の値を保つ。ダブルクリックは等速に戻す。
+つまみ・− / ＋ は子を開いたままにし、11段の選択は従来どおり子を閉じる。
+つまみの上の wheel は従来どおり小窓のスクロールに使う。
 
 gate は用途を分ける。以前の速度 popup の gate（右・ジャンプパネルと予約幅、touch handle、callout、
 tooltip repaint、seek preview、F11 抑止）は `playback_popup.is_open()` で板も含める。
@@ -5454,11 +5526,37 @@ ParkedLive の分類は NormalWheel と同じで、活性化要求にはしな�
 閉じている場合はバーの速度ボタン上の修飾なしだけを消費する。Line は1行、Point は egui の行換算ごとに
 1段とし、raw event を順番に仮の速度へ適用した最終値を `set_speed` で返す。合算した段数にはしない。
 端数は App の表示 owner が1つだけ持ち、反転・離脱・source 切替で捨てる。
-音楽 HUD のクリック・wheel による速度変更は設定へ保存しない。キーは動画・音楽とも共通の保存経路を通す。
+音楽 HUD のクリック・wheel も、動画・音楽のキーと同じ App の速度変更と保存の処理を通す (§1.1438 B、K1)。
+動画の `StepPlaybackSpeedFine` / `SetPlaybackSpeedSlider` は `SetPlaybackSpeed` と同じ
+source epoch 検査、ParkedLive のクリック分類、音楽シェルの許可判定を通す。
+− / ＋ の値は `step_playback_speed_fine` で操作した曲の現在速度から求め、その場で反映・保存する。
+つまみは値を直接渡し、ドラッグを離したフレームの最後の位置も採る。押すたびに最初の段を送り、その押下中は最後に送った段を覚えて重複命令を省く。
+App は player の現在値と同じ命令を省く。ParkedLive の動画では同じ値でも段のボタンと同じ活性化の要求になる (K1)。
+変更時点で player と設定値を更新し、
+App が持つ共通の `settings_save_due_at` を最後の変更から1秒後へ置く。
+ルートの `service_app_logic` が期限を確認し、必要な時刻の再描画を予約する。期限到達または既存の終了時保存で
+設定を一度書く。ほかの理由で途中に保存が走る場合もある。
+操作した曲の速度だけを変え、次に開く曲には既存の共通速度を使う。
 `video_speed_cycle` は選択肢内の2個以上を重複のない昇順で保存し、次の大きい値、無ければ先頭へ巡回する。
 隣の段と順送りの比較には共に1e-6の許容を使う。
+§1.1377 の Norm の子は動画・音楽とも `draw_norm_popup` が描く。表示する値は App の `norm_popup_state` が作る
+`NormPopupState` だけで、オン・オフは設定の値、曲の状態は `norm_track_state` から決める。大きさと部品の位置は状態で変えない。
+操作は `NormPopupAction` で `handle_norm_popup_action` に集まり、オン・オフは `set_normalize_enabled(ctx, fs_idx, enabled)` を呼ぶ。
+割り当ての `VideoNormalizeToggle` (既定なし、FsVideo / Press) も同じ関数に設定の今の値の逆を渡し、変わった時だけ通知する。
+割り当ての `VideoPartVolumeToggle` も同じ受付判定を通り、準備中はオフだけを受け付ける。
+
+Part の小窓は `PartPopupState` と `PartPopupAction` を使い、動画の共用 HUD と音楽 HUD で同じ描画関数を呼ぶ。M・S とつまみは共有の StemConfiguration を変更し、ミキサーの実効音量を更新する。準備中の小窓は Norm と同様に隠して終了時に復帰させる。モデル取得確認は §1.1129 のメイン窓ダイアログ要求を使い、塞ぐ閲覧だけを既存 close 経路に渡す。
+この関数は隠れたカーソルを出さず、ポインターで操作する側が `mark_native_video_hud_activity` を呼ぶ。
+測定画面の間は小窓からの切り替えを受け付けない。割り当てた操作では、オフへの切り替えだけを受け付けて通知する (K1)。同じキーをほかの操作にも割り当てている時、native は通常の優先順位に従い、音楽の表示は受け付けない。つまみは設定と共有値をその場で変え、保存は `schedule_settings_save` に任せる。
+§1.1438 C の `VideoSpeedFineUp` / `VideoSpeedFineDown` は既定なしの FsVideo / Press 操作で、
+既存の速度キーと同じ入力所有・利用資格・通知の経路を通し、`PlaybackSpeedChange::StepFine` を即時反映・保存する。
+ゲームパッドの速度選択欄の左右 (`cycle_video_playback_speed`) は `step_playback_speed` で隣の11段へ進み、
+端で反対側へ巡回する。操作の統一 (K1) に従い、決定で開く一覧と最寄りの段から始めるカーソルは維持する。
 
 この追加の自動テストと snapshot の生成は実施済み。
+
+§1.1438 D では、音楽 HUD (active / ParkedLive) の表示と、動画・音楽のゲームパッド速度選択欄の初期値・変更判定を、その窓の player の速度に揃える (K2)。
+player がない時だけ、共通の速度を使う。
 
 実機確認 (2026-12-18、サブ PC の Claude、DESKTOP-4060TI、master @ c458772b4、100%):
 幅ごとの「…」と板の中身、時間の板への移動 (動画 400 / 340pt・音楽 300pt)、速度ボタンのホイール・ダブルクリック・選択欄、

@@ -258,7 +258,7 @@ pub fn init() {
   `comic.db` / `spread.db` / `export_crop.db` / `book_resume.db` / `audio_normalize.db` /
   `folder_thumb_pins.db` / `folder_order.db` (フォルダ手動順、§1.911 段 1・未接続) / `auto_aspect_cache.db` / `video_tile_thumbs.db`
 - 検索: `search_index.db` / `fts_index/` / `fts_meta.db`
-- キャッシュ/生成物: `cache/` (カタログ) / `archive_cache/` + `archive_cache.db` / `captures/` / `debug-pipeline/`
+- キャッシュ/生成物: `cache/` (カタログ) / `archive_cache/` + `archive_cache.db` / `stem_cache/` + `stem_cache.db` (§1.1406) / `captures/` / `debug-pipeline/`
 - AI/拡張: `models/` / `tensorrt/` / `tensorrt-engines/` / `addons/editing/` / `user_fonts/` / `susie_plugins/` / `vst3/`
 - ログ: `logs/` (`logs_dir()` も `get()` 経由)
 
@@ -511,7 +511,7 @@ APPDATA を使わない」こと (利用者が追加するユーザー VST の�
 ポータブル版を NAS 上へ展開すると、既定の `<exe_dir>/data` もネットワーク共有上になる。
 `--data-dir` は build flavor 共通なので通常版でも同じ状態を作れる。現行コードでは少なくとも
 `catalog` / `settings_db` / `search_index_db` / `fts_meta` / `archive_cache` /
-`edit_preview_cache` / `auto_aspect_cache` / `tags_db` が WAL を要求する。WAL の共有メモリは
+`edit_preview_cache` / `auto_aspect_cache` / `tags_db` / `stem/store` (§1.1406) が WAL を要求する。WAL の共有メモリは
 同じホスト上のプロセス間で使うことが前提で、ネットワークファイルシステム上では成立しない。
 画像の読み込み自体もネットワーク速度の影響を受けるため、利用者環境の症状を WAL だけに断定はしない。
 

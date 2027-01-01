@@ -831,6 +831,9 @@ pub(crate) mod canvas_gesture;
 #[path = "app/exit_edit_commit_tests.rs"]
 mod exit_edit_commit_tests;
 pub(crate) mod normalize;
+pub(crate) mod playback_preparation;
+pub(crate) mod stem_preparation;
+use playback_preparation::PreparationFinishReason;
 pub(crate) mod page_edit_admission;
 #[cfg(test)]
 #[path = "app/page_edit_grid_tests.rs"]
@@ -4726,6 +4729,8 @@ pub(crate) struct ParkedLiveMusicWindowInfo {
     pub(crate) continuous_mode: crate::video::VideoContinuousMode,
     pub(crate) row_secs: f64,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
+    pub(crate) norm_popup: crate::video::normalize_types::NormPopupState,
+    pub(crate) part_popup: crate::video::normalize_types::PartPopupState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
 }
@@ -17627,7 +17632,7 @@ fn apply_viewer_context_media_resume_updates(
     removed
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 fn viewer_context_teardown_paths_contain(paths: &[PathBuf], candidate: &std::path::Path) -> bool {
     paths
         .iter()
@@ -19877,7 +19882,10 @@ pub struct App {
     /// グローバル ON 時に動画 open 時の自動適用 + Norm ボタン押下時の即適用に使う。
     pub(crate) audio_normalize_db: Option<crate::audio_normalize_db::AudioNormalizeDb>,
     /// 進行中スキャン (= App 全体で同時 1 つのみ。新規スキャンは前のを cancel + take してから)。
-    pub(crate) normalize_state: Option<crate::app::normalize::NormalizeScanState>,
+    pub(crate) playback_preparation: Option<crate::app::playback_preparation::PlaybackPreparation>,
+    /// 全 viewer 共通の幅だけの測定。通常測定・再生状態とは独立。
+    pub(crate) range_fill: Option<crate::app::normalize::RangeFillState>,
+    pub(crate) normalize_boost_level: crate::video::normalize_gain::NormalizeBoostLevel,
     /// fs_idx 単位のボタン UI 状態。動画 open / トグル / スキャン完了で更新する。
     /// stale 防止のため close_fullscreen / fs_cache evict / フォルダ再ロードで cleanup する。
     pub(crate) normalize_ui_states: std::collections::HashMap<
@@ -21191,6 +21199,7 @@ pub struct App {
     pub(crate) cursor_hide_reason: Option<crate::ui_fullscreen::FsCursorHide>,
     /// 動画倍速再生の現在設定。HUD 操作時は settings.video_playback_speed に保存する。
     pub(crate) video_playback_speed: f64,
+    settings_save_due_at: Option<std::time::Instant>,
     /// 動画ミュートのセッション内状態。HUD 操作時は settings.video_muted に保存し、
     /// 次の VideoPlayer 作成時にも引き継ぐ。
     pub(crate) video_session_muted: bool,
@@ -21370,6 +21379,10 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: Box<crate::ui_dialogs::vlm_addon::VlmSetup>,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) stem_setup: crate::ui_dialogs::stem_addon::StemSetup,
+    pub(crate) stem_store: crate::stem::store::StemStore,
+    pub(crate) stem_control: stem_preparation::StemControl,
+    pub(crate) stem_cache_ui: crate::ui_dialogs::stem_cache_manager::StemCacheUi,
     pub(crate) hq_setup: crate::ui_dialogs::hq_model_addon::HqSetup,
     pub(crate) sana_colorize_addon: crate::sana_colorize_addon::SanaColorizeAddon,
     pub(crate) light_v6_colorize_addon: crate::light_v6_colorize_addon::LightV6ColorizeAddon,
@@ -22263,6 +22276,8 @@ impl Drop for App {
     fn drop(&mut self) {
         self.idle_prepare.stop();
         self.cc.cancel.store(true, Ordering::Release);
+        self.range_fill.take();
+        self.finish_preparation(PreparationFinishReason::DiscardPlayer);
         self.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::AppExit);
         self.ref_board_service.retire();
         // Export workers may retain an Arc; application shutdown still closes admission now.
@@ -22648,6 +22663,9 @@ impl App {
         raw_develop_executor: Arc<crate::raw::RawDevelopExecutor>,
     ) -> Self {
         settings.raw_develop_parallelism = settings.raw_develop_parallelism.clamp(1, 10);
+        let normalize_boost_level = crate::video::normalize_gain::NormalizeBoostLevel::default();
+        normalize_boost_level.set(settings.audio_normalize_boost_level.min(100));
+        let stem_control = stem_preparation::StemControl::from_settings(&mut settings);
         let raw_brightness_for_materializer = settings.raw_brightness;
         let ref_board_hotkeys_for_service = settings.ref_board_hotkeys.resolved();
         let ref_board_history_for_service =
@@ -23195,10 +23213,12 @@ impl App {
         keymap.install_global_native_video_shortcuts();
         let creative_lut_library =
             crate::creative_lut::CreativeLutLibrary::new(&settings.creative_luts);
+        let notify_book_query_change = Arc::new(notify_book_query_change);
+        let stem_wake = Arc::clone(&notify_book_query_change);
         let similar_index = crate::similar_index::SimilarIndexManager::new_if_enabled(
             similar_feature_capability,
             crate::data_dir::get(),
-            notify_book_query_change,
+            move || notify_book_query_change(),
         );
         if let Some(index) = similar_index.as_ref() {
             index.set_skip_offline_change_scan(settings.skip_offline_change_scan);
@@ -23769,7 +23789,9 @@ impl App {
             page_dims_cache: crate::page_dims::PageDimsCache::default(),
             spread_display_units_cache: crate::ui_fullscreen::SpreadDisplayUnitsCache::default(),
             audio_normalize_db,
-            normalize_state: None,
+            playback_preparation: None,
+            range_fill: None,
+            normalize_boost_level,
             normalize_ui_states: std::collections::HashMap::new(),
             normalize_auto_scan_suppressed: std::collections::HashSet::new(),
             normalize_lookup_tx,
@@ -24260,6 +24282,7 @@ impl App {
             cursor_last_activity: None,
             cursor_hide_reason: None,
             video_playback_speed,
+            settings_save_due_at: None,
             video_session_muted,
             music_analysis_source: None,
             music_analysis: None,
@@ -24318,6 +24341,12 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Box::new(Default::default()),
             depth_setup: Default::default(),
+            stem_setup: Default::default(),
+            stem_control,
+            stem_store: crate::stem::store::StemStore::new(crate::data_dir::get(), move || {
+                stem_wake()
+            }),
+            stem_cache_ui: Default::default(),
             hq_setup: Default::default(),
             sana_colorize_addon: Default::default(),
             light_v6_colorize_addon: Default::default(),
@@ -26770,6 +26799,7 @@ impl App {
             self.ref_board_manager_visible() => "ref_board_manager",
             self.ref_board_settings.is_some() => "ref_board_settings",
             self.show_archive_cache_manager => "archive_cache_manager",
+            self.stem_cache_ui.is_open() => "stem_cache_manager",
             self.show_epub_cache_manager => "epub_cache_manager",
             self.show_metadata_cleanup => "metadata_cleanup",
             self.metadata_cleanup_pending.is_some() => "metadata_cleanup_pending",
@@ -26822,6 +26852,7 @@ impl App {
             self.editing_addon_install_state.is_some() => "editing_addon_install",
             self.vlm_setup.modal_open() => "vlm_model_setup",
             self.depth_setup.modal_open() => "depth_model_setup",
+            self.stem_setup.modal_open() => "stem_model_setup",
             self.sana_colorize_setup.modal_open() => "ai_colorize_model_setup",
             self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
             self.user_upscale_modal_open() => "user_upscale_models",
@@ -55753,19 +55784,15 @@ impl App {
         // 完了結果が stale 扱いになり、再生再開 / preroll 解除 / gain 反映が落ちる)。
         // 対象自体が削除されたら worker を cancel して畳む (player も fs_cache から
         // 消えるので preroll suspend の解除は不要)。
-        // normalize_state も App-global だが、active promoted / ParkedLive の poll 中は bundle の
+        // playback_preparation も App-global だが、active promoted / ParkedLive の poll 中は bundle の
         // fs_idx を保持する。path 所有は teardown 側で照合するため main 削除では触らない。
-        if !detached_media_owns_global_indices {
-            if let Some(mut st) = self.normalize_state.take() {
-                match shift(st.fs_idx) {
-                    Some(ni) => {
-                        st.fs_idx = ni;
-                        self.normalize_state = Some(st);
-                    }
-                    None => {
-                        st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
+        let projected_context = self.projected_viewer_context_id();
+        if let Some(preparation) = self.playback_preparation.as_mut()
+            && preparation.owner_context_id == projected_context
+        {
+            match shift(preparation.fs_idx) {
+                Some(idx) => preparation.fs_idx = idx,
+                None => self.finish_preparation(PreparationFinishReason::DiscardPlayer),
             }
         }
         // 音声 VST シェル (プレーン音声の presenter 流用): 対象が残存すれば fs_idx を追随、
@@ -56117,15 +56144,18 @@ impl App {
         // parked bundle の close は `cleanup_normalize_state_for_fs_idx` を通らないため、
         // 削除対象をスキャン中なら path 一致で cancel する (Sol 角度④検収 P2 その2。
         // fs_idx は文脈依存なので使わない)。
+        if self.range_fill.as_ref().is_some_and(|job| {
+            matches_key(&crate::adjustment_db::normalize_path(&job.request.path))
+        }) {
+            self.range_fill.take();
+        }
         if self
-            .normalize_state
+            .playback_preparation
             .as_ref()
             .is_some_and(|st| matches_key(&crate::adjustment_db::normalize_path(&st.file_path)))
         {
-            if let Some(st) = self.normalize_state.take() {
-                crate::log!("[removed-path] cancel normalize scan reason={reason}");
-                st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
+            crate::log!("[removed-path] cancel playback preparation reason={reason}");
+            self.finish_preparation(PreparationFinishReason::DiscardPlayer);
         }
 
         // 音楽解析ワーカーは bundle 所有ではなく App-global で、対象ファイルを FFmpeg decode
@@ -75291,6 +75321,7 @@ impl App {
     #[cfg(windows)]
     fn viewer_context_bundle_music_window_info(
         &self,
+        context_id: ViewerContextId,
         context: ContextRef<'_>,
     ) -> Option<ParkedLiveMusicWindowInfo> {
         let idx = context.fullscreen_idx()?;
@@ -75300,7 +75331,7 @@ impl App {
         if !viewer_context_is_music_consumer(context) {
             return None;
         }
-        let (position_secs, duration_secs, playing, title, volume, muted) =
+        let (position_secs, duration_secs, playing, title, playback_speed, volume, muted) =
             match context.fs_cache().get(&idx) {
                 Some(FsCacheEntry::Video { player, .. }) => (
                     player.position().max(0.0),
@@ -75311,10 +75342,19 @@ impl App {
                         .and_then(|i| i.title.clone())
                         .filter(|t| !t.trim().is_empty())
                         .unwrap_or_else(|| item.name().to_string()),
+                    player.playback_speed(),
                     player.volume(),
                     player.is_muted(),
                 ),
-                _ => (0.0, 0.0, false, item.name().to_string(), 1.0, false),
+                _ => (
+                    0.0,
+                    0.0,
+                    false,
+                    item.name().to_string(),
+                    self.video_playback_speed,
+                    1.0,
+                    false,
+                ),
             };
         let bookmark_secs: Vec<f64> = context
             .music_bookmarks()
@@ -75328,7 +75368,7 @@ impl App {
             duration_secs,
             playing,
             video_audio_mode,
-            playback_speed: self.video_playback_speed,
+            playback_speed,
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,
@@ -75338,7 +75378,25 @@ impl App {
             },
             continuous_mode: self.video_continuous_mode,
             row_secs: self.settings.music_timeline_row_secs(),
-            normalize_ui_state: context.normalize_ui_state(idx).unwrap_or_default(),
+            normalize_ui_state: self.preparation_normalize_ui_state(
+                context_id,
+                idx,
+                match context.fs_cache().get(&idx) {
+                    Some(FsCacheEntry::Video { player, .. }) => Some(player.as_ref()),
+                    _ => None,
+                },
+                context.normalize_ui_state(idx).unwrap_or_default(),
+            ),
+            part_popup: self.part_popup_state_for_player(match context.fs_cache().get(&idx) {
+                Some(FsCacheEntry::Video { player, .. }) => Some(player.as_ref()),
+                _ => None,
+            }),
+            // Parked music chrome is passive; it still needs the global setting for its tooltip.
+            norm_popup: crate::video::normalize_types::NormPopupState {
+                enabled: self.settings.audio_normalize_enabled,
+                level: self.settings.audio_normalize_boost_level.min(100),
+                ..Default::default()
+            },
             bookmark_secs,
             bookmarks_loaded: context.music_bookmarks_loaded(),
         })
@@ -75379,7 +75437,7 @@ impl App {
     ) -> Option<ParkedLiveMusicWindowInfo> {
         self.locate_window_context(window_id).and_then(|(id, _)| {
             self.with_viewer_context_ref(id, |context| {
-                self.viewer_context_bundle_music_window_info(context)
+                self.viewer_context_bundle_music_window_info(id, context)
             })
             .flatten()
         })
@@ -75447,7 +75505,7 @@ impl App {
     pub(crate) fn detached_music_window_exists(&self) -> bool {
         self.active_viewer_context_id().is_some_and(|id| {
             self.with_viewer_context_ref(id, |context| {
-                self.viewer_context_bundle_music_window_info(context)
+                self.viewer_context_bundle_music_window_info(id, context)
                     .is_some()
             })
             .unwrap_or(false)
@@ -75457,7 +75515,7 @@ impl App {
                     .locate_window_context(window.id)
                     .is_some_and(|(id, _)| {
                         self.with_viewer_context_ref(id, |context| {
-                            self.viewer_context_bundle_music_window_info(context)
+                            self.viewer_context_bundle_music_window_info(id, context)
                                 .is_some()
                         })
                         .unwrap_or(false)
@@ -75788,6 +75846,7 @@ impl App {
             || detached
             || eof_resolution
             || eof_handoff
+            || self.stem_resident_updates_needed()
             || self.settings_family_deferred_close_needs_hidden_wake()
     }
 
@@ -75810,6 +75869,7 @@ impl App {
     }
 
     pub(crate) fn pause_local_progress_for_remote_session(&mut self) -> (bool, bool, usize, bool) {
+        self.finish_preparation(PreparationFinishReason::RemoteStarted);
         let mut media_paused_count = usize::from(pause_current_media_player_for_remote_session(
             self.fullscreen_idx,
             &self.fs_cache,
@@ -75983,23 +76043,16 @@ impl App {
     fn cancel_viewer_context_teardown_normalize(
         &mut self,
         plans: &[ViewerContextMediaTeardownPlan],
-        reason: &'static str,
+        _reason: &'static str,
     ) {
-        let matches = self.normalize_state.as_ref().is_some_and(|state| {
-            plans.iter().any(|plan| {
-                plan.owner_context_id == state.owner_context_id
-                    && viewer_context_teardown_paths_contain(&plan.media_paths, &state.file_path)
-            })
+        self.cancel_orphaned_range_fill(None);
+        let matches = self.playback_preparation.as_ref().is_some_and(|state| {
+            plans
+                .iter()
+                .any(|plan| plan.owner_context_id == state.owner_context_id)
         });
         if matches {
-            self.cancel_matching_viewer_context_normalize(reason);
-        }
-    }
-
-    #[cfg(windows)]
-    fn cancel_matching_viewer_context_normalize(&mut self, _reason: &'static str) {
-        if let Some(state) = self.normalize_state.take() {
-            state.cancel();
+            self.finish_preparation(PreparationFinishReason::DiscardPlayer);
         }
     }
 
@@ -90518,6 +90571,8 @@ impl App {
             vol,
             1.0,
             self.settings.audio_normalize_enabled,
+            self.normalize_boost_level.clone(),
+            self.stem_control.levels.clone(),
             false,
             autoplay,
             resume,
@@ -91099,6 +91154,8 @@ impl App {
             vol,
             1.0,
             self.settings.audio_normalize_enabled,
+            self.normalize_boost_level.clone(),
+            self.stem_control.levels.clone(),
             false,
             autoplay,
             resume, // 音声 resume 設定に従う (既定=最初から)
@@ -94109,6 +94166,15 @@ impl App {
         {
             self.video_presentation_transition
                 .sync_stable(closing_presentation);
+            if self
+                .playback_preparation
+                .as_ref()
+                .is_some_and(|preparation| {
+                    preparation.owner_context_id == self.projected_viewer_context_id()
+                })
+            {
+                self.finish_preparation(PreparationFinishReason::DiscardPlayer);
+            }
             let fs_idxs: Vec<usize> = self
                 .normalize_ui_states
                 .keys()
@@ -97228,6 +97294,7 @@ impl App {
         self.local_adjust_mask_lasso_points.clear();
         self.local_adjust_mask_shape_drag_start = None;
         self.local_adjust_mask_shape_drag_end = None;
+        self.settings_save_due_at = None;
         self.settings.save();
         // **まず確定する。**保留のままの編集は、メモリにしか無いのでここで消える。
         self.commit_local_adjust_pending_edits();
@@ -113333,6 +113400,56 @@ impl App {
         self.last_loop_pos.insert(fs_idx, (pos, serial));
     }
 
+    /// Re-seek after stem preparation and retain the existing loop baseline in the new epoch.
+    pub(crate) fn resume_after_stem_preparation(&mut self, fs_idx: usize, should_play: bool) {
+        self.resume_after_stem_preparation_at(fs_idx, should_play, None);
+    }
+
+    pub(crate) fn resume_after_stem_preparation_at(
+        &mut self,
+        fs_idx: usize,
+        should_play: bool,
+        position: Option<(f64, u64)>,
+    ) {
+        let Some(player) = self.fs_video_player(fs_idx) else {
+            return;
+        };
+        let target = match position {
+            Some((target, serial)) if serial == player.current_seek_serial() => {
+                player.seek_after_stem_preparation_at(target, should_play)
+            }
+            _ => player.seek_after_stem_preparation(should_play),
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let serial = player.current_seek_serial();
+        if let Some(baseline) = self.last_loop_pos.get_mut(&fs_idx) {
+            *baseline = (target, serial);
+        }
+    }
+
+    /// Select the same boundary tick for both Phase 3 and the preparation entry point.
+    /// Phase 3 passes its existing frame-start audio-mode snapshot.
+    pub(crate) fn tick_media_loop_boundary(
+        &mut self,
+        fs_idx: usize,
+        video_audio_mode: Option<usize>,
+        video_audio_vst_idx: Option<usize>,
+    ) -> Option<std::time::Duration> {
+        // 音声ファイル、および音声モードにトグルした動画 (Inc 7) は egui 経路の
+        // ブックマーク区間ループ tick を使う。それ以外の動画は native ループ tick。
+        if matches!(self.items.get(fs_idx), Some(GridItem::Audio(_)))
+            || (video_audio_mode == Some(fs_idx) && video_audio_vst_idx != Some(fs_idx))
+        {
+            return self.tick_music_loop_boundary(fs_idx);
+        }
+        #[cfg(windows)]
+        return self.tick_native_video_loop_boundary(fs_idx);
+        #[cfg(not(windows))]
+        return None;
+    }
+
     /// 音声のブックマーク区間ループの境界跨ぎ tick (映像 `tick_native_video_loop_boundary` の
     /// 音声版)。`poll_video` の入力反映後に呼ぶ。音声はチャプター無しなので Bookmark モード
     /// のみ実効。一時停止 / scrub 中は baseline のみ更新して誤爆 seek を防ぐ。cfg 不問
@@ -113350,7 +113467,7 @@ impl App {
         // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
         let ab = self.player_ab_repeat(fs_idx);
         let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
-        let (cur, serial, is_playing, speed) = match self.fs_cache.get(&fs_idx) {
+        let (cur, serial, is_playing, speed, preserve_baseline) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
                 if ab_active {
                     player.position_secs()
@@ -113360,11 +113477,14 @@ impl App {
                 player.current_seek_serial(),
                 player.is_playing(),
                 player.playback_speed(),
+                player.preserves_preparation_loop_baseline(),
             ),
             _ => return None,
         };
         if !is_playing {
-            self.last_loop_pos.insert(fs_idx, (cur, serial));
+            if !preserve_baseline {
+                self.last_loop_pos.insert(fs_idx, (cur, serial));
+            }
             return None;
         }
         if let crate::video::AbRepeatState::Active { a, b } = ab {
@@ -114061,6 +114181,16 @@ impl App {
 
         #[cfg(windows)]
         for idx in &active_video_indices {
+            if self.preparation_belongs_to_current_context(*idx)
+                && self.playback_preparation.as_ref().is_some_and(|p| {
+                    matches!(p.step, playback_preparation::PreparationStep::Stem(_))
+                })
+                && self
+                    .fs_video_player(*idx)
+                    .is_some_and(|player| player.stem_active_stream().is_none())
+            {
+                self.finish_preparation(PreparationFinishReason::TrackChanged);
+            }
             if let Some(stream_index) = self.fs_cache.get(idx).and_then(|entry| match entry {
                 FsCacheEntry::Video { player, .. } => player.applied_audio_stream_index(),
                 _ => None,
@@ -114070,8 +114200,11 @@ impl App {
         }
         for idx in &active_video_indices {
             self.start_normalize_lookups_for_selected_tracks(*idx);
+            self.start_stem_lookup(*idx);
         }
         self.poll_normalize_lookups();
+        self.poll_stem_model_for_viewer(ctx);
+        self.poll_stem_lookups();
         #[cfg(windows)]
         for idx in &active_video_indices {
             self.maybe_start_normalize_scan_for_play_intent(*idx);
@@ -114218,20 +114351,9 @@ impl App {
         // 動画は従来どおり Windows native のみ。
         if !self.video_continuous_mode.is_enabled() {
             for idx in &active_video_indices {
-                // 音声ファイル、および音声モードにトグルした動画 (Inc 7) は egui 経路の
-                // ブックマーク区間ループ tick を使う。それ以外の動画は native ループ tick。
-                if matches!(self.items.get(*idx), Some(GridItem::Audio(_)))
-                    || (video_audio_mode == Some(*idx) && video_audio_vst_idx != Some(*idx))
-                {
-                    let deadline = self.tick_music_loop_boundary(*idx);
-                    merge_repaint_deadline(&mut next_repaint, deadline);
-                } else {
-                    #[cfg(windows)]
-                    {
-                        let deadline = self.tick_native_video_loop_boundary(*idx);
-                        merge_repaint_deadline(&mut next_repaint, deadline);
-                    }
-                }
+                let deadline =
+                    self.tick_media_loop_boundary(*idx, video_audio_mode, video_audio_vst_idx);
+                merge_repaint_deadline(&mut next_repaint, deadline);
             }
         } else {
             // No baseline while boundaries are disabled. The first enabled tick
@@ -115095,6 +115217,8 @@ impl App {
         // TRT pack オンラインインストールダイアログ (環境設定から起動)。
         self.show_trt_install_dialog(ctx);
         self.show_vlm_addon_dialog(ctx);
+        self.show_stem_addon_dialog(ctx);
+        self.show_stem_cache_manager_dialog(ctx);
         self.show_hq_model_setup(ctx);
         #[cfg(windows)]
         self.show_asr_addon_dialog(ctx);
@@ -116340,6 +116464,7 @@ impl eframe::App for App {
         self.poll_agent_permission_saver();
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
+        self.poll_stem_cache_ui(ctx);
         self.poll_manga_setup(ctx);
         self.poll_sana_colorize_setup(ctx);
         #[cfg(windows)]
@@ -124199,7 +124324,10 @@ mod playback_overflow_handoff_tests {
         });
         crate::egui_output::discard_headless_output(output);
         assert!(!app.music_hud_runtime.is_reset_for_test());
-        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::OverflowSpeed;
+        app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::child(
+            crate::video::playback_controls::PlaybackChildKind::Speed,
+            crate::video::playback_controls::PlaybackControlPlace::Panel,
+        );
         app.music_speed_wheel_remainder = crate::seekbar_wheel::WheelRemainder::Speed(0.75);
         app.music_hud_last_volume_target = Some(0.5);
         app.settings.video_volume = 0.5; // drag has already applied its live value

@@ -730,21 +730,22 @@ mod tests {
                         panic!()
                     };
                     player.set_opened_audio_stream_for_test(1, 1);
-                    app.normalize_state = Some(super::super::normalize::NormalizeScanState {
+                    app.playback_preparation = Some(prep::PlaybackPreparation {
                         owner_context_id: app.projected_viewer_context_id(),
                         fs_idx: 0,
-                        stream_index: 1,
-                        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                        progress: Arc::new(
-                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                        ),
-                        rx: mpsc::channel().1,
-                        was_playing: false,
                         file_path: path,
-                        target_lufs_milli: -14_000,
-                        provisional_applied: false,
-                        provisional_result: None,
-                        _join: std::thread::spawn(|| {}),
+                        stream_index: 1,
+                        resume_owed: false,
+                        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            progress: Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: mpsc::channel().1,
+                            target_lufs_milli: -14_000,
+                            provisional_result: None,
+                            _join: Some(std::thread::spawn(|| {})),
+                        }),
                     });
                 }
             }
@@ -769,10 +770,10 @@ mod tests {
             let assert_scan_still_paused = |app: &App| {
                 if modal == "normalize" {
                     assert!(
-                        !app.normalize_state
+                        !app.playback_preparation
                             .as_ref()
                             .expect("scan must remain active")
-                            .was_playing
+                            .resume_owed
                     );
                 }
             };
@@ -946,3 +947,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

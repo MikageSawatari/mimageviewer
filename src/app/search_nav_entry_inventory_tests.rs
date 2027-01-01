@@ -633,6 +633,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoVolumeDown
         | VideoMute
         | VideoAudioEffectsToggle
+        | VideoNormalizeToggle
+        | VideoPartVolumeToggle
         | VideoLoop
         | VideoAbRepeat
         | VideoAbRepeatSetStart
@@ -640,6 +642,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoAbRepeatClear
         | VideoSpeedUp
         | VideoSpeedDown
+        | VideoSpeedFineUp
+        | VideoSpeedFineDown
         | VideoSpeedReset
         | VideoSpeedCycle
         | VideoRotateCw
@@ -812,6 +816,7 @@ fn menu_entry(action: MenuCommandId) -> MenuEntry {
         | SettingsThumbnailCache
         | SettingsAlwaysOnTop
         | SettingsArchiveCache
+        | SettingsStemCache
         | SettingsEpubCache
         | SettingsThumbnailQuality
         | SettingsStats

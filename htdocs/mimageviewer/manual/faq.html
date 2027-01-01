@@ -195,6 +195,7 @@
             <li><a href="#navigator">拡大中に画像のどこを見ているか知りたい</a></li>
             <li><a href="#hold-keys-off">Alt / Shift / 右Ctrl の押しっぱなし表示をやめたい</a></li>
             <li><a href="#transparent-bg">透過画像の背景色を変えたい</a></li>
+            <li><a href="#remove-vocals">カラオケのように歌を消せますか？</a></li>
             <li><a href="#theme">ダークモードに切り替えたい</a></li>
             <li><a href="#export-edited-image">編集結果を別ファイルに保存するには？</a></li>
           </ul>
@@ -424,6 +425,12 @@
     黒 → 白 → 市松 → 黒 の順に切り替わります。AI アップスケール表示中は黒 ↔ 白の 2 段です。</p>
     <p>この設定は一時的なもので、画像を開き直すと黒背景に戻ります。透過のない画像では切り替わりません。</p>
 
+    <h3 id="remove-vocals">カラオケのように歌を消せますか？</h3>
+    <p>消せます。曲や動画を再生して下部の「Part」ボタンを押し、「歌だけ」を選んで歌の「M」を押してください。
+    「4 パート」では、ドラムやベースだけを消すこともできます。追加モデルと、専用メモリを持つ GPU が必要です。
+    音は AI で推定して分けるため、消した音がかすかに残ることがあります。</p>
+    <p>手順は<a href="tut-practice.html">歌や楽器を消して練習・耳コピする</a>、使える PC と注意点は<a href="music.html#part-volume">パート別の音量</a>をご覧ください。</p>
+
     <h3 id="theme">ダークモードに切り替えたい</h3>
     <p>「環境設定 → 全体設定 → テーマ」で以下から選べます:</p>
     <ul>
@@ -519,6 +526,8 @@
         <tr><td>AI 説明文のモデル</td><td><code>addons\vlm\</code></td><td></td></tr>
         <tr><td>3D 写真の追加モデル</td><td><code>addons\depth\</code></td><td></td></tr>
         <tr><td>文字起こしのモデル</td><td><code>addons\asr\</code></td><td></td></tr>
+        <tr><td>パート別の音量の追加モデル（歌だけ）</td><td><code>addons\stem-vocal\</code></td><td>写し先にも、専用メモリ 4 GB 以上の GPU が必要です</td></tr>
+        <tr><td>パート別の音量の追加モデル（4 パート）</td><td><code>addons\stem-four\</code></td><td>写し先にも、専用メモリ 16 GB 以上の GPU が必要です</td></tr>
         <tr><td>AI タグ付けの追加モデル</td><td><code>addons\tagger\</code></td><td></td></tr>
         <tr><td>AI 着色モデル (Sana)</td><td><code>addons\sana-colorize\</code></td><td>高画質モードも必要です</td></tr>
         <tr><td>AI 着色モデル (V6)</td><td><code>addons\light-v6-colorize\</code></td><td>AI 着色 (V6・色差 / V6・RGB) に使います。軽量・高画質モードで動きます</td></tr>

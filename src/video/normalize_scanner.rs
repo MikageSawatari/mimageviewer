@@ -2,8 +2,8 @@
 //!
 //! ## 役割
 //! 指定された動画ファイルの音声を最初から最後まで decode し、ffmpeg の `ebur128` filter
-//! に流して integrated loudness (LUFS) と true peak (dBTP) を取得する。ターゲット LUFS との
-//! 差分から適用ゲイン (dB) を算出して `NormalizeResult` で返す。
+//! に流して integrated loudness (LUFS)、true peak (dBTP)、LRA (LU) を取得する。
+//! ターゲット LUFS との差から算出した適用ゲインと、LRA・音声長を `NormalizeMeasurement` で返す。
 //!
 //! ## スレッド前提
 //! 同期 worker thread から呼ばれることを想定。長時間 (動画全長を CPU 単独でデコード) かかる
@@ -18,8 +18,9 @@
 //! ## アルゴリズム
 //! 1. abuffer (decoder native fmt/rate/layout) → aformat=stereo,flt,48000 → ebur128 → abuffersink
 //! 2. 各 packet を decode → frame ごとに graph に push、sink から受け取った frame の metadata
-//!    から `lavfi.r128.M` (momentary) と `lavfi.r128.I` (integrated) と `lavfi.r128.true_peak`
-//!    (linear、要 dB 変換) を取得
+//!    から `lavfi.r128.M` (momentary)、`lavfi.r128.I` (integrated)、`lavfi.r128.true_peak`
+//!    (linear、要 dB 変換)、`lavfi.r128.LRA` (LU) を取得する。
+//!    音声長は復号したサンプル数をサンプリング周波数で割って求める。
 //! 3. EOF 後に最終 metadata を見て gain_db を計算:
 //!    - `gain_db_raw = target_lufs - integrated_lufs`
 //!    - `true_peak_after_gain_db = true_peak_db + gain_db_raw`
@@ -30,7 +31,7 @@
 //!
 //! ## 短尺動画の信頼性
 //! BS.1770-4 integrated は 30 秒以下では信頼性が低い。fallback として scan 中観測した
-//! `lavfi.r128.M` (momentary) の最大値を使う。
+//! `lavfi.r128.M` (momentary) の最大値を使う。ゲインの長さ判定は従来どおり動画 duration を使う。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -40,7 +41,7 @@ use ffmpeg::format::sample::{Sample, Type as SampleType};
 use ffmpeg::util::frame::audio::Audio;
 use ffmpeg_the_third as ffmpeg;
 
-use crate::video::normalize_types::NormalizeResult;
+use crate::video::normalize_types::{NormalizeMeasurement, NormalizeRange, NormalizeResult};
 
 /// EBU R128 が integrated LUFS を信頼できる動画長 (秒)。
 const MIN_RELIABLE_DURATION_SECS: f64 = 30.0;
@@ -147,7 +148,7 @@ pub fn scan_audio_loudness(
     target_lufs_milli: i32,
     cancel: Arc<AtomicBool>,
     progress: Arc<NormalizeScanProgress>,
-) -> Result<NormalizeResult, NormalizeScanError> {
+) -> Result<NormalizeMeasurement, NormalizeScanError> {
     let mut noop = |_result: NormalizeResult| {};
     scan_audio_loudness_impl(
         path,
@@ -173,7 +174,7 @@ pub fn scan_audio_loudness_with_provisional(
     progress: Arc<NormalizeScanProgress>,
     provisional_after_secs: f64,
     on_provisional: &mut dyn FnMut(NormalizeResult),
-) -> Result<NormalizeResult, NormalizeScanError> {
+) -> Result<NormalizeMeasurement, NormalizeScanError> {
     scan_audio_loudness_impl(
         path,
         stream_index,
@@ -193,7 +194,7 @@ fn scan_audio_loudness_impl(
     progress: Arc<NormalizeScanProgress>,
     provisional_after_secs: Option<f64>,
     on_provisional: &mut dyn FnMut(NormalizeResult),
-) -> Result<NormalizeResult, NormalizeScanError> {
+) -> Result<NormalizeMeasurement, NormalizeScanError> {
     let target_lufs = target_lufs_milli as f32 / 1000.0;
 
     let mut input = ffmpeg::format::input(&path)
@@ -261,7 +262,8 @@ fn scan_audio_loudness_impl(
     let mut last_integrated_lufs: f32 = f32::NEG_INFINITY;
     let mut last_true_peak_linear: f32 = 0.0;
     let mut max_momentary_lufs: f32 = f32::NEG_INFINITY;
-    let mut emitted_frames: u64 = 0;
+    let mut last_lra = None;
+    let mut decoded_samples = 0_u64;
     let mut last_processed_secs = 0.0_f64;
     let mut provisional_emitted = false;
     let provisional_after_secs = provisional_after_secs.filter(|secs| {
@@ -305,13 +307,14 @@ fn scan_audio_loudness_impl(
             if cancel.load(Ordering::Acquire) {
                 return Err(NormalizeScanError::Cancelled);
             }
+            decoded_samples += frame.samples() as u64;
             push_frame_to_graph(&mut graph, &frame)?;
             pull_frames_and_update_metadata(
                 &mut graph,
                 &mut last_integrated_lufs,
                 &mut last_true_peak_linear,
                 &mut max_momentary_lufs,
-                &mut emitted_frames,
+                &mut last_lra,
             )?;
             maybe_emit_provisional(
                 provisional_after_secs,
@@ -339,13 +342,14 @@ fn scan_audio_loudness_impl(
         if cancel.load(Ordering::Acquire) {
             return Err(NormalizeScanError::Cancelled);
         }
+        decoded_samples += frame.samples() as u64;
         push_frame_to_graph(&mut graph, &frame)?;
         pull_frames_and_update_metadata(
             &mut graph,
             &mut last_integrated_lufs,
             &mut last_true_peak_linear,
             &mut max_momentary_lufs,
-            &mut emitted_frames,
+            &mut last_lra,
         )?;
         maybe_emit_provisional(
             provisional_after_secs,
@@ -373,17 +377,24 @@ fn scan_audio_loudness_impl(
         &mut last_integrated_lufs,
         &mut last_true_peak_linear,
         &mut max_momentary_lufs,
-        &mut emitted_frames,
+        &mut last_lra,
     )?;
 
-    compute_normalize_result(
+    let result = compute_normalize_result(
         target_lufs_milli,
         target_lufs,
         last_integrated_lufs,
         last_true_peak_linear,
         max_momentary_lufs,
         duration_secs,
-    )
+    )?;
+    Ok(NormalizeMeasurement {
+        result,
+        range: last_lra.map(|lra_lu| NormalizeRange {
+            lra_lu,
+            audio_duration_secs: decoded_samples as f64 / in_rate as f64,
+        }),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -494,12 +505,16 @@ fn push_frame_to_graph(
         .map_err(|e| NormalizeScanError::Ffmpeg(format!("graph source.add: {e}")))
 }
 
+pub(super) fn parse_lra(value: &str) -> Option<f64> {
+    value.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 fn pull_frames_and_update_metadata(
     graph: &mut ffmpeg::filter::Graph,
     last_integrated_lufs: &mut f32,
     last_true_peak_linear: &mut f32,
     max_momentary_lufs: &mut f32,
-    emitted_frames: &mut u64,
+    last_lra: &mut Option<f64>,
 ) -> Result<(), NormalizeScanError> {
     loop {
         let mut out = Audio::empty();
@@ -508,8 +523,10 @@ fn pull_frames_and_update_metadata(
             .ok_or_else(|| NormalizeScanError::Ffmpeg("graph 'out' missing".to_string()))?;
         match sink.sink().frame(&mut out) {
             Ok(()) => {
-                *emitted_frames += 1;
                 let md = out.metadata();
+                if let Some(s) = md.get("lavfi.r128.LRA") {
+                    *last_lra = parse_lra(s);
+                }
                 if let Some(s) = md.get("lavfi.r128.I") {
                     if let Ok(v) = s.parse::<f32>() {
                         *last_integrated_lufs = v;
@@ -658,6 +675,85 @@ mod tests {
         (temp, multi, selected_audio)
     }
 
+    // PCM WAV with an exact sample count. No FFmpeg CLI or recorded sound is needed.
+    fn norm_range_1377_write_tone(path: &Path, varying: bool) -> u64 {
+        use std::io::{BufWriter, Write};
+        const RATE: u32 = 32000;
+        const SAMPLES: u32 = RATE * 64 + 321;
+        let bytes = SAMPLES * 2;
+        let mut out = BufWriter::new(std::fs::File::create(path).unwrap());
+        out.write_all(b"RIFF").unwrap();
+        out.write_all(&(36 + bytes).to_le_bytes()).unwrap();
+        out.write_all(b"WAVEfmt ").unwrap();
+        out.write_all(&16_u32.to_le_bytes()).unwrap();
+        out.write_all(&1_u16.to_le_bytes()).unwrap(); // PCM
+        out.write_all(&1_u16.to_le_bytes()).unwrap(); // mono
+        out.write_all(&RATE.to_le_bytes()).unwrap();
+        out.write_all(&(RATE * 2).to_le_bytes()).unwrap();
+        out.write_all(&2_u16.to_le_bytes()).unwrap();
+        out.write_all(&16_u16.to_le_bytes()).unwrap();
+        out.write_all(b"data").unwrap();
+        out.write_all(&bytes.to_le_bytes()).unwrap();
+        for i in 0..SAMPLES {
+            let amplitude = if varying && i < SAMPLES / 2 {
+                0.075
+            } else {
+                0.4
+            };
+            let phase = std::f64::consts::TAU * 440.0 * i as f64 / RATE as f64;
+            let sample = (phase.sin() * amplitude * i16::MAX as f64) as i16;
+            out.write_all(&sample.to_le_bytes()).unwrap();
+        }
+        out.flush().unwrap();
+        SAMPLES as u64
+    }
+
+    #[test]
+    fn norm_range_1377_measures_lra_and_exact_decoded_duration() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let scan = |varying| {
+            let path = dir
+                .path()
+                .join(if varying { "varying.wav" } else { "steady.wav" });
+            let samples = norm_range_1377_write_tone(&path, varying);
+            let result = scan_audio_loudness(
+                &path,
+                0,
+                -14000,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(NormalizeScanProgress::default()),
+            )
+            .unwrap();
+            let range = result.range.expect("LRA metadata");
+            assert!((range.audio_duration_secs - samples as f64 / 32000.0).abs() < 1e-9);
+            range.lra_lu
+        };
+        let varying = scan(true);
+        let steady = scan(false);
+        assert!(varying > 10.0, "varying LRA: {varying}");
+        assert!(steady < 2.0, "steady LRA: {steady}");
+    }
+
+    #[test]
+    fn norm_range_1377_duration_is_audio_not_video_or_pts() {
+        ffmpeg::init().unwrap();
+        // FLAC track C has six seconds of decoded sound, starts at four seconds,
+        // and shares a container with twenty seconds of video.
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tracks/range-mkv.mkv");
+        let result = scan_audio_loudness(
+            &path,
+            3,
+            -14000,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(NormalizeScanProgress::default()),
+        )
+        .unwrap();
+        let range = result.range.expect("LRA metadata");
+        assert!((range.audio_duration_secs - 6.0).abs() < 0.001, "{range:?}");
+    }
+
     #[test]
     fn duration_to_secs_handles_no_pts() {
         assert_eq!(duration_to_secs(i64::MIN), 0.0);
@@ -700,7 +796,7 @@ mod tests {
         let loud = scan(1);
         let quiet = scan(3);
         assert!(
-            loud.integrated_lufs > quiet.integrated_lufs + 5.0,
+            loud.result.integrated_lufs > quiet.result.integrated_lufs + 5.0,
             "different stream amplitudes must be measured: {loud:?}, {quiet:?}"
         );
     }
@@ -836,7 +932,7 @@ mod tests {
             Arc::new(NormalizeScanProgress::default()),
         )
         .expect("scan selected audio fixture");
-        assert_normalize_result_near(full_multi, full_selected);
+        assert_normalize_result_near(full_multi.result, full_selected.result);
         assert!(
             full_multi_progress.pts_processed_ms.load(Ordering::Acquire) >= 39_000,
             "full scan did not publish progress near the end of the 40 second fixture"
@@ -871,8 +967,11 @@ mod tests {
         assert_eq!(provisional_multi.len(), 1);
         assert_eq!(provisional_selected.len(), 1);
         assert_normalize_result_near(provisional_multi[0], provisional_selected[0]);
-        assert_normalize_result_near(full_multi, provisional_multi_final);
-        assert_normalize_result_near(provisional_multi_final, provisional_selected_final);
+        assert_normalize_result_near(full_multi.result, provisional_multi_final.result);
+        assert_normalize_result_near(
+            provisional_multi_final.result,
+            provisional_selected_final.result,
+        );
 
         let pre_cancel = Arc::new(AtomicBool::new(true));
         let mut pre_cancel_provisional = Vec::new();

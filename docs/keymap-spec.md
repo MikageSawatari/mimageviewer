@@ -2159,6 +2159,8 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | 既定なし | A-B リピートを解除する | Action: `VideoAbRepeatClear`。FsVideo / Press、自動繰り返しなし、リング等にも割り当て可能。既定なしの理由と規則は [動画設計 §1.1169](video-architecture.md#始点終点解除の個別の操作-11169) を参照 |
 | <kbd>]</kbd> | 再生速度を上げる | Action: `VideoSpeedUp`。FsVideo / Press、自動繰り返しなし。次の速度段階へ進み、上限で止まる |
 | <kbd>[</kbd> | 再生速度を下げる | Action: `VideoSpeedDown`。FsVideo / Press、自動繰り返しなし。前の速度段階へ戻り、下限で止まる |
+| 既定キーなし | 再生速度を少し上げる (0.05) | Action: `VideoSpeedFineUp`。FsVideo / Press、自動繰り返しなし。次の0.05刻みへ進み、上限で止まる |
+| 既定キーなし | 再生速度を少し下げる (0.05) | Action: `VideoSpeedFineDown`。FsVideo / Press、自動繰り返しなし。前の0.05刻みへ戻り、下限で止まる |
 | 既定キーなし | 再生速度を x1 に戻す | Action: `VideoSpeedReset`。FsVideo / Press、自動繰り返しなし |
 | 既定キーなし | 決めた再生速度を順に切り替える | Action: `VideoSpeedCycle`。FsVideo / Press、自動繰り返しなし。環境設定「動画」の「速度の順送り」で選んだ値を小さい順に切り替え、最後から先頭へ戻る |
 | <kbd>?</kbd> (既定) | 現在の動画フルスクリーンコンテキストで使えるショートカット一覧を表示 | Action: `HelpShowContextShortcuts`。egui 経路と Windows native 動画 overlay の両方で対応 |
@@ -2190,6 +2192,8 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | <kbd>Ctrl</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd> | 前 / 次の兄弟フォルダへ | タグ結果から開いた本では Ctrl+↑↓ と同じ結果順。結果の動画を直接見ている場合は案内だけ。コレクション・スマートフォルダから開いた本では Ctrl+↑↓ と同じ由来順（ZIP 内 DFS は飛ばす）。それ以外は同じ親の直下だけを対象にし、空フォルダも skip しない。ほかの検索中は無効。detached は Ctrl+↑↓ が Collection origin を使う場合だけ同じ順を使い、それ以外の既存制約は維持する |
 | <kbd>M</kbd> | ミュート トグル | |
 | <kbd>Shift</kbd>+<kbd>M</kbd> | 音響調整の効果を一時的にオン・オフ | `VideoAudioEffectsToggle`、repeat は無視 |
+| 既定キーなし | 音量ノーマライズをオン・オフする | `VideoNormalizeToggle`、repeat は無視 |
+| 既定キーなし | パート別の音量をオン・オフする | `VideoPartVolumeToggle`、repeat は無視 |
 | 既定キーなし | 次の再生可能な音声トラックへ循環 | Action: `VideoNextAudioTrack`。`[FsVideo]` で割り当て可能。動画 HUD と動画→音声モード HUD の「音声 N」からも直接選べる。1 本以下では何もしない |
 | <kbd>L</kbd> | ループ再生 トグル | 連続再生 ON 中は無効化し、「連続再生中はループ無効」を表示。A-B リピート中も無効（A だけの状態を含む） |
 | <kbd>R</kbd> / <kbd>Shift</kbd>+<kbd>R</kbd> | 右 / 左に90度回転 | Action: `VideoRotateCw` / `VideoRotateCcw`。向きをファイルごとに保存。通常動画の拡大表示はリセットする。シークプレビュー・タイルには反映しない |
@@ -2212,10 +2216,13 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 上へ回すと速く、下へ回すと遅くなり、0.5 / 3.0 の端で止まる。
 `VideoSpeedUp` / `VideoSpeedDown` の既定 `]` / `[` は、既存の動画・共通・Global・Rating の既定と衝突しない対のキーを使う。
 US / JIS とも刻印に対応する VK_OEM_6 / VK_OEM_4 と既存の scan code 判定を使う。
-`VideoSpeedReset` / `VideoSpeedCycle` は既存のキーを奪わないよう既定なしとし、操作カスタマイズで割り当てる。
+`VideoSpeedFineUp` / `VideoSpeedFineDown` / `VideoSpeedReset` / `VideoSpeedCycle` は既定なしとし、操作カスタマイズで割り当てる。
+細かい上げ下げは従来の上げ下げと同じ画面・割り当て・受付条件で、操作した曲の今の速度から0.05の段へ進む。
+ゲームパッドの速度選択欄の左右は今より上 / 下の最初の11段の値へ進み、端では反対側へ回る。
+決定で開く一覧は11段、始めのカーソルは現在値に最も近い段とする (K1)。
 順送りは環境設定「動画」の「速度の順送り」で選んだ速度を小さい順に進み、最後から先頭へ戻る。
-速度キー4操作は動画・音楽で共通の適用・保存経路を使い、速度が変わったときだけ通知する。
-音楽 HUD のクリック・ホイールでの速度変更は設定へ保存しない。
+速度キー6操作は動画・音楽で共通の適用・保存経路を使い、速度が変わったときだけ通知する。
+動画・音楽 HUD のクリック・ホイールと細かい上げ下げもすぐ設定へ保存する。つまみは変更時に値を反映し、最後の変更から1秒後に保存する。
 
 ## 不整合の解消 (Phase 7.H 適用後)
 
@@ -2357,10 +2364,16 @@ viewport に未終了の IME 変換がある間は内側の × を無効にす�
 | 文脈 | 操作 | 既定 |
 | --- | --- | --- |
 | 動画 フルスクリーン (`FsVideo`) | `VideoAudioEffectsToggle` | Shift+M |
+| 動画 フルスクリーン (`FsVideo`) | `VideoNormalizeToggle` | なし |
+| 動画 フルスクリーン (`FsVideo`) | `VideoPartVolumeToggle` | なし |
 
 動画→音声モード / 音楽ビューでも同じ操作。native は repeat を除外し、egui は `consume_action_no_repeat` を使う。通常の操作スクリプトでは利用可、同期イベントには追加しない。音楽ではゲームパッドのリングにも割り当てられる。保存しない App 共通値でローカルの両効果段を通すかを切り替える。詳細は [設計](audio-effects-bypass-1142-plan.md)。
 
-音楽の VST 表示中は Escape に加え `VideoAudioEffectsToggle` だけをキーから許可し、repeat は無視する。他のキーの制限は維持する。
+音楽の VST 表示中は Escape に加え `VideoAudioEffectsToggle`・`VideoNormalizeToggle`・`VideoPartVolumeToggle` をキーから許可し、repeat は無視する。マウス・リング等の入力受付範囲は音響調整と共通とする。
+
+`VideoNormalizeToggle` は動画・音楽共通の FsVideo / Press 操作で、設定の現在値を反転する (K1)。操作カスタマイズでキー・マウス・ジェスチャ・リング（ゲームパッド X+方向と共用）に割り当てられる。Norm の小窓は開閉せず、測定済み・裏の測定中・未測定のいずれでもオンからオフにできる。測定の画面が表示されている間は、小窓からの切り替えは受け付けない。割り当てた操作では、オフへの切り替えだけを受け付ける。同じキーをほかの操作にも割り当てている時、動画の画面では通常の優先順位に従い、音楽の表示では受け付けない。切り替え時は「ノーマライズ: オン」「ノーマライズ: オフ」と通知する。操作スクリプトでは、オンで測定の画面が出て実行が止まることがあるため利用できない。
+
+`VideoPartVolumeToggle` も FsVideo / Press、既定なしで、Norm と同じ入力経路・repeat・準備中のオフのみの受付に従う (K1)。Part の小窓は開閉しない。オンにできる条件は Part ボタンと共通で、取得確認は開かない。操作スクリプトには割り当てられない。
 
 ## 操作ヒントのキー表示 (§1.1145)
 

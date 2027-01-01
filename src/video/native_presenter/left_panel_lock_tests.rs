@@ -566,7 +566,10 @@ fn scrub_keeps_panels_1253_transient_and_other_suppressors_are_unchanged() {
         o.video_zoom_scale = None;
         o.vst3_panel = None;
         match gate {
-            "speed" => o.playback_popup = PlaybackPopup::BarSpeed,
+            "speed" => {
+                o.playback_popup =
+                    PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar)
+            }
             "help" => o.shortcut_help_open = true,
             "360" => {
                 o.panorama_pose = Some(PanoPose::new(
@@ -732,9 +735,15 @@ fn scrub_keeps_panels_1253_dialogs_and_menus_keep_layer_priority() {
             }
             "bulk" => o.bulk_bookmark_dialog = Some(NativeBulkBookmarkDialog::default()),
             "help" => o.shortcut_help_open = true,
-            "speed" => o.playback_popup = PlaybackPopup::BarSpeed,
+            "speed" => {
+                o.playback_popup =
+                    PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Bar)
+            }
             "overflow" => o.playback_popup = PlaybackPopup::Overflow,
-            "overflow_speed" => o.playback_popup = PlaybackPopup::OverflowSpeed,
+            "overflow_speed" => {
+                o.playback_popup =
+                    PlaybackPopup::child(PlaybackChildKind::Speed, NativeControlPlace::Panel)
+            }
             "audio" => o.audio_track_menu_open = true,
             "strip" => o.seek_strip_menu_open = true,
             "projection" => o.panorama_projection_popup_open = true,
@@ -2847,6 +2856,8 @@ fn left_panel_lock_native_normalize_uses_video_horizontal_extent() {
         let mut overlay = fixture();
         overlay.left_panel_locked = left;
         overlay.set_normalize_state(crate::video::normalize_types::NormalizeOverlayState {
+            part: Default::default(),
+            popup: Default::default(),
             ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
             progress: Some(Default::default()),
         });
@@ -2863,7 +2874,7 @@ fn left_panel_lock_native_normalize_uses_video_horizontal_extent() {
             .iter()
             .find_map(|s| match s {
                 egui::Shape::Rect(r)
-                    if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 232) =>
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(34, 34, 40, 232) =>
                 {
                     Some(r.rect)
                 }

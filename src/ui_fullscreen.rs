@@ -12566,6 +12566,8 @@ pub(crate) struct MusicChromeViewState {
     pub(crate) row_secs: f64,
     pub(crate) audio_effects: crate::video::audio::AudioEffectsHudState,
     pub(crate) normalize_ui_state: crate::video::normalize_types::NormalizeUiState,
+    pub(crate) norm_popup: crate::video::normalize_types::NormPopupState,
+    pub(crate) part_popup: crate::video::normalize_types::PartPopupState,
     pub(crate) bookmark_secs: Vec<f64>,
     pub(crate) bookmarks_loaded: bool,
     pub(crate) show_row_stepper: bool,
@@ -26194,9 +26196,11 @@ impl App {
         playing: bool,
         show_row_stepper: bool,
     ) -> MusicChromeViewState {
-        let (volume, muted) = match self.fs_cache.get(&fs_idx) {
-            Some(FsCacheEntry::Video { player, .. }) => (player.volume(), player.is_muted()),
-            _ => (1.0, false),
+        let (playback_speed, volume, muted) = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => {
+                (player.playback_speed(), player.volume(), player.is_muted())
+            }
+            _ => (self.video_playback_speed, 1.0, false),
         };
         let video_audio_mode = self.video_audio_mode == Some(fs_idx);
         // VST3 bridge は Windows 専用機能なので、非 Windows では VST ボタンを常に隠す。
@@ -26213,7 +26217,7 @@ impl App {
             duration_secs,
             playing,
             video_audio_mode,
-            playback_speed: self.video_playback_speed,
+            playback_speed,
             volume,
             muted,
             loop_mode: self.settings.video_loop_mode,
@@ -26231,6 +26235,8 @@ impl App {
                 }
             },
             normalize_ui_state,
+            norm_popup: self.norm_popup_state(fs_idx),
+            part_popup: self.part_popup_state(fs_idx),
             bookmark_secs,
             bookmarks_loaded: self.music_bookmarks_loaded_for.is_some(),
             show_row_stepper,
@@ -26262,6 +26268,8 @@ impl App {
             row_secs: info.row_secs,
             audio_effects: Default::default(),
             normalize_ui_state: info.normalize_ui_state,
+            norm_popup: info.norm_popup,
+            part_popup: info.part_popup,
             bookmark_secs: info.bookmark_secs.clone(),
             bookmarks_loaded: info.bookmarks_loaded,
             // ParkedLive does not expose timeline input, but the chrome keeps the same visible
@@ -36469,7 +36477,7 @@ impl App {
             // close_fs = true になり、cancel + close が同フレームで走ってしまうので、
             // この呼び出し前後でスキャン状態の変化 (= ESC で cancel された) を検出して
             // close 判定をスキップする。
-            let normalize_active_before = self.normalize_state.is_some();
+            let normalize_active_before = self.preparation_belongs_to_current_context(fs_idx);
             if !self.sidecar_restore_blocks_projected_context()
                 && let Some(nav) = self.handle_favorite_picker_keys(ctx)
             {
@@ -36483,7 +36491,7 @@ impl App {
                 }
             }
             let normalize_cancelled_this_frame =
-                normalize_active_before && self.normalize_state.is_none();
+                normalize_active_before && !self.preparation_belongs_to_current_context(fs_idx);
             let close_requested = !self.sidecar_restore_blocks_projected_context()
                 && ctx.input(|i| i.viewport().close_requested());
             let escape_pressed = !self.sidecar_restore_blocks_projected_context()
@@ -39939,7 +39947,7 @@ impl App {
             #[cfg(windows)]
             {
                 if self.fs_context_menu_idx.is_some()
-                    || self.normalize_scan_is_modal_for_current_player(fs_idx)
+                    || self.preparation_blocks_input(fs_idx)
                     || (key_action == KeyAction::VideoLoop
                         && (self.video_continuous_mode.is_enabled()
                             || !self.player_ab_repeat(fs_idx).is_off()))
@@ -40846,6 +40854,66 @@ impl App {
             );
             return action;
         }
+        #[cfg(windows)]
+        for key in [
+            KeyAction::VideoNormalizeToggle,
+            KeyAction::VideoPartVolumeToggle,
+        ] {
+            if self.music_preparation_volume_off_allowed(ctx, fs_idx, key)
+                && self
+                    .keymap
+                    .consume_action_no_repeat_filtered(ctx, key, |chord| {
+                        self.music_preparation_volume_key_admitted(key, chord)
+                    })
+            {
+                return self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    key,
+                    VideoKeyActionSurface::EguiMusic,
+                );
+            }
+        }
+        // Back/forward buttons and their browser keys reach their usual dispatch only below the
+        // modal return, so the one assignment allowed on the board is dispatched here.
+        #[cfg(windows)]
+        if has_focus
+            && [
+                KeyAction::VideoNormalizeToggle,
+                KeyAction::VideoPartVolumeToggle,
+            ]
+            .into_iter()
+            .any(|key| self.music_preparation_volume_off_allowed(ctx, fs_idx, key))
+        {
+            use crate::ring_shortcut::MouseButtonSlot;
+            for (slot, button, browser_pressed) in [
+                (
+                    MouseButtonSlot::Forward,
+                    egui::PointerButton::Extra2,
+                    browser_forward_presses.has_non_repeat,
+                ),
+                (
+                    MouseButtonSlot::Back,
+                    egui::PointerButton::Extra1,
+                    browser_back_presses.has_non_repeat,
+                ),
+            ] {
+                if (browser_pressed || ctx.input(|i| i.pointer.button_pressed(button)))
+                    && self.mouse_button_allows_volume_off(slot)
+                {
+                    let result = self.dispatch_mouse_button(
+                        ctx,
+                        slot,
+                        crate::app::ActionSurface::Viewer,
+                        "fullscreen-egui-mouse",
+                    );
+                    // The music view runs an assigned action while drawing, from this request.
+                    action.mouse_nav = result.navigation;
+                    action.script_slot = result.script_slot;
+                    return action;
+                }
+            }
+        }
         if fs_music_view_active && self.music_fullscreen_editor_or_modal_blocks_input(ctx, fs_idx) {
             #[cfg(windows)]
             if let Some(inputs) = video_audio_exit_key_diagnostic.as_ref() {
@@ -41187,6 +41255,8 @@ impl App {
             for action in [
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
             ] {
@@ -41308,6 +41378,28 @@ impl App {
                 KeyAction::VideoAudioEffectsToggle,
                 VideoKeyActionSurface::EguiMusic,
             );
+        }
+
+        if fs_music_view_active
+            && self.fs_context_menu_idx.is_none()
+            && !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.music_bookmark_modal_open()
+        {
+            for key in [
+                KeyAction::VideoNormalizeToggle,
+                KeyAction::VideoPartVolumeToggle,
+            ] {
+                if self.keymap.consume_action_no_repeat(ctx, key) {
+                    #[cfg(windows)]
+                    self.execute_egui_media_key_action(
+                        ctx,
+                        fs_idx,
+                        key,
+                        VideoKeyActionSurface::EguiMusic,
+                    );
+                }
+            }
         }
 
         if fs_music_view_active
@@ -43258,7 +43350,7 @@ impl App {
         let reset_view_allowed = self.fs_reset_view_input_allowed(ctx, fs_idx);
         #[cfg(windows)]
         let reset_view_allowed = reset_view_allowed
-            && (!current_item_is_video || !self.normalize_scan_is_modal_for_current_player(fs_idx));
+            && (!current_item_is_video || !self.preparation_blocks_input(fs_idx));
         if reset_view_allowed
             && self
                 .keymap
@@ -47194,7 +47286,7 @@ impl App {
                     || fs_still_seek_strip_popup_open(ctx)
                     || (music_view_active
                         && (music_audio_popup_open
-                            || self.music_playback_popup.is_open()
+                            || self.visible_music_playback_popup().is_open()
                             || music_speed_wheel_owned)),
             );
             #[cfg(windows)]
@@ -47343,7 +47435,7 @@ impl App {
             && !overflow_pointer_input.primary_owned
             && !music_front_pointer_owned
             && !music_audio_popup_open
-            && !self.music_playback_popup.is_open()
+            && !self.visible_music_playback_popup().is_open()
             && !self.is_overlay_edit_mode_active()
             && !self.analysis_mode
             && self.fs_context_menu_idx.is_none()
@@ -48478,6 +48570,10 @@ impl App {
             FsCanvasClickAction::CloseViewer => close = true,
             FsCanvasClickAction::ResetTransform => self.reset_fs_canvas_transform(),
             FsCanvasClickAction::ToggleVideo(idx) => {
+                #[cfg(windows)]
+                if self.toggle_preparation_playback_intent(idx) {
+                    return close;
+                }
                 if let Some(player) = self.fs_video_player(idx) {
                     player.toggle_play();
                 }
@@ -68866,7 +68962,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::VideoToggleAudioMode)
@@ -68879,7 +68975,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::VideoNextAudioTrack)
@@ -68898,7 +68994,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
         {
             if let Some(slot_idx) = VIDEO_ADJUST_SLOT_ACTIONS
@@ -68920,13 +69016,15 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && !self.video_audio_mode_hides_native_presenter_for(fs_idx)
             && let Some(action) = [
                 KeyAction::VideoRotateCw,
                 KeyAction::VideoRotateCcw,
                 KeyAction::VideoSpeedUp,
                 KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedFineUp,
+                KeyAction::VideoSpeedFineDown,
                 KeyAction::VideoSpeedReset,
                 KeyAction::VideoSpeedCycle,
             ]
@@ -68959,7 +69057,7 @@ impl App {
                     .keymap
                     .consume_action_no_repeat(ctx, KeyAction::FsToggleWindowMode)
             {
-                if !self.normalize_scan_is_modal_for_current_player(fs_idx) {
+                if !self.preparation_blocks_input(fs_idx) {
                     self.toggle_video_window_mode_for_input(ctx);
                 }
                 return key_action;
@@ -68973,7 +69071,7 @@ impl App {
         if self.fs_context_menu_idx.is_none()
             && !ctx.egui_wants_keyboard_input()
             && !self.any_modal_dialog_open_for_fullscreen_keys()
-            && !self.normalize_scan_is_modal_for_current_player(fs_idx)
+            && !self.preparation_blocks_input(fs_idx)
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::FsPanorama)
@@ -69151,6 +69249,12 @@ impl App {
         let effects_key = self
             .keymap
             .consume_action_no_repeat(ctx, KeyAction::VideoAudioEffectsToggle);
+        let normalize_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoNormalizeToggle);
+        let part_key = self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::VideoPartVolumeToggle);
         let mute_key = self.keymap.consume_action(ctx, KeyAction::VideoMute);
         let loop_key = self.keymap.consume_action(ctx, KeyAction::VideoLoop);
         let ab_repeat_key = self
@@ -69489,6 +69593,24 @@ impl App {
                 VideoKeyActionSurface::EguiVideo,
             );
         }
+        #[cfg(windows)]
+        if normalize_key {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoNormalizeToggle,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(windows)]
+        if part_key {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoPartVolumeToggle,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
         if mute_key {
             #[cfg(windows)]
             {
@@ -69805,6 +69927,22 @@ impl App {
         self.music_timeline_reanchor_playhead_once = true;
         self.settings.save();
         true
+    }
+
+    /// A key shared with another operation stays refused during the measurement, so the
+    /// board never decides which of the two runs.
+    #[cfg(windows)]
+    fn music_preparation_volume_key_admitted(
+        &self,
+        key: KeyAction,
+        chord: crate::keymap::Chord,
+    ) -> bool {
+        let fixed_close = self.viewer_session_is_detached()
+            && chord == crate::keymap::Chord::key(crate::keymap::KeyName::Enter);
+        !fixed_close
+            && !self
+                .keymap
+                .chord_is_shared_in_scopes(key, chord, FS_VIDEO_ACTIVE_SCOPES)
     }
 
     fn music_fullscreen_editor_or_modal_blocks_input(
@@ -70325,7 +70463,7 @@ impl App {
                 (pointer, events)
             })
         });
-        let playback_popup_open = self.music_playback_popup.is_open();
+        let playback_popup_open = self.visible_music_playback_popup().is_open();
         let pointer_over_panel = |pos: Option<egui::Pos2>| {
             (left_hover && pos.is_some_and(|p| left_panel_rect.contains(p)))
                 || (right_hover && pos.is_some_and(|p| right_panel_rect.contains(p)))
@@ -70779,7 +70917,7 @@ impl App {
                 player.path(),
             )
         });
-        if audio_track_popup_open || self.music_playback_popup.is_open() {
+        if audio_track_popup_open || self.visible_music_playback_popup().is_open() {
             let _ = popup_click_sink.interact(egui::Sense::click_and_drag());
         }
         self.handle_music_timeline_ctrl_wheel_after_hud(
@@ -70915,7 +71053,13 @@ mod music_full_width_hud_tests {
             for pressed in [true, false] {
                 frame(&mut app, &ctx, size, button(speed, pressed, touch));
             }
-            assert_eq!(app.music_playback_popup, PlaybackPopup::OverflowSpeed);
+            assert_eq!(
+                app.music_playback_popup,
+                PlaybackPopup::child(
+                    crate::video::playback_controls::PlaybackChildKind::Speed,
+                    crate::video::playback_controls::PlaybackControlPlace::Panel
+                )
+            );
             for _ in 0..4 {
                 frame(&mut app, &ctx, size, vec![]);
             }
@@ -70930,15 +71074,14 @@ mod music_full_width_hud_tests {
                 })
                 .unwrap();
             let choice = area.min + egui::vec2(30.0, 20.0);
-            let saved = app.settings.video_playback_speed;
             for pressed in [true, false] {
                 frame(&mut app, &ctx, size, button(choice, pressed, touch));
             }
             assert_eq!(app.music_playback_popup, PlaybackPopup::Overflow);
             assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 0.5);
             assert_eq!(
-                app.settings.video_playback_speed, saved,
-                "HUD selection does not save speed"
+                app.settings.video_playback_speed, 0.5,
+                "HUD selection saves speed"
             );
             for pressed in [true, false] {
                 frame(&mut app, &ctx, size, button(more, pressed, touch));
@@ -70954,6 +71097,615 @@ mod music_full_width_hud_tests {
     }
 
     #[test]
+    fn speed_fine_1438_music_hud_steps_drag_reset_and_deferred_save() {
+        use crate::video::playback_controls::{PlaybackChildKind, PlaybackPopup};
+        use std::time::Duration;
+        let (mut app, ctx) = fixture();
+        let size = egui::vec2(1093.0, 614.0);
+        let mut probe = frame(&mut app, &ctx, size, vec![]);
+        for _ in 0..4 {
+            probe = frame(&mut app, &ctx, size, vec![]);
+        }
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                button(probe.speed.center(), pressed, false),
+            );
+        }
+        for _ in 0..4 {
+            probe = frame(&mut app, &ctx, size, vec![]);
+        }
+        let popup_id = probe.scope.with(("music_hud_speed_popup", 0usize));
+        for (delta, expected) in [(1_i32, 1.05), (-1, 1.0)] {
+            let pos = ctx
+                .read_response(popup_id.with(("fine_step", delta)))
+                .unwrap()
+                .rect
+                .center();
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(pos, pressed, false));
+            }
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), expected);
+            assert_eq!(app.settings.video_playback_speed, expected);
+            assert_eq!(
+                crate::settings::Settings::load().video_playback_speed,
+                expected
+            );
+            assert!(
+                app.music_playback_popup
+                    .child_open(PlaybackChildKind::Speed)
+            );
+        }
+        let slider = ctx
+            .read_response(popup_id.with("fine_slider"))
+            .unwrap()
+            .rect;
+        let x = |fraction: f32| slider.left() + 6.0 + (slider.width() - 12.0) * fraction;
+        let from = egui::pos2(x(0.14), slider.center().y);
+        let to = egui::pos2(x(0.5), slider.center().y);
+        let saves = crate::settings::save_attempts_for_test();
+        frame(&mut app, &ctx, size, button(from, true, false));
+        frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.75);
+        let deadline = app.scheduled_settings_save_deadline_for_test().unwrap();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(to)]);
+            assert_eq!(
+                app.scheduled_settings_save_deadline_for_test(),
+                Some(deadline)
+            );
+        }
+        frame(&mut app, &ctx, size, button(to, false, false));
+        assert_eq!(app.settings.video_playback_speed, 1.75);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        assert!(
+            app.music_playback_popup
+                .child_open(PlaybackChildKind::Speed)
+        );
+        app.poll_scheduled_settings_save(&ctx, deadline - Duration::from_millis(1));
+        assert_eq!(crate::settings::save_attempts_for_test(), saves);
+        app.poll_scheduled_settings_save(&ctx, deadline);
+        assert_eq!(crate::settings::save_attempts_for_test(), saves + 1);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.75);
+
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(to, pressed, false));
+            }
+        }
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.0);
+        assert!(
+            app.music_playback_popup
+                .child_open(PlaybackChildKind::Speed)
+        );
+        let first_choice =
+            ctx.memory(|m| m.area_rect(popup_id)).unwrap().min + egui::vec2(30.0, 20.0);
+        for pressed in [true, false] {
+            frame(&mut app, &ctx, size, button(first_choice, pressed, false));
+        }
+        assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 0.5);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 0.5);
+        // Let the click on the choice expire (0.3 s): egui counts a third quick click
+        // as a triple click, not as a new double click.
+        for _ in 0..24 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let bar = frame(&mut app, &ctx, size, vec![]).speed.center();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(bar, pressed, false));
+            }
+        }
+        assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+        assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.0);
+        assert_eq!(crate::settings::Settings::load().video_playback_speed, 1.0);
+    }
+
+    #[test]
+    fn stem_1406_part_egui_video_escape_cancels_shared_board() {
+        let (mut app, ctx) = fixture();
+        app.items
+            .push(GridItem::Video(PathBuf::from("music-hud-layout.flac")));
+        app.stem_setup.part_model_for_test(true);
+        app.handle_part_popup_action(
+            &ctx,
+            0,
+            crate::video::normalize_types::PartPopupAction::Enable,
+        );
+        scan(&mut app);
+        let player = app.fs_video_player(0).unwrap();
+        let position = (player.position_secs(), player.current_seek_serial());
+        player.stem_table().set(
+            1,
+            crate::video::stem_source::StemTrackSource::Original(
+                crate::video::stem_source::StemOriginalReason::Unprepared,
+            ),
+        );
+        let (_, rx) = std::sync::mpsc::channel();
+        app.playback_preparation.as_mut().unwrap().step =
+            prep::PreparationStep::Stem(prep::StemJob {
+                position,
+                work: crate::stem::worker::StemWork {
+                    id: 1,
+                    started_at: std::time::Instant::now(),
+                    cancel: Default::default(),
+                    progress: Default::default(),
+                    rx,
+                },
+            });
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| {
+                let keys = native_video_key_events_from_ctx(&ctx);
+                assert_eq!(keys.len(), 1);
+                app.handle_native_video_key_event(&ctx, 0, keys[0]);
+            },
+        );
+        crate::egui_output::discard_headless_output(output);
+        assert!(app.playback_preparation.is_none());
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(matches!(
+            app.fs_video_player(0).unwrap().stem_table().get(1),
+            crate::video::stem_source::StemTrackSource::Original(
+                crate::video::stem_source::StemOriginalReason::Cancelled
+            )
+        ));
+    }
+
+    #[test]
+    fn stem_1406_part_music_download_confirmation_and_detached_playback() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        for detached in [false, true] {
+            let (mut app, ctx) = fixture();
+            app.viewer_presentation = if detached {
+                ViewerPresentation::DetachedWindow
+            } else {
+                ViewerPresentation::Fullscreen
+            };
+            app.stem_setup.part_model_for_test(false);
+            let size = egui::vec2(1200.0, 614.0);
+            let mut probe = frame(&mut app, &ctx, size, vec![]);
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            let id = probe.scope.with(("music_hud_part", 0usize));
+            let pos = ctx.read_response(id).unwrap().rect.center();
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(pos, pressed, false));
+            }
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            let download = ctx
+                .read_response(id.with("popup").with(("download", 0usize)))
+                .unwrap()
+                .rect
+                .center();
+            app.fs_video_player(0).unwrap().set_playing(true);
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(download, pressed, false));
+            }
+            assert!(app.stem_setup.modal_open());
+            assert!(!app.settings.audio_stem_enabled);
+            assert_eq!(app.settings.audio_stem_mode, 0);
+            assert_eq!(app.music_view_close_requested, !detached);
+            if detached {
+                assert!(app.fs_video_player(0).unwrap().intent_playing());
+                assert_eq!(
+                    app.music_playback_popup,
+                    PlaybackPopup::child(PlaybackChildKind::Part, PlaybackControlPlace::Bar)
+                );
+                // Simulate the install receipt without starting the downloader.
+                let complete = app.stem_setup.pending_part_install_for_test();
+                complete();
+                app.poll_stem_setup(&ctx);
+                for _ in 0..3 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert!(app.part_popup_state(0).available());
+                assert!(
+                    ctx.read_response(id.with("popup").with((
+                        "level",
+                        crate::stem::StemMode::Vocals.index(),
+                        0usize
+                    )))
+                    .is_some()
+                );
+                assert!(!app.settings.audio_stem_enabled);
+                // The independently owned main dialog does not disable the detached playback bar.
+                for pressed in [true, false] {
+                    frame(
+                        &mut app,
+                        &ctx,
+                        size,
+                        button(probe.play.center(), pressed, false),
+                    );
+                }
+                assert!(!app.fs_video_player(0).unwrap().intent_playing());
+            }
+        }
+    }
+
+    #[test]
+    fn stem_1406_part_music_button_popup_and_board() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        for (width, place) in [
+            (1200.0, PlaybackControlPlace::Bar),
+            (360.0, PlaybackControlPlace::Panel),
+        ] {
+            for available in [false, true] {
+                let (mut app, ctx) = fixture();
+                app.stem_setup.part_model_for_test(available);
+                let size = egui::vec2(width, 614.0);
+                let mut probe = frame(&mut app, &ctx, size, vec![]);
+                for _ in 0..4 {
+                    probe = frame(&mut app, &ctx, size, vec![]);
+                }
+                if place == PlaybackControlPlace::Panel {
+                    for pressed in [true, false] {
+                        frame(
+                            &mut app,
+                            &ctx,
+                            size,
+                            button(probe.more.center(), pressed, false),
+                        );
+                    }
+                    for _ in 0..4 {
+                        probe = frame(&mut app, &ctx, size, vec![]);
+                    }
+                }
+                let id = probe.scope.with(("music_hud_part", 0usize));
+                let id = if place == PlaybackControlPlace::Panel {
+                    id.with("overflow_panel")
+                } else {
+                    id
+                };
+                let pos = ctx.read_response(id).unwrap().rect.center();
+                for pressed in [true, false] {
+                    frame(&mut app, &ctx, size, button(pos, pressed, false));
+                }
+                let expected = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                assert_eq!(app.music_playback_popup, expected);
+                assert_eq!(app.settings.audio_stem_enabled, available);
+                if !available {
+                    continue;
+                }
+                scan(&mut app);
+                // Replace the job with the stem stage under the same preparation owner.
+                let player = app.fs_video_player(0).unwrap();
+                let position = (player.position_secs(), player.current_seek_serial());
+                let progress = std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                );
+                let (_, rx) = std::sync::mpsc::channel();
+                app.playback_preparation.as_mut().unwrap().step =
+                    prep::PreparationStep::Stem(prep::StemJob {
+                        position,
+                        work: crate::stem::worker::StemWork {
+                            id: 1,
+                            started_at: std::time::Instant::now(),
+                            cancel: Default::default(),
+                            progress,
+                            rx,
+                        },
+                    });
+                for height in [614.0, 240.0] {
+                    let small = egui::vec2(width, height);
+                    for _ in 0..4 {
+                        probe = frame(&mut app, &ctx, small, vec![]);
+                    }
+                    assert_eq!(app.music_playback_popup, expected);
+                    assert_eq!(app.visible_music_playback_popup(), PlaybackPopup::Closed);
+                    let cancel = ctx
+                        .read_response(probe.scope.with(("music_normalize_cancel", 0usize)))
+                        .unwrap()
+                        .rect;
+                    assert!(
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, small).contains_rect(cancel)
+                    );
+                    if height == 240.0 {
+                        for pressed in [true, false] {
+                            frame(
+                                &mut app,
+                                &ctx,
+                                small,
+                                button(cancel.center(), pressed, false),
+                            );
+                        }
+                        assert!(app.playback_preparation.is_none());
+                    }
+                }
+                for _ in 0..4 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert_eq!(app.visible_music_playback_popup(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_music_switch_measure_modal_and_source_close() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        for (width, place) in [
+            (1093.0, PlaybackControlPlace::Bar),
+            (360.0, PlaybackControlPlace::Panel),
+        ] {
+            for cancelled in [false, true] {
+                let (mut app, ctx) = fixture();
+                app.settings.audio_normalize_enabled = true;
+                let size = egui::vec2(width, 614.0);
+                let mut probe = frame(&mut app, &ctx, size, vec![]);
+                for _ in 0..4 {
+                    probe = frame(&mut app, &ctx, size, vec![]);
+                }
+                if place == PlaybackControlPlace::Panel {
+                    for pressed in [true, false] {
+                        frame(
+                            &mut app,
+                            &ctx,
+                            size,
+                            button(probe.more.center(), pressed, false),
+                        );
+                    }
+                    for _ in 0..4 {
+                        probe = frame(&mut app, &ctx, size, vec![]);
+                    }
+                }
+                let placed = |name| {
+                    let id = probe.scope.with((name, 0usize));
+                    if place == PlaybackControlPlace::Panel {
+                        id.with("overflow_panel")
+                    } else {
+                        id
+                    }
+                };
+                let speed = ctx
+                    .read_response(placed("music_hud_speed"))
+                    .unwrap()
+                    .rect
+                    .center();
+                let norm = ctx
+                    .read_response(placed("music_hud_normalize"))
+                    .unwrap()
+                    .rect
+                    .center();
+                for (pos, kind) in [
+                    (speed, PlaybackChildKind::Speed),
+                    (norm, PlaybackChildKind::Norm),
+                    (speed, PlaybackChildKind::Speed),
+                    (norm, PlaybackChildKind::Norm),
+                ] {
+                    for pressed in [true, false] {
+                        frame(&mut app, &ctx, size, button(pos, pressed, false));
+                    }
+                    assert_eq!(app.music_playback_popup, PlaybackPopup::child(kind, place));
+                }
+                let expected = PlaybackPopup::child(PlaybackChildKind::Norm, place);
+                scan(&mut app);
+                for _ in 0..4 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert_eq!(app.music_playback_popup, expected);
+                assert_eq!(app.visible_music_playback_popup(), PlaybackPopup::Closed);
+                if cancelled {
+                    let cancel = ctx
+                        .read_response(probe.scope.with(("music_normalize_cancel", 0usize)))
+                        .unwrap()
+                        .rect
+                        .center();
+                    for pressed in [true, false] {
+                        frame(&mut app, &ctx, size, button(cancel, pressed, false));
+                    }
+                    assert!(app.playback_preparation.is_none());
+                } else {
+                    app.finish_preparation(
+                        crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+                    );
+                }
+                for _ in 0..4 {
+                    frame(&mut app, &ctx, size, vec![]);
+                }
+                assert_eq!(app.visible_music_playback_popup(), expected);
+                let level = ctx
+                    .read_response(placed("music_hud_normalize").with("popup").with("level"))
+                    .unwrap()
+                    .rect
+                    .center();
+                let previous = app.settings.audio_normalize_boost_level;
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(level),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: egui::vec2(0.0, 1.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                        },
+                    ],
+                );
+                assert_eq!(app.settings.audio_normalize_boost_level, previous);
+                assert!(ctx.input(|input| {
+                    !input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                }));
+                scan(&mut app);
+                app.close_music_playback_controls();
+                app.finish_preparation(
+                    crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+                );
+                assert_eq!(app.visible_music_playback_popup(), PlaybackPopup::Closed);
+            }
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_music_wheel_over_popup_keeps_covered_speed() {
+        use crate::video::playback_controls::{
+            PlaybackChildKind, PlaybackControlPlace, PlaybackPopup,
+        };
+        let mut covered = 0;
+        for height in (160..=340).step_by(20) {
+            let (mut app, ctx) = fixture();
+            app.settings.audio_normalize_enabled = true;
+            let size = egui::vec2(360.0, height as f32);
+            let mut probe = frame(&mut app, &ctx, size, vec![]);
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    button(probe.more.center(), pressed, false),
+                );
+            }
+            for _ in 0..4 {
+                frame(&mut app, &ctx, size, vec![]);
+            }
+            let placed = |name| probe.scope.with((name, 0usize)).with("overflow_panel");
+            let Some(speed) = ctx.read_response(placed("music_hud_speed")) else {
+                continue;
+            };
+            let Some(norm) = ctx.read_response(placed("music_hud_normalize")) else {
+                continue;
+            };
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    button(norm.rect.center(), pressed, false),
+                );
+            }
+            if app.music_playback_popup
+                != PlaybackPopup::child(PlaybackChildKind::Norm, PlaybackControlPlace::Panel)
+            {
+                continue;
+            }
+            for _ in 0..4 {
+                frame(&mut app, &ctx, size, vec![]);
+            }
+            let popup = ctx
+                .memory(|m| m.area_rect(placed("music_hud_normalize").with("popup")))
+                .unwrap();
+            let both = popup.intersect(speed.rect);
+            if !both.is_positive() {
+                continue;
+            }
+            covered += 1;
+            let wheel = || {
+                vec![
+                    egui::Event::PointerMoved(both.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, 1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ]
+            };
+            let before = app.fs_video_player(0).unwrap().playback_speed();
+            frame(&mut app, &ctx, size, wheel());
+            assert_eq!(
+                app.fs_video_player(0).unwrap().playback_speed(),
+                before,
+                "height {height}"
+            );
+            // The same spot changes the speed once the popup is gone.
+            app.music_playback_popup = PlaybackPopup::Overflow;
+            for _ in 0..2 {
+                frame(&mut app, &ctx, size, vec![]);
+            }
+            frame(&mut app, &ctx, size, wheel());
+            assert_ne!(
+                app.fs_video_player(0).unwrap().playback_speed(),
+                before,
+                "height {height}"
+            );
+        }
+        assert!(covered > 0);
+    }
+
+    #[test]
+    fn speed_fine_1438_music_off_range_slider_preserves_value_until_touch() {
+        use crate::video::playback_controls::PlaybackChildKind;
+        for (old_speed, expected, right) in [(0.25, 0.5, false), (4.0, 3.0, true)] {
+            let (mut app, ctx) = fixture();
+            app.video_playback_speed = old_speed;
+            app.settings.video_playback_speed = old_speed;
+            app.fs_video_player(0)
+                .unwrap()
+                .set_playback_speed(old_speed);
+            let size = egui::vec2(1093.0, 614.0);
+            let mut probe = frame(&mut app, &ctx, size, vec![]);
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    button(probe.speed.center(), pressed, false),
+                );
+            }
+            for _ in 0..4 {
+                probe = frame(&mut app, &ctx, size, vec![]);
+            }
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), old_speed);
+            assert!(app.scheduled_settings_save_deadline_for_test().is_none());
+            let id = probe
+                .scope
+                .with(("music_hud_speed_popup", 0usize))
+                .with("fine_slider");
+            let rect = ctx.read_response(id).unwrap().rect;
+            let x = if right {
+                rect.right() - 3.0
+            } else {
+                rect.left() + 3.0
+            };
+            let pos = egui::pos2(x, rect.center().y);
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, size, button(pos, pressed, true));
+            }
+            assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), expected);
+            assert_eq!(app.settings.video_playback_speed, expected);
+            assert!(
+                app.music_playback_popup
+                    .child_open(PlaybackChildKind::Speed)
+            );
+            assert!(app.scheduled_settings_save_deadline_for_test().is_some());
+        }
+    }
+
+    #[test]
     fn playback_speed_music_real_wheel_and_volume_relocation_do_not_reuse_a_held_press() {
         let (mut app, ctx) = fixture();
         let wide = egui::vec2(1400.0, 540.0);
@@ -70961,7 +71713,6 @@ mod music_full_width_hud_tests {
         for _ in 0..4 {
             probe = frame(&mut app, &ctx, wide, vec![]);
         }
-        let saved = app.settings.video_playback_speed;
         frame(
             &mut app,
             &ctx,
@@ -70978,7 +71729,7 @@ mod music_full_width_hud_tests {
             ],
         );
         assert_eq!(app.fs_video_player(0).unwrap().playback_speed(), 1.25);
-        assert_eq!(app.settings.video_playback_speed, saved);
+        assert_eq!(app.settings.video_playback_speed, 1.25);
         let pos = probe.volume.center();
         frame(&mut app, &ctx, wide, button(pos, true, false));
         frame(
@@ -71182,6 +71933,121 @@ mod music_full_width_hud_tests {
     }
 
     #[test]
+    fn speed_fine_1438_active_music_chrome_uses_player_speed() {
+        let (mut app, _) = fixture();
+        app.video_playback_speed = 1.5;
+        app.settings.video_playback_speed = 1.5;
+        app.fs_video_player(0).unwrap().set_playback_speed(0.85);
+        let state = app.active_music_chrome_view_state(0, String::new(), 30.0, 120.0, false, true);
+        assert_eq!(state.playback_speed, 0.85);
+
+        app.fs_cache.remove(&0);
+        let state = app.active_music_chrome_view_state(0, String::new(), 0.0, 0.0, false, true);
+        assert_eq!(state.playback_speed, 1.5);
+    }
+
+    #[test]
+    fn speed_fine_1438_parked_music_keeps_own_player_speed_after_other_window_changes() {
+        use crate::app::{DetachedSource, DetachedWindowState};
+        use crate::video::clock::PlaybackSpeedChange;
+
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.video_playback_speed = 1.0;
+        app.settings.video_playback_speed = 1.0;
+        let active_path = app.tmp.path().join("speed-active.flac");
+        let parked_path = app.tmp.path().join("speed-parked.flac");
+        let active =
+            app.build_active_context_for_test(Some(14380), DetachedSource::Audio, |owner| {
+                owner.items = vec![GridItem::Audio(active_path.clone())];
+                owner.fullscreen_idx = Some(0);
+                owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                owner.fs_cache.insert(
+                    0,
+                    FsCacheEntry::Video {
+                        player: Box::new(crate::video::VideoPlayer::disconnected_for_test(
+                            active_path,
+                            10.0,
+                        )),
+                        load_seq: 0,
+                    },
+                );
+            });
+        let parked_player = Box::new(crate::video::VideoPlayer::disconnected_for_test(
+            parked_path.clone(),
+            20.0,
+        ));
+        parked_player.set_playing(true);
+        assert!(parked_player.intent_playing());
+        parked_player.freeze_playback_position_for_test();
+        let player_identity = parked_player.media_identity();
+        let moves = parked_player.playback_moves();
+        let seek_serial = parked_player.current_seek_serial();
+        let parked_items = vec![GridItem::Audio(parked_path)];
+        let parked = app.push_window_context_for_test(&ctx, 14381, |owner| {
+            owner.items = parked_items.clone();
+            owner.fullscreen_idx = Some(0);
+            owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+            owner.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: parked_player,
+                    load_seq: 0,
+                },
+            );
+        });
+        app.transition_detached_window_state(14381, DetachedWindowState::ParkedLive, "speed_test");
+        let before = app
+            .parked_live_music_window_info_for_window_id(14381)
+            .unwrap();
+        assert_eq!(before.playback_speed, 1.0);
+        assert_eq!(
+            App::parked_live_music_chrome_view_state(&before).playback_speed,
+            1.0
+        );
+
+        app.with_window_context_for_test(active, |owner| {
+            assert!(owner.handle_video_playback_speed_change(
+                &ctx,
+                0,
+                PlaybackSpeedChange::Set(1.5),
+                std::time::Instant::now(),
+            ));
+            assert_eq!(owner.fs_video_player(0).unwrap().playback_speed(), 1.5);
+            let state =
+                owner.active_music_chrome_view_state(0, String::new(), 10.0, 0.0, false, true);
+            assert_eq!(state.playback_speed, 1.5);
+        });
+        assert_eq!(app.video_playback_speed, 1.5);
+        assert_eq!(app.settings.video_playback_speed, 1.5);
+        assert_eq!(
+            app.detached_window_state(14381),
+            Some(DetachedWindowState::ParkedLive)
+        );
+        let after = app
+            .parked_live_music_window_info_for_window_id(14381)
+            .unwrap();
+        assert_eq!(after.playback_speed, 1.0);
+        assert_eq!(
+            App::parked_live_music_chrome_view_state(&after).playback_speed,
+            1.0
+        );
+        assert_eq!(after.playing, before.playing);
+        assert_eq!(after.position_secs, before.position_secs);
+        app.with_window_context_for_test(parked, |owner| {
+            assert_eq!(owner.items, parked_items);
+            assert_eq!(owner.fullscreen_idx, Some(0));
+            let player = owner.fs_video_player(0).unwrap();
+            assert_eq!(player.media_identity(), player_identity);
+            assert_eq!(player.playback_speed(), 1.0);
+            assert!(player.intent_playing());
+            assert_eq!(player.is_playing(), before.playing);
+            assert_eq!(player.playback_moves(), moves);
+            assert_eq!(player.current_seek_serial(), seek_serial);
+        });
+    }
+
+    #[test]
     fn normalize_hud_navigation_parked_music_ignores_other_context_scan_same_idx() {
         let (mut app, _) = fixture();
         // A's parked chrome is an owning-context snapshot. B is currently projected,
@@ -71226,7 +72092,9 @@ mod music_full_width_hud_tests {
         assert_eq!(draw(&mut app), before);
         assert_eq!(app.input_seq, seq);
         assert!(app.music_normalize_modal_active(0));
-        app.normalize_state = None;
+        app.finish_preparation(
+            crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+        );
         assert_eq!(draw(&mut app), before);
     }
 
@@ -71235,21 +72103,22 @@ mod music_full_width_hud_tests {
         if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
             player.set_opened_audio_stream_for_test(1, 0);
         }
-        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        app.playback_preparation = Some(prep::PlaybackPreparation {
             owner_context_id: crate::app::ViewerContextId::for_test(0),
             fs_idx: 0,
-            stream_index: 1,
-            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: false,
             file_path: path,
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: false,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
         assert!(app.music_normalize_modal_active(0));
     }
@@ -71397,7 +72266,14 @@ mod music_full_width_hud_tests {
             );
             assert!(app.music_normalize_modal_active(0));
         }
-        let cancel = app.normalize_state.as_ref().unwrap().cancel.clone();
+        let cancel = app
+            .playback_preparation
+            .as_ref()
+            .unwrap()
+            .normalize()
+            .unwrap()
+            .cancel
+            .clone();
         frame(
             &mut app,
             &ctx,
@@ -71411,7 +72287,7 @@ mod music_full_width_hud_tests {
             }],
         );
         assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
-        assert!(app.normalize_state.is_none());
+        assert!(app.playback_preparation.is_none());
         assert_eq!(
             app.fullscreen_idx,
             Some(0),
@@ -92403,26 +93279,25 @@ mod tests {
                 for provisional_applied in [false, true] {
                     let (mut app, ctx) = media_wheel_seek_fixture(is_video, 50.0, false);
                     let path = media_wheel_seek_player(&app).path().clone();
-                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                    app.playback_preparation = Some(prep::PlaybackPreparation {
                         owner_context_id: app.projected_viewer_context_id_for_test(),
                         fs_idx: 0,
-                        stream_index: 1,
-                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                        progress: std::sync::Arc::new(
-                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                        ),
-                        rx: std::sync::mpsc::channel().1,
-                        was_playing: false,
                         file_path: path,
-                        target_lufs_milli: -14_000,
-                        provisional_applied,
-                        provisional_result: None,
-                        _join: std::thread::spawn(|| {}),
+                        stream_index: 1,
+                        resume_owed: false,
+                        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            progress: std::sync::Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: std::sync::mpsc::channel().1,
+                            target_lufs_milli: -14_000,
+                            provisional_result: (provisional_applied)
+                                .then(prep::test_provisional_result),
+                            _join: Some(std::thread::spawn(|| {})),
+                        }),
                     });
-                    assert_eq!(
-                        app.normalize_scan_is_modal_for_current_player(0),
-                        !provisional_applied
-                    );
+                    assert_eq!(app.preparation_blocks_input(0), !provisional_applied);
                     assert_eq!(
                         run_normal_wheel_handler_test(
                             &mut app,
@@ -92660,7 +93535,10 @@ mod tests {
                 let (mut app, ctx) = media_wheel_seek_fixture(false, 50.0, false);
                 let pointer = if popup {
                     app.music_playback_popup =
-                        crate::video::playback_controls::PlaybackPopup::BarSpeed;
+                        crate::video::playback_controls::PlaybackPopup::child(
+                            crate::video::playback_controls::PlaybackChildKind::Speed,
+                            crate::video::playback_controls::PlaybackControlPlace::Bar,
+                        );
                     egui::pos2(400.0, 300.0)
                 } else {
                     app.music_left_panel_active = true;
@@ -92865,9 +93743,15 @@ mod tests {
         let _input = crate::key_input::lock_test_input();
         use crate::video::playback_controls::PlaybackPopup;
         for popup in [
-            PlaybackPopup::BarSpeed,
+            PlaybackPopup::child(
+                crate::video::playback_controls::PlaybackChildKind::Speed,
+                crate::video::playback_controls::PlaybackControlPlace::Bar,
+            ),
             PlaybackPopup::Overflow,
-            PlaybackPopup::OverflowSpeed,
+            PlaybackPopup::child(
+                crate::video::playback_controls::PlaybackChildKind::Speed,
+                crate::video::playback_controls::PlaybackControlPlace::Panel,
+            ),
         ] {
             for modifiers in [
                 egui::Modifiers::NONE,
@@ -92879,7 +93763,12 @@ mod tests {
                 crate::ui_fonts::configure_fonts(&ctx);
                 app.settings.audio_normalize_enabled = false;
                 let size = egui::vec2(
-                    if popup == PlaybackPopup::BarSpeed {
+                    if popup
+                        == PlaybackPopup::child(
+                            crate::video::playback_controls::PlaybackChildKind::Speed,
+                            crate::video::playback_controls::PlaybackControlPlace::Bar,
+                        )
+                    {
                         800.0
                     } else {
                         360.0
@@ -92932,7 +93821,7 @@ mod tests {
                         "{popup:?} {modifiers:?}"
                     );
                 }
-                if popup.speed_open() {
+                if popup.child_open(crate::video::playback_controls::PlaybackChildKind::Speed) {
                     click(
                         &mut app,
                         buttons().1.expect("visible bar or panel speed button"),
@@ -95962,6 +96851,11 @@ mod tests {
             row_secs: 30.0,
             normalize_ui_state: crate::video::normalize_types::NormalizeUiState::OnApplied {
                 gain_db: 1.5,
+            },
+            part_popup: Default::default(),
+            norm_popup: crate::video::normalize_types::NormPopupState {
+                enabled: true,
+                ..Default::default()
             },
             bookmark_secs: vec![5.0, 42.0],
             bookmarks_loaded: true,
@@ -100253,21 +101147,22 @@ mod tests {
                 load_seq: 0,
             },
         );
-        app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+        app.playback_preparation = Some(prep::PlaybackPreparation {
             owner_context_id: crate::app::ViewerContextId::for_test(0),
             fs_idx: 0,
-            stream_index: 1,
-            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            progress: std::sync::Arc::new(
-                crate::video::normalize_scanner::NormalizeScanProgress::default(),
-            ),
-            rx: std::sync::mpsc::channel().1,
-            was_playing: true,
             file_path: path,
-            target_lufs_milli: -14_000,
-            provisional_applied: false,
-            provisional_result: None,
-            _join: std::thread::spawn(|| {}),
+            stream_index: 1,
+            resume_owed: true,
+            step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                progress: std::sync::Arc::new(
+                    crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                ),
+                rx: std::sync::mpsc::channel().1,
+                target_lufs_milli: -14_000,
+                provisional_result: None,
+                _join: Some(std::thread::spawn(|| {})),
+            }),
         });
         assert!(app.music_normalize_modal_active(0));
         let ctx = egui::Context::default();
@@ -118916,6 +119811,8 @@ mod music_overflow_tests {
             row_secs: 30.0,
             audio_effects: Default::default(),
             normalize_ui_state: Default::default(),
+            norm_popup: Default::default(),
+            part_popup: Default::default(),
             bookmark_secs: Vec::new(),
             bookmarks_loaded: true,
             show_row_stepper: true,
@@ -120043,21 +120940,22 @@ mod music_overflow_tests {
                 assert_eq!(app.music_analysis_source.as_ref().unwrap().path, path);
                 assert_eq!(app.fs_music_source_for_idx(0), Some(path.clone()));
                 if scanning {
-                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                    app.playback_preparation = Some(prep::PlaybackPreparation {
                         owner_context_id: crate::app::ViewerContextId::for_test(0),
                         fs_idx: 0,
-                        stream_index: 1,
-                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                        progress: std::sync::Arc::new(
-                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                        ),
-                        rx: std::sync::mpsc::channel().1,
-                        was_playing: false,
                         file_path: path,
-                        target_lufs_milli: -14_000,
-                        provisional_applied: false,
-                        provisional_result: None,
-                        _join: std::thread::spawn(|| {}),
+                        stream_index: 1,
+                        resume_owed: false,
+                        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            progress: std::sync::Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: std::sync::mpsc::channel().1,
+                            target_lufs_milli: -14_000,
+                            provisional_result: None,
+                            _join: Some(std::thread::spawn(|| {})),
+                        }),
                     });
                     assert!(
                         app.music_normalize_modal_active(0),
@@ -122262,3 +123160,6 @@ fn seekbar_wheel_music_player_error_disables_hidden_seek_row() {
         assert_eq!(remaining, usize::from(error));
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

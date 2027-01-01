@@ -11,12 +11,13 @@ enum LabelKey {
     Track(usize),
     Db(u64),
     Norm,
+    Part,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct TextCache {
     font_identity: Option<Arc<Galley>>,
-    labels: [Option<(LabelKey, Arc<Galley>)>; 6],
+    labels: [Option<(LabelKey, Arc<Galley>)>; 7],
     fitted_time: Option<(Arc<Galley>, egui::Vec2, Option<Arc<Galley>>)>,
     #[cfg(test)]
     pub(super) label_layouts: usize,
@@ -119,6 +120,7 @@ impl TextCache {
             super::render_core::format_video_volume_db_compact(volume)
         });
         let norm = self.label(painter, 5, LabelKey::Norm, 11.0, || "Norm".into());
+        let part = self.label(painter, 6, LabelKey::Part, 11.0, || "Part".into());
         let mut metrics = Metrics::from_labels(
             button,
             time,
@@ -128,6 +130,7 @@ impl TextCache {
                 track,
                 db,
                 norm,
+                part,
             },
             strip,
         );
@@ -182,9 +185,10 @@ pub(super) struct Labels {
     pub(super) track: Option<Arc<Galley>>,
     pub(super) db: Arc<Galley>,
     pub(super) norm: Arc<Galley>,
+    pub(super) part: Arc<Galley>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub(super) enum Item {
     Replay,
@@ -205,6 +209,7 @@ pub(super) enum Item {
     Track,
     Mute,
     Norm,
+    Part,
     Fx,
     Volume,
     Db,
@@ -214,7 +219,7 @@ pub(super) enum Item {
     Lock,
 }
 
-const ITEMS: [Item; 25] = [
+const ITEMS: [Item; 26] = [
     Item::Replay,
     Item::Play,
     Item::Loop,
@@ -233,6 +238,7 @@ const ITEMS: [Item; 25] = [
     Item::Track,
     Item::Mute,
     Item::Norm,
+    Item::Part,
     Item::Fx,
     Item::Volume,
     Item::Db,
@@ -244,7 +250,7 @@ const ITEMS: [Item; 25] = [
 
 #[derive(Clone)]
 pub(super) struct Metrics {
-    widths: [Option<f32>; 25],
+    widths: [Option<f32>; 26],
     time: Arc<Galley>,
     short: Arc<Galley>,
     short_width: f32,
@@ -367,6 +373,43 @@ mod tests {
     }
 
     #[test]
+    fn stem_1406_part_native_width_matches_norm_and_falls_before_it() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let metrics = Metrics::measure(
+                ui.painter(),
+                28.0,
+                "0:05 / 0:30".into(),
+                "0:05".into(),
+                "x1",
+                "0.0dB",
+                Some(1),
+                true,
+            );
+            let mut part_falls_before_norm = false;
+            for width in 1..=2000 {
+                let layout = Layout::resolve(
+                    Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 40.0)),
+                    28.0,
+                    metrics.clone(),
+                );
+                match (layout.get(Item::Norm), layout.get(Item::Part)) {
+                    (Some(norm), Some(part)) => {
+                        assert!((norm.width() - part.width()).abs() < 0.001);
+                        assert!(norm.right() <= part.left());
+                    }
+                    (Some(_), None) => part_falls_before_norm = true,
+                    (None, Some(_)) => panic!("Norm fell before Part"),
+                    (None, None) => {}
+                }
+            }
+            assert!(part_falls_before_norm);
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
     fn native_tracks_hud_legacy_coordinates_and_monotonic_drop_order() {
         use Item::*;
         let ctx = egui::Context::default();
@@ -401,12 +444,18 @@ mod tests {
                 ] {
                     assert_eq!(wide.get(item).unwrap().left(), x);
                 }
-                assert!((wide.get(Time).unwrap().left() - 1322.6).abs() < 0.001);
+                assert!(
+                    (wide.get(Time).unwrap().left() - 1322.6
+                        + metrics.widths[Part as usize].unwrap()
+                        + 8.0)
+                        .abs()
+                        < 0.001
+                );
                 let order = [
-                    Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, PrevFrame,
-                    CopyFrame, SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
+                    Part, Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume,
+                    PrevFrame, CopyFrame, SaveFrame, NextFrame, PrevMarker, NextMarker, Replay,
                 ];
-                let mut previous = [true; 25];
+                let mut previous = [true; 26];
                 let mut descending = Vec::new();
                 for width in (1..=2000).rev() {
                     let layout = Layout::resolve(
@@ -440,6 +489,44 @@ mod tests {
                     assert_eq!(layout.rects.map(|r| r.is_some()), descending[2000 - width]);
                 }
             });
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
+    fn speed_fine_1438_native_labels_keep_nominal_width_and_placement() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut cache = TextCache::default();
+            let mut measure = |speed| {
+                cache.measure(
+                    ui.painter(),
+                    28.0,
+                    5.0,
+                    30.0,
+                    false,
+                    speed,
+                    1.0,
+                    Some(1),
+                    true,
+                )
+            };
+            let baseline = measure(1.0);
+            for index in 0..crate::video::clock::PLAYBACK_SPEED_FINE_STEPS {
+                let speed = crate::video::clock::playback_speed_fine_value(index);
+                let metrics = measure(speed);
+                assert_eq!(
+                    metrics.widths[Item::Speed as usize],
+                    baseline.widths[Item::Speed as usize]
+                );
+                for width in [360.0, 543.0, 800.0, 1093.0, 1400.0] {
+                    let row = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 28.0));
+                    let actual = Layout::resolve(row, 28.0, metrics.clone());
+                    let expected = Layout::resolve(row, 28.0, baseline.clone());
+                    assert_eq!(actual.rects, expected.rects, "{speed} at {width}");
+                }
+            }
         });
         crate::egui_output::discard_headless_output(output);
     }
@@ -532,6 +619,7 @@ impl Metrics {
                 speed: measure(speed.into(), 12.0),
                 track: ordinal.map(|n| measure(format!("音声 {n}"), 12.0)),
                 norm: measure("Norm".into(), 11.0),
+                part: measure("Part".into(), 11.0),
                 db: measure(db.into(), 13.0),
             },
             strip,
@@ -546,11 +634,12 @@ impl Metrics {
         strip: bool,
     ) -> Self {
         use Item::*;
-        let mut widths = [Some(button); 25];
+        let mut widths = [Some(button); 26];
         widths[Time as usize] = Some(time.size().x.max(132.0));
         widths[Speed as usize] = Some(labels.speed.size().x.max(button * 1.55));
         widths[Track as usize] = labels.track.as_ref().map(|label| label.size().x.max(62.0));
-        widths[Norm as usize] = Some(labels.norm.size().x.max(button));
+        widths[Norm as usize] = Some(labels.norm.size().x.max(labels.part.size().x).max(button));
+        widths[Part as usize] = widths[Norm as usize];
         widths[Volume as usize] = Some(144.0);
         widths[Db as usize] = Some(labels.db.size().x.max(60.0));
         widths[Limiter as usize] = Some(14.0);
@@ -568,12 +657,12 @@ impl Metrics {
 }
 
 pub(super) struct Layout {
-    pub(super) rects: [Option<Rect>; 25],
+    pub(super) rects: [Option<Rect>; 26],
     pub(super) time: Arc<Galley>,
     pub(super) labels: Labels,
     pub(super) hidden: Vec<Item>,
     pub(super) full_time: Arc<Galley>,
-    pub(super) nominal_widths: [Option<f32>; 25],
+    pub(super) nominal_widths: [Option<f32>; 26],
 }
 
 impl Layout {
@@ -597,7 +686,7 @@ impl Layout {
             )
         };
         // Preserve released coordinates only when the complete row fits.
-        let mut rects = [None; 25];
+        let mut rects = [None; 26];
         let mut x = row.left() + 10.0;
         for item in ITEMS.into_iter().take(13) {
             if matches!(item, Loop | PrevMarker | PrevFrame) {
@@ -636,11 +725,12 @@ impl Layout {
         let gap = 8.0_f32.min(available / (core_count + 1.0));
         let mut widths = metrics.widths;
         widths[More as usize] = reserve_more.then_some(button);
-        let total = |widths: &[Option<f32>; 25]| {
+        let total = |widths: &[Option<f32>; 26]| {
             widths.iter().flatten().sum::<f32>()
                 + gap * widths.iter().flatten().count().saturating_sub(1) as f32
         };
         let drop_order: &[&[Item]] = &[
+            &[Part],
             &[Fx],
             &[Limiter],
             &[Db],
@@ -666,7 +756,11 @@ impl Layout {
             .iter()
             .flat_map(|group| group.iter())
             .copied()
-            .any(|item| !matches!(item, Limiter | Db) && widths[item as usize].is_none());
+            .any(|item| {
+                !matches!(item, Limiter | Db)
+                    && metrics.widths[item as usize].is_some()
+                    && widths[item as usize].is_none()
+            });
         if !reserve_more && hidden_controls {
             return Self::resolve_reserved(row, button, metrics, true);
         }
@@ -685,7 +779,7 @@ impl Layout {
                 *slot = width;
             }
         }
-        rects = [None; 25];
+        rects = [None; 26];
         x = row.left() + padding;
         for item in ITEMS.into_iter().take(13) {
             if let Some(width) = widths[item as usize] {
@@ -724,9 +818,73 @@ mod overflow_tests {
     use super::*;
 
     #[test]
+    fn stem_1406_part_native_preserves_previous_drop_boundaries() {
+        use Item::*;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut failures = Vec::new();
+        ctx.run_ui(Default::default(), |root| {
+            for (track, strip) in [
+                (None, false),
+                (None, true),
+                (Some(1), false),
+                (Some(1), true),
+            ] {
+                let metrics = Metrics::measure(
+                    root.painter(),
+                    28.0,
+                    "0:05 / 0:30".into(),
+                    "0:05".into(),
+                    "x1",
+                    "0.0dB",
+                    track,
+                    strip,
+                );
+                let mut previous = metrics.clone();
+                previous.widths[Part as usize] = None;
+                previous.widths[Norm as usize] = Some(previous.labels.norm.size().x.max(28.0));
+                let layout = |width: i32, metrics: Metrics| {
+                    Layout::resolve(
+                        Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width.max(1) as f32, 40.0),
+                        ),
+                        28.0,
+                        metrics,
+                    )
+                };
+                for width in 1..=2000 {
+                    let old = layout(width, previous.clone());
+                    let new = layout(width, metrics.clone());
+                    let narrower = layout(width - 36, previous.clone());
+                    for item in ITEMS {
+                        if !matches!(item, Part | More)
+                            && !old.hidden.contains(&item)
+                            && new.hidden.contains(&item)
+                        {
+                            if old.get(More).is_some()
+                                || new.get(More).is_none()
+                                || item != Fx
+                                || !narrower.hidden.contains(&item)
+                            {
+                                failures.push(format!(
+                                    "track={track:?} strip={strip} width={width} item={item:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn playback_overflow_more_and_reserved_width_sweep() {
         use Item::*;
         let groups: &[&[Item]] = &[
+            &[Part],
             &[Fx],
             &[Limiter],
             &[Db],
@@ -761,7 +919,7 @@ mod overflow_tests {
                     + usize::from(metrics.widths[Strip as usize].is_some()) as f32;
                 let gap = 8.0_f32.min(available / (core + 1.0));
                 let mut slots = metrics.widths;
-                let total = |slots: &[Option<f32>; 25]| {
+                let total = |slots: &[Option<f32>; 26]| {
                     slots.iter().flatten().sum::<f32>()
                         + gap * slots.iter().flatten().count().saturating_sub(1) as f32
                 };
@@ -780,7 +938,7 @@ mod overflow_tests {
                 if total(&slots) > available {
                     slots[Time as usize] = None;
                 }
-                std::array::from_fn::<_, 25, _>(|i| {
+                std::array::from_fn::<_, 26, _>(|i| {
                     metrics.widths[i].is_some()
                         && (slots[i].is_none() || i == Time as usize && short)
                 })
@@ -810,7 +968,7 @@ mod overflow_tests {
                         }
                     }
                 }
-                let actual = std::array::from_fn::<_, 25, _>(|i| {
+                let actual = std::array::from_fn::<_, 26, _>(|i| {
                     layout.hidden.iter().any(|item| *item as usize == i)
                 });
                 // A 36pt reservation can cross several small drop groups (FX,

@@ -923,6 +923,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `same_name_folder_book.rs` | 同名の実folder/本の「本を表示 / フォルダを表示 / 両方表示」を適格な候補へ適用するpure policy。通常一覧・Smart・サブ展開・Ctrl+↑↓/DFS・Remoteで共用し、再帰探索を刈らない。旧`skip_zip_if_folder_exists`のON→本表示/OFF→両方表示を、Settings・Remote subset・preferences transferの共通decoderで読み替える |
 | `app/startup_list_restore.rs` | 「前回終了した場所」の明示一覧 record と唯一の reducer。main の採用済み物理一覧／本／Drive の適格性を投影し、明示一覧採用、既存一覧の表示要求受理、同じ一覧の cursor 捕捉を分ける。直接読書・内部 load・合成 root・F12 表示先切替・independent viewer は target を更新しない。既存 typed request が intent を運び、ZIP prefix を含む restore hydration は最初の materialization に渡す。詳細と検証状況は [起動復元の所有設計](startup-restore-target-plan.md) |
 | `app/native_video.rs` | Windows native video presenter から戻る overlay event / key / mouse / marker / VST3 操作の App 側処理。native Touch は render overlay 内で完結し、App の legacy mouse 操作へは再注入しない |
+| `app/playback_preparation.rs` | App 全体で 1 件の再生準備。viewer context・ファイル・トラックの照合、段ごとの仕事と再生再開の権利、終了理由に応じた片付け、進捗板の判定を所有する (§1.1406 段階 1c-1) |
 | `app/book_preferred_rating.rs` | 「本を優先」する評価対象の解決を所有する。入力を受けた mounted viewer context の採用済み recipe と物理コンテナキーを I/O なしで照合し、本全体 / 表示アイテム / 照合不能を値で確定する。本キーは親一覧の本セルと同じで、保存・公開・Undo は既存 writer を共有する。detached 述語・viewport・context lifecycle は変更せず、新しい状態は持たない |
 | `touch_input.rs` | 静止画 egui viewport と native video presenter が共有する、接点集合・所有・tap zone・pinch/pan/scroll の純粋な認識器 |
 | `touch_debug.rs` | `MIV_TOUCH_DEBUG=1` の入力源診断。Win32 pointer/mouse source に加え、native presenter / HUD の stream 所有、座標変換、認識コマンド、promoted mouse 破棄を source 別に記録する |
@@ -1050,7 +1051,7 @@ ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類か�
 | `video/audio_device/connection.rs` | endpoint 解決後の台帳判定・source 初期化・共有への戻り・lease・喪失 callback の共通経路。本番と fake は物理 open だけを差し替える |
 | `video/audio_device/ledger.rs` | service の endpoint ごとの共有本数・排他所有を管理する。既存 stream を奪わず、共有使用中の排他は初期化せず共有へ戻す。物理解放後に所有を除く |
 | `video/audio_device/plugin_loading.rs` | VST3 起動時・チェーン作り直し・EffeTune の共通読み込み入口。worker が公開済み R を loader へ渡す。fake loader で実際のレート引数を検査する |
-| `video/` | 動画インライン再生とリモート時計なし配信。`mod.rs` (VideoPlayer 公開 API) / `ffmpeg_loader.rs` (FFmpeg LGPL DLL が exe 同居しているか検証 — 展開は launcher が起動時に行い、ロードは Windows ローダが行う) / `decoder.rs` (avformat/avcodec/swscale デコード worker、`VideoDynamicState` で per-frame 状態を atomic 共有) / `audio.rs` (cpal/WASAPI 出力 + ring buffer + VST3 前段の time-stretch) / `clockless_transcode.rs` と `stream/session.rs` (再生時計から独立した H.264/AAC/fMP4 generation、App の共有 bridge と世代別 DSP 調停) / `audio_stretch.rs` (Signalsmith Stretch による pitch 維持の倍速音声処理) / `clock.rs` (AV マスタークロック)。FsCacheEntry::Video が VideoPlayer を所有し、remote headless player は metadata / thumbnail だけを提供する。`VideoInfo.dynamic` は decoder thread / native presenter thread / UI で共有し、右パネルの「フレーム表示」「デインターレース」を動的更新する |
+| `video/` | 動画インライン再生とリモート時計なし配信。`mod.rs` (VideoPlayer 公開 API) / `ffmpeg_loader.rs` (FFmpeg LGPL DLL が exe 同居しているか検証 — 展開は launcher が起動時に行い、ロードは Windows ローダが行う) / `decoder.rs` (avformat/avcodec/swscale デコード worker、`VideoDynamicState` で per-frame 状態を atomic 共有) / `audio.rs` (cpal/WASAPI 出力 + ring buffer + VST3 前段の time-stretch) / `clockless_transcode.rs` と `stream/session.rs` (再生時計から独立した H.264/AAC/fMP4 generation、App の共有 bridge と世代別 DSP 調停) / `stem_source.rs` (player ごとのパート再生状態・共有音量) / `stem_mix.rs` (pump 内の PCM 混合) / `audio_stretch.rs` (Signalsmith Stretch による pitch 維持の倍速音声処理) / `clock.rs` (AV マスタークロック)。FsCacheEntry::Video が VideoPlayer を所有し、remote headless player は metadata / thumbnail だけを提供する。`VideoInfo.dynamic` は decoder thread / native presenter thread / UI で共有し、右パネルの「フレーム表示」「デインターレース」を動的更新する |
 | `video/native_touch.rs` | presenter / HUD HWND が共有する薄い `WM_POINTER` アダプタ。HWND ごとの bounded stream ownership、client-pixel→points 共通変換、source typed event、共有 `TouchRecognizer` への入力、先頭接点の pointer emulation、chrome command 写像を担当する。HUD source は OS hit-test を正本として geometry 再分類を行わず widget passthrough に固定する |
 | `video/gpu_renderer/keyed_mutex.rs` | producer / presenter 共通の生 HRESULT 取得と分類。S_OK だけを keyed mutex の取得とし、正の WAIT_TIMEOUT / WAIT_ABANDONED は所有を与えない (§1.934)。コンパイル・テスト・独立レビュー・実機確認は未実施 |
 | `video/native_startup_timeline.rs` | `run_native_video_output` の既存 `run_started` から初回提示までの段別時間・待ち理由・既存 Present metrics を1回だけログ / perfへ出す (§1.916)。表示・待ち・窓の所有判断は行わない。コンパイル・テスト・独立レビュー・実機確認は未実施 |
@@ -1076,6 +1077,11 @@ ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類か�
 | --- | --- |
 | `audio_decode.rs` | 音楽解析用の FFmpeg 音声デコード (48kHz stereo f32 固定)。全尺一括 + progressive 差分の 2 API。EOF で swresample の内部 delay を flush する (再生系の `video/decoder.rs` とは独立した解析専用デコーダ) |
 | `crates/music-core` | 解析純ロジック (`analysis.rs` = タイムライン bin 化 + FFT/クロマ、`beat.rs` = BPM グリッド、`pitch` = 埋め込み重みを使う HarmNet L 基音推定、`timeline.rs` / `effects.rs`)。I/O なしで unit test 容易 |
+| `src/stem/` | パート別の音量 (§1.1406) の音声取り出し・DirectML 推論・Opus 圧縮と展開。再生と `video/audio_resample_timeline.rs` の時間軸を共用し、歌だけ (段階 1a) と 4 パート (歌・ドラム・ベース・その他、段階 2a) の処理結果を圧縮したメモリ上のパートとして返す |
+| `src/stem/store.rs` | §1.1406 段階 1b-1。圧縮パートの保存・照会・一覧・容量上限と削除を、初回要求で起動する単一 worker に集約する。鍵は正規化した元パス・更新日時・大きさ・音声トラック・分け方・モデル版・形式版。保存直前に元ファイルを再照合し、SHA-256 鍵のファイルを一時ファイルから公開して台帳へ記録する |
+| `video/stem_source.rs` | トラック別の `Lookup` / `Ready` / `Original` と世代・要求番号の照合。共有 `StemMixLevels` は atomic の世代付き snapshot でオン/オフと実効音量を一操作として公開する (段階 1b-1) |
+| `video/stem_mix.rs` | `StemMixer` は要求された時刻・出力レート・サンプル数で、メモリ内の Opus パートを展開し混合する。seek 時に 160 ms 手前から読み、必要なら混合後に swresample。オン/オフ 20 ms、実効音量 10 ms の直線補間。再生との接続は段階 1b-2 |
+| `crates/music-core/src/stem.rs` | 44.1 kHz の STFT・複素マスク・逆 STFT・区間のストリーミングとクロスフェード・残差パート、および 4 パート用の 24 kHz 対数メルの純計算 |
 | `ui_music_timeline.rs` | 音楽ビュー中央の行分割波形タイムライン。row raster worker + 行テクスチャキャッシュ (`TimelineTextureCache`、解析の版数 = `music_analysis_version` で再ラスタ判定)。行数は `TIMELINE_MAX_ROWS` でキャップ |
 | `ui_music_spectrum.rs` | 下段 108band スペクトラム + 88 鍵の基音推定。専用 worker が共有 `MusicPcm` の窓を FFT し、HarmNet の状態を PCM 同一性・絶対フレーム番号で継続／助走する。棒グラフと確率は同じ結果チャネル (in-flight 1 件 coalesce)。音楽 PCM／spectrum は App 全体で 1 つ |
 | `ui_music_panels.rs` | 音楽ビューの左右ホバーパネル (ブックマーク / ループ / 行秒数) と下 HUD (動画 native HUD とレイアウト一致) |
@@ -1516,6 +1522,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `auto_aspect_cache.db` | Auto サムネイル比率のフォルダ別前回確定値と、UUID table に置く Collection root 別前回確定値。後続の実統計は既存ゲート (streak/cooldown 等) に従って補正する。Collection の DB I/O は単一 actor に限定し、prepare worker が最大 100 ms 待つ optional Get、UI はメモリ値だけを扱う。サムネイルキャッシュ管理の全件・期限整理は両 table を対象にする | `auto_aspect_cache.rs` + `app.rs` |
 | `rotation.db` | 非破壊回転角 (0/90/180/270) | `rotation_db.rs` |
 | `audio_normalize.db` | 動画ファイル単位のノーマライズ測定値 (integrated LUFS / true peak / 算出ゲイン)。主キー `(path_lower, file_size, mtime_ms, target_lufs_milli)`。環境設定 → 動画・音声 → 動画から全件クリア可能 | `audio_normalize_db.rs` |
+| `stem_cache.db` / `stem_cache/` | §1.1406 の再生成可能な圧縮音声キャッシュ。台帳は WAL / synchronous=NORMAL。7 要素の鍵の SHA-256 名で元ファイル・トラック・分け方ごとに 1 ファイル、形式版付き header・パート別 u16 パケット長表・Opus パケットを little-endian で保存。最後に使った時が古い順に容量整理し、削除は台帳の行とそのファイルだけ | `stem/store.rs` |
 | `rating.db` | レーティング (★1〜5、0 は未登録)。ページ単位 (画像/ZIP 内画像/PDF ページ) とコンテナ (フォルダ/ZIP/PDF 本体) を同一テーブルに格納。キー形式の違い (`::` の有無) で区別 | `rating_db.rs` |
 | `ai_caption.db`（未リリース） | schema 1。物理項目キーごとの説明文・画像内の文字・検索語・入力署名を保存。rollback journal、trigger による全体 revision と削除記録。STORES は Follow／ページコピーなし、ページ追加先は作成前に初期化。説明文だけでは内容同一性の台帳を作らず、既存台帳のある項目だけ復元に便乗する | `ai_caption_db.rs` |
 | `addons/vlm/` | 利用者の明示操作で取得するモデル。固定 GitHub Releases の一覧と分割・全体hashを検証し、`packs/<model_id>/`、`INSTALL_OK`、`active.json` で導入を管理する。モデル削除では `ai_caption.db` を消さない | `vlm_addon.rs` / `vlm_addon_download.rs` |

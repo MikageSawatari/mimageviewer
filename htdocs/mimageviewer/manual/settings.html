@@ -113,6 +113,7 @@
         <li><a href="#cache">サムネイルキャッシュ</a></li>
         <li><a href="#epub-cache">EPUB 変換キャッシュ管理（設定 → EPUB 変換キャッシュ管理）</a></li>
         <li><a href="#archive-cache">変換済みアーカイブ管理（設定 → 変換済みアーカイブ管理）</a></li>
+        <li><a href="#part-volume-cache">分けた音のキャッシュ管理（設定 → 分けた音のキャッシュ管理）</a></li>
         <li><a href="#search-index">検索索引（お気に入り → 編集）</a></li>
         <li><a href="#similar-index">別バージョン索引（お気に入り → 編集）</a></li>
         <li><a href="#toolbar-sections">ツールバーに表示できるセクション</a></li>
@@ -131,6 +132,7 @@
         <li><a href="#manga-addon">白黒漫画モデル（環境設定 → 拡張と診断 → 白黒漫画モデル）</a></li>
         <li><a href="#sana-colorize-addon">AI 着色モデル（環境設定 → 拡張と診断 → AI 着色モデル）</a></li>
         <li><a href="#depth-addon">3D 写真の追加モデル（環境設定 → 拡張と診断 → 3D 写真の追加モデル）</a></li>
+        <li><a href="#part-volume-addon">パート別の音量の追加モデル（環境設定 → 拡張と診断 → パート別の音量の追加モデル）</a></li>
         <li><a href="#page-turn-animation">ページめくりアニメーション（環境設定 → 表示 → 閲覧表示）</a></li>
         <li><a href="#top-bar-name-display">上部バーの名前表示（環境設定 → 表示 → 閲覧表示）</a></li>
         <li><a href="#fullscreen-fixed-display">全画面中の固定表示（環境設定 → 表示 → 閲覧表示）</a></li>
@@ -169,6 +171,7 @@
           <tr><td>スケーリング</td><td>UI の表示倍率を 50%〜200% の 10% 刻みで選択（既定: 100%）。メイン画面へ即時反映します。静止画フルスクリーン、別ウィンドウ、動画 HUD / タグ / チャプター / ブックマークパネルにも反映されますが、表示中のビューワは倍率変更時に閉じるため、開き直してください。ウィンドウ自体の位置・大きさは倍率で変わりません。高い倍率では表示用サムネイル解像度も上がるため、メモリ使用量が増えることがあります（長辺 2048px 上限）。動画再生中の VST プラグイン画面は Windows の表示スケールに従い、アプリ内倍率は反映されません。</td></tr>
           <tr><td>サムネイルキャッシュ管理…</td><td>サムネイル（WebP）キャッシュの確認・削除</td></tr>
           <tr><td>変換済みアーカイブ管理</td><td>RAR / 7z / LZH などの変換結果の確認・即時削除</td></tr>
+          <tr><td>分けた音のキャッシュ管理</td><td><a href="music.html#part-volume">パート別の音量</a>のために分けた音の確認・削除</td></tr>
           <tr><td>EPUB 変換キャッシュ管理</td><td>EPUB の変換結果の確認・その場で削除。使用中の本は残ります</td></tr>
           <tr><td>サムネイル画質…</td><td>A/B 比較プレビューでサイズと品質を調整</td></tr>
           <tr><td>統計…</td><td>読み込み時間・フォーマット別の分布に加え、デコーダ経路別 (Native / WIC / Susie プラグイン) の内訳を表示。Susie 経由は拡張子別 (.mag / .pi など) の件数と平均時間も確認できます</td></tr>
@@ -685,6 +688,19 @@
       </div>
     </div>
 
+    <h2 id="part-volume-cache">分けた音のキャッシュ管理（設定 → 分けた音のキャッシュ管理）</h2>
+    <p><a href="music.html#part-volume">パート別の音量</a>のために分けた音を PC に残しておき、次に同じ曲や動画を開いたときに使います。
+    元のファイルが更新された場合は、次に再生するときに分け直します。</p>
+    <p>容量の上限は、環境設定 → パフォーマンス → キャッシュの「分けた音」で変更できます。既定は 5,000 MB で、4 分の曲なら「4 パート」で約 260 曲、「歌だけ」で約 520 曲が目安です。
+    上限を超えると、最後に使った日が古いものから消します。上限を無効にすると無制限になります。</p>
+    <p>同じ場所の「管理…」、または設定メニューの「分けた音のキャッシュ管理」で、元のファイル・分け方・大きさ・最後に使った日を確認できます。</p>
+    <ul>
+      <li><strong>選んだものを削除:</strong>チェックを付けたものを削除します</li>
+      <li><strong>元のファイルが無いものを削除:</strong>元のファイルが無くなったものを削除します。外したドライブや、つながらないネットワーク上のファイルの分は残します</li>
+      <li><strong>すべて削除:</strong>分けた音をすべて削除します</li>
+    </ul>
+    <p>どの削除でも、元の曲や動画は変わりません。消した分は、次に再生するときに準備し直します。</p>
+
     <h2 id="search-index">検索索引（お気に入り → 編集）</h2>
     <p>お気に入りごとに「コンテナ索引」「アイテム索引」「別バージョン索引」を ON/OFF できます
     (お気に入り → 編集 で開くダイアログで、お気に入りを選んで切り替えます)。<strong>いずれも既定は OFF</strong>で、ON に
@@ -1091,6 +1107,24 @@
     ライセンス全文と変更の通知は、モデルと一緒に取得する <code>LICENSE</code> と <code>NOTICE</code> に記載されています。
     「フォルダを開く」で開いた保存先内の、導入済みモデルのフォルダで確認できます。</p>
 
+    <h2 id="part-volume-addon">パート別の音量の追加モデル（環境設定 → 拡張と診断 → パート別の音量の追加モデル）</h2>
+    <p><a href="music.html#part-volume">パート別の音量</a>で、曲や動画の音を PC 内で分けるモデルの状態・大きさ・保存先を確認できます。使う分け方のモデルだけを取得できます。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>モデル</th><th>分け方</th><th>大きさ</th><th>使える GPU</th></tr></thead>
+        <tbody>
+          <tr><td>歌だけの追加モデル</td><td>歌 / 歌以外</td><td>約 460 MB</td><td>専用メモリ 4 GB 以上の製品</td></tr>
+          <tr><td>4 パートの追加モデル</td><td>歌 / ドラム / ベース / その他</td><td>約 910 MB</td><td>専用メモリ 16 GB 以上の製品</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>ダウンロード</strong>で確認画面を開き、同意すると mImageViewer の GitHub Releases から取得します。
+    通常の起動や再生では自動取得せず、曲や分けた音は送信しません。<strong>フォルダを開く</strong>で保存場所を開き、<strong>削除</strong>でモデルを削除できます。
+    モデルを削除しても、分けた音のキャッシュは残ります。</p>
+    <p>「歌だけ」は Hugging Face で KimberleyJSN が公開した Mel-Band RoFormer、「4 パート」は Meta Platforms, Inc. and affiliates の Stem Fission v1-Small から変換したモデルです（どちらも MIT License）。
+    重みを fp16 化し、計算の一部を分割しています。再学習は行っていません。
+    入手元と変更内容は、モデルと一緒に取得する <code>LICENSE</code> と <code>NOTICE</code> に記載されています。</p>
+
     <h2 id="page-turn-animation">ページめくりアニメーション（環境設定 → 表示 → 閲覧表示）</h2>
     <p>環境設定 → 表示 → 閲覧表示の「ページめくりアニメーション」は既定OFFです。
     単発のページ送りとスライドショーで、ページの切り替わりに動きを付けます。連打・表示素材が一切ない読込待ち・連結読みには適用しません。
@@ -1204,7 +1238,7 @@
     オフラインで使う場合は<a href="faq.html#offline-ai-models">追加モデルを別の PC から移す手順</a>をご覧ください。</p>
     <p>GPU メモリと処理時間は目安です。GPU、設定、画像の大きさ、同時に動いているアプリによって変わります。
     モデルの選択肢にマウスを置くと、GPU メモリと処理時間の目安を確認できます。追加モデルは取得画面と環境設定にも表示します。</p>
-    <p>GPU メモリは RTX 4090 での値です。処理時間は各行に記載した GPU で測っています。画像のモデルは DirectML、AI 説明文と文字起こしは Vulkan で測っています。TensorRT では値が異なります。
+    <p>GPU メモリは、備考に別の記載がなければ RTX 4090 での値です。処理時間は各行に記載した GPU で測っています。画像のモデルは DirectML、AI 説明文と文字起こしは Vulkan で測っています。TensorRT では値が異なります。
     拡大などの画像モデルの処理時間は初回の読み込みと最初の処理を除いた中央値です。GPU メモリはモデルを使う前からの専用メモリの増分で、読み込みを含めた処理中の最大値です。
     AI 説明文と文字起こしは別の計測例で、メモリはそれぞれの処理中の全体の最大値です。モデルの値を足しても、アプリ全体の最大使用量にはなりません。</p>
     <p>AI 説明文の処理時間は、長辺 1024 ピクセルの画像から説明文と画像内の文字の書き写しを作る条件で測った中央値です。
@@ -1236,6 +1270,8 @@
           <tr><td>AI タグ付け</td><td>約 1.1 GB</td><td>RTX 4060 Ti: 1 枚 約 0.08 秒</td><td>1024×1024 の画像。</td></tr>
           <tr><td>AI 説明文</td><td>約 4.3 GB</td><td>RTX 4090: 1 枚 約 1.59 秒</td><td>長辺 1024 まで、文字の書き写しを含む。メモリは書き写しを含まない条件の全体の最大値。</td></tr>
           <tr><td>文字起こし</td><td>約 0.94〜1.30 GB</td><td>RTX 4090: 1 時間の音声に約 1〜2 分</td><td>実時間に対する比率 0.012〜0.034。</td></tr>
+          <tr><td>パート別の音量（歌だけ）</td><td>約 2.5 GB</td><td>RTX 4060 Ti: 3 分の曲で約 17 秒</td><td>GPU メモリも RTX 4060 Ti で測った値。初めの準備の時間は含みません。</td></tr>
+          <tr><td>パート別の音量（4 パート）</td><td>約 9.0 GB</td><td>RTX 4060 Ti: 3 分の曲で約 31 秒</td><td>同上。専用メモリ 16 GB 以上の製品で使えます。</td></tr>
         </tbody>
       </table>
     </div>
@@ -1595,7 +1631,7 @@
       </table>
     </div>
 
-    <p>下部 HUD で切り替えたミュート、倍速、連続再生、Norm の ON/OFF 状態は保存され、動画切替とアプリ再起動後も維持されます。</p>
+    <p>下部 HUD で切り替えたミュート、倍速、連続再生、Norm の ON/OFF と「静かな所を持ち上げる」のつまみの位置、パート別の音量の ON/OFF・分け方・つまみの位置は保存され、動画切替とアプリ再起動後も維持されます。</p>
 
     <h3>レジューム再生</h3>
     <p>3 秒以上再生し、かつ末尾 5 秒以内に到達していない動画について、再生位置を自動的に記憶します。
@@ -1624,7 +1660,7 @@
     詳しくは<a href="effetune.html#minimized-window">最小化中の音響調整の窓</a>をご覧ください。</p>
 
     <h3>音量ノーマライズ測定値</h3>
-    <p>ラウドネス ノーマライズで一度測定した動画の結果は、次回再生時にすぐ適用できるよう保存されます。
+    <p>ラウドネス ノーマライズで一度測定した動画や曲の結果（適正な音量と強弱の幅）は、次回再生時にすぐ適用できるよう保存されます。
     このページでは保存済み測定値の件数を確認し、確認ダイアログ経由で全件クリアできます。
     クリアしても現在再生中に適用済みの音量はその場では変更されず、次回以降に必要な動画が再スキャンされます。</p>
 
@@ -2152,6 +2188,7 @@
           <tr><td>サムネイルキャッシュ</td><td><code>%APPDATA%\mimageviewer\cache\</code>（WebP 形式）</td><td>フォルダ単位（A）。コレクション用はドライブも区別</td></tr>
           <tr><td>動画の場面画像キャッシュ</td><td><code>%APPDATA%\mimageviewer\video_tile_thumbs.db</code>（<kbd>S</kbd> キーの動画タイルとシークストリップで使用。シークストリップは見た範囲の画像だけを保存）</td><td>動画 ファイル単位（A）</td></tr>
           <tr><td>変換済みアーカイブキャッシュ</td><td><code>%APPDATA%\mimageviewer\archive_cache\</code>（変換済み ZIP）+ <code>archive_cache.db</code>（マッピング）</td><td>ファイル単位（A）</td></tr>
+          <tr><td>パート別の音量のために分けた音</td><td><code>%APPDATA%\mimageviewer\stem_cache\</code> + <code>stem_cache.db</code>（元のファイルの場所などの一覧）</td><td>ファイル・音声トラック・分け方ごと。ポータブル版は <code>data\</code> の中</td></tr>
           <tr><td>Susie プラグイン</td><td><code>%APPDATA%\mimageviewer\susie_plugins\</code>（<code>.spi</code> ファイル配置場所）</td><td>—</td></tr>
           <tr><td>ログ</td><td><code>%APPDATA%\mimageviewer\logs\v2\</code>（動作ログ・エラーログ）</td><td>—</td></tr>
           <tr><td>AI モデル</td><td><code>%APPDATA%\mimageviewer\models\</code></td><td>—</td></tr>
@@ -2161,6 +2198,7 @@
           <tr><td>AI 説明文</td><td><code>%APPDATA%\mimageviewer\ai_caption.db</code></td><td>画像・本単位。説明文・画像内の文字・検索語を保存</td></tr>
           <tr><td>AI 説明文のモデル</td><td><code>%APPDATA%\mimageviewer\addons\vlm\</code></td><td>環境設定の「AI 説明文」から取得・削除</td></tr>
           <tr><td>3D 写真の追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\depth\</code></td><td>環境設定の「3D 写真の追加モデル」から取得・削除。ポータブル版は <code>data\addons\depth\</code></td></tr>
+          <tr><td>パート別の音量の追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\stem-vocal\</code>（歌だけ）、<code>%APPDATA%\mimageviewer\addons\stem-four\</code>（4 パート）</td><td>環境設定の「パート別の音量の追加モデル」から取得・削除。ポータブル版は <code>data\addons\stem-vocal\</code>、<code>data\addons\stem-four\</code></td></tr>
           <tr><td>タグ DB とバックアップ</td><td><code>%APPDATA%\mimageviewer\tags.db</code>、<code>tags.db.bak1</code>・<code>tags.db.bak2</code>、<code>tags.db.preupgrade-v*</code></td><td>手で付けたタグと、AI が付けたタグ（確からしさ・内容の区分・タグ付けの記録・外した AI のタグ）を保存。自動バックアップは 1 日 1 回まで作り、新しい 2 つを残します。保存形式を更新する前の退避は、不要になったら削除できます。以前のアプリに戻す場合や起動できない場合の復旧は、<a href="tags.html#ai-tags-data">タグの保存と持ち運び</a>を参照</td></tr>
           <tr><td>AI タグ付けの追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\tagger\</code></td><td>環境設定の「AI タグ付け」から取得・削除。ポータブル版は <code>data\addons\tagger\</code></td></tr>
           <tr><td>AI タグの上書きの辞書</td><td><code>%APPDATA%\mimageviewer\tagger\ja-overrides.json</code></td><td>利用者が作るファイル。mImageViewer は読むだけで書き換えません。ポータブル版は <code>data\tagger\</code></td></tr>

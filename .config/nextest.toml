@@ -174,6 +174,7 @@ filter = '''
     | test(/^ui_dialogs::collections::tests::(collection_grid_remove_confirm_light_snapshot|collection_missing_remove_confirm_small_light_snapshot|collection_manager_import_preview_light_snapshot|collection_manager_populated_dark_snapshot|collection_reorder_dark_snapshot)$/)
     | test(=ui_dialogs::context_menu::delete_confirm_tests::delete_confirm_modal_blocks_background_pointer_action)
     | test(/^ui_dialogs::depth_addon::tests::(depth_addon_confirm_snapshot|depth_addon_preferences_snapshot)$/)
+    | test(/^ui_dialogs::stem_(addon|cache_manager)::tests::stem_1406_.*snapshot/)
     | test(/^ui_dialogs::mangajanai_addon::tests::(mangajanai_trt_download_snapshot_small_light|mangajanai_trt_preferences_snapshot_dark)$/)
     | test(/^ui_dialogs::favorites_editor::tests::favorites_editor_a2_(single|multi|index_off|index_tray)_(dark|light)$/)
     | test(/^ui_dialogs::favorites_editor::tests::favorites_editor_b4_idle_(global|mixed)_(dark|light)$/)

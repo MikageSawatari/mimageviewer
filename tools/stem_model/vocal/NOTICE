@@ -1,0 +1,29 @@
+Mel-Band RoFormer (vocals) model pack for mImageViewer
+
+This pack holds one ONNX file, converted from the weights that the Hugging Face account
+"KimberleyJSN" published.
+
+Source: https://huggingface.co/KimberleyJSN/melbandroformer
+Source file and SHA-256:
+  MelBandRoformer.ckpt
+    87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e
+
+License of the weights:
+  The page states "license: mit". As of 2026-12-30 it has no license file, no copyright line and no
+  description of the training data. The text of the MIT License is in LICENSE.
+
+Code that was referred to, to build the network (both under the MIT License; the text in LICENSE
+applies to them as well):
+  https://github.com/ZFTurbo/Music-Source-Separation-Training
+    Copyright (c) 2024 Roman Solovyev (ZFTurbo)
+  https://github.com/lucidrains/BS-RoFormer
+    Copyright (c) 2023 Phil Wang
+
+Changes made for mImageViewer:
+  - The network was written again in a form that ONNX and DirectML can run, and exported to ONNX.
+  - The weights were stored in half precision (fp16).
+  - Large steps were divided into four smaller ones, to use less GPU memory.
+  - No training was done, and no weight was changed other than by rounding to half precision.
+
+The authors above do not endorse this pack. Provided AS IS, without warranty of any kind.
+The separated parts are estimates. Traces of other parts may remain in them.

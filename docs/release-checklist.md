@@ -1071,6 +1071,24 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
 - 取得元の正本は `src/addon.rs` の ASR の `default_base_url()` / `index_name()`。
 - モデル・変換条件・index を差し替えるときは **新しいタグ** (例: `asr-model-v2`) で別 Release を作り、公開済みのタグ・assets は上書き・削除しない。
 
+#### パート別の音量の追加モデルの公開（初回・モデル更新時）
+
+`stem-vocal-model-v1` (歌だけ) と `stem-four-model-v1` (4 パート) は、本体と独立した 2 つの GitHub Release。prerelease とし、**latest にしない**。
+版ごとの作業ではない。手順は [tools/stem_model/README.md](../tools/stem_model/README.md)。
+
+- **歌だけは公開済み (2026-12-31、利用者の了承「公開してよい」を得て統括が実施)**: https://github.com/MikageSawatari/mimageviewer/releases/tag/stem-vocal-model-v1
+  (target `419c91c12`)。資産 4 点: `mel_band_roformer_vocals_fp16.onnx` (459,887,393 bytes、SHA-256 `c765251826d2…2da6bf56`) /
+  `LICENSE` (1,213 bytes) / `NOTICE` (1,386 bytes) / `stem-vocal-model-index.json` (724 bytes)。GitHub 側の digest が手元と一致し、
+  公開した場所から 4 点を取り直して `--verify-assets` が通ったことを統括が確認済み (12-31 10:34)。
+  重みの許諾の根拠が、配布元のページの「license: mit」の 1 行だけであることは、了承の前に統括が利用者へ伝えた。
+- **4 パートも公開済み (2027-01-01、利用者の了承「公開してよい」を得て統括が実施)**: https://github.com/MikageSawatari/mimageviewer/releases/tag/stem-four-model-v1
+  (target `13876fd37`)。資産 5 点: `stem_fission_v1_small_fp16.onnx` (909,972,511 bytes、SHA-256 `4f1baa6320dd…2d82265a`) /
+  `LICENSE` (1,109 bytes) / `LICENSE_PupuM2D` (1,098 bytes) / `NOTICE` (1,645 bytes) / `stem-four-model-index.json` (938 bytes)。
+  GitHub 側の大きさと digest が手元の 5 点と一致することを、統括と担当がそれぞれ見た。
+- 公開済みのタグ・資産は上書きも削除もしない。直す時は新しいタグ (`…-v2`) にし、`src/stem_addon.rs`・`src/addon.rs` の固定値も合わせる。
+
+本体に「パート別の音量」を入れて出す前に、選べる分け方のモデルを取得できる状態にしておく。
+
 #### AI タグ付けの追加モデルの公開（初回・モデル更新時）
 
 `tagger-model-v1` も `vlm-model-v1`・`depth-model-v1` と同じく本体と独立した GitHub Release (prerelease、latest にしない)。

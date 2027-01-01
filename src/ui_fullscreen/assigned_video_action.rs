@@ -84,6 +84,8 @@ impl App {
                 | FsZoomModeToggle
                 | FsDisplayMirrorToggle
                 | VideoAudioEffectsToggle
+                | VideoNormalizeToggle
+                | VideoPartVolumeToggle
                 | VideoAbRepeat
                 | VideoAbRepeatSetStart
                 | VideoAbRepeatSetEnd
@@ -94,6 +96,8 @@ impl App {
                 | VideoRotateCcw
                 | VideoSpeedUp
                 | VideoSpeedDown
+                | VideoSpeedFineUp
+                | VideoSpeedFineDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
                 | VideoTimelineRangeNarrower
@@ -113,6 +117,22 @@ impl App {
             && !self.ime_input_active(ctx)
             && !self.music_bookmark_modal_open()
             && matches!(key, KeyAction::VideoPrevFile | KeyAction::VideoNextFile)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn music_preparation_volume_off_allowed(
+        &self,
+        ctx: &egui::Context,
+        idx: usize,
+        key: KeyAction,
+    ) -> bool {
+        self.fs_music_view_active(idx)
+            && self.music_normalize_modal_active(idx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.ime_input_active(ctx)
+            && !self.music_bookmark_modal_open()
+            && self.fs_context_menu_idx.is_none()
+            && self.preparation_allows_volume_off(key)
     }
 
     pub(super) fn egui_video_only_key(key: KeyAction) -> bool {
@@ -202,9 +222,12 @@ impl App {
             return if remote_target {
                 self.music_normalize_modal_active(idx)
                     && !self.music_bookmark_modal_open()
-                    && matches!(key, VideoPrevFile | VideoNextFile)
+                    && (matches!(key, VideoPrevFile | VideoNextFile)
+                        || (self.fs_context_menu_idx.is_none()
+                            && self.preparation_allows_volume_off(key)))
             } else {
                 self.music_normalize_file_nav_allowed(ctx, idx, key)
+                    || self.music_preparation_volume_off_allowed(ctx, idx, key)
             };
         }
         if music && Self::egui_video_only_key(key) {
@@ -226,6 +249,8 @@ impl App {
                 | VideoNextAudioTrack
                 | VideoSpeedUp
                 | VideoSpeedDown
+                | VideoSpeedFineUp
+                | VideoSpeedFineDown
                 | VideoSpeedReset
                 | VideoSpeedCycle
                 | VideoTimelineRangeNarrower
@@ -234,7 +259,7 @@ impl App {
                 | FsResetView
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
-            if self.normalize_scan_is_modal_for_current_player(idx)
+            if self.preparation_blocks_input(idx)
                 || (!remote_target && ctx.egui_wants_keyboard_input())
             {
                 return false;
@@ -245,6 +270,8 @@ impl App {
                     key,
                     VideoSpeedUp
                         | VideoSpeedDown
+                        | VideoSpeedFineUp
+                        | VideoSpeedFineDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
                         | VideoTimelineRangeNarrower
@@ -261,6 +288,8 @@ impl App {
                         | VideoRotateCcw
                         | VideoSpeedUp
                         | VideoSpeedDown
+                        | VideoSpeedFineUp
+                        | VideoSpeedFineDown
                         | VideoSpeedReset
                         | VideoSpeedCycle
                         | VideoTimelineRangeNarrower
@@ -442,6 +471,8 @@ impl App {
                     | VideoVolumeUp
                     | VideoVolumeDown
                     | VideoAudioEffectsToggle
+                    | VideoNormalizeToggle
+                    | VideoPartVolumeToggle
                     | VideoMute
                     | VideoLoop
                     | VideoAbRepeat
@@ -450,6 +481,8 @@ impl App {
                     | VideoAbRepeatClear
                     | VideoSpeedUp
                     | VideoSpeedDown
+                    | VideoSpeedFineUp
+                    | VideoSpeedFineDown
                     | VideoSpeedReset
                     | VideoSpeedCycle
                     | VideoSeekStripToggle

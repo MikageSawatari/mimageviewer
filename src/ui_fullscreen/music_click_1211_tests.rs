@@ -142,6 +142,137 @@ fn music_click_1211_geometry(
 }
 
 #[test]
+fn stem_1406_music_volume_popup_right_click_only_opens_menu() {
+    use crate::ring_shortcut::{RightDragContext, RightDragMode, ViewerShortRightClickAction};
+    use crate::video::playback_controls::{PlaybackChildKind, PlaybackControlPlace, PlaybackPopup};
+    let _input = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(1, 1, true);
+    let mut failures = Vec::new();
+    for video_audio in [false, true] {
+        for part in [false, true] {
+            for (width, place) in [(1200.0, PlaybackControlPlace::Bar), (360.0, PlaybackControlPlace::Panel)] {
+                for (slider, enabled) in [(false, false), (false, true), (true, true)] {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let (mut app, ctx) = music_click_1211_fixture(video_audio, false);
+                        app.settings.ring_shortcuts.set_right_drag_mode(RightDragContext::VideoFullscreen, RightDragMode::Disabled);
+                        app.settings.ring_shortcuts.set_viewer_short_right_click_action(RightDragContext::VideoFullscreen, ViewerShortRightClickAction::ContextMenu);
+                        app.settings.audio_normalize_enabled = enabled;
+                        app.settings.audio_normalize_boost_level = 60;
+                        app.stem_setup.part_model_for_test(true);
+                        app.settings.audio_stem_enabled = enabled;
+                        app.settings.audio_stem_vocal_levels = [60, 80];
+                        app.sync_part_configuration();
+                        app.fs_video_player(0).unwrap().set_playing(false);
+                        let size = egui::vec2(width, 614.0);
+                        let mut probe = music_click_1211_frame(&mut app, &ctx, size, vec![]);
+                        for _ in 0..4 {
+                            probe = music_click_1211_frame(&mut app, &ctx, size, vec![]);
+                        }
+                        if place == PlaybackControlPlace::Panel {
+                            music_click_1211_click(&mut app, &ctx, size, probe.more.center(), false);
+                            for _ in 0..4 {
+                                probe = music_click_1211_frame(&mut app, &ctx, size, vec![]);
+                            }
+                        }
+                        let id = probe.scope.with((if part { "music_hud_part" } else { "music_hud_normalize" }, 0usize));
+                        let id = if place == PlaybackControlPlace::Panel { id.with("overflow_panel") } else { id };
+                        let mut pos = ctx.read_response(id).unwrap().rect.center();
+                        if slider {
+                            music_click_1211_click(&mut app, &ctx, size, pos, false);
+                            for _ in 0..4 { music_click_1211_frame(&mut app, &ctx, size, vec![]); }
+                            let kind = if part { PlaybackChildKind::Part } else { PlaybackChildKind::Norm };
+                            assert_eq!(app.music_playback_popup, PlaybackPopup::child(kind, place));
+                            let popup_id = id.with("popup");
+                            let level = if part { popup_id.with(("level", crate::stem::StemMode::Vocals.index(), 0usize)) } else { popup_id.with("level") };
+                            pos = ctx.read_response(level).unwrap().rect.center();
+                        }
+                        let mut menu_edges = Vec::new();
+                        for pressed in [true, false] {
+                            music_click_1211_frame(&mut app, &ctx, size, vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Secondary, modifiers: egui::Modifiers::NONE }
+                            ]);
+                            menu_edges.push(app.fs_context_menu_idx);
+                        }
+                        assert_eq!(menu_edges, vec![None, Some(0)]);
+                        assert_eq!(app.settings.audio_normalize_enabled, enabled);
+                        assert_eq!(app.settings.audio_stem_enabled, enabled);
+                        assert_eq!(app.settings.audio_normalize_boost_level, 60);
+                        assert_eq!(app.settings.audio_stem_vocal_levels, [60, 80]);
+                    }));
+                    if let Err(error) = result {
+                        failures.push(format!("video_audio={video_audio} part={part} place={place:?} slider={slider} enabled={enabled}: {}", error.downcast_ref::<String>().map(String::as_str).or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or("panic")));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn stem_1406_music_volume_popup_primary_controls_remain() {
+    use crate::video::normalize_types::{NormalizeMeasurement, NormalizeResult};
+    use crate::video::playback_controls::{PlaybackChildKind, PlaybackControlPlace, PlaybackPopup};
+    let _input = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for part in [false, true] {
+        for (width, place) in [(1200.0, PlaybackControlPlace::Bar), (360.0, PlaybackControlPlace::Panel)] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (mut app, ctx) = music_click_1211_fixture(false, false);
+                app.stem_setup.part_model_for_test(true);
+                app.settings.audio_normalize_enabled = false;
+                app.settings.audio_stem_enabled = false;
+                app.settings.audio_stem_vocal_levels = [60, 80];
+                app.sync_part_configuration();
+                app.fs_video_player(0).unwrap().set_playing(false);
+                // Use a cached measurement so enabling Norm exercises its real
+                // checkbox handler without starting a decoder/measurement worker.
+                if !part {
+                    let player = app.fs_video_player(0).unwrap();
+                    let path = player.path().to_path_buf();
+                    let stream = player.applied_audio_stream_index().unwrap();
+                    std::fs::write(&path, b"cached normalization fixture").unwrap();
+                    let result = NormalizeMeasurement::without_range(NormalizeResult {
+                        gain_db: -1.9, integrated_lufs: -12.1, true_peak_db: -4.0,
+                        target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+                    });
+                    app.audio_normalize_db.as_ref().unwrap().upsert(&path, stream, &result).unwrap().unwrap();
+                }
+                let size = egui::vec2(width, 614.0);
+                let mut probe = music_click_1211_frame(&mut app, &ctx, size, vec![]);
+                for _ in 0..4 { probe = music_click_1211_frame(&mut app, &ctx, size, vec![]); }
+                if place == PlaybackControlPlace::Panel {
+                    music_click_1211_click(&mut app, &ctx, size, probe.more.center(), false);
+                    for _ in 0..4 { probe = music_click_1211_frame(&mut app, &ctx, size, vec![]); }
+                }
+                let id = probe.scope.with((if part { "music_hud_part" } else { "music_hud_normalize" }, 0usize));
+                let id = if place == PlaybackControlPlace::Panel { id.with("overflow_panel") } else { id };
+                let pos = ctx.read_response(id).unwrap().rect.center();
+                music_click_1211_click(&mut app, &ctx, size, pos, false);
+                for _ in 0..4 { music_click_1211_frame(&mut app, &ctx, size, vec![]); }
+                let kind = if part { PlaybackChildKind::Part } else { PlaybackChildKind::Norm };
+                assert_eq!(app.music_playback_popup, PlaybackPopup::child(kind, place));
+                let enabled = |app: &App| if part { app.settings.audio_stem_enabled } else { app.settings.audio_normalize_enabled };
+                assert!(enabled(&app));
+                let check = ctx.read_response(id.with("popup").with("enable")).unwrap().rect.center();
+                music_click_1211_click(&mut app, &ctx, size, check, false);
+                assert!(!enabled(&app));
+                for _ in 0..4 { music_click_1211_frame(&mut app, &ctx, size, vec![]); }
+                let check = ctx.read_response(id.with("popup").with("enable")).unwrap().rect.center();
+                music_click_1211_click(&mut app, &ctx, size, check, false);
+                assert!(enabled(&app));
+                assert!(app.fs_context_menu_idx.is_none());
+            }));
+            if let Err(error) = result {
+                failures.push(format!("part={part} place={place:?}: {}", error.downcast_ref::<String>().map(String::as_str).or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or("panic")));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn music_click_1211_background_matrix() {
     let _input = crate::key_input::lock_test_input();
     for video_audio in [false, true] {

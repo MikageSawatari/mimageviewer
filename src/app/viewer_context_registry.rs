@@ -7233,12 +7233,15 @@ impl App {
         self.viewer_contexts.table.finish_abort_build();
         self.publish_mounted_context_rating_writes_at_boundary("abort_incoming");
         self.normalize_lookup_pending.remove(&abandoned);
+        self.cancel_orphaned_range_fill(Some(abandoned));
         if self
-            .normalize_state
+            .playback_preparation
             .as_ref()
             .is_some_and(|state| state.owner_context_id == abandoned)
         {
-            self.normalize_state.take().unwrap().cancel();
+            self.finish_preparation(
+                super::playback_preparation::PreparationFinishReason::DiscardPlayer,
+            );
         }
         let session = self.active_detached_session;
         let binding = session.and_then(|value| {
@@ -7318,7 +7321,7 @@ impl App {
                 .expect("materialized fork target must remain installed during publication");
         }
         let source = self.projected_viewer_context_id();
-        let scan_candidate = self.normalize_state.as_ref().and_then(|state| {
+        let scan_candidate = self.playback_preparation.as_ref().and_then(|state| {
             (state.owner_context_id == source).then(|| (state.fs_idx, state.file_path.clone()))
         });
         let music_candidate = self
@@ -7360,7 +7363,8 @@ impl App {
         // A fork may move a live player. The scan and unresolved lookup then
         // follow that exact player into the new viewer, regardless of fork policy.
         let norm_enabled = self.settings.audio_normalize_enabled;
-        if norm_enabled || scan_candidate.is_some() {
+        let stem_enabled = self.stem_control.configuration.enabled;
+        if norm_enabled || stem_enabled || scan_candidate.is_some() {
             let scan_moved = self
                 .with_viewer_context(id, |owner| {
                     let scan_moved = scan_candidate.as_ref().is_some_and(|(idx, path)| {
@@ -7386,13 +7390,17 @@ impl App {
                             owner.start_normalize_lookup_for_stream(idx, stream);
                         }
                     }
+                    if stem_enabled {
+                        owner.rearm_stem_lookups_after_transfer();
+                    }
                     scan_moved
                 })
                 .expect("freshly forked viewer context must mount for Norm transfer");
             if scan_moved {
-                self.normalize_state.as_mut().unwrap().owner_context_id = id;
+                self.playback_preparation.as_mut().unwrap().owner_context_id = id;
             }
         }
+        self.cancel_orphaned_range_fill(None);
         id
     }
 
@@ -7528,6 +7536,7 @@ impl App {
         self.execute_viewer_context_ops(ops, None);
         self.viewer_contexts.table.finish_retire();
         self.normalize_lookup_pending.remove(&id);
+        self.cancel_orphaned_range_fill(Some(id));
         if self
             .music_analysis_source
             .as_ref()
@@ -7536,11 +7545,13 @@ impl App {
             self.clear_music_view_state();
         }
         if self
-            .normalize_state
+            .playback_preparation
             .as_ref()
             .is_some_and(|state| state.owner_context_id == id)
         {
-            self.normalize_state.take().unwrap().cancel();
+            self.finish_preparation(
+                super::playback_preparation::PreparationFinishReason::DiscardPlayer,
+            );
         }
         Ok(value)
     }

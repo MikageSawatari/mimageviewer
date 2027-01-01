@@ -6134,6 +6134,8 @@ pub struct Settings {
     /// 既定は 20,000 MB。0 は無制限。
     #[serde(default = "default_archive_cache_max_bytes")]
     pub archive_cache_max_bytes: u64,
+    #[serde(default = "default_stem_cache_max_bytes")]
+    pub stem_cache_max_bytes: u64,
     /// RAR / 7z / LZH などの変換対象アーカイブをどう扱うか。
     #[serde(default)]
     pub archive_file_handling: ArchiveFileHandling,
@@ -7768,6 +7770,17 @@ pub struct Settings {
     /// グローバル ON/OFF。OFF (既定) なら gain は常に 1.0。
     #[serde(default)]
     pub audio_normalize_enabled: bool,
+    /// Percentage of the available dynamic-range boost.
+    #[serde(default)]
+    pub audio_normalize_boost_level: u32,
+    #[serde(default)]
+    pub audio_stem_enabled: bool,
+    #[serde(default)]
+    pub audio_stem_mode: u32,
+    #[serde(default = "default_stem_vocal_levels")]
+    pub audio_stem_vocal_levels: [u32; 2],
+    #[serde(default = "default_stem_four_levels")]
+    pub audio_stem_four_levels: [u32; 4],
     /// ターゲット音量 (LUFS の千分の一単位、整数で持つ)。
     /// 既定 -14000 (= -14.000 LUFS、YouTube/Spotify 相当)。
     /// 直接編集される可能性を考慮し、使用時は `clamped_audio_normalize_target_lufs_milli()` で
@@ -7985,6 +7998,13 @@ pub fn clamp_fullscreen_cursor_hide_delay_secs(value: f32) -> f32 {
 }
 
 /// 音量ノーマライズの target_lufs_milli 既定値 (= -14.000 LUFS、YouTube/Spotify 相当)。
+fn default_stem_vocal_levels() -> [u32; 2] {
+    [100; 2]
+}
+fn default_stem_four_levels() -> [u32; 4] {
+    [100; 4]
+}
+
 fn default_audio_normalize_target_lufs_milli() -> i32 {
     -14_000
 }
@@ -8956,6 +8976,11 @@ fn default_grid_cols() -> usize {
 }
 pub(crate) const DEFAULT_ARCHIVE_CACHE_MAX_BYTES: u64 = 20_000 * 1_000_000;
 
+pub(crate) const DEFAULT_STEM_CACHE_MAX_BYTES: u64 = 5_000 * 1_000_000;
+fn default_stem_cache_max_bytes() -> u64 {
+    DEFAULT_STEM_CACHE_MAX_BYTES
+}
+
 fn default_archive_cache_max_bytes() -> u64 {
     DEFAULT_ARCHIVE_CACHE_MAX_BYTES
 }
@@ -9564,6 +9589,7 @@ impl Default for Settings {
             edit_preview_cache_enabled: true,
             edit_preview_cache_max_bytes: default_edit_preview_cache_max_bytes(),
             archive_cache_max_bytes: default_archive_cache_max_bytes(),
+            stem_cache_max_bytes: default_stem_cache_max_bytes(),
             archive_file_handling: ArchiveFileHandling::Convert,
             epub_file_handling: EpubFileHandling::Ask,
             archive_convert_without_dialog: true,
@@ -9989,6 +10015,11 @@ impl Default for Settings {
             vst3_panel_pos: None,
             vst3_chain_slots: Vst3ChainPresetSlots::default(),
             audio_normalize_enabled: false,
+            audio_normalize_boost_level: 0,
+            audio_stem_enabled: false,
+            audio_stem_mode: 0,
+            audio_stem_vocal_levels: default_stem_vocal_levels(),
+            audio_stem_four_levels: default_stem_four_levels(),
             audio_normalize_target_lufs_milli: default_audio_normalize_target_lufs_milli(),
             last_seen_version: None,
             whats_new_acknowledged_version: None,
@@ -10636,6 +10667,11 @@ fn default_music_timeline_row_secs() -> u32 {
 }
 
 impl Settings {
+    /// Storage limit for the stem worker, where None denotes unlimited.
+    pub(crate) fn stem_cache_limit(&self) -> Option<u64> {
+        (self.stem_cache_max_bytes != 0).then_some(self.stem_cache_max_bytes)
+    }
+
     /// Invalid stored values use the default without modifying the stored value.
     pub fn music_timeline_row_secs(&self) -> f64 {
         let value = self.music_timeline_row_secs as f64;
@@ -13016,6 +13052,13 @@ impl Settings {
         self.cvd_sim_kind = src.cvd_sim_kind;
         self.cvd_sim_severity_percent = src.cvd_sim_severity_percent;
         // ── 動画プレビュー補正 (native 動画左パネルでライブ編集) ──
+        // The playback HUD owns these live settings even while preferences are open.
+        self.audio_normalize_enabled = src.audio_normalize_enabled;
+        self.audio_normalize_boost_level = src.audio_normalize_boost_level;
+        self.audio_stem_enabled = src.audio_stem_enabled;
+        self.audio_stem_mode = src.audio_stem_mode;
+        self.audio_stem_vocal_levels = src.audio_stem_vocal_levels;
+        self.audio_stem_four_levels = src.audio_stem_four_levels;
         self.video_adjustments = src.video_adjustments.clone();
         self.video_scale_filter = src.video_scale_filter;
         self.video_downscale_smoothing_percent = src.video_downscale_smoothing_percent;
@@ -19017,6 +19060,19 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.folder_thumb_layout, layout);
         }
+    }
+
+    #[test]
+    fn stem_1406_cache_limit_old_settings_default_and_unlimited_roundtrip() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.stem_cache_max_bytes, DEFAULT_STEM_CACHE_MAX_BYTES);
+        assert_eq!(old.stem_cache_limit(), Some(DEFAULT_STEM_CACHE_MAX_BYTES));
+        let unlimited: Settings = serde_json::from_str("{\"stem_cache_max_bytes\":0}").unwrap();
+        assert_eq!(unlimited.stem_cache_max_bytes, 0);
+        assert_eq!(unlimited.stem_cache_limit(), None);
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&unlimited).unwrap()).unwrap();
+        assert_eq!(restored.stem_cache_max_bytes, 0);
     }
 
     #[test]

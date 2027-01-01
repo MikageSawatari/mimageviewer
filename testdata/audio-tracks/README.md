@@ -12,6 +12,7 @@
 | `multi-timebase.mp4` | 3 | 1320 Hz | 1 | 32000 Hz | 1/32000 | aac | なし | なし | いいえ | sine に -6 dB |
 | `single.mp4` | 1 | 440 Hz | 1 | 48000 Hz | 1/48000 | aac | なし | なし | はい | sine 既定 |
 | `short-audio.mp4` | 1 | 440 Hz | 1 | 48000 Hz | 1/48000 | aac | なし | なし | はい | sine 既定 |
+| `head-audio.mkv` | 1 | 440 Hz | 1 | 48000 Hz | 1/1000 | pcm_s16le | なし | なし | いいえ | sine 既定 |
 | `silent.mp4` | なし | — | — | — | — | — | — | — | — | — |
 | `audio-only.flac` | 1 | 440 Hz | 1 | 48000 Hz | 1/48000 | flac | なし | なし | いいえ | sine 既定 |
 | `multi-audio.m4a` | 1 | 440 Hz | 1 | 48000 Hz | 1/48000 | aac | jpn | なし | いいえ | sine 既定 |
@@ -28,6 +29,8 @@
 `multi-timebase.mp4` は同じ周波数・音量・channels / sample rate の組み合わせを AAC で作り、異なる time base 間の切り替えを検証します (267,351 bytes)。
 MP4 muxer は指定した `title` を `name` タグとして格納するため、この素材の列挙上の title はありません。
 `short-audio.mp4` は映像が 6 秒、音声が 1 秒です。音声 lane 切断後も映像が進み、seek できることを確認します。
+
+`head-audio.mkv` (163,823 bytes) は 64×36、30 fps、60 秒 (1,800 packet / frame) の映像と、冒頭 110 ms の音声 (48 kHz、PCM、正確に 5,280 サンプル) を持ちます。映像 packet の通常キュー 32 件・復号済み frame のキュー 8 件を十分に超える素材です。demux の overflow キューは最大 64 MiB で、入力終端に達しても未送出の映像 packet が残る間は `demux_exhausted` が立ちません。最初の映像 frame だけを受け取り、音声 pump と engine の再生開始がこの終端通知に依存しないことを検証します。素材だけを再生成する場合は `--only-head-audio` を付けます。生成時に `ffprobe` で映像の長さ、packet / frame 数、音声 codec・サンプルレート・チャンネル数、復号音声サンプル数を検査します。
 
 `range-mp4.mp4` (120,368 bytes) と `range-mkv.mkv` (233,219 bytes) は 64×36、2 fps、20 秒の映像と長尺 A (440 Hz、約 20 秒) を持ちます。映像の長さは demux の先読み制限より長くしています。MP4 の短尺 B (880 Hz、AAC) は約 3.976〜9.999 秒で、stream の `start_time` と `duration` から両端を取得できます。MKV の短尺 B (880 Hz、FLAC) は 0〜6.000 秒で、stream metadata の `DURATION` タグから終端を取得します。MKV の追加トラック C (1320 Hz、FLAC) は 4.000〜10.000 秒ですが、開始が 0 でない `DURATION` タグは終了時刻にも長さにも解釈できるため、列挙時の `end_secs` は `None` です。各ファイルの A と B の間で保留と再選択を検証します。
 `tail-audio.mkv` (220,233 bytes) は最後の映像フレームが 5.9 秒で、440 / 880 Hz の音声が約 6.82 秒まで続きます。最後のフレーム直前で切り替えても準備量が残る状態を検証します。

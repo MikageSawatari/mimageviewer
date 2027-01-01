@@ -38,6 +38,14 @@ fn press(action: KeyAction, music: bool) -> AssignedPress {
 }
 fn fixture(ctx: &egui::Context, action: KeyAction, music: bool) -> crate::app::AppTestEnvForTest {
     let mut app = assigned_image_action_tests::ready(ctx, action);
+    if action == KeyAction::VideoNormalizeToggle {
+        // A toggle-off fixture exercises routing without starting a scan worker.
+        app.settings.audio_normalize_enabled = true;
+    }
+    if action == KeyAction::VideoPartVolumeToggle {
+        app.settings.audio_stem_enabled = true;
+        app.sync_part_configuration();
+    }
     let path = app
         .tmp
         .path()
@@ -214,25 +222,26 @@ fn video_egui_owner_matrix(part: usize, parts: usize) {
                         if mode.starts_with("normalize") {
                             let path = app.items[1].file_operation_path().unwrap().to_path_buf();
                             add_player(&mut app, path.clone());
-                            app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
-                                owner_context_id: app.projected_viewer_context_id_for_test(),
-                                fs_idx: 1,
-                                stream_index: 1,
-                                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                            app.playback_preparation = Some(prep::PlaybackPreparation {
+owner_context_id: app.projected_viewer_context_id_for_test(),
+fs_idx: 1,
+file_path: path,
+stream_index: 1,
+resume_owed: false,
+step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                                     false,
                                 )),
-                                progress: std::sync::Arc::new(
+progress: std::sync::Arc::new(
                                     crate::video::normalize_scanner::NormalizeScanProgress::default(
                                     ),
                                 ),
-                                rx: std::sync::mpsc::channel().1,
-                                was_playing: false,
-                                file_path: path,
-                                target_lufs_milli: -14000,
-                                provisional_applied: false,
-                                provisional_result: None,
-                                _join: std::thread::spawn(|| {}),
-                            });
+rx: std::sync::mpsc::channel().1,
+target_lufs_milli: -14000,
+provisional_result: None,
+_join: Some(std::thread::spawn(|| {})),
+}),
+});
                             assert!(app.music_normalize_modal_active(1));
                         }
                         let (state, effects) = root_key_effect_probe::capture(|| {
@@ -1234,6 +1243,333 @@ fn assigned_video_context_menu_rejects_panorama_without_image_fallthrough() {
     .drop_without_applying_deltas();
 }
 
+fn prep_1406_install_egui_scan(app: &mut App, resume_owed: bool) {
+    let key = app.normalize_key_for_player(1).unwrap();
+    app.settings.audio_normalize_enabled = true;
+    app.audio_normalize_db = None;
+    let player = app.fs_video_player(1).unwrap();
+    player.set_playing(false);
+    player.set_audio_preroll_suspended(true);
+    app.playback_preparation = Some(prep::PlaybackPreparation {
+        owner_context_id: app.projected_viewer_context_id_for_test(),
+        fs_idx: 1,
+        file_path: key.file_path,
+        stream_index: key.stream_index,
+        resume_owed,
+        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress: std::sync::Arc::new(
+                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+            ),
+            rx: std::sync::mpsc::channel().1,
+            target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+            provisional_result: None,
+            _join: None,
+        }),
+    });
+}
+
+#[test]
+fn prep_1406_egui_video_key_and_canvas_toggle_only_pending_play_intent() {
+    use crate::video::normalize_types::NormalizeMeasurement;
+    let _serial = crate::key_input::lock_test_input();
+    for click in [false, true] {
+        for presses in [1, 2] {
+            let ctx = egui::Context::default();
+            let mut app = public_fixture(&ctx, KeyAction::VideoPlayPause, 0);
+            prep_1406_install_egui_scan(&mut app, true);
+            prep::take_preparation_resume_calls();
+            for press in 0..presses {
+                if click {
+                    app.apply_fs_canvas_click(
+                        FsCanvasClickAction::ToggleVideo(1),
+                        &mut FsPageNavRequest::default(),
+                        &mut None,
+                        None,
+                    );
+                } else {
+                    public_frame(&mut app, &ctx, vec![key_event(false)]);
+                    let mut release = key_event(false);
+                    if let egui::Event::Key { pressed, .. } = &mut release {
+                        *pressed = false;
+                    }
+                    public_frame(&mut app, &ctx, vec![release]);
+                }
+                assert!(!app.fs_video_player(1).unwrap().intent_playing());
+                assert_eq!(
+                    app.playback_preparation.as_ref().unwrap().resume_owed,
+                    press == 1
+                );
+                assert_eq!(prep::take_preparation_resume_calls(), 0);
+            }
+            app.finish_preparation(prep::PreparationFinishReason::Done(
+                NormalizeMeasurement::without_range(prep::test_provisional_result()),
+            ));
+            assert_eq!(
+                prep::take_preparation_resume_calls(),
+                usize::from(presses == 2)
+            );
+            assert_eq!(
+                app.fs_video_player(1).unwrap().intent_playing(),
+                presses == 2
+            );
+            assert!(!app.fs_video_player(1).unwrap().audio_preroll_suspended());
+        }
+    }
+}
+
+#[test]
+fn prep_1406_music_modal_norm_does_not_steal_overlapping_keys() {
+    use crate::keymap::{Chord, KeyName};
+    let _serial = crate::key_input::lock_test_input();
+    for other in [
+        Some(KeyAction::RatingItem1),
+        Some(KeyAction::VideoVolumeUp),
+        Some(KeyAction::VideoVolumeDown),
+        Some(KeyAction::VideoAudioEffectsToggle),
+        Some(KeyAction::VideoCloseFullscreen),
+        Some(KeyAction::VideoPlayPause),
+        Some(KeyAction::FsMinimizeWindow),
+        Some(KeyAction::ClearVideoMediaMemory),
+        None,
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::VideoNormalizeToggle, 2);
+        prep_1406_install_egui_scan(&mut app, false);
+        let (chord, key) = if let Some(action) = other {
+            let chord = Chord::key(KeyName::F16);
+            app.keymap.set_override_for_test(action, vec![chord]);
+            (chord, egui::Key::F16)
+        } else {
+            app.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+            (Chord::key(KeyName::Enter), egui::Key::Enter)
+        };
+        app.keymap
+            .set_override_for_test(KeyAction::VideoNormalizeToggle, vec![chord]);
+        assert!(!app.music_preparation_volume_key_admitted(KeyAction::VideoNormalizeToggle, chord));
+        public_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.settings.audio_normalize_enabled);
+        assert!(app.playback_preparation.is_some());
+    }
+}
+
+#[test]
+fn stem_1406_part_egui_assigned_routes_and_preparation_off_only() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    let mut failures = Vec::new();
+    for surface in 0..=2 {
+        for route in 0..=8 {
+            if surface == 0 && matches!(route, 6 | 7) {
+                // Native owns ordinary video's right-drag ingress.
+                continue;
+            }
+            for (modal, enabled) in [(false, true), (true, true), (true, false)] {
+                // The existing modal mouse-delivery matrix covers music routes 1..=5.
+                // The physical key is also admitted in the ordinary video path.
+                if modal && (route > 5 || (surface == 0 && route != 0)) {
+                    continue;
+                }
+                let ctx = egui::Context::default();
+                let mut app = public_fixture(&ctx, KeyAction::VideoPartVolumeToggle, surface);
+                app.stem_setup.part_model_for_test(true);
+                app.settings.audio_stem_enabled = enabled;
+                app.sync_part_configuration();
+                if modal {
+                    prep_1406_install_egui_scan(&mut app, false);
+                }
+                public_entry(&mut app, &ctx, route);
+                let actual = (
+                    app.settings.audio_stem_enabled,
+                    app.playback_preparation.is_some(),
+                );
+                let expected = (false, modal);
+                if actual != expected {
+                    failures.push(format!("surface={surface} route={route} modal={modal} enabled={enabled}: {actual:?} != {expected:?}"));
+                }
+                crate::take_pending_mouse_nav();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn prep_1406_music_modal_buttons_run_only_norm_off() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    // One report of every combination, so that a single run shows which routes are wrong.
+    let mut wrong = Vec::new();
+    for surface in [1, 2] {
+        for route in 1..=5 {
+            for (action, enabled_after) in [
+                (KeyAction::VideoNormalizeToggle, false),
+                (KeyAction::VideoAudioEffectsToggle, true),
+                (KeyAction::FsCtrlNavNext, true),
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = public_fixture(&ctx, action, surface);
+                prep_1406_install_egui_scan(&mut app, false);
+                let bypassed = app.audio_effects_bypassed();
+                let result = public_entry(&mut app, &ctx, route);
+                let actual = (
+                    app.settings.audio_normalize_enabled,
+                    app.playback_preparation.is_some(),
+                    app.audio_effects_bypassed(),
+                    result.mouse_nav.is_none(),
+                    app.fullscreen_idx,
+                );
+                let expected = (enabled_after, enabled_after, bypassed, true, Some(1));
+                if actual != expected {
+                    wrong.push(format!(
+                        "surface={surface} route={route} {action:?}: {actual:?} != {expected:?}"
+                    ));
+                }
+                crate::take_pending_mouse_nav();
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::VideoNormalizeToggle, surface);
+        prep_1406_install_egui_scan(&mut app, false);
+        crate::take_pending_mouse_nav();
+        crate::inject_browser_keydown_for_test(false, true);
+        public_frame(&mut app, &ctx, vec![]);
+        if !app.settings.audio_normalize_enabled {
+            wrong.push(format!(
+                "surface={surface} browser repeat switched Norm off"
+            ));
+        }
+        crate::take_pending_mouse_nav();
+    }
+    assert!(
+        wrong.is_empty(),
+        "(norm, preparation, effects bypassed, no navigation, page)\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn normalize_toggle_1377_egui_modal_allows_off_key_and_assignment() {
+    let _serial = crate::key_input::lock_test_input();
+    for surface in 0..3 {
+        for assigned in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = public_fixture(&ctx, KeyAction::VideoNormalizeToggle, surface);
+            let key = app.normalize_key_for_player(1).unwrap();
+            app.playback_preparation = Some(prep::PlaybackPreparation {
+                owner_context_id: app.projected_viewer_context_id_for_test(),
+                fs_idx: 1,
+                file_path: key.file_path,
+                stream_index: key.stream_index,
+                resume_owed: false,
+                step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                    cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    progress: std::sync::Arc::new(
+                        crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                    ),
+                    rx: std::sync::mpsc::channel().1,
+                    target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+                    provisional_result: None,
+                    _join: Some(std::thread::spawn(|| {})),
+                }),
+            });
+            assert!(app.preparation_blocks_input(1));
+            if assigned {
+                crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
+                    assert!(matches!(
+                        app.run_assigned_action(
+                            ctx,
+                            press(KeyAction::VideoNormalizeToggle, surface != 0),
+                            RingScriptPhase::DrawOwned,
+                        ),
+                        AssignedOutcome::Fullscreen { .. }
+                    ));
+                })
+                .drop_without_applying_deltas();
+            } else {
+                public_frame(&mut app, &ctx, vec![key_event(false)]);
+            }
+            assert!(!app.settings.audio_normalize_enabled);
+            assert!(app.playback_preparation.is_none());
+        }
+    }
+}
+
+#[test]
+fn normalize_toggle_1377_egui_public_entries_and_repeat() {
+    use crate::video::normalize_types::{NormalizeMeasurement, NormalizeResult};
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for surface in 0..3 {
+        for route in 0..9 {
+            // Native video owns video right-drag ingress.
+            if surface == 0 && matches!(route, 6 | 7) {
+                continue;
+            }
+            let ctx = egui::Context::default();
+            let mut app = public_fixture(&ctx, KeyAction::VideoNormalizeToggle, surface);
+            app.settings.audio_normalize_enabled = true;
+            public_entry(&mut app, &ctx, route);
+            assert!(
+                !app.settings.audio_normalize_enabled,
+                "surface={surface} route={route}"
+            );
+            crate::take_pending_mouse_nav();
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::VideoNormalizeToggle, surface);
+        assert!(app.assigned_egui_video_rejects_repeat(1, KeyAction::VideoNormalizeToggle));
+        let path = app.fs_video_player(1).unwrap().path().to_path_buf();
+        std::fs::write(&path, b"cached measurement fixture").unwrap();
+        let measurement = NormalizeMeasurement::without_range(NormalizeResult {
+            gain_db: -1.9,
+            integrated_lufs: -12.1,
+            true_peak_db: -4.0,
+            target_lufs_milli: app.settings.clamped_audio_normalize_target_lufs_milli(),
+        });
+        app.audio_normalize_db
+            .as_ref()
+            .unwrap()
+            .upsert(&path, 1, &measurement)
+            .unwrap()
+            .unwrap();
+        app.settings.audio_normalize_enabled = false;
+        for (repeat, expected) in [(false, true), (true, true), (false, false)] {
+            if !expected {
+                public_frame(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::Key {
+                        key: egui::Key::F16,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                assert!(app.settings.audio_normalize_enabled);
+            }
+            public_frame(&mut app, &ctx, vec![key_event(repeat)]);
+            assert_eq!(
+                app.settings.audio_normalize_enabled, expected,
+                "surface={surface}"
+            );
+            assert!(app.playback_preparation.is_none());
+        }
+    }
+}
+
 #[test]
 fn assigned_video_window_mode_is_no_repeat_on_both_egui_surfaces() {
     for music in [false, true] {
@@ -1257,7 +1593,7 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         .map(|key| key.ini_name())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 94);
+    assert_eq!(actual.len(), 98);
 }
 
 crate::test_parts::in_parts!(frame_jump_1354_egui_all_inputs_and_music_rejection => frame_jump_egui_part [p0 p1 p2 p3 p4 p5]);
@@ -1517,23 +1853,24 @@ fn timeline_range_1297_open_strip_text_normalize_and_music_vst_owner() {
                     let player = app.fs_video_player(1).unwrap();
                     let path = player.path().clone();
                     let stream_index = player.applied_audio_stream_index().unwrap();
-                    app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                    app.playback_preparation = Some(prep::PlaybackPreparation {
                         owner_context_id: app.projected_viewer_context_id_for_test(),
                         fs_idx: 1,
-                        stream_index,
-                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                        progress: std::sync::Arc::new(
-                            crate::video::normalize_scanner::NormalizeScanProgress::default(),
-                        ),
-                        rx: std::sync::mpsc::channel().1,
-                        was_playing: false,
                         file_path: path,
-                        target_lufs_milli: -14000,
-                        provisional_applied: false,
-                        provisional_result: None,
-                        _join: std::thread::spawn(|| {}),
+                        stream_index,
+                        resume_owed: false,
+                        step: prep::PreparationStep::Normalize(prep::NormalizeScan {
+                            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            progress: std::sync::Arc::new(
+                                crate::video::normalize_scanner::NormalizeScanProgress::default(),
+                            ),
+                            rx: std::sync::mpsc::channel().1,
+                            target_lufs_milli: -14000,
+                            provisional_result: None,
+                            _join: Some(std::thread::spawn(|| {})),
+                        }),
                     });
-                    assert!(app.normalize_scan_is_modal_for_current_player(1));
+                    assert!(app.preparation_blocks_input(1));
                 }
                 if block == "vst" {
                     app.music_vst_shell = Some(crate::app::MusicVstShell {
@@ -1701,3 +2038,6 @@ fn timeline_range_home_keeps_real_home_navigation() {
         assert_eq!(app.settings.video_seek_strip_waveform_span_secs, 30.0);
     }
 }
+
+#[cfg(all(test, windows))]
+use crate::app::playback_preparation as prep;

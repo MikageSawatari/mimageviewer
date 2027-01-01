@@ -809,6 +809,7 @@ pub(crate) enum PreferencesPage {
     AiCaption,
     AiTagging,
     DepthAddon,
+    StemAddon,
     MangaAddon,
     SanaColorizeAddon,
     Cache,
@@ -1021,6 +1022,7 @@ impl PreferencesPage {
         Self::AiCaption,
         Self::AiTagging,
         Self::DepthAddon,
+        Self::StemAddon,
         Self::MangaAddon,
         Self::SanaColorizeAddon,
         Self::Cache,
@@ -1067,6 +1069,7 @@ impl PreferencesPage {
             Self::AiCaption => "AI 説明文",
             Self::AiTagging => "AI タグ付け",
             Self::DepthAddon => "3D 写真の追加モデル",
+            Self::StemAddon => "パート別の音量の追加モデル",
             Self::MangaAddon => "白黒漫画モデル",
             Self::SanaColorizeAddon => "AI 着色モデル",
             Self::Cache => "キャッシュ",
@@ -1181,6 +1184,7 @@ const TREE: &[TreeCategory] = &[
             PreferencesPage::AiCaption,
             PreferencesPage::AiTagging,
             PreferencesPage::DepthAddon,
+            PreferencesPage::StemAddon,
             PreferencesPage::MangaAddon,
             PreferencesPage::SanaColorizeAddon,
             PreferencesPage::EditingAddon,
@@ -1665,6 +1669,13 @@ pub(crate) struct PreferencesState {
     pub auto_tag_dictionary_reload_requested: bool,
     pub auto_tag_dictionary_folder_requested: bool,
     pub depth_view: super::depth_addon::DepthPreferencesView,
+    pub stem_views: [super::stem_addon::StemPreferencesView; 2],
+    pub stem_addon_requested: Option<(
+        crate::stem_addon::StemModelKind,
+        super::stem_addon::PreferenceAction,
+    )>,
+    pub stem_usage: super::stem_cache_manager::UsageView,
+    pub stem_cache_manager_requested: bool,
     pub manga_view: super::mangajanai_addon::PreferencesView,
     pub manga_download_requested: bool,
     pub manga_remove_requested: bool,
@@ -2229,6 +2240,10 @@ impl PreferencesState {
             auto_tag_dictionary_reload_requested: false,
             auto_tag_dictionary_folder_requested: false,
             depth_view: Default::default(),
+            stem_views: Default::default(),
+            stem_addon_requested: None,
+            stem_usage: Default::default(),
+            stem_cache_manager_requested: false,
             manga_view: Default::default(),
             manga_download_requested: false,
             manga_remove_requested: false,
@@ -3385,6 +3400,8 @@ impl App {
             self.release_search_history_departure_hold(*kind);
         }
         *self.settings = settings;
+        #[cfg(windows)]
+        self.sync_part_configuration();
         self.ref_board_service
             .set_notification_duration(self.settings.notification_duration);
         self.ref_board_service
@@ -4149,6 +4166,8 @@ impl App {
                     || (self.sana_colorize_dialog_on_main()
                         && self.sana_colorize_setup.modal_open())))
             || self.preferences_asr_confirmation_open()
+            || self.stem_setup.modal_open()
+            || self.stem_cache_ui.is_open()
             || self.show_preferences_discard_confirm
             || self.pref_state.as_ref().is_some_and(|state| {
                 state.folder_background_confirmation.is_some()
@@ -4195,6 +4214,8 @@ impl App {
         self.refresh_vlm_preferences(ctx);
         self.refresh_tagger_preferences(ctx);
         self.refresh_depth_preferences();
+        self.refresh_stem_preferences(ctx);
+        self.refresh_stem_cache_preferences();
         self.refresh_manga_preferences();
         self.refresh_sana_colorize_preferences();
         // A fresh draft gets a fresh ScrollArea id, with one explicit restore.
@@ -4509,7 +4530,12 @@ impl App {
 
                 // Esc でキャンセル (IME 変換中はスキップ)
                 if escape_pressed {
-                    if state.showing_results || !state.search_query.is_empty() {
+                    // A download window is drawn after this one and would take
+                    // the same press as its own cancel.
+                    App::consume_dialog_key(ctx, egui::Key::Escape);
+                    if self.stem_setup.close_result() {
+                        // The result window is in front, so it goes first.
+                    } else if state.showing_results || !state.search_query.is_empty() {
                         state.search_query.clear();
                         state.showing_results = false;
                     } else {
@@ -4835,6 +4861,8 @@ impl App {
             self.open_auto_tag_dictionary_folder(ctx);
         }
         self.process_depth_preferences_requests(ctx);
+        self.process_stem_preferences_requests(ctx);
+        self.process_stem_cache_preferences_requests();
         self.process_manga_preferences_requests(ctx);
         self.process_sana_colorize_preferences_requests(ctx);
 
@@ -5308,6 +5336,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::AiCaption => page_ai_caption(ui, state),
         PreferencesPage::AiTagging => page_ai_tagging(ui, state),
         PreferencesPage::DepthAddon => page_depth_addon(ui, state),
+        PreferencesPage::StemAddon => page_stem_addon(ui, state),
         PreferencesPage::MangaAddon => page_manga_addon(ui, state),
         PreferencesPage::SanaColorizeAddon => page_sana_colorize_addon(ui, state),
         PreferencesPage::Cache => page_cache(ui, state),
@@ -6706,6 +6735,125 @@ mod tests {
             );
             assert!(!harness.state().preferences_dialog_has_unsaved_changes());
         }
+    }
+
+    #[test]
+    fn stem_1406_cache_limit_preferences_cancel_ok_save_reload_and_open_manager() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.stem_cache_max_bytes = crate::settings::DEFAULT_STEM_CACHE_MAX_BYTES;
+        app.open_preferences_request(PreferencesOpenRequest::anchored(
+            PreferencesPage::Cache,
+            "cache/stem-limit",
+        ));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1500.0, 900.0))
+            .build_ui_state(
+                |ui, app| {
+                    app.show_preferences_dialog(ui.ctx());
+                    app.show_stem_cache_manager_dialog(ui.ctx());
+                },
+                app,
+            );
+        harness.run_steps(4);
+        for cancel in [true, false] {
+            harness
+                .get_all_by_label("容量上限を有効にする")
+                .last()
+                .unwrap()
+                .click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .stem_cache_max_bytes,
+                0
+            );
+            assert_eq!(
+                harness.state().settings.stem_cache_max_bytes,
+                crate::settings::DEFAULT_STEM_CACHE_MAX_BYTES
+            );
+            harness
+                .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+                .click();
+            harness.run_steps(3);
+            if cancel {
+                harness.get_by_label("破棄して閉じる").click();
+                harness.run_steps(3);
+                assert_eq!(
+                    harness.state().settings.stem_cache_max_bytes,
+                    crate::settings::DEFAULT_STEM_CACHE_MAX_BYTES
+                );
+                harness
+                    .state_mut()
+                    .open_preferences_request(PreferencesOpenRequest::anchored(
+                        PreferencesPage::Cache,
+                        "cache/stem-limit",
+                    ));
+                harness.run_steps(4);
+            }
+        }
+        assert_eq!(harness.state().settings.stem_cache_max_bytes, 0);
+        assert_eq!(Settings::load().stem_cache_max_bytes, 0);
+        harness
+            .state_mut()
+            .open_preferences_request(PreferencesOpenRequest::anchored(
+                PreferencesPage::Cache,
+                "cache/stem-limit",
+            ));
+        harness.run_steps(4);
+        harness
+            .get_all_by_label("容量上限を有効にする")
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(3);
+        let numeric = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+            node.min_numeric_value() == Some(1.0)
+                && node.max_numeric_value() == Some(1_000_000.0)
+                && node.numeric_value() == Some(5000.0)
+        };
+        harness.get_by(numeric).focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run();
+        harness.get_by(numeric).type_text("7500");
+        harness.run();
+        harness.get_by_label("分けた音").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .stem_cache_max_bytes,
+            7_500_000_000
+        );
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert_eq!(Settings::load().stem_cache_max_bytes, 7_500_000_000);
+        harness
+            .state_mut()
+            .open_preferences_request(PreferencesOpenRequest::anchored(
+                PreferencesPage::Cache,
+                "cache/stem-limit",
+            ));
+        harness.run_steps(4);
+        harness.get_by_label("管理…").click();
+        harness.run_steps(3);
+        assert!(harness.state().stem_cache_ui.is_open());
+        assert!(
+            harness
+                .state()
+                .preferences_child_blocks_parent(&harness.ctx)
+        );
     }
 
     #[test]
@@ -13408,6 +13556,93 @@ mod tests {
         assert_eq!(state.selected, PreferencesPage::General);
         assert_eq!(state.highlight.unwrap().0, "general/restore-position");
         assert_eq!(harness.state().preferences_view_position.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn stem_1406_part_preferences_merge_copies_both_saved_modes() {
+        let mut draft = Settings::default();
+        let mut live = Settings {
+            audio_stem_enabled: true,
+            audio_stem_mode: 1,
+            audio_stem_vocal_levels: [35, 70],
+            audio_stem_four_levels: [10, 20, 30, 40],
+            audio_normalize_enabled: true,
+            audio_normalize_boost_level: 65,
+            ..Settings::default()
+        };
+        draft.overwrite_non_preferences_from(&mut live);
+        assert_eq!(
+            (
+                draft.audio_stem_enabled,
+                draft.audio_stem_mode,
+                draft.audio_stem_vocal_levels,
+                draft.audio_stem_four_levels,
+                draft.audio_normalize_enabled,
+                draft.audio_normalize_boost_level
+            ),
+            (true, 1, [35, 70], [10, 20, 30, 40], true, 65)
+        );
+    }
+
+    #[test]
+    fn stem_1406_part_preferences_keep_live_playback_settings_after_open() {
+        use egui_kittest::kittest::Queryable;
+        let mut failures = Vec::new();
+        for close in ["ok", "cancel", "window", "escape"] {
+            let mut harness = preferences_view_harness(PreferencesPage::General);
+            // The other viewer updates the shared live playback settings, after
+            // this dialog has already captured its draft.
+            let app = harness.state_mut();
+            app.settings.audio_stem_enabled = true;
+            app.settings.audio_stem_vocal_levels = [35, 70];
+            app.settings.audio_stem_four_levels = [20, 40, 60, 80];
+            app.settings.audio_normalize_enabled = true;
+            app.settings.audio_normalize_boost_level = 65;
+            #[cfg(windows)]
+            app.sync_part_configuration();
+            harness.run_steps(3);
+            match close {
+                "ok" => harness.get_by_label("  OK  ").click(),
+                "cancel" => harness.get_by_label("キャンセル").click(),
+                "window" => harness.get_by_label("Close window").click(),
+                "escape" => harness.event(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }),
+                _ => unreachable!(),
+            }
+            harness.run_steps(3);
+            let app = harness.state();
+            let actual = (
+                app.show_preferences,
+                app.show_preferences_discard_confirm,
+                app.pref_state.is_some(),
+                app.settings.audio_stem_enabled,
+                app.settings.audio_stem_mode,
+                app.settings.audio_stem_vocal_levels,
+                app.settings.audio_stem_four_levels,
+                app.settings.audio_normalize_enabled,
+                app.settings.audio_normalize_boost_level,
+            );
+            let expected = (
+                false,
+                false,
+                false,
+                true,
+                0,
+                [35, 70],
+                [20, 40, 60, 80],
+                true,
+                65,
+            );
+            if actual != expected {
+                failures.push(format!("{close}: {actual:?} != {expected:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

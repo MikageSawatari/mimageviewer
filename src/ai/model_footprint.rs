@@ -157,6 +157,28 @@ const SQUARE: &str = "1024×1024 の画像での目安です。初回の準備�
 const MANGA: &str = "1200×1700 の漫画のページでの目安です。初回の準備の時間は含みません。";
 pub const ESTIMATE_NOTE: &str = "目安は GPU・設定・画像の大きさで変わります。";
 
+/// §1.1406, three-minute track on RTX 4060 Ti 16 GB.
+pub(crate) fn draw_stem_addon(ui: &mut egui::Ui, kind: crate::stem_addon::StemModelKind) {
+    use crate::stem_addon::StemModelKind;
+    let (memory_mib, seconds) = match kind {
+        StemModelKind::Vocal => (2572.0, 17),
+        StemModelKind::Four => (9183.0, 31),
+    };
+    ui.label(format!(
+        "GPU メモリの目安: 約 {:.1} GB ({} GB 以上の製品で使えます)",
+        memory_mib / 1024.0,
+        kind.product_gb()
+    ));
+    ui.label(format!(
+        "処理時間の目安: 3 分の曲で約 {seconds} 秒 (RTX 4060 Ti 16 GB)"
+    ));
+    ui.label(
+        egui::RichText::new("目安は GPU と曲の長さで変わります。初めの準備の時間は含みません。")
+            .weak()
+            .small(),
+    );
+}
+
 fn measured(
     memory_mib: f64,
     processing: ProcessingTime,

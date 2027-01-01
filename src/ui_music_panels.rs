@@ -14,7 +14,10 @@
 
 use crate::video::playback_controls::PlaybackPopup;
 #[cfg(windows)]
-use crate::video::playback_controls::{finish_moved_control, overflow_panel_layout};
+use crate::video::playback_controls::{
+    PlaybackChildKind, PlaybackControlPlace as MusicControlPlace, finish_moved_control,
+    overflow_panel_layout,
+};
 use std::path::Path;
 
 use crate::app::App;
@@ -484,11 +487,12 @@ use crate::ui_helpers::HoverTipExt;
 #[cfg(windows)]
 use crate::video::native_presenter::overlay_draw::{
     NativeJumpPanelOptions, draw_native_bookmark_title_editor, draw_native_bulk_bookmark_dialog,
-    draw_native_jump_panel_body, draw_overlay_arrow_icon, draw_overlay_bookmark_icon,
-    draw_overlay_button_bg, draw_overlay_continuous_icon, draw_overlay_loop_icon,
-    draw_overlay_pause_icon, draw_overlay_play_icon, draw_overlay_replay_icon,
-    draw_overlay_skip_to_marker_icon, draw_overlay_speaker_icon, draw_overlay_speed_control,
-    draw_overlay_volume_slider,
+    draw_native_jump_panel_body, draw_norm_popup, draw_overlay_arrow_icon,
+    draw_overlay_bookmark_icon, draw_overlay_button_bg, draw_overlay_continuous_icon,
+    draw_overlay_loop_icon, draw_overlay_pause_icon, draw_overlay_play_icon,
+    draw_overlay_replay_icon, draw_overlay_skip_to_marker_icon, draw_overlay_speaker_icon,
+    draw_overlay_speed_control, draw_overlay_volume_slider, draw_part_popup,
+    finish_part_popup_controls, part_button_color,
 };
 #[cfg(windows)]
 use crate::video::native_presenter::{
@@ -941,7 +945,7 @@ pub(crate) enum MusicHudPresentation {
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MusicHudItem {
     Start,
     Play,
@@ -957,6 +961,7 @@ enum MusicHudItem {
     Track,
     Mute,
     Norm,
+    Part,
     Fx,
     Volume,
     Db,
@@ -965,7 +970,7 @@ enum MusicHudItem {
 }
 
 #[cfg(windows)]
-const MUSIC_HUD_ITEMS: [MusicHudItem; 19] = [
+const MUSIC_HUD_ITEMS: [MusicHudItem; 20] = [
     MusicHudItem::Start,
     MusicHudItem::Play,
     MusicHudItem::Loop,
@@ -980,6 +985,7 @@ const MUSIC_HUD_ITEMS: [MusicHudItem; 19] = [
     MusicHudItem::Track,
     MusicHudItem::Mute,
     MusicHudItem::Norm,
+    MusicHudItem::Part,
     MusicHudItem::Fx,
     MusicHudItem::Volume,
     MusicHudItem::Db,
@@ -990,11 +996,11 @@ const MUSIC_HUD_ITEMS: [MusicHudItem; 19] = [
 #[cfg(windows)]
 #[derive(Clone)]
 struct MusicHudRowLayout {
-    rects: [Option<egui::Rect>; 19],
+    rects: [Option<egui::Rect>; 20],
     time_text: String,
     full_time: String,
     hidden: Vec<MusicHudItem>,
-    nominal_widths: [Option<f32>; 19],
+    nominal_widths: [Option<f32>; 20],
 }
 
 #[cfg(windows)]
@@ -1011,7 +1017,7 @@ impl MusicHudRowLayout {
 #[cfg(windows)]
 #[derive(Clone)]
 struct MusicHudRowMetrics {
-    widths: [Option<f32>; 19],
+    widths: [Option<f32>; 20],
     time_text: String,
     short_time: String,
     short_width: f32,
@@ -1027,7 +1033,7 @@ impl MusicHudRowMetrics {
         has_tracks: bool,
     ) -> Self {
         use MusicHudItem::*;
-        let mut widths = [Some(28.0); 19];
+        let mut widths = [Some(28.0); 20];
         widths[More as usize] = None;
         widths[Time as usize] = Some(time_width.max(132.0));
         widths[Speed as usize] = Some(28.0 * 1.55);
@@ -1099,6 +1105,7 @@ fn measure_music_hud_row(
             12.0,
         ),
         (Norm, "Norm".into(), 11.0),
+        (Part, "Part".into(), 11.0),
         (
             Db,
             crate::video::native_presenter::format_video_volume_db_compact(chrome.volume),
@@ -1120,6 +1127,11 @@ fn measure_music_hud_row(
             *width = width.max(measure(&text, size));
         }
     }
+    let control_width = metrics.widths[Norm as usize]
+        .unwrap()
+        .max(metrics.widths[Part as usize].unwrap());
+    metrics.widths[Norm as usize] = Some(control_width);
+    metrics.widths[Part as usize] = Some(control_width);
     metrics
 }
 
@@ -1134,7 +1146,7 @@ fn music_hud_legacy_playback_layout(
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
     let rect =
         |x, width| egui::Rect::from_min_size(egui::pos2(x, cy - 14.0), egui::vec2(width, 28.0));
-    let mut slots = [None; 19];
+    let mut slots = [None; 20];
     let mut x = hud.left() + 10.0;
     for item in MUSIC_HUD_ITEMS.into_iter().take(9) {
         if matches!(item, Loop | PrevMarker) {
@@ -1194,13 +1206,13 @@ fn music_hud_row_layout_reserved(
     let gap = 8.0_f32.min(available / (core_count + 1.0));
     let mut widths = metrics.widths;
     widths[More as usize] = reserve_more.then_some(28.0);
-    let total = |widths: &[Option<f32>; 19]| {
+    let total = |widths: &[Option<f32>; 20]| {
         widths.iter().flatten().sum::<f32>()
             + gap * widths.iter().flatten().count().saturating_sub(1) as f32
     };
     let drop_order = [
-        Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker, PrevMarker,
-        Start,
+        Part, Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
+        PrevMarker, Start,
     ];
     for item in drop_order {
         if total(&widths) <= available {
@@ -1209,9 +1221,11 @@ fn music_hud_row_layout_reserved(
         widths[item as usize] = None;
     }
     if !reserve_more
-        && drop_order
-            .into_iter()
-            .any(|item| !matches!(item, Limiter | Db) && widths[item as usize].is_none())
+        && drop_order.into_iter().any(|item| {
+            !matches!(item, Limiter | Db)
+                && metrics.widths[item as usize].is_some()
+                && widths[item as usize].is_none()
+        })
     {
         return music_hud_row_layout_reserved(hud, metrics, true);
     }
@@ -1231,7 +1245,7 @@ fn music_hud_row_layout_reserved(
         }
     }
     let cy = (hud.top() + 22.0 + hud.bottom()) * 0.5;
-    let mut rects = [None; 19];
+    let mut rects = [None; 20];
     let mut x = hud.left() + padding;
     for item in MUSIC_HUD_ITEMS.into_iter().take(9) {
         if let Some(width) = widths[item as usize] {
@@ -1982,6 +1996,8 @@ impl App {
         if let Some(url) = open_external_url {
             // 動画 native 右パネルの OpenExternalUrl と同じく、外部ブラウザへ移る前に
             // 音声を一時停止する。音声ファイル／動画→音声モードはいずれも同じ player 経路。
+            #[cfg(windows)]
+            self.relinquish_preparation_resume(fs_idx);
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                 player.set_playing(false);
             }
@@ -2568,7 +2584,11 @@ impl App {
         }
         if !interactive {
             let frame = self.music_hud_runtime.frame.take();
-            self.close_music_playback_controls();
+            if presentation == MusicHudPresentation::NormalizeScan {
+                self.suspend_music_playback_controls();
+            } else {
+                self.close_music_playback_controls();
+            }
             self.music_hud_runtime.frame = frame;
         }
         self.prepare_music_hud_for_wheel(ui, ui.max_rect(), hud_rect, fs_idx);
@@ -2613,7 +2633,8 @@ impl App {
             set_speed,
             selected_audio_track,
             nav_file,
-            toggle_normalize,
+            norm_action,
+            part_action,
             toggle_effects,
         } = draw_music_playback_row_with_popup(
             ui,
@@ -2648,8 +2669,8 @@ impl App {
             self.select_video_audio_track(fs_idx, stream_index);
         }
         let ctx = ui.ctx().clone();
-        if let Some(s) = set_speed {
-            self.video_playback_speed = s;
+        if let Some(change) = set_speed {
+            self.handle_video_playback_speed_change(&ctx, fs_idx, change, now);
         }
         if toggle_effects {
             self.toggle_audio_effects_bypass(
@@ -2673,9 +2694,6 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             if toggle_play {
                 player.toggle_play();
-            }
-            if let Some(s) = set_speed {
-                player.set_playback_speed(s);
             }
             if toggle_mute {
                 player.set_muted(!muted);
@@ -2710,24 +2728,17 @@ impl App {
         if cycle_continuous {
             self.cycle_music_continuous_mode(&ctx, fs_idx);
         }
-        // 音量ノーマライズ (Norm ボタン、左クリックのみ)。動画と共有のハンドラを呼ぶ
-        // (音声も FsCacheEntry::Video なので lookup / gain 適用 / スキャンが同じ経路で動く)。
-        // ただし音楽 HUD は右クリックが使えない (背後 FS 右クリックと二重動作) ため、動画の
-        // 「右クリックで OFF」救済経路が無い。そこで OnUnmeasured からの左クリックは測定ではなく
-        // OFF にする (測定は open 時の自動スキャンで走る。再測定したいときは一度 OFF→ON すれば
-        // 未測定判定で再スキャンされる)。それ以外の状態は動画共有ハンドラに委ねる (Codex P2)。
-        #[cfg(windows)]
-        if toggle_normalize {
-            use crate::video::normalize_types::NormalizeUiState;
-            let st = self.normalize_ui_state_for_player(fs_idx);
-            if matches!(st, NormalizeUiState::OnUnmeasured) {
-                self.handle_disable_normalize(&ctx, fs_idx);
-            } else {
-                self.handle_toggle_normalize(&ctx, fs_idx);
+        if let Some(action) = part_action {
+            if self.handle_part_popup_action(&ctx, fs_idx, action) {
+                self.music_view_close_requested = true;
+                return navigation_rects;
             }
         }
+        if let Some(action) = norm_action {
+            self.handle_norm_popup_action(&ctx, fs_idx, action);
+        }
         if self.music_normalize_modal_active(fs_idx) {
-            self.close_music_playback_controls();
+            self.suspend_music_playback_controls();
         }
 
         // 前/次ファイル移動 (動画 HUD の ↑↓ = VideoPrevFile/NextFile と同じ経路)。表示順の
@@ -2746,7 +2757,7 @@ impl App {
     pub(crate) fn music_normalize_modal_active(&self, fs_idx: usize) -> bool {
         #[cfg(windows)]
         {
-            self.normalize_scan_is_modal_for_current_player(fs_idx)
+            self.preparation_blocks_input(fs_idx)
         }
         #[cfg(not(windows))]
         {
@@ -2769,21 +2780,9 @@ impl App {
         navigation_rects: [egui::Rect; 2],
         content_rect: egui::Rect,
     ) {
-        use crate::video::normalize_types::NormalizeProgressSnapshot;
-        use std::sync::atomic::Ordering;
-        if !self.normalize_scan_is_modal_for_current_player(fs_idx) {
+        let Some(progress) = self.preparation_progress(fs_idx) else {
             return;
-        }
-        let progress = self
-            .normalize_state
-            .as_ref()
-            .filter(|s| s.fs_idx == fs_idx)
-            .map(|s| NormalizeProgressSnapshot {
-                pts_processed_ms: s.progress.pts_processed_ms.load(Ordering::Acquire),
-                duration_ms: s.progress.duration_ms.load(Ordering::Acquire),
-                indeterminate: s.progress.indeterminate.load(Ordering::Acquire),
-            })
-            .unwrap_or_default();
+        };
 
         if draw_music_normalize_progress(
             ui,
@@ -2829,10 +2828,11 @@ struct MusicHudRowActions {
     toggle_mute: bool,
     set_vol: Option<f64>,
     vol_persist: bool,
-    set_speed: Option<f64>,
+    set_speed: Option<crate::video::clock::PlaybackSpeedChange>,
     selected_audio_track: Option<usize>,
     nav_file: Option<i32>,
-    toggle_normalize: bool,
+    norm_action: Option<crate::video::normalize_types::NormPopupAction>,
+    part_action: Option<crate::video::normalize_types::PartPopupAction>,
     toggle_effects: bool,
 }
 
@@ -2843,17 +2843,17 @@ pub(crate) struct MusicHudRuntime {
     #[cfg(windows)]
     frame: Option<MusicHudFrame>,
     #[cfg(windows)]
-    places: [Option<MusicControlPlace>; 19],
+    places: [Option<MusicControlPlace>; 20],
     #[cfg(windows)]
     scope: Option<(egui::Context, egui::Id, usize, egui::ViewportId)>,
     #[cfg(windows)]
     pressed: Option<(egui::ViewportRegistration, egui::Id)>,
     #[cfg(windows)]
-    popup_rect: Option<egui::Rect>,
+    last_drawn_child_popup_rect: Option<egui::Rect>,
     #[cfg(windows)]
     panel_rect: Option<egui::Rect>,
     #[cfg(windows)]
-    speed_rect: Option<egui::Rect>,
+    child_buttons: [Option<egui::Rect>; PlaybackChildKind::ALL.len()],
 }
 
 #[cfg(all(test, windows))]
@@ -2864,9 +2864,9 @@ impl MusicHudRuntime {
             && self.scope.is_none()
             && self.pressed.is_none()
             && self.places.iter().all(Option::is_none)
-            && self.popup_rect.is_none()
+            && self.last_drawn_child_popup_rect.is_none()
             && self.panel_rect.is_none()
-            && self.speed_rect.is_none()
+            && self.child_buttons.iter().all(Option::is_none)
     }
 }
 
@@ -2883,18 +2883,20 @@ struct MusicHudFrame {
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MusicControlPlace {
-    Bar,
-    Panel,
+fn music_child_item(kind: PlaybackChildKind) -> MusicHudItem {
+    match kind {
+        PlaybackChildKind::Speed => MusicHudItem::Speed,
+        PlaybackChildKind::Norm => MusicHudItem::Norm,
+        PlaybackChildKind::Part => MusicHudItem::Part,
+    }
 }
 
 #[cfg(windows)]
-const MUSIC_FALLING: [MusicHudItem; 13] = {
+const MUSIC_FALLING: [MusicHudItem; 14] = {
     use MusicHudItem::*;
     [
-        Start, Loop, AbRepeat, Continuous, PrevMarker, NextMarker, Time, Speed, Norm, Fx, Volume,
-        Db, Limiter,
+        Start, Loop, AbRepeat, Continuous, PrevMarker, NextMarker, Time, Speed, Norm, Part, Fx,
+        Volume, Db, Limiter,
     ]
 };
 
@@ -2924,6 +2926,7 @@ fn music_control_id(
         NextMarker => "music_hud_nextbm",
         Speed => "music_hud_speed",
         Norm => "music_hud_normalize",
+        Part => "music_hud_part",
         Fx => "music_hud_fx",
         Volume => "music_hud_vol",
         Db => "music_hud_db",
@@ -3062,7 +3065,8 @@ impl MusicHudRowActions {
         self.cycle_continuous |= other.cycle_continuous;
         self.toggle_mute |= other.toggle_mute;
         self.vol_persist |= other.vol_persist;
-        self.toggle_normalize |= other.toggle_normalize;
+        self.norm_action = other.norm_action.or(self.norm_action);
+        self.part_action = other.part_action.or(self.part_action);
         self.toggle_effects |= other.toggle_effects;
     }
 }
@@ -3091,6 +3095,13 @@ fn draw_music_overflow_controls(
     let owned_popup_wheel = popup.is_open();
     let interactive = presentation == MusicHudPresentation::Interactive;
     let more = layout.rects[More as usize];
+    let previous_part = match *popup {
+        PlaybackPopup::Child {
+            kind: PlaybackChildKind::Part,
+            place,
+        } => Some(place),
+        _ => None,
+    };
     if !interactive || more.is_none() && popup.overflow_open() {
         *popup = PlaybackPopup::Closed;
     }
@@ -3098,10 +3109,15 @@ fn draw_music_overflow_controls(
         && let Some(pos) = ctx.input(crate::ui_helpers::any_button_press_origin)
     {
         let inside = more.is_some_and(|r| r.contains(pos))
-            || layout.rects[Speed as usize].is_some_and(|r| r.contains(pos))
-            || runtime.speed_rect.is_some_and(|r| r.contains(pos))
+            || PlaybackChildKind::ALL.into_iter().any(|kind| {
+                layout.rects[music_child_item(kind) as usize].is_some_and(|r| r.contains(pos))
+                    || runtime.child_buttons[kind as usize].is_some_and(|r| r.contains(pos))
+            })
             || popup.overflow_open() && runtime.panel_rect.is_some_and(|r| r.contains(pos))
-            || popup.speed_open() && runtime.popup_rect.is_some_and(|r| r.contains(pos));
+            || popup.child_kind().is_some()
+                && runtime
+                    .last_drawn_child_popup_rect
+                    .is_some_and(|r| r.contains(pos));
         if !inside {
             *popup = PlaybackPopup::Closed;
         }
@@ -3129,7 +3145,7 @@ fn draw_music_overflow_controls(
             }
         });
     }
-    let mut places = [None; 19];
+    let mut places = [None; 20];
     for item in MUSIC_FALLING {
         let index = item as usize;
         places[index] = if layout.rects[index].is_some() {
@@ -3147,6 +3163,27 @@ fn draw_music_overflow_controls(
                     .map(|(ctx, scope, idx, _)| (ctx, *scope, *idx))
                     .unwrap_or((&ctx, scope, fs_idx));
                 finish_moved_control(old_ctx, music_control_id(old_scope, old_idx, item, old));
+                if item == Norm {
+                    finish_moved_control(
+                        old_ctx,
+                        music_control_id(old_scope, old_idx, item, old)
+                            .with("popup")
+                            .with("level"),
+                    );
+                }
+                if item == Part {
+                    finish_part_popup_controls(
+                        old_ctx,
+                        music_control_id(old_scope, old_idx, item, old).with("popup"),
+                    );
+                }
+                if item == Speed {
+                    finish_moved_control(
+                        old_ctx,
+                        music_placed_id(old_scope.with(("music_hud_speed_popup", old_idx)), old)
+                            .with("fine_slider"),
+                    );
+                }
             }
             if matches!(item, Volume)
                 && let Some(v) = volume.take()
@@ -3155,16 +3192,32 @@ fn draw_music_overflow_controls(
                 actions.vol_persist = true;
             }
             if matches!(item, Speed) {
-                popup.speed_moved(more.is_some());
                 clear_music_speed_remainder(remainder);
+            }
+        }
+        // Compare with the place itself: see draw_native_falling_controls.
+        for kind in PlaybackChildKind::ALL {
+            if music_child_item(kind) == item {
+                popup.reconcile_child_place(kind, places[index], more.is_some());
             }
         }
     }
     runtime.places = places;
     runtime.scope = Some((ctx.clone(), scope, fs_idx, ctx.viewport_id()));
-    runtime.speed_rect = layout.rects[Speed as usize];
+    for kind in PlaybackChildKind::ALL {
+        runtime.child_buttons[kind as usize] = layout.rects[music_child_item(kind) as usize];
+    }
     let painter = ui.painter_at(hud);
-    for item in MUSIC_FALLING {
+    let open_item = popup.child_kind().map(music_child_item);
+    for item in MUSIC_FALLING
+        .into_iter()
+        .filter(|item| Some(*item) != open_item)
+        .chain(
+            MUSIC_FALLING
+                .into_iter()
+                .filter(|item| Some(*item) == open_item),
+        )
+    {
         if let Some(rect) = layout.rects[item as usize] {
             actions.merge(draw_music_falling_control(
                 ui,
@@ -3228,16 +3281,30 @@ fn draw_music_overflow_controls(
                                         .show(ui, |ui| {
                                             let origin = ui.cursor().min;
                                             ui.set_min_size(panel.content_size);
-                                            for &(index, local) in &panel.items {
+                                            let open_index = popup
+                                                .child_kind()
+                                                .map(|kind| music_child_item(kind) as usize);
+                                            for &(index, local) in panel
+                                                .items
+                                                .iter()
+                                                .filter(|(index, _)| Some(*index) != open_index)
+                                                .chain(panel.items.iter().filter(|(index, _)| {
+                                                    Some(*index) == open_index
+                                                }))
+                                            {
                                                 let item = *MUSIC_FALLING
                                                     .iter()
                                                     .find(|item| **item as usize == index)
                                                     .unwrap();
                                                 let rect = local.translate(origin.to_vec2());
                                                 let visible = rect.intersect(ui.clip_rect());
-                                                if matches!(item, Speed) {
-                                                    runtime.speed_rect =
-                                                        visible.is_positive().then_some(visible);
+                                                for kind in PlaybackChildKind::ALL {
+                                                    if music_child_item(kind) == item {
+                                                        runtime.child_buttons[kind as usize] =
+                                                            visible
+                                                                .is_positive()
+                                                                .then_some(visible);
+                                                    }
                                                 }
                                                 if !visible.is_positive() && matches!(item, Volume)
                                                 {
@@ -3300,8 +3367,7 @@ fn draw_music_overflow_controls(
     } else {
         runtime.panel_rect = None;
     }
-    if !runtime
-        .speed_rect
+    if !runtime.child_buttons[PlaybackChildKind::Speed as usize]
         .is_some_and(|r| ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))))
     {
         clear_music_speed_remainder(remainder);
@@ -3312,11 +3378,23 @@ fn draw_music_overflow_controls(
             actions.vol_persist = true;
         }
     }
-    if runtime.places[Speed as usize].is_none() || runtime.speed_rect.is_none() {
-        popup.speed_moved(more.is_some());
+    for kind in PlaybackChildKind::ALL {
+        if runtime.places[music_child_item(kind) as usize].is_none()
+            || runtime.child_buttons[kind as usize].is_none()
+        {
+            popup.child_moved(kind, more.is_some());
+        }
     }
-    if !popup.speed_open() {
-        runtime.popup_rect = None;
+    if popup.child_kind().is_none() {
+        runtime.last_drawn_child_popup_rect = None;
+    }
+    if let Some(place) = previous_part
+        && *popup != PlaybackPopup::child(PlaybackChildKind::Part, place)
+    {
+        finish_part_popup_controls(
+            &ctx,
+            music_control_id(scope, fs_idx, Part, place).with("popup"),
+        );
     }
     if owned_popup_wheel || popup.is_open() {
         consume_music_popup_wheel(&ctx);
@@ -3324,6 +3402,23 @@ fn draw_music_overflow_controls(
 }
 
 impl App {
+    pub(crate) fn visible_music_playback_popup(&self) -> PlaybackPopup {
+        self.music_playback_popup.visible(
+            self.fullscreen_idx
+                .is_some_and(|idx| self.music_normalize_modal_active(idx)),
+        )
+    }
+
+    #[cfg(windows)]
+    fn suspend_music_playback_controls(&mut self) {
+        let mut retained = self.music_playback_popup;
+        retained.retain_during_modal();
+        let source = self.music_hud_runtime.source.clone();
+        self.close_music_playback_controls();
+        self.music_hud_runtime.source = source;
+        self.music_playback_popup = retained;
+    }
+
     pub(crate) fn close_music_playback_controls(&mut self) {
         self.music_playback_popup = PlaybackPopup::Closed;
         self.music_speed_wheel_remainder = WheelRemainder::None;
@@ -3391,18 +3486,21 @@ impl App {
             chrome.normalize_ui_state,
             crate::video::normalize_types::NormalizeUiState::Scanning
         ) {
-            self.close_music_playback_controls();
+            self.suspend_music_playback_controls();
         }
         if layout.rects[MusicHudItem::More as usize].is_none()
-            && self.music_playback_popup.overflow_open()
+            && self.visible_music_playback_popup().overflow_open()
         {
             self.music_playback_popup = PlaybackPopup::Closed;
         }
-        if self.music_playback_popup == PlaybackPopup::BarSpeed
-            && layout.rects[MusicHudItem::Speed as usize].is_none()
+        if let PlaybackPopup::Child {
+            kind,
+            place: MusicControlPlace::Bar,
+        } = self.visible_music_playback_popup()
+            && layout.rects[music_child_item(kind) as usize].is_none()
         {
             self.music_playback_popup
-                .speed_moved(layout.rects[MusicHudItem::More as usize].is_some());
+                .child_moved(kind, layout.rects[MusicHudItem::More as usize].is_some());
         }
         let panel = music_overflow_layout(&layout, hud, container);
         self.music_hud_runtime.frame = Some(MusicHudFrame {
@@ -3432,7 +3530,7 @@ impl App {
                 && !front_ui
                 && !self.music_bookmark_modal_open()
                 && !self.music_normalize_modal_active(frame.fs_idx)
-                && !self.music_playback_popup.is_open()
+                && !self.visible_music_playback_popup().is_open()
                 && !egui::Popup::is_any_open(ctx)
                 && !self
                     .music_vst_shell
@@ -3651,7 +3749,7 @@ fn draw_music_playback_row(
     let mut popup = if cached_popup.overflow_open() {
         cached_popup
     } else if *speed_popup_state {
-        PlaybackPopup::BarSpeed
+        PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar)
     } else {
         PlaybackPopup::Closed
     };
@@ -3679,7 +3777,7 @@ fn draw_music_playback_row(
         None,
     );
     if presentation == MusicHudPresentation::Interactive {
-        *speed_popup_state = popup.speed_open();
+        *speed_popup_state = popup.child_open(PlaybackChildKind::Speed);
         // Do not store a Context clone inside that same Context's temporary data.
         runtime.scope = None;
         ui.ctx()
@@ -3749,7 +3847,8 @@ fn draw_music_playback_row_with_popup(
     let vol_persist = false;
     let set_speed = None;
     let mut selected_audio_track = None;
-    let toggle_normalize = false;
+    let norm_action = None;
+    let part_action = None;
     let toggle_effects = false;
     let nav_file;
     let sc_play = keymap.first_chord_label(crate::keymap::KeyAction::VideoPlayPause);
@@ -3884,7 +3983,7 @@ fn draw_music_playback_row_with_popup(
         );
     }
     // 再生速度: 動画/音楽共有の speed ボタン + プリセット popup (Inc 5c-B2)。
-    // 左クリックで popup をトグル、右クリック / ダブルクリックで x1。動画と同じ 11
+    // 左クリックで popup をトグル、ダブルクリックで x1。動画と同じ 11
     // プリセット (`PLAYBACK_SPEED_CHOICES`) / ラベル形式 (`format_playback_speed`) に揃う。
     // 速度ボタン幅は動画 native HUD の speed_w (= btn_size * 1.55) に揃える (Inc 7 ③)。
 
@@ -3916,7 +4015,8 @@ fn draw_music_playback_row_with_popup(
         set_speed,
         selected_audio_track,
         nav_file,
-        toggle_normalize,
+        norm_action,
+        part_action,
         toggle_effects,
     };
     draw_music_overflow_controls(
@@ -3950,6 +4050,29 @@ fn draw_music_playback_row_with_popup(
                 runtime.places[item as usize]
                     .map(|place| music_control_id(scope, fs_idx, item, place))
             })
+            .chain(
+                [MusicControlPlace::Bar, MusicControlPlace::Panel].map(|place| {
+                    music_control_id(scope, fs_idx, MusicHudItem::Norm, place)
+                        .with("popup")
+                        .with("level")
+                }),
+            )
+            .chain(
+                [MusicControlPlace::Bar, MusicControlPlace::Panel]
+                    .into_iter()
+                    .flat_map(|place| {
+                        crate::video::native_presenter::overlay_draw::part_popup_control_ids(
+                            music_control_id(scope, fs_idx, MusicHudItem::Part, place)
+                                .with("popup"),
+                        )
+                    }),
+            )
+            .chain(
+                [MusicControlPlace::Bar, MusicControlPlace::Panel].map(|place| {
+                    music_placed_id(scope.with(("music_hud_speed_popup", fs_idx)), place)
+                        .with("fine_slider")
+                }),
+            )
             .chain(
                 layout.rects[MusicHudItem::More as usize]
                     .map(|_| scope.with(("music_hud_more", fs_idx))),
@@ -4019,7 +4142,8 @@ fn draw_music_falling_control(
     let mut vol_persist = false;
     let mut set_speed = None;
     let selected_audio_track = None;
-    let mut toggle_normalize = false;
+    let mut norm_action = None;
+    let mut part_action = None;
     let mut toggle_effects = false;
     let nav_file = None;
     let sc_seek_start = keymap.first_chord_label(crate::keymap::KeyAction::VideoSeekStart);
@@ -4294,6 +4418,70 @@ fn draw_music_falling_control(
             );
             toggle_effects = response.clicked();
         }
+        MusicHudItem::Part => {
+            let state = chrome.part_popup;
+            let scanning = chrome.normalize_ui_state.modal_active();
+            let before = popup.child_open(PlaybackChildKind::Part);
+            let mut open = before && interactive;
+            let response = ui.interact(
+                rect,
+                music_control_id(bar_scope, fs_idx, item, place),
+                button_sense,
+            );
+            draw_overlay_button_bg(
+                &painter,
+                rect,
+                response.hovered() && !scanning,
+                state.enabled && !scanning,
+            );
+            painter.text(
+                egui::pos2(rect.center().x, text_center_y),
+                egui::Align2::CENTER_CENTER,
+                "Part",
+                crate::ui_fonts::hud_text_font(11.0),
+                part_button_color(state, scanning),
+            );
+            if interactive && !scanning && response.clicked() {
+                open = !open;
+                if open {
+                    part_action = state.open_action();
+                }
+            }
+            let id = music_control_id(bar_scope, fs_idx, item, place).with("popup");
+            if open {
+                part_action = draw_part_popup(
+                    ui.ctx(),
+                    id,
+                    rect.center().x,
+                    hud_rect.left(),
+                    hud_rect.width(),
+                    hud_rect.top(),
+                    popup_top,
+                    state,
+                    false,
+                    true,
+                    &mut runtime.last_drawn_child_popup_rect,
+                )
+                .or(part_action);
+                if let Some(rect) = runtime.last_drawn_child_popup_rect {
+                    crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+                }
+            } else {
+                let _ = response.hover_tip_dark(
+                    state.button_tooltip(
+                        keymap
+                            .ui_chord_label(crate::keymap::KeyAction::VideoPartVolumeToggle)
+                            .as_deref(),
+                    ),
+                );
+                if before {
+                    finish_part_popup_controls(ui.ctx(), id);
+                }
+            }
+            if interactive {
+                popup.write_child(PlaybackChildKind::Part, before, open, place);
+            }
+        }
         MusicHudItem::Norm => {
             let norm_rect = rect;
             use crate::video::normalize_types::NormalizeUiState;
@@ -4305,26 +4493,13 @@ fn draw_music_falling_control(
                 NormalizeUiState::OnApplied { .. } | NormalizeUiState::ProvisionalApplied { .. }
             );
             let norm_unmeasured = matches!(norm_ui_state, NormalizeUiState::OnUnmeasured);
-            let norm_tooltip = match norm_ui_state {
-                NormalizeUiState::Off => "音量ノーマライズ (-14 LUFS)。クリックで ON".to_string(),
-                NormalizeUiState::OnApplied { gain_db } => {
-                    format!("音量ノーマライズ ON ({gain_db:+.1}dB / -14 LUFS)。クリックで OFF")
-                }
-                NormalizeUiState::ProvisionalApplied { gain_db } => {
-                    format!("音量ノーマライズ ON (仮の値 {gain_db:+.1}dB)。クリックで OFF")
-                }
-                NormalizeUiState::OnUnmeasured => {
-                    "音量ノーマライズ ON (未測定)。クリックで OFF".to_string()
-                }
-                NormalizeUiState::Scanning => "ノーマライズ中…".to_string(),
-            };
-            let norm_resp = ui
-                .interact(
-                    norm_rect,
-                    music_control_id(bar_scope, fs_idx, item, place),
-                    button_sense,
-                )
-                .hover_tip_dark(norm_tooltip);
+            let before = popup.child_open(PlaybackChildKind::Norm);
+            let mut open = before && interactive;
+            let norm_resp = ui.interact(
+                norm_rect,
+                music_control_id(bar_scope, fs_idx, item, place),
+                button_sense,
+            );
             draw_overlay_button_bg(
                 &painter,
                 norm_rect,
@@ -4351,8 +4526,41 @@ fn draw_music_falling_control(
                 crate::ui_fonts::hud_text_font(11.0),
                 norm_color,
             );
-            if !is_scanning && norm_resp.clicked() {
-                toggle_normalize = true;
+            if interactive && !is_scanning && norm_resp.clicked() {
+                open = !open;
+                if open && !chrome.norm_popup.enabled {
+                    norm_action = Some(crate::video::normalize_types::NormPopupAction::Enable);
+                }
+            }
+            if !open {
+                let shortcut =
+                    keymap.ui_chord_label(crate::keymap::KeyAction::VideoNormalizeToggle);
+                let _ = norm_resp.hover_tip_dark(
+                    chrome
+                        .norm_popup
+                        .button_tooltip(norm_ui_state, shortcut.as_deref()),
+                );
+            } else {
+                let id = music_control_id(bar_scope, fs_idx, item, place).with("popup");
+                norm_action = draw_norm_popup(
+                    ui.ctx(),
+                    id,
+                    norm_rect.center().x,
+                    hud_rect.left(),
+                    hud_rect.width(),
+                    hud_rect.top(),
+                    popup_top,
+                    chrome.norm_popup,
+                    false,
+                    &mut runtime.last_drawn_child_popup_rect,
+                )
+                .or(norm_action);
+                if let Some(rect) = runtime.last_drawn_child_popup_rect {
+                    crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+                }
+            }
+            if interactive {
+                popup.write_child(PlaybackChildKind::Norm, before, open, place);
             }
             if norm_unmeasured {
                 ui.ctx().request_repaint(); // blink アニメーション
@@ -4361,7 +4569,7 @@ fn draw_music_falling_control(
         MusicHudItem::Speed => {
             let spd_r = rect;
             let mut dummy_speed_popup = false;
-            let before = popup.speed_open();
+            let before = popup.child_open(PlaybackChildKind::Speed);
             let mut popup_bool = before;
             let speed_popup_open = if interactive {
                 &mut popup_bool
@@ -4411,16 +4619,23 @@ fn draw_music_falling_control(
                 .inner;
             set_speed = clicked_speed;
             if interactive {
-                let over_child = *speed_popup_open
-                    && speed_popup_rect.is_some_and(|r| {
-                        ui.ctx()
-                            .input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
-                    });
+                // In a low window any open child can cover this button. The
+                // open child is drawn last, so another one is still last frame's.
+                let child_rect = speed_popup_rect
+                    .or_else(|| popup.child_kind().and(runtime.last_drawn_child_popup_rect));
+                let over_child = child_rect.is_some_and(|r| {
+                    ui.ctx()
+                        .input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
+                });
                 if over_child {
                     clear_music_speed_remainder(remainder);
                 } else {
-                    let wheel_speed =
-                        music_speed_wheel(ui, rect, clicked_speed.unwrap_or(speed), remainder);
+                    let wheel_base = match clicked_speed {
+                        Some(crate::video::clock::PlaybackSpeedChange::Set(value)) => value,
+                        _ => speed,
+                    };
+                    let wheel_speed = music_speed_wheel(ui, rect, wheel_base, remainder)
+                        .map(crate::video::clock::PlaybackSpeedChange::Set);
                     if wheel_speed.is_some() {
                         ui.ctx().request_repaint();
                     }
@@ -4429,11 +4644,11 @@ fn draw_music_falling_control(
             }
             if let Some(rect) = speed_popup_rect {
                 crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+                runtime.last_drawn_child_popup_rect = Some(rect);
             }
             if interactive {
-                popup.write_speed(before, *speed_popup_open, place == MusicControlPlace::Panel);
+                popup.write_child(PlaybackChildKind::Speed, before, *speed_popup_open, place);
             }
-            runtime.popup_rect = speed_popup_rect;
         }
         MusicHudItem::Time => {
             let time_rect = rect;
@@ -4486,7 +4701,8 @@ fn draw_music_falling_control(
         set_speed,
         selected_audio_track,
         nav_file,
-        toggle_normalize,
+        norm_action,
+        part_action,
         toggle_effects,
     }
 }
@@ -4531,15 +4747,13 @@ fn draw_music_normalize_progress(
 
     // 中央パネル
     let panel_rect = music_normalize_panel_rect(rect, content_rect);
-    painter.rect_filled(
-        panel_rect,
-        10.0,
-        egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236),
+    crate::video::native_presenter::overlay_draw::paint_preparation_panel(
+        &painter, panel_rect, 236,
     );
     painter.text(
         egui::pos2(panel_rect.center().x, panel_rect.min.y + 22.0),
         egui::Align2::CENTER_CENTER,
-        "音量ノーマライズ中…",
+        progress.title(),
         egui::FontId::proportional(16.0),
         egui::Color32::from_rgb(238, 238, 238),
     );
@@ -4571,7 +4785,7 @@ fn draw_music_normalize_progress(
         painter.text(
             egui::pos2(panel_rect.center().x, bar_y + 18.0),
             egui::Align2::CENTER_CENTER,
-            format!("{:.0}%", frac * 100.0),
+            progress.progress_text(),
             egui::FontId::proportional(12.0),
             egui::Color32::from_gray(200),
         );
@@ -4627,6 +4841,8 @@ pub(crate) fn music_hud_snapshot_chrome() -> MusicChromeViewState {
         row_secs: 30.0,
         audio_effects: Default::default(),
         normalize_ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
+        norm_popup: Default::default(),
+        part_popup: Default::default(),
         bookmark_secs: vec![],
         bookmarks_loaded: false,
         show_row_stepper: false,
@@ -4702,7 +4918,7 @@ pub fn draw_music_bar_speed_snapshot_fixture(ui: &mut egui::Ui) {
         true,
         crate::video::AbRepeatState::Off,
         false,
-        PlaybackPopup::BarSpeed,
+        PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar),
     );
 }
 
@@ -4713,7 +4929,45 @@ pub fn draw_music_overflow_speed_snapshot_fixture(ui: &mut egui::Ui) {
         true,
         crate::video::AbRepeatState::Off,
         false,
-        PlaybackPopup::OverflowSpeed,
+        PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel),
+    );
+}
+
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn draw_music_norm_popup_snapshot_fixture(ui: &mut egui::Ui, overflow: bool) {
+    draw_music_playback_snapshot_with_popup(
+        ui,
+        true,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::child(
+            PlaybackChildKind::Norm,
+            if overflow {
+                MusicControlPlace::Panel
+            } else {
+                MusicControlPlace::Bar
+            },
+        ),
+    );
+}
+
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn draw_music_part_popup_snapshot_fixture(ui: &mut egui::Ui, overflow: bool) {
+    draw_music_playback_snapshot_with_popup(
+        ui,
+        true,
+        crate::video::AbRepeatState::Off,
+        false,
+        PlaybackPopup::child(
+            PlaybackChildKind::Part,
+            if overflow {
+                MusicControlPlace::Panel
+            } else {
+                MusicControlPlace::Bar
+            },
+        ),
     );
 }
 
@@ -4745,6 +4999,31 @@ fn draw_music_playback_snapshot_with_popup(
     chrome.playing = true;
     chrome.normalize_ui_state =
         crate::video::normalize_types::NormalizeUiState::OnApplied { gain_db: 0.0 };
+    if initial_popup.child_open(PlaybackChildKind::Norm) {
+        chrome.norm_popup = crate::video::normalize_types::NormPopupState {
+            enabled: true,
+            level: 70,
+            track: crate::video::normalize_types::NormTrackState::Range(15.6),
+        };
+    }
+    if initial_popup.child_open(PlaybackChildKind::Part) {
+        chrome.part_popup = crate::video::normalize_types::PartPopupState {
+            enabled: true,
+            availability: crate::stem_addon::PartAvailability::Available,
+            mode: crate::stem::StemMode::Four,
+            offered_modes: crate::app::stem_preparation::offered_stem_modes(),
+            other_availability: crate::stem_addon::PartAvailability::Available,
+            levels: [100, 60, 100, 35],
+            track: crate::video::normalize_types::PartTrackState::Ready,
+            states: [
+                crate::video::stem_source::StemPartState::Mute,
+                crate::video::stem_source::StemPartState::Normal,
+                crate::video::stem_source::StemPartState::Normal,
+                crate::video::stem_source::StemPartState::Normal,
+            ],
+            ..Default::default()
+        };
+    }
     let bar = egui::Rect::from_min_max(
         egui::pos2(hud.left() + 10.0, hud.top() + 7.0),
         egui::pos2(hud.right() - 10.0, hud.top() + 15.0),
@@ -4804,6 +5083,17 @@ fn music_hud_multitrack_fixture_rows() -> [crate::video::audio_track_ui::AudioTr
 
 #[cfg(windows)]
 pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_preparation_snapshot(ui, false);
+}
+
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn draw_music_part_progress_snapshot_fixture(ui: &mut egui::Ui) {
+    draw_music_preparation_snapshot(ui, true);
+}
+
+#[cfg(windows)]
+fn draw_music_preparation_snapshot(ui: &mut egui::Ui, stem: bool) {
     let rect = ui.max_rect();
     ui.set_min_size(rect.size());
     let hud = egui::Rect::from_min_max(
@@ -4838,6 +5128,8 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
             pts_processed_ms: 30_000,
             duration_ms: 120_000,
             indeterminate: false,
+            stem,
+            elapsed_secs: if stem { 12 } else { 0 },
         },
     );
     let _ = draw_music_file_navigation(ui, nav, 0, egui::Sense::click(), [None; 2], true);
@@ -5482,6 +5774,40 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn speed_fine_1438_music_labels_keep_nominal_width_and_placement() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut chrome = music_hud_snapshot_chrome();
+            chrome.normalize_ui_state = crate::video::normalize_types::NormalizeUiState::Off;
+            let rows = music_hud_multitrack_fixture_rows();
+            let baseline = measure_music_hud_row(ui, &chrome, &rows);
+            for index in 0..crate::video::clock::PLAYBACK_SPEED_FINE_STEPS {
+                chrome.playback_speed = crate::video::clock::playback_speed_fine_value(index);
+                let metrics = measure_music_hud_row(ui, &chrome, &rows);
+                assert_eq!(
+                    metrics.widths[MusicHudItem::Speed as usize],
+                    baseline.widths[MusicHudItem::Speed as usize]
+                );
+                for width in [360.0, 543.0, 885.0, 886.0, 1093.0, 1400.0] {
+                    let hud = egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, MUSIC_HUD_HEIGHT),
+                    );
+                    assert_eq!(
+                        music_hud_row_layout(hud, metrics.clone()).rects,
+                        music_hud_row_layout(hud, baseline.clone()).rects,
+                        "{} at {width}",
+                        chrome.playback_speed,
+                    );
+                }
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn music_hud_layout_all_modes_pack_every_width_with_real_font_metrics() {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -5552,8 +5878,8 @@ mod tests {
     fn music_hud_layout_wide_playback_keeps_released_pixel_positions() {
         use MusicHudItem::*;
         // With both A-B (left cluster) and FX (right cluster) the released row needs
-        // about 885.4pt (left end 342 + 8 + right cluster 535.4); narrower rows use the resolver.
-        for width in [900.0, 1200.0, 2000.0] {
+        // about 921.4pt with Part (left end 342 + 8 + right cluster 571.4).
+        for width in [936.0, 1200.0, 2000.0] {
             let hud =
                 egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, MUSIC_HUD_HEIGHT));
             let layout = music_hud_row_layout(
@@ -5574,10 +5900,11 @@ mod tests {
                 );
             }
             for (item, left, right) in [
-                (Time, 535.4, 403.4),
-                (Speed, 395.4, 352.0),
-                (Mute, 344.0, 316.0),
-                (Norm, 308.0, 280.0),
+                (Time, 571.4, 439.4),
+                (Speed, 431.4, 388.0),
+                (Mute, 380.0, 352.0),
+                (Norm, 344.0, 316.0),
+                (Part, 308.0, 280.0),
                 (Fx, 272.0, 244.0),
                 (Volume, 236.0, 92.0),
                 (Db, 84.0, 24.0),
@@ -5712,7 +6039,7 @@ mod tests {
         };
         for _ in 0..4 {
             run(
-                500.0,
+                560.0,
                 vec![],
                 &mut volume,
                 &mut popup,
@@ -5725,7 +6052,7 @@ mod tests {
         let pos = ctx.read_response(old).unwrap().rect.center();
         assert!(pos.is_finite());
         run(
-            500.0,
+            560.0,
             vec![egui::Event::PointerMoved(pos)],
             &mut volume,
             &mut popup,
@@ -5733,7 +6060,7 @@ mod tests {
             &mut remainder,
         );
         run(
-            500.0,
+            560.0,
             vec![egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -5753,7 +6080,7 @@ mod tests {
         );
         // Keep More and the panel open at both widths. Volume itself moves
         // Panel -> Bar -> Panel while the original press is still held.
-        for width in [620.0, 500.0, 620.0] {
+        for width in [620.0, 560.0, 620.0] {
             let actions = run(
                 width,
                 vec![],
@@ -5763,7 +6090,7 @@ mod tests {
                 &mut remainder,
             );
             assert!(actions.set_vol.is_none() && !actions.vol_persist);
-            let place = if width == 500.0 {
+            let place = if width == 560.0 {
                 MusicControlPlace::Panel
             } else {
                 MusicControlPlace::Bar
@@ -5826,7 +6153,8 @@ mod tests {
             );
         });
         crate::egui_output::discard_headless_output(output);
-        app.music_playback_popup = PlaybackPopup::OverflowSpeed;
+        app.music_playback_popup =
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel);
         app.music_speed_wheel_remainder = WheelRemainder::Speed(0.75);
         app.music_hud_last_volume_target = Some(0.5);
         let places = app.music_hud_runtime.places;
@@ -5848,7 +6176,10 @@ mod tests {
             );
         });
         crate::egui_output::discard_headless_output(output);
-        assert_eq!(app.music_playback_popup, PlaybackPopup::OverflowSpeed);
+        assert_eq!(
+            app.music_playback_popup,
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel)
+        );
         assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Speed(0.75));
         assert_eq!(app.music_hud_last_volume_target, Some(0.5));
         assert!(app.music_hud_runtime.places == places);
@@ -5870,7 +6201,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 120.0));
-            let mut popup = PlaybackPopup::BarSpeed;
+            let mut popup = PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar);
             let mut runtime = MusicHudRuntime::default();
             runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Bar);
             let mut volume = None;
@@ -6048,7 +6379,14 @@ mod tests {
             }
             run(events);
             drop(run);
-            assert_eq!(speed, if plain { Some(0.75) } else { None });
+            assert_eq!(
+                speed,
+                if plain {
+                    Some(crate::video::clock::PlaybackSpeedChange::Set(0.75))
+                } else {
+                    None
+                }
+            );
             // Advance the same real HUD without input; no queued speed delta may leak.
             let mut run_idle = || {
                 let output = ctx.run_ui(
@@ -6129,9 +6467,9 @@ mod tests {
         ] {
             for initial in [
                 PlaybackPopup::Closed,
-                PlaybackPopup::BarSpeed,
+                PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar),
                 PlaybackPopup::Overflow,
-                PlaybackPopup::OverflowSpeed,
+                PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel),
             ] {
                 let ctx = egui::Context::default();
                 crate::ui_fonts::configure_fonts(&ctx);
@@ -6143,8 +6481,8 @@ mod tests {
                 runtime.places[MusicHudItem::Volume as usize] = Some(MusicControlPlace::Bar);
                 runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Panel);
                 runtime.panel_rect = Some(rect);
-                runtime.popup_rect = Some(rect);
-                runtime.speed_rect = Some(rect);
+                runtime.last_drawn_child_popup_rect = Some(rect);
+                runtime.child_buttons[PlaybackChildKind::Speed as usize] = Some(rect);
                 runtime.scope = Some((
                     ctx.clone(),
                     egui::Id::unique("active_owner"),
@@ -6188,8 +6526,11 @@ mod tests {
                 assert_eq!(remainder, WheelRemainder::Speed(0.75));
                 assert!(runtime.places == places);
                 assert_eq!(runtime.panel_rect, Some(rect));
-                assert_eq!(runtime.popup_rect, Some(rect));
-                assert_eq!(runtime.speed_rect, Some(rect));
+                assert_eq!(runtime.last_drawn_child_popup_rect, Some(rect));
+                assert_eq!(
+                    runtime.child_buttons[PlaybackChildKind::Speed as usize],
+                    Some(rect)
+                );
                 assert_eq!(runtime.scope.as_ref().unwrap().2, 9);
             }
         }
@@ -6712,11 +7053,11 @@ mod tests {
         let metrics = metrics.unwrap();
         // Track selection is retained; every optional control follows this order.
         let order = [
-            Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
+            Part, Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
             PrevMarker, Start,
         ];
 
-        let mut previous = [true; 19];
+        let mut previous = [true; 20];
         let mut descending = Vec::new();
         for width in (1..=2000).rev() {
             let hud = egui::Rect::from_min_size(
@@ -6893,12 +7234,12 @@ mod playback_overflow_tests {
     use super::*;
 
     #[test]
-    fn playback_overflow_music_fx_first_drop_and_panel_click() {
+    fn stem_1406_part_music_first_drop_and_fx_panel_click() {
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let mut chrome = music_hud_snapshot_chrome();
         chrome.normalize_ui_state = crate::video::normalize_types::NormalizeUiState::Off;
-        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(876.0, 360.0));
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(912.0, 360.0));
         let hud = egui::Rect::from_min_max(egui::pos2(0.0, 360.0 - MUSIC_HUD_HEIGHT), full.max);
         let mut popup = PlaybackPopup::Closed;
         let mut runtime = MusicHudRuntime::default();
@@ -6936,7 +7277,7 @@ mod playback_overflow_tests {
                         .frame(egui::Frame::NONE)
                         .show(root, |ui| {
                             let metrics = measure_music_hud_row(ui, &chrome, &[]);
-                            // Without More, removing FX alone is sufficient at this width.
+                            // Without More, removing Part alone is sufficient at this width.
                             let nominal = metrics.widths.iter().flatten().sum::<f32>()
                                 + 8.0 * (metrics.widths.iter().flatten().count() - 1) as f32;
                             assert!(
@@ -6944,10 +7285,14 @@ mod playback_overflow_tests {
                                     && nominal - 36.0 <= hud.width() - 20.0
                             );
                             let layout = music_hud_row_layout(hud, metrics);
+                            assert!(layout.hidden.contains(&MusicHudItem::Part));
                             assert!(layout.hidden.contains(&MusicHudItem::Fx));
                             assert!(layout.hidden.iter().all(|i| matches!(
                                 i,
-                                MusicHudItem::Fx | MusicHudItem::Limiter | MusicHudItem::Db
+                                MusicHudItem::Part
+                                    | MusicHudItem::Fx
+                                    | MusicHudItem::Limiter
+                                    | MusicHudItem::Db
                             )));
                             more = layout.rects[MusicHudItem::More as usize].unwrap();
                             let panel = music_overflow_layout(&layout, hud, full).unwrap();
@@ -6996,30 +7341,246 @@ mod playback_overflow_tests {
     }
 
     #[test]
-    fn playback_overflow_music_legacy_boundary_885_886_and_fx_reservation() {
+    fn stem_1406_part_music_drag_finishes_on_close_modal_and_relocation() {
+        use crate::video::normalize_types::{NormalizeUiState, PartTrackState};
+        let mut failures = Vec::new();
+        for (width, place) in [
+            (1200.0, MusicControlPlace::Bar),
+            (360.0, MusicControlPlace::Panel),
+        ] {
+            for reason in ["source", "modal", "move", "mode"] {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut app = crate::app::setup_app_for_test();
+                    let ctx = egui::Context::default();
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    app.fullscreen_idx = Some(0);
+                    app.stem_setup.part_model_for_test(true);
+                    app.settings.audio_stem_enabled = true;
+                    app.sync_part_configuration();
+                    let player = crate::video::VideoPlayer::stem_ready_disconnected_for_test(
+                        std::path::PathBuf::from("stem-music-drag.flac"),
+                        app.stem_control.levels.clone(),
+                    );
+                    app.fs_cache.insert(
+                        0,
+                        FsCacheEntry::Video {
+                            player: Box::new(player),
+                            load_seq: 0,
+                        },
+                    );
+                    let run = |app: &mut App, width, events, modal| {
+                        let full =
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0));
+                        let output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(full),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                let hud = egui::Rect::from_min_max(
+                                    egui::pos2(full.left(), full.bottom() - MUSIC_HUD_HEIGHT),
+                                    full.max,
+                                );
+                                let mut chrome = music_hud_snapshot_chrome();
+                                chrome.normalize_ui_state = if modal {
+                                    NormalizeUiState::Scanning
+                                } else {
+                                    NormalizeUiState::Off
+                                };
+                                chrome.part_popup = app.part_popup_state(0);
+                                chrome.part_popup.track = PartTrackState::Ready;
+                                app.draw_music_bottom_hud(
+                                    ui,
+                                    hud,
+                                    0,
+                                    &chrome,
+                                    true,
+                                    if modal {
+                                        MusicHudPresentation::NormalizeScan
+                                    } else {
+                                        MusicHudPresentation::Interactive
+                                    },
+                                );
+                            },
+                        );
+                        crate::egui_output::discard_headless_output(output);
+                    };
+                    let pointer = |pos, pressed| {
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                pressed,
+                                button: egui::PointerButton::Primary,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]
+                    };
+                    app.music_playback_popup = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                    for _ in 0..4 {
+                        run(&mut app, width, vec![], false);
+                    }
+                    let scope = app.music_hud_runtime.scope.as_ref().unwrap().1;
+                    let part = usize::from(reason == "mode");
+                    let old_id = music_control_id(scope, 0, MusicHudItem::Part, place)
+                        .with("popup")
+                        .with(("level", crate::stem::StemMode::Vocals.index(), part));
+                    let slider = ctx.read_response(old_id).unwrap().rect;
+                    let pos = slider.center();
+                    run(&mut app, width, vec![egui::Event::PointerMoved(pos)], false);
+                    run(&mut app, width, pointer(pos, true), false);
+                    let before = app.settings.audio_stem_vocal_levels[part];
+                    run(
+                        &mut app,
+                        width,
+                        vec![egui::Event::PointerMoved(pos + egui::vec2(20.0, 0.0))],
+                        false,
+                    );
+                    assert_ne!(app.settings.audio_stem_vocal_levels[part], before);
+                    assert_eq!(ctx.dragged_id(), Some(old_id));
+                    let level = app.settings.audio_stem_vocal_levels[part];
+                    if reason == "mode" {
+                        use crate::stem::StemMode;
+                        app.stem_setup
+                            .part_model_kind_for_test(StemMode::Four, true);
+                        assert!(app.select_stem_mode(&ctx, StemMode::Four));
+                        let four_before = app.settings.audio_stem_four_levels;
+                        for _ in 0..4 {
+                            run(&mut app, width, vec![], false);
+                        }
+                        assert_ne!(ctx.dragged_id(), Some(old_id));
+                        // Coming back while still held must not revive the retired drag.
+                        for mode in [StemMode::Vocals, StemMode::Four] {
+                            assert!(app.select_stem_mode(&ctx, mode));
+                            for offset in [-20.0, 0.0, 20.0, -30.0] {
+                                let moved =
+                                    egui::Event::PointerMoved(pos + egui::vec2(offset, 0.0));
+                                run(&mut app, width, vec![moved], false);
+                                assert_ne!(ctx.dragged_id(), Some(old_id));
+                                assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                                assert_eq!(app.settings.audio_stem_four_levels, four_before);
+                            }
+                        }
+                        let new_id = music_control_id(scope, 0, MusicHudItem::Part, place)
+                            .with("popup")
+                            .with(("level", StemMode::Four.index(), part));
+                        let new_pos = ctx.read_response(new_id).unwrap().rect.center();
+                        run(
+                            &mut app,
+                            width,
+                            vec![egui::Event::PointerMoved(new_pos - egui::vec2(20.0, 0.0))],
+                            false,
+                        );
+                        run(&mut app, width, pointer(new_pos, false), false);
+                        assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                        assert_eq!(app.settings.audio_stem_four_levels, four_before);
+                        run(&mut app, width, pointer(new_pos, true), false);
+                        run(&mut app, width, pointer(new_pos, false), false);
+                        assert_ne!(app.settings.audio_stem_four_levels[part], four_before[part]);
+                        assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                        return;
+                    }
+                    match reason {
+                        "source" => {
+                            // A previously mounted source has been replaced by the no-source fixture.
+                            app.music_hud_runtime.source =
+                                Some(std::path::PathBuf::from("retired.flac"));
+                            run(&mut app, width, vec![], false);
+                        }
+                        "modal" => run(&mut app, width, vec![], true),
+                        "move" => run(
+                            &mut app,
+                            if width == 1200.0 { 360.0 } else { 1200.0 },
+                            vec![],
+                            false,
+                        ),
+                        _ => unreachable!(),
+                    }
+                    // The existing viewport owner may finish a queued press at the next pass.
+                    run(&mut app, width, vec![], reason == "modal");
+                    assert_ne!(ctx.dragged_id(), Some(old_id));
+                    app.music_playback_popup = PlaybackPopup::child(PlaybackChildKind::Part, place);
+                    for _ in 0..4 {
+                        run(&mut app, width, vec![], false);
+                    }
+                    run(
+                        &mut app,
+                        width,
+                        vec![egui::Event::PointerMoved(pos - egui::vec2(20.0, 0.0))],
+                        false,
+                    );
+                    assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                    run(&mut app, width, pointer(pos, false), false);
+                    assert_eq!(app.settings.audio_stem_vocal_levels[part], level);
+                }));
+                if let Err(error) = result {
+                    failures.push(format!(
+                        "{place:?} {reason}: {}",
+                        error
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| error.downcast_ref::<&str>().copied())
+                            .unwrap_or("panic")
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn stem_1406_part_music_width_matches_norm_and_falls_before_it() {
+        let metrics =
+            MusicHudRowMetrics::new("0:15 / 2:36".into(), 80.0, "0:15".into(), 32.0, false);
+        let mut part_falls_before_norm = false;
+        for width in 1..=1400 {
+            let hud = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width as f32, MUSIC_HUD_HEIGHT),
+            );
+            let layout = music_hud_row_layout(hud, metrics.clone());
+            match (
+                layout.rects[MusicHudItem::Norm as usize],
+                layout.rects[MusicHudItem::Part as usize],
+            ) {
+                (Some(norm), Some(part)) => {
+                    assert!((norm.width() - part.width()).abs() < 0.001);
+                    assert!(norm.right() <= part.left());
+                }
+                (Some(_), None) => part_falls_before_norm = true,
+                (None, Some(_)) => panic!("Norm fell before Part"),
+                (None, None) => {}
+            }
+        }
+        assert!(part_falls_before_norm);
+    }
+
+    #[test]
+    fn playback_overflow_music_legacy_boundary_921_922_and_fx_reservation() {
         use MusicHudItem::*;
         let metrics =
             MusicHudRowMetrics::new("0:15 / 2:36".into(), 80.0, "0:15".into(), 32.0, false);
         let hud = |width| {
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, MUSIC_HUD_HEIGHT))
         };
-        assert!(music_hud_legacy_playback_layout(hud(885.0), &metrics).is_none());
-        let wide = music_hud_row_layout(hud(886.0), metrics.clone());
+        assert!(music_hud_legacy_playback_layout(hud(921.0), &metrics).is_none());
+        let wide = music_hud_row_layout(hud(922.0), metrics.clone());
         assert_eq!(
             wide.rects,
-            music_hud_legacy_playback_layout(hud(886.0), &metrics)
+            music_hud_legacy_playback_layout(hud(922.0), &metrics)
                 .unwrap()
                 .rects
         );
         assert!(wide.hidden.is_empty() && wide.rects[More as usize].is_none());
-        let compact = music_hud_row_layout(hud(885.0), metrics.clone());
+        let compact = music_hud_row_layout(hud(921.0), metrics.clone());
         assert!(compact.hidden.is_empty() && compact.rects[More as usize].is_none());
         assert_eq!(compact.rects[Loop as usize].unwrap().left(), 82.0);
         assert_eq!(wide.rects[Loop as usize].unwrap().left(), 90.0);
-        let narrow = music_hud_row_layout(hud(876.0), metrics);
+        let narrow = music_hud_row_layout(hud(912.0), metrics);
         assert!(narrow.rects[More as usize].is_some());
         assert!(narrow.hidden.contains(&Fx));
-        // When more items fall, the panel still uses bar order: Norm, FX, Volume.
+        // When more items fall, the panel still uses bar order: Norm, Part, FX, Volume.
         let narrow = music_hud_row_layout(
             hud(360.0),
             MusicHudRowMetrics::new("0:15 / 2:36".into(), 80.0, "0:15".into(), 32.0, false),
@@ -7031,14 +7592,71 @@ mod playback_overflow_tests {
             .map(|(i, _)| i)
             .collect();
         let at = |item| indices.iter().position(|i| *i == item as usize).unwrap();
-        assert!(at(Norm) < at(Fx) && at(Fx) < at(Volume));
+        assert!(at(Norm) < at(Part) && at(Part) < at(Fx) && at(Fx) < at(Volume));
+    }
+
+    #[test]
+    fn stem_1406_part_music_preserves_previous_drop_boundaries() {
+        use MusicHudItem::*;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut failures = Vec::new();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let chrome = music_hud_snapshot_chrome();
+            let tracks = music_hud_multitrack_fixture_rows();
+            for rows in [&[][..], &tracks[..]] {
+                let metrics = measure_music_hud_row(ui, &chrome, rows);
+                let mut previous = metrics.clone();
+                previous.widths[Part as usize] = None;
+                previous.widths[Norm as usize] = Some(
+                    ui.painter()
+                        .layout_no_wrap(
+                            "Norm".into(),
+                            crate::ui_fonts::hud_text_font(11.0),
+                            egui::Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                        .max(28.0),
+                );
+                let layout = |width: i32, metrics| {
+                    music_hud_row_layout(
+                        egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width.max(1) as f32, MUSIC_HUD_HEIGHT),
+                        ),
+                        metrics,
+                    )
+                };
+                for width in 1..=2000 {
+                    let old = layout(width, previous.clone());
+                    let new = layout(width, metrics.clone());
+                    let narrower = layout(width - 36, previous.clone());
+                    for item in MUSIC_HUD_ITEMS {
+                        if !matches!(item, Part | More)
+                            && !old.hidden.contains(&item)
+                            && new.hidden.contains(&item)
+                            && (old.rects[More as usize].is_some()
+                                || new.rects[More as usize].is_none()
+                                || item != Fx
+                                || !narrower.hidden.contains(&item))
+                        {
+                            failures
+                                .push(format!("tracks={} width={width} item={item:?}", rows.len()));
+                        }
+                    }
+                }
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
     fn playback_overflow_music_more_legacy_and_reserved_width_sweep() {
         use MusicHudItem::*;
         let order = [
-            Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
+            Part, Fx, Limiter, Db, Speed, Norm, Continuous, AbRepeat, Loop, Volume, NextMarker,
             PrevMarker, Start,
         ];
         let metrics =
@@ -7048,7 +7666,7 @@ mod playback_overflow_tests {
             let core = 4.0 + usize::from(metrics.widths[Track as usize].is_some()) as f32;
             let gap = 8.0_f32.min(available / (core + 1.0));
             let mut slots = metrics.widths;
-            let total = |slots: &[Option<f32>; 19]| {
+            let total = |slots: &[Option<f32>; 20]| {
                 slots.iter().flatten().sum::<f32>()
                     + gap * slots.iter().flatten().count().saturating_sub(1) as f32
             };
@@ -7065,11 +7683,11 @@ mod playback_overflow_tests {
             if total(&slots) > available {
                 slots[Time as usize] = None;
             }
-            std::array::from_fn::<_, 19, _>(|i| {
+            std::array::from_fn::<_, 20, _>(|i| {
                 metrics.widths[i].is_some() && (slots[i].is_none() || i == Time as usize && short)
             })
         };
-        let mut previous = [false; 19];
+        let mut previous = [false; 20];
         for width in 1..=2000 {
             let hud = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -7106,7 +7724,7 @@ mod playback_overflow_tests {
                 assert_eq!(layout.rects, legacy.rects);
                 assert_eq!(layout.time_text, legacy.time_text);
             }
-            let actual = std::array::from_fn::<_, 19, _>(|i| {
+            let actual = std::array::from_fn::<_, 20, _>(|i| {
                 layout.hidden.iter().any(|item| *item as usize == i)
             });
             let max_shift = if layout.rects[More as usize].is_some() {
@@ -7177,7 +7795,8 @@ mod playback_overflow_tests {
             );
             crate::egui_output::discard_headless_output(output);
         }
-        app.music_playback_popup = PlaybackPopup::BarSpeed;
+        app.music_playback_popup =
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Bar);
         let output = ctx.run_ui(Default::default(), |ui| {
             let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 540.0));
             let hud = egui::Rect::from_min_size(
@@ -7188,7 +7807,8 @@ mod playback_overflow_tests {
             assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
         });
         crate::egui_output::discard_headless_output(output);
-        app.music_playback_popup = PlaybackPopup::OverflowSpeed;
+        app.music_playback_popup =
+            PlaybackPopup::child(PlaybackChildKind::Speed, MusicControlPlace::Panel);
         app.music_speed_wheel_remainder = WheelRemainder::Speed(0.75);
         app.music_hud_runtime.source = Some(std::path::PathBuf::from("old.flac"));
         let output = ctx.run_ui(Default::default(), |ui| {
@@ -7202,6 +7822,156 @@ mod playback_overflow_tests {
         crate::egui_output::discard_headless_output(output);
         assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
         assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::None);
+    }
+
+    #[test]
+    fn norm_secondary_1377_music_matches_speed_without_changing_normalize_or_popup() {
+        use crate::ring_shortcut::{RightDragContext, RightDragMode, ViewerShortRightClickAction};
+        use crate::ui_fullscreen::side_panel_secondary_input_tests::{
+            frame_with_seek_panel, right,
+        };
+
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+        let hud = egui::Rect::from_min_max(
+            egui::pos2(full.left(), full.bottom() - MUSIC_HUD_HEIGHT),
+            full.max,
+        );
+        for enabled in [false, true] {
+            for initial_popup in [
+                PlaybackPopup::Closed,
+                PlaybackPopup::child(PlaybackChildKind::Norm, MusicControlPlace::Bar),
+            ] {
+                for short_action in [
+                    ViewerShortRightClickAction::ContextMenu,
+                    ViewerShortRightClickAction::CloseFullscreen,
+                ] {
+                    let mut destinations = Vec::new();
+                    for item in [MusicHudItem::Norm, MusicHudItem::Speed] {
+                        let mut app = crate::app::setup_app_for_test();
+                        let path = app.tmp.path().join("1377.flac");
+                        app.items = vec![GridItem::Audio(path)];
+                        app.fullscreen_idx = Some(0);
+                        app.settings.audio_normalize_enabled = enabled;
+                        let boost_level = app.settings.audio_normalize_boost_level;
+                        assert!(!app.fullscreen_seek_overlay_allowed(0, false));
+                        app.music_playback_popup = initial_popup;
+                        app.settings.ring_shortcuts.set_right_drag_mode(
+                            RightDragContext::VideoFullscreen,
+                            RightDragMode::Disabled,
+                        );
+                        app.settings
+                            .ring_shortcuts
+                            .set_viewer_short_right_click_action(
+                                RightDragContext::VideoFullscreen,
+                                short_action.clone(),
+                            );
+                        let ctx = egui::Context::default();
+                        crate::ui_fonts::configure_fonts(&ctx);
+                        let mut pos = egui::Pos2::ZERO;
+                        let mut release_destination = None;
+                        for step in 0..6 {
+                            let events = match step {
+                                4 => vec![egui::Event::PointerMoved(pos), right(pos, true)],
+                                5 => vec![right(pos, false)],
+                                _ => Vec::new(),
+                            };
+                            let (facts, output) = frame_with_seek_panel(
+                                &mut app,
+                                &ctx,
+                                step as f64 / 60.0,
+                                events,
+                                full,
+                                hud,
+                                // Audio has no interactive still-image seek overlay.
+                                false,
+                                true,
+                                |app, ui| {
+                                    app.prepare_music_hud_for_wheel(ui, full, hud, 0);
+                                    let prepared = app.music_hud_runtime.frame.as_ref().unwrap();
+                                    pos = prepared.layout.rects[item as usize].unwrap().center();
+                                    let mut chrome = app.active_music_chrome_view_state(
+                                        0,
+                                        String::new(),
+                                        0.0,
+                                        0.0,
+                                        false,
+                                        false,
+                                    );
+                                    chrome.normalize_ui_state = if enabled {
+                                        crate::video::normalize_types::NormalizeUiState::OnApplied {
+                                            gain_db: -1.0,
+                                        }
+                                    } else {
+                                        crate::video::normalize_types::NormalizeUiState::Off
+                                    };
+                                    app.draw_music_bottom_hud(
+                                        ui,
+                                        hud,
+                                        0,
+                                        &chrome,
+                                        true,
+                                        MusicHudPresentation::Interactive,
+                                    );
+                                },
+                            );
+                            crate::egui_output::discard_headless_output(output);
+                            assert_eq!(app.settings.audio_normalize_enabled, enabled);
+                            assert_eq!(app.settings.audio_normalize_boost_level, boost_level);
+                            assert_eq!(app.music_playback_popup, initial_popup);
+                            if step == 5 {
+                                assert_eq!(facts.egui_click_at, Some(pos));
+                                release_destination = Some((
+                                    facts.short_tap_at == Some(pos),
+                                    facts.close_requested,
+                                    facts.continued,
+                                    app.fs_context_menu_idx == Some(0),
+                                ));
+                            }
+                        }
+                        destinations.push(release_destination.unwrap());
+                    }
+                    assert_eq!(destinations[0], destinations[1]);
+                    let expected = match short_action {
+                        ViewerShortRightClickAction::ContextMenu => (true, false, true, true),
+                        ViewerShortRightClickAction::CloseFullscreen => (true, true, false, false),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(destinations[0], expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn norm_popup_1377_suspended_music_child_does_not_follow_source_change() {
+        let mut app = crate::app::setup_app_for_test();
+        let old = std::path::PathBuf::from("old.flac");
+        let new = std::path::PathBuf::from("new.flac");
+        app.items = vec![GridItem::Audio(old.clone()), GridItem::Audio(new)];
+        app.fullscreen_idx = Some(0);
+        app.music_hud_runtime.source = Some(old);
+        for place in [MusicControlPlace::Bar, MusicControlPlace::Panel] {
+            app.fullscreen_idx = Some(0);
+            app.music_hud_runtime.source = app.fs_music_source_for_idx(0);
+            app.music_playback_popup = PlaybackPopup::child(PlaybackChildKind::Norm, place);
+            app.suspend_music_playback_controls();
+            assert_eq!(
+                app.music_playback_popup,
+                PlaybackPopup::child(PlaybackChildKind::Norm, place)
+            );
+            app.fullscreen_idx = Some(1);
+            let ctx = egui::Context::default();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let full = ui.max_rect();
+                let hud = egui::Rect::from_min_max(
+                    egui::pos2(full.left(), full.bottom() - MUSIC_HUD_HEIGHT),
+                    full.max,
+                );
+                app.prepare_music_hud_for_wheel(ui, full, hud, 1);
+            });
+            crate::egui_output::discard_headless_output(output);
+            assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
+        }
     }
 
     #[test]
@@ -7328,7 +8098,7 @@ fn left_panel_lock_music_normalize_box_uses_content_rect_only() {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(r)
-                    if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236) =>
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(34, 34, 40, 236) =>
                 {
                     Some(r.rect)
                 }
@@ -7584,7 +8354,12 @@ mod seekbar_wheel_music_tests {
                     match case {
                         2 => frame.pass = u64::MAX,
                         3 => frame.viewport = egui::ViewportId::from_hash_of("other_music_window"),
-                        4 => app.music_playback_popup = PlaybackPopup::BarSpeed,
+                        4 => {
+                            app.music_playback_popup = PlaybackPopup::child(
+                                PlaybackChildKind::Speed,
+                                MusicControlPlace::Bar,
+                            )
+                        }
                         5 => app.music_playback_popup = PlaybackPopup::Overflow,
                         _ => {}
                     }

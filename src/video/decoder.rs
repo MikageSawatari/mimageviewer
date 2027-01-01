@@ -18,6 +18,7 @@
 //! 2 系・4 系では `ChannelLayout` 周りの API が変わっているので、
 //! `cargo check` で型エラーが出たらそこを最初に疑うこと。
 
+use super::audio_resample_timeline::AudioResampleTimeline;
 use super::media_timeline::MediaTimeline;
 use ffmpeg_the_third as ffmpeg;
 
@@ -637,7 +638,9 @@ pub(crate) fn video_frame_timestamp(frame: &ffmpeg_the_third::util::frame::Video
     frame_best_effort_timestamp(raw).or_else(|| frame.pts())
 }
 
-fn audio_frame_timestamp(frame: &ffmpeg_the_third::util::frame::audio::Audio) -> Option<i64> {
+pub(crate) fn audio_frame_timestamp(
+    frame: &ffmpeg_the_third::util::frame::audio::Audio,
+) -> Option<i64> {
     // SAFETY: ffmpeg-the-third exposes the raw AVFrame pointer through an
     // unsafe method; the frame is borrowed and alive for this call.
     let raw = unsafe { frame.as_ptr() };
@@ -1950,16 +1953,63 @@ fn recv_audio_decode_input_with_output(
     audio_ctl_rx: &Receiver<AudioControlMsg>,
     audio_pkt_rx: &Receiver<AudioPacketMsg>,
     clock: &AvClock,
+    held: &mut Option<AudioPacketMsg>,
 ) -> Option<AudioDecodeInput> {
     let end = clock
         .audio_output_request
         .get()
         .map(|r| r.lane_end())
         .unwrap_or_else(crossbeam_channel::never);
+    recv_audio_decode_input_inner(
+        audio_ctl_rx,
+        audio_pkt_rx,
+        &end,
+        held,
+        #[cfg(test)]
+        || {},
+    )
+}
+
+fn recv_audio_decode_input_inner(
+    audio_ctl_rx: &Receiver<AudioControlMsg>,
+    audio_pkt_rx: &Receiver<AudioPacketMsg>,
+    end: &Receiver<()>,
+    held: &mut Option<AudioPacketMsg>,
+    #[cfg(test)] after_packet: impl FnOnce(),
+) -> Option<AudioDecodeInput> {
+    // The output lane ending has the same priority as in the blocking select.
+    if !matches!(end.try_recv(), Err(TryRecvError::Empty)) {
+        return None;
+    }
+    match audio_ctl_rx.try_recv() {
+        Ok(msg) => return Some(AudioDecodeInput::Control(msg)),
+        Err(TryRecvError::Empty) => {}
+        // A packet already removed from its channel still belongs to this worker.
+        Err(TryRecvError::Disconnected) => return held.take().map(AudioDecodeInput::Packet),
+    }
+
+    if let Some(packet) = held.take() {
+        return Some(AudioDecodeInput::Packet(packet));
+    }
+
     crossbeam_channel::select_biased! {
         recv(end) -> _ => None,
         recv(audio_ctl_rx) -> msg => msg.ok().map(AudioDecodeInput::Control),
-        recv(audio_pkt_rx) -> msg => msg.ok().map(AudioDecodeInput::Packet),
+        recv(audio_pkt_rx) -> msg => {
+            let packet = msg.ok()?;
+            #[cfg(test)]
+            after_packet();
+            // select_biased checks the channels separately. Demux sends Flush
+            // before packets/Eof of that generation, so recheck control after
+            // receiving the packet and hold it while pending Flushes run.
+            match audio_ctl_rx.try_recv() {
+                Ok(control) => {
+                    *held = Some(packet);
+                    Some(AudioDecodeInput::Control(control))
+                }
+                Err(_) => Some(AudioDecodeInput::Packet(packet)),
+            }
+        },
     }
 }
 
@@ -1967,17 +2017,15 @@ fn recv_audio_decode_input_with_output(
 fn recv_audio_decode_input(
     audio_ctl_rx: &Receiver<AudioControlMsg>,
     audio_pkt_rx: &Receiver<AudioPacketMsg>,
+    held: &mut Option<AudioPacketMsg>,
 ) -> Option<AudioDecodeInput> {
-    match audio_ctl_rx.try_recv() {
-        Ok(msg) => return Some(AudioDecodeInput::Control(msg)),
-        Err(TryRecvError::Empty) => {}
-        Err(TryRecvError::Disconnected) => return None,
-    }
-
-    crossbeam_channel::select_biased! {
-        recv(audio_ctl_rx) -> msg => msg.ok().map(AudioDecodeInput::Control),
-        recv(audio_pkt_rx) -> msg => msg.ok().map(AudioDecodeInput::Packet),
-    }
+    recv_audio_decode_input_inner(
+        audio_ctl_rx,
+        audio_pkt_rx,
+        &crossbeam_channel::never(),
+        held,
+        || {},
+    )
 }
 
 /// 1 動画フレーム。CPU readback (旧経路) と GPU 共有テクスチャ (新経路) の二択。
@@ -6634,6 +6682,7 @@ fn run_audio_decode(
     // delay cannot leak into a new seek or create gaps between output frames.
     let mut resample_timeline = AudioResampleTimeline::default();
     log_audio_resample_boundary("open", &setup, current_seek_serial, &resample_timeline, 0);
+    let mut held = None;
     let mut pause_park_last_log: Option<std::time::Instant> = None;
 
     'outer: loop {
@@ -6708,7 +6757,12 @@ fn run_audio_decode(
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let msg = match recv_audio_decode_input_with_output(&audio_ctl_rx, &audio_pkt_rx, &clock) {
+        let msg = match recv_audio_decode_input_with_output(
+            &audio_ctl_rx,
+            &audio_pkt_rx,
+            &clock,
+            &mut held,
+        ) {
             Some(m) => m,
             // demux 側が exit (= run_decoder 終了 / cancel) → channel sender drop →
             // 自スレッドも exit。
@@ -6925,77 +6979,6 @@ fn resample_output_buffer_samples(
 ) -> usize {
     let rate_converted = (in_samples * out_rate as u64).div_ceil(in_rate as u64);
     (rate_converted + delay_out_samples + safety) as usize
-}
-
-/// One worker-owned sample timeline. Input timestamps describe decoded input,
-/// while output timestamps describe samples already released by swr.
-#[derive(Default)]
-struct AudioResampleTimeline(Option<AudioResamplePosition>);
-
-struct AudioResamplePosition {
-    expected_input_end: f64,
-    next_output: f64,
-}
-
-#[derive(Clone, Copy)]
-struct AudioInputTiming {
-    pts_secs: f64,
-    synthesized: bool,
-    discontinuity: bool,
-}
-
-impl AudioResampleTimeline {
-    fn input_timing(&self, raw: Option<f64>, timestamp_quantum_secs: f64) -> AudioInputTiming {
-        let Some(position) = self.0.as_ref() else {
-            return AudioInputTiming {
-                pts_secs: raw.unwrap_or(0.0),
-                synthesized: raw.is_none(),
-                discontinuity: false,
-            };
-        };
-        // Container timestamps may round each frame to a declared time-base tick.
-        // This tolerance comes from that precision, not an arbitrary wall-time guard.
-        let quantum = timestamp_quantum_secs.abs();
-        let tolerance = quantum + f64::EPSILON * position.expected_input_end.abs().max(1.0) * 4.0;
-        match raw {
-            Some(pts) if pts > position.expected_input_end + tolerance => AudioInputTiming {
-                pts_secs: pts,
-                synthesized: false,
-                discontinuity: true,
-            },
-            Some(pts) if pts >= position.expected_input_end - tolerance => AudioInputTiming {
-                pts_secs: position.expected_input_end,
-                synthesized: false,
-                discontinuity: false,
-            },
-            // WMA Pro can repeat zero timestamps after its first valid frame.
-            _ => AudioInputTiming {
-                pts_secs: position.expected_input_end,
-                synthesized: true,
-                discontinuity: false,
-            },
-        }
-    }
-
-    fn accept_input(&mut self, timing: AudioInputTiming, frames: usize, input_rate: u32) {
-        let position = self.0.get_or_insert(AudioResamplePosition {
-            expected_input_end: timing.pts_secs,
-            next_output: timing.pts_secs,
-        });
-        position.expected_input_end = timing.pts_secs + frames as f64 / input_rate as f64;
-    }
-
-    fn output_pts(&self) -> Option<f64> {
-        self.0.as_ref().map(|position| position.next_output)
-    }
-
-    fn advance_output(&mut self, frames: usize, output_rate: u32) {
-        let position = self
-            .0
-            .as_mut()
-            .expect("output follows accepted audio input");
-        position.next_output += frames as f64 / output_rate as f64;
-    }
 }
 
 fn reset_audio_resampler(setup: &mut AudioSetup) -> Result<(), ffmpeg_the_third::Error> {
@@ -7567,7 +7550,7 @@ fn emit_audio_samples(
     true
 }
 
-fn normalize_audio_input_layout(
+pub(crate) fn normalize_audio_input_layout(
     layout: ffmpeg_the_third::ChannelLayout<'_>,
 ) -> (ffmpeg_the_third::ChannelLayout<'static>, bool) {
     // ffmpeg-the-third の `ResampleContext::get2` は入力レイアウトに対して
@@ -7635,14 +7618,14 @@ struct DownmixEntry {
 }
 
 #[derive(Clone, Debug)]
-struct FastDownmixToStereo {
+pub(crate) struct FastDownmixToStereo {
     channels: usize,
     format: ffmpeg_the_third::format::sample::Sample,
     entries: Vec<DownmixEntry>,
 }
 
 impl FastDownmixToStereo {
-    fn new(
+    pub(crate) fn new(
         input_format: ffmpeg_the_third::format::sample::Sample,
         input_layout: &ffmpeg_the_third::ChannelLayout<'_>,
         input_rate: u32,
@@ -7753,7 +7736,10 @@ impl FastDownmixToStereo {
         }
     }
 
-    fn run(&self, frame: &ffmpeg_the_third::util::frame::audio::Audio) -> Option<Vec<f32>> {
+    pub(crate) fn run(
+        &self,
+        frame: &ffmpeg_the_third::util::frame::audio::Audio,
+    ) -> Option<Vec<f32>> {
         // setup 時の channels/format を前提に raw pointer を読む (mix_packed の
         // i*self.channels stride, sample_at の型解釈)。途中で layout / sample format が
         // 変わったフレーム (adaptive / broadcast / 連結 AAC・AC-3・E-AC-3 等) が来ると
@@ -9668,7 +9654,7 @@ mod audio_tail_seek_fixture_tests {
                     // This test isolates decoder output. Its consumer acknowledges source
                     // progress directly instead of opening an audio device or presenter.
                     self.clock
-                        .set_audio_pts_jump(frame.pts_secs + frame.duration_secs);
+                        .set_audio_pts_jump(frame.pts_secs + frame.duration_secs, 1.0);
                     samples.extend(frame.samples);
                 }
                 if self.clock.audio_decoded_eos(serial) && self.handles.audio_rx.is_empty() {
@@ -9725,52 +9711,54 @@ mod audio_tail_seek_fixture_tests {
         }
     }
 
-    #[test]
-    fn audio_resample_forward_gap_drains_old_tail_before_reanchoring() {
-        fn convert(chunks: &[(i64, Vec<i16>)]) -> Vec<super::AudioFrame> {
-            use ffmpeg_the_third::format::sample::{Sample, Type as SampleType};
-            use ffmpeg_the_third::util::frame::audio::Audio;
-            ffmpeg_the_third::init().unwrap();
-            let path =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tail/tail4ms.wav");
-            let input = ffmpeg_the_third::format::input(&path).unwrap();
-            let mut setup =
-                super::build_audio_setup(&input, 0, 44_100, MediaTimeline::from_input(&input))
-                    .unwrap();
-            let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
-            clock.set_playing(true);
-            let state = AtomicU8::new(state_code::PLAYING);
-            let cancel = AtomicBool::new(false);
-            let (tx, rx) = bounded(32);
-            let mut timeline = AudioResampleTimeline::default();
-            let mut trim = None;
-            for (pts, samples) in chunks {
-                let mut frame = Audio::empty();
-                unsafe {
-                    frame.alloc(
-                        Sample::I16(SampleType::Packed),
-                        samples.len() / 2,
-                        ffmpeg_the_third::ChannelLayoutMask::STEREO,
-                    );
-                    frame.set_rate(48_000);
-                    (*frame.as_mut_ptr()).pts = *pts;
-                    let data = (*frame.as_mut_ptr()).data[0] as *mut i16;
-                    std::slice::from_raw_parts_mut(data, samples.len()).copy_from_slice(samples);
-                }
-                assert!(super::emit_audio_frame(
-                    &mut setup,
-                    &mut frame,
-                    &mut trim,
-                    0,
-                    None,
-                    None,
-                    &mut timeline,
-                    &clock,
-                    &tx,
-                    &state,
-                    &cancel
-                ));
+    fn audio_resample_frames_for_test(
+        chunks: &[(i64, Vec<i16>)],
+        output_rate: u32,
+        drain_at_end: bool,
+    ) -> Vec<super::AudioFrame> {
+        use ffmpeg_the_third::format::sample::{Sample, Type as SampleType};
+        use ffmpeg_the_third::util::frame::audio::Audio;
+        ffmpeg_the_third::init().unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tail/tail4ms.wav");
+        let input = ffmpeg_the_third::format::input(&path).unwrap();
+        let mut setup =
+            super::build_audio_setup(&input, 0, output_rate, MediaTimeline::from_input(&input))
+                .unwrap();
+        let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+        clock.set_playing(true);
+        let state = AtomicU8::new(state_code::PLAYING);
+        let cancel = AtomicBool::new(false);
+        let (tx, rx) = bounded(32);
+        let mut timeline = AudioResampleTimeline::default();
+        let mut trim = None;
+        for (pts, samples) in chunks {
+            let mut frame = Audio::empty();
+            unsafe {
+                frame.alloc(
+                    Sample::I16(SampleType::Packed),
+                    samples.len() / 2,
+                    ffmpeg_the_third::ChannelLayoutMask::STEREO,
+                );
+                frame.set_rate(48_000);
+                (*frame.as_mut_ptr()).pts = *pts;
+                let data = (*frame.as_mut_ptr()).data[0] as *mut i16;
+                std::slice::from_raw_parts_mut(data, samples.len()).copy_from_slice(samples);
             }
+            assert!(super::emit_audio_frame(
+                &mut setup,
+                &mut frame,
+                &mut trim,
+                0,
+                None,
+                None,
+                &mut timeline,
+                &clock,
+                &tx,
+                &state,
+                &cancel
+            ));
+        }
+        if drain_at_end {
             assert!(super::drain_audio_resampler(
                 &mut setup,
                 &mut timeline,
@@ -9783,8 +9771,12 @@ mod audio_tail_seek_fixture_tests {
                 &cancel,
                 "test_eos"
             ));
-            rx.try_iter().collect()
         }
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn audio_resample_forward_gap_drains_old_tail_before_reanchoring() {
         let burst: Vec<i16> = (0..192)
             .flat_map(|index| {
                 let sample =
@@ -9792,8 +9784,12 @@ mod audio_tail_seek_fixture_tests {
                 [sample, sample]
             })
             .collect();
-        let fresh = convert(&[(0, burst.clone())]);
-        let gapped = convert(&[(0, burst), (48_000, vec![0; 4800 * 2])]);
+        let fresh = audio_resample_frames_for_test(&[(0, burst.clone())], 44_100, true);
+        let gapped = audio_resample_frames_for_test(
+            &[(0, burst), (48_000, vec![0; 4800 * 2])],
+            44_100,
+            true,
+        );
         let reference: Vec<f32> = fresh
             .iter()
             .flat_map(|frame| frame.samples.iter().copied())
@@ -9828,6 +9824,54 @@ mod audio_tail_seek_fixture_tests {
         }
         assert_eq!(new_frames, 4410);
         assert!((new_end - 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn short_head_audio_1377_decoded_forward_gap_pump_ready_before_eof() {
+        use crate::video::audio::ShortHeadAudioPumpForTest;
+        use crate::video::engine::{EngineEvent, state::AudioEvent};
+        // Use the real decoder emission/resampler path at equal rates. The PCM
+        // input frames have a genuine 10ms gap, with no final resampler drain.
+        let frames = audio_resample_frames_for_test(
+            &[(0, vec![8192; 96 * 2]), (576, vec![8192; 4848 * 2])],
+            48_000,
+            false,
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|f| f.pts_secs < 0.012 - 1e-9)
+                .map(|f| f.samples.len() / 2)
+                .sum::<usize>(),
+            96
+        );
+        assert_eq!(
+            frames.iter().map(|f| f.samples.len() / 2).sum::<usize>(),
+            4944
+        );
+        assert!(frames.iter().any(|f| (f.pts_secs - 0.012).abs() < 1e-9));
+
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        let (tx, rx) = bounded(32);
+        let (event_tx, event_rx) = bounded(16);
+        let pump = ShortHeadAudioPumpForTest::start(
+            rx,
+            clock.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(state_code::LOADING)),
+            EngineEventSender::new(event_tx, Arc::new(VideoUiWake::default())),
+        );
+        for frame in frames {
+            tx.send(frame).unwrap();
+        }
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            EngineEvent::Audio(AudioEvent::BufferReady { epoch: 0, .. })
+        ));
+        assert!(!clock.is_demux_exhausted());
+        assert!(!clock.audio_decoded_eos(0));
+        pump.finish();
+        drop(tx);
     }
 
     #[test]
@@ -10318,7 +10362,8 @@ pub(in crate::video) mod audio_track_fixture_tests {
         let (_control, controls) = bounded(1);
         let (_packet, packets) = bounded(1);
         let worker = std::thread::spawn(move || {
-            super::recv_audio_decode_input_with_output(&controls, &packets, &clock).is_none()
+            super::recv_audio_decode_input_with_output(&controls, &packets, &clock, &mut None)
+                .is_none()
         });
         output.lost(crate::video::audio_device::OutputFailure::DeviceLost(
             "removed".into(),
@@ -11981,6 +12026,150 @@ pub(in crate::video) mod audio_track_fixture_tests {
         cancel.store(true, Ordering::Release);
     }
 
+    #[test]
+    fn short_head_audio_1377_decoder_pump_actor_ready_before_demux_eof() {
+        use crate::video::audio::ShortHeadAudioPumpForTest;
+        use std::time::Instant;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let seek_serial = Arc::new(AtomicU64::new(0));
+        let clock = Arc::new(AvClock::new(1.0, Arc::clone(&seek_serial)));
+        let mut actor = EngineActor::new(OpenOptions::default(), seek_serial, Arc::clone(&clock));
+        actor.begin_loading();
+
+        std::thread::scope(|scope| {
+            // Cancel before the scope joins even if setup or an assertion fails.
+            struct CancelOnDrop(Arc<AtomicBool>);
+            impl Drop for CancelOnDrop {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let stop = CancelOnDrop(Arc::clone(&cancel));
+
+            // Match spawn_with_initial_audio_track's channel capacities, but own
+            // the demux JoinHandle here. run_decoder joins its two decode lanes.
+            let (video_tx, video_rx) = bounded::<super::VideoFrame>(8);
+            let (audio_tx, audio_rx) = bounded::<super::AudioFrame>(32);
+            let (info_tx, info_rx) = bounded(1);
+            let (selection_tx, _selection_rx) = bounded(1);
+            let (_video_tap, video_tap_producer) = super::video_tap_channel();
+            let (event_tx, event_rx) = bounded(64);
+            let events = EngineEventSender::new(event_tx, Arc::new(VideoUiWake::default()));
+            let decoder_clock = Arc::clone(&clock);
+            let decoder_cancel = Arc::clone(&cancel);
+            let decoder_state = actor.published_state_handle();
+            let decoder_events = events.clone();
+            let decoder = scope.spawn(move || {
+                super::run_decoder(
+                    fixture_path("head-audio.mkv"),
+                    decoder_clock,
+                    decoder_cancel,
+                    48_000,
+                    false,
+                    Arc::new(crate::video::DeinterlaceControl::new(
+                        crate::settings::VideoDeinterlaceMode::Off,
+                    )),
+                    #[cfg(windows)]
+                    None,
+                    decoder_state,
+                    decoder_events,
+                    video_tx,
+                    video_tap_producer,
+                    audio_tx,
+                    info_tx,
+                    selection_tx,
+                    Arc::new(AtomicU64::new(0)),
+                    Arc::new(super::VideoDynamicState::default()),
+                    crate::video::avio_progress::PreparingProgress::new(),
+                    None,
+                );
+            });
+            let pump = ShortHeadAudioPumpForTest::start(
+                audio_rx,
+                Arc::clone(&clock),
+                Arc::clone(&cancel),
+                actor.published_state_handle(),
+                events,
+            );
+
+            let info = info_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert!(info.has_audio && info.has_video);
+            assert!((info.duration_secs - 60.0).abs() < 0.01);
+            actor.handle_decoder_event(DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: info.duration_secs,
+                has_audio: info.has_audio,
+                has_video: info.has_video,
+            });
+            assert!(actor.readiness_snapshot().audio_required);
+
+            // Simulate presenting the first frame. Keep the receiver connected
+            // but never consume a second frame or any audio output.
+            let first = video_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("first video frame");
+            assert_eq!(first.seek_serial, 0);
+            assert!(first.pts_secs.abs() < 0.001);
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                epoch: 0,
+                pts: first.pts_secs,
+            });
+            assert_eq!(actor.published_state_code(), state_code::BUFFERING);
+
+            let event = event_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("real pump must publish BufferReady for the short head before demux EOF");
+            let ready = match event {
+                EngineEvent::Audio(ready @ AudioEvent::BufferReady { epoch: 0, .. }) => ready,
+                other => panic!("expected real pump BufferReady, got {other:?}"),
+            };
+            assert!(!clock.is_demux_exhausted());
+            actor.handle_audio_event(ready);
+            assert_eq!(actor.published_state_code(), state_code::PLAYING);
+            assert!(!clock.is_demux_exhausted());
+
+            // 1,800 video packets are much more than the 32-packet lane and
+            // eight decoded-frame slots. With only the first frame consumed,
+            // verify the lane actually fills and EOF stays withheld over time.
+            let assert_before_eof = || {
+                assert!(
+                    !clock.is_demux_exhausted(),
+                    "demux reached EOF despite video backpressure"
+                );
+                assert!(!clock.decode_failed());
+                assert!(!clock.audio_worker_exited());
+                assert!(!clock.audio_decoded_eos(0));
+                assert!(!clock.audio_tail_complete());
+            };
+            let fill_deadline = Instant::now() + Duration::from_secs(3);
+            while !video_rx.is_full() {
+                assert_before_eof();
+                assert!(
+                    Instant::now() < fill_deadline,
+                    "test did not fill the decoded-video queue"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let deadline = Instant::now() + Duration::from_millis(600);
+            loop {
+                assert_before_eof();
+                assert!(video_rx.is_full());
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+
+            drop(stop);
+            pump.finish();
+            decoder.join().unwrap();
+        });
+    }
+
     fn assert_audio_only_loss_fails_actor(seek_before_closure: bool, full_event_lane: bool) {
         let cancel = Arc::new(AtomicBool::new(false));
         let seek_serial = Arc::new(AtomicU64::new(0));
@@ -12269,7 +12458,8 @@ mod demux_serial_tests {
             .unwrap();
         clock.request_seek(1.0);
         ctl_tx.send(audio_flush(1, Some(1.0))).unwrap();
-        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx).unwrap();
+        let mut held = None;
+        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held).unwrap();
         let AudioDecodeInput::Control(AudioControlMsg::Flush {
             serial: decoder_serial,
             ..
@@ -12277,13 +12467,161 @@ mod demux_serial_tests {
         else {
             panic!("control must have priority")
         };
-        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx).unwrap();
+        let input = recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held).unwrap();
         let AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial }) = input else {
             panic!("queued EOS")
         };
         assert!(!packet_matches_seek(serial, decoder_serial, &clock));
         clock.note_audio_decoded_eos(serial);
         assert!(!clock.audio_decoded_eos(1));
+    }
+
+    // The hook runs after the packet branch of select has won. This places
+    // Flush in the control queue at exactly the receiver-visible race point,
+    // even though a real demux sends Flush before the packet.
+    #[test]
+    fn stem_1406_decode_recv_rechecks_flush_before_new_eof_and_packet() {
+        let clock = clock();
+        clock.request_seek(1.0);
+        for eof in [true, false] {
+            let (pkt_tx, pkt_rx) = bounded(1);
+            let (ctl_tx, ctl_rx) = bounded(1);
+            let mut held = None;
+            let packet = if eof {
+                AudioPacketMsg::Eof { serial: 1 }
+            } else {
+                AudioPacketMsg::Packet {
+                    serial: 1,
+                    packet: ffmpeg_the_third::Packet::empty(),
+                }
+            };
+            pkt_tx.send(packet).unwrap();
+            let input = super::recv_audio_decode_input_inner(
+                &ctl_rx,
+                &pkt_rx,
+                &crossbeam_channel::never(),
+                &mut held,
+                || ctl_tx.send(audio_flush(1, Some(1.0))).unwrap(),
+            );
+            let Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                serial: decoder_serial,
+                ..
+            })) = input
+            else {
+                panic!("Flush must precede the selected packet");
+            };
+            assert_eq!(decoder_serial, 1);
+            assert!(held.is_some());
+            let input = recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held);
+            let serial = match (eof, input) {
+                (true, Some(AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial })))
+                | (false, Some(AudioDecodeInput::Packet(AudioPacketMsg::Packet { serial, .. }))) => {
+                    serial
+                }
+                _ => panic!("selected packet must be returned exactly once"),
+            };
+            assert_eq!(serial, 1);
+            assert!(packet_matches_seek(serial, decoder_serial, &clock));
+            assert!(held.is_none());
+            assert!(pkt_rx.is_empty());
+        }
+    }
+
+    #[test]
+    fn stem_1406_decode_recv_next_flush_precedes_held_packet() {
+        let clock = clock();
+        clock.request_seek(1.0);
+        let (pkt_tx, pkt_rx) = bounded(1);
+        let (ctl_tx, ctl_rx) = bounded(1);
+        let mut held = None;
+        pkt_tx.send(AudioPacketMsg::Eof { serial: 1 }).unwrap();
+        assert!(matches!(
+            super::recv_audio_decode_input_inner(
+                &ctl_rx,
+                &pkt_rx,
+                &crossbeam_channel::never(),
+                &mut held,
+                || ctl_tx.send(audio_flush(1, Some(1.0))).unwrap(),
+            ),
+            Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                serial: 1,
+                ..
+            }))
+        ));
+        clock.request_seek(2.0);
+        ctl_tx.send(audio_flush(2, Some(2.0))).unwrap();
+        assert!(matches!(
+            recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held),
+            Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                serial: 2,
+                ..
+            }))
+        ));
+        assert!(held.is_some());
+        assert!(matches!(
+            recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held),
+            Some(AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial: 1 }))
+        ));
+        assert!(!packet_matches_seek(1, 2, &clock));
+        assert!(held.is_none());
+    }
+
+    #[test]
+    fn stem_1406_decode_recv_held_precedes_channel_disconnect() {
+        for disconnect_control in [false, true] {
+            let (pkt_tx, pkt_rx) = bounded(1);
+            let (ctl_tx, ctl_rx) = bounded(1);
+            let mut held = None;
+            pkt_tx.send(AudioPacketMsg::Eof { serial: 1 }).unwrap();
+            assert!(matches!(
+                super::recv_audio_decode_input_inner(
+                    &ctl_rx,
+                    &pkt_rx,
+                    &crossbeam_channel::never(),
+                    &mut held,
+                    || ctl_tx.send(audio_flush(1, Some(1.0))).unwrap(),
+                ),
+                Some(AudioDecodeInput::Control(AudioControlMsg::Flush {
+                    serial: 1,
+                    ..
+                }))
+            ));
+            // Exercise either disconnected lane, while the other remains open.
+            let mut pkt_tx = Some(pkt_tx);
+            let mut ctl_tx = Some(ctl_tx);
+            if disconnect_control {
+                drop(ctl_tx.take());
+            } else {
+                drop(pkt_tx.take());
+            }
+            assert!(matches!(
+                recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held),
+                Some(AudioDecodeInput::Packet(AudioPacketMsg::Eof { serial: 1 }))
+            ));
+            assert!(held.is_none());
+            assert!(recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut held).is_none());
+        }
+    }
+
+    #[test]
+    fn stem_1406_decode_recv_lane_end_precedes_held_and_control() {
+        let (_pkt_tx, pkt_rx) = bounded(1);
+        let (ctl_tx, ctl_rx) = bounded(1);
+        let (end_tx, end_rx) = bounded::<()>(1);
+        let mut held = Some(AudioPacketMsg::Eof { serial: 1 });
+        ctl_tx.send(audio_flush(2, Some(2.0))).unwrap();
+        // The actual output request signals lane end by disconnecting.
+        drop(end_tx);
+        let result =
+            super::recv_audio_decode_input_inner(&ctl_rx, &pkt_rx, &end_rx, &mut held, || {
+                panic!("lane has ended")
+            });
+        assert!(result.is_none());
+        assert!(held.is_some());
+        assert!(matches!(
+            ctl_rx.try_recv(),
+            Ok(AudioControlMsg::Flush { serial: 2, .. })
+        ));
     }
 
     #[test]
@@ -12365,7 +12703,7 @@ mod demux_serial_tests {
             VideoDecodeInput::Control(VideoControlMsg::Flush { serial: 1, .. })
         ));
         assert!(matches!(
-            recv_audio_decode_input(&audio_ctl_rx, &audio_pkt_rx).unwrap(),
+            recv_audio_decode_input(&audio_ctl_rx, &audio_pkt_rx, &mut None).unwrap(),
             AudioDecodeInput::Control(AudioControlMsg::Flush { serial: 1, .. })
         ));
         let VideoPacketMsg::Packet {
@@ -12552,7 +12890,7 @@ mod deinterlace_fixture_tests {
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
         clock.set_playing(true);
         // Keep this noninteractive decoder test independent of wall-clock pacing.
-        clock.set_audio_pts_jump(3.0);
+        clock.set_audio_pts_jump(3.0, 1.0);
         if let Some((base, direction)) = step {
             clock.set_playing(false);
             clock.request_frame_step_seek(0.0, base, direction);
@@ -13174,7 +13512,7 @@ mod decoder_candidate_tests {
             })
             .unwrap();
 
-        match recv_audio_decode_input(&ctl_rx, &pkt_rx).unwrap() {
+        match recv_audio_decode_input(&ctl_rx, &pkt_rx, &mut None).unwrap() {
             AudioDecodeInput::Control(AudioControlMsg::Flush { serial, .. }) => {
                 assert_eq!(serial, 9);
             }

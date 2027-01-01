@@ -1,0 +1,32 @@
+Stem Fission v1-Small model pack for mImageViewer
+
+This pack holds one ONNX file, converted from the weights that Meta Platforms, Inc. and affiliates
+published as Stem Fission v1-Small.
+
+Source: https://huggingface.co/facebook/stem-fission
+Code:   https://github.com/facebookresearch/stem-fission
+        (commit 68b464ecb92f6d6b60747e52a46279b77e401db5 was read for the conversion)
+Paper:  https://arxiv.org/abs/2612.27694
+
+Source files and SHA-256:
+  stem-fission-v1-Small-encoder-da2aaa09.pt
+    da2aaa09c546e89a4cb7329797e0dc8c7430befb42652e62fe184f6b71b3ceee
+  stem-fission-v1-Small-separator-967e9642.pt
+    967e9642af28005e741453542be00846cccb0dbd58bff67c0164514f60ebcef3
+
+Licenses:
+  The code and the weights are under the MIT License, Copyright (c) Meta Platforms, Inc. and
+  affiliates. See LICENSE.
+  The weights of the audio encoder are derived from PupuM2D (https://github.com/sizigi/PupuM2D)
+  and are also covered by its MIT License, Copyright (c) 2026 PupuM2D contributors.
+  See LICENSE_PupuM2D.
+
+Changes made for mImageViewer:
+  - The network was written again in a form that ONNX and DirectML can run, and exported to ONNX.
+  - The two source files were joined into one, and the weights were stored in half precision (fp16).
+  - Large steps were divided into four smaller ones, to use less GPU memory.
+  - No training was done, and no weight was changed other than by rounding to half precision.
+
+This is not a product of Meta Platforms, Inc. or of the PupuM2D contributors, and they do not
+endorse it. Provided AS IS, without warranty of any kind.
+The separated parts are estimates. Traces of other parts may remain in them.

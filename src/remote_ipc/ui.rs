@@ -1419,6 +1419,7 @@ impl crate::app::App {
         let audio_processing = self.remote_clockless_audio_processing(1.0);
         let normalize_snapshot = crate::video::stream::session::RemoteNormalizeSnapshot {
             enabled: self.settings.audio_normalize_enabled,
+            boost_level: self.settings.audio_normalize_boost_level.min(100),
             target_lufs_milli: self.settings.clamped_audio_normalize_target_lufs_milli(),
             db_path: crate::audio_normalize_db::AudioNormalizeDb::db_path(),
         };

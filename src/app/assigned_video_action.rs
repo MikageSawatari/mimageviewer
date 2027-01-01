@@ -303,16 +303,18 @@ impl App {
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoVolumeDown)
             }
-            KeyAction::VideoAudioEffectsToggle => {
+            KeyAction::VideoAudioEffectsToggle
+            | KeyAction::VideoNormalizeToggle
+            | KeyAction::VideoPartVolumeToggle => {
                 let result = self.execute_video_key_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoAudioEffectsToggle,
+                    action,
                     VideoKeyActionSurface::Native,
                 );
                 accepted = matches!(result, VideoKeyActionResult::Accepted(_));
                 *hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle)
+                NativeVideoKeyOutcome::Action(action)
             }
             KeyAction::VideoMute => {
                 let result = self.execute_video_key_action(
@@ -346,6 +348,28 @@ impl App {
                 accepted = matches!(result, VideoKeyActionResult::Accepted(_));
                 *hud_activity = false;
                 NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedDown)
+            }
+            KeyAction::VideoSpeedFineUp => {
+                let result = self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineUp,
+                    VideoKeyActionSurface::Native,
+                );
+                accepted = matches!(result, VideoKeyActionResult::Accepted(_));
+                *hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineUp)
+            }
+            KeyAction::VideoSpeedFineDown => {
+                let result = self.execute_video_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSpeedFineDown,
+                    VideoKeyActionSurface::Native,
+                );
+                accepted = matches!(result, VideoKeyActionResult::Accepted(_));
+                *hud_activity = false;
+                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedFineDown)
             }
             KeyAction::VideoSpeedReset => {
                 let result = self.execute_video_key_action(
@@ -738,19 +762,24 @@ impl App {
             && (self.music_vst_shell_returning()
                 || !matches!(
                     action,
-                    KeyAction::VideoAudioEffectsToggle | KeyAction::HelpShowContextShortcuts
+                    KeyAction::VideoAudioEffectsToggle
+                        | KeyAction::VideoNormalizeToggle
+                        | KeyAction::VideoPartVolumeToggle
+                        | KeyAction::HelpShowContextShortcuts
                 )
                 || (action != KeyAction::HelpShowContextShortcuts
                     && self.fs_context_menu_idx.is_some())
-                || self.normalize_scan_is_modal_for_current_player(idx))
+                || (self.preparation_blocks_input(idx)
+                    && !self.preparation_allows_volume_off(action)))
         {
             return AssignedOutcome::Rejected("music VST shell");
         }
         let vst_exit =
             self.video_audio_vst_active_for(idx) && action == KeyAction::VideoToggleAudioMode;
-        if self.normalize_scan_is_modal_for_current_player(idx)
+        if self.preparation_blocks_input(idx)
             && !vst_exit
             && !Self::native_video_normalize_allows_action(action)
+            && !self.preparation_allows_volume_off(action)
         {
             return AssignedOutcome::Rejected("normalize modal");
         }

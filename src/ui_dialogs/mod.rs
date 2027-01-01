@@ -17,6 +17,8 @@ pub use book_video_append::draw_book_video_append_snapshot_fixture;
 mod clear_history;
 pub(crate) mod depth_addon;
 pub(crate) mod hq_model_addon;
+pub(crate) mod stem_addon;
+pub(crate) mod stem_cache_manager;
 pub(crate) mod task_window_diag;
 pub(crate) mod user_upscale_models;
 #[doc(hidden)]

@@ -648,6 +648,7 @@ register_words!(crate::ui_dialogs::preferences::PreferencesPage {
     crate::ui_dialogs::preferences::PreferencesPage::DepthAddon => "DepthAddon",
     crate::ui_dialogs::preferences::PreferencesPage::MangaAddon => "MangaAddon",
     crate::ui_dialogs::preferences::PreferencesPage::SanaColorizeAddon => "SanaColorizeAddon",
+    crate::ui_dialogs::preferences::PreferencesPage::StemAddon => "StemAddon",
     crate::ui_dialogs::preferences::PreferencesPage::Cache => "Cache",
     crate::ui_dialogs::preferences::PreferencesPage::Folder => "Folder",
     crate::ui_dialogs::preferences::PreferencesPage::Book => "Book",
@@ -757,4 +758,21 @@ register_words!(crate::ui_fullscreen::FsContinuousReadingUnavailableFeature {
     crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::SnsSplit => "SnsSplit",
     crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::Export => "Export",
     crate::ui_fullscreen::FsContinuousReadingUnavailableFeature::CaptureRegion => "CaptureRegion",
+});
+
+register_words!(crate::app::playback_preparation::PreparationFinishReason {
+    crate::app::playback_preparation::PreparationFinishReason::Provisional(_) => "Provisional",
+    crate::app::playback_preparation::PreparationFinishReason::Done(_) => "Done",
+    crate::app::playback_preparation::PreparationFinishReason::Failed(_) => "Failed",
+    crate::app::playback_preparation::PreparationFinishReason::Cancelled => "Cancelled",
+    crate::app::playback_preparation::PreparationFinishReason::NormalizeDisabled => "NormalizeDisabled",
+    crate::app::playback_preparation::PreparationFinishReason::StemDisabled => "StemDisabled",
+    crate::app::playback_preparation::PreparationFinishReason::StemModeChanged => "StemModeChanged",
+    crate::app::playback_preparation::PreparationFinishReason::StemDone(_, _) => "StemDone",
+    crate::app::playback_preparation::PreparationFinishReason::StemFailed(_) => "StemFailed",
+    crate::app::playback_preparation::PreparationFinishReason::SupersededByOtherContext => "SupersededByOtherContext",
+    crate::app::playback_preparation::PreparationFinishReason::SupersededInSameContext => "SupersededInSameContext",
+    crate::app::playback_preparation::PreparationFinishReason::TrackChanged => "TrackChanged",
+    crate::app::playback_preparation::PreparationFinishReason::RemoteStarted => "RemoteStarted",
+    crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer => "DiscardPlayer",
 });

@@ -9,4 +9,9 @@ mod overlay_gpu;
 pub(crate) mod render_core;
 
 pub use overlay_draw::draw_native_video_touch_first_run_help_snapshot_fixture;
+pub use overlay_draw::draw_norm_popup_states_snapshot_fixture;
+#[doc(hidden)]
+pub use overlay_draw::{
+    draw_part_popup_four_snapshot_fixture, draw_part_popup_states_snapshot_fixture,
+};
 pub use render_core::*;

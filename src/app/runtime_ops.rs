@@ -513,6 +513,10 @@ impl App {
         &mut self,
         #[cfg(windows)] wait_for_dsp: impl FnOnce(&Self, std::time::Instant) -> bool,
     ) {
+        self.range_fill.take();
+        self.finish_preparation(
+            crate::app::playback_preparation::PreparationFinishReason::DiscardPlayer,
+        );
         self.sana_colorize.shutdown();
         self.finish_ring_picker_before_persistence();
         // Normal root-close admission already waited through registration and

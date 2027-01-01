@@ -61,3 +61,7 @@ vendor/libmimalloc-sys/c_src/** -text
 
 # Published byte-for-byte in the tagger-model-v1 release; the index pins its SHA-256.
 scripts/tagger-model/model-NOTICE.txt text eol=lf
+
+# Published byte-for-byte in the stem model releases; the index pins their SHA-256.
+tools/stem_model/four/** -text
+tools/stem_model/vocal/** -text

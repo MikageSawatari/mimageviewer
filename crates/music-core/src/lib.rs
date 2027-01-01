@@ -13,6 +13,7 @@ pub mod keyboard;
 pub mod pitch;
 pub mod playback;
 pub mod spectrum_visual;
+pub mod stem;
 pub mod timeline;
 
 pub use analysis::{
