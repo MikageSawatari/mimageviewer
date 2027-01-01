@@ -42,7 +42,7 @@ PSD / PSB / .clip / .kra / .ora に、作ったソフト自身が保存してい
   `is_recognized_image_ext(ext) && (!is_editor_ext(ext) || susie_loader::supports_extension(ext))`。
 
 `default_image_ext_priority()` の最後 (RAW の後) に 5 つを足す。保存済みの設定には、今ある `normalize_image_ext_priority` が後ろへ補う。
-「同名の画像」の既定は ON なので、`a.png` と `a.psd` があれば `a.psd` が隠れる。設定を OFF にしていれば両方が出る。
+「同名の画像」の既定は ON なので、`a.png` と `a.psd` があれば `a.psd` が隠れる。設定を OFF にしていれば両方が出る。 この既定は利用者が確認済み (2027-01-01「今のままでよい」。両方表示の案は、同じ絵が並ぶため採らない)。
 
 ## 4. 本の中と、動画・音声の絵
 
