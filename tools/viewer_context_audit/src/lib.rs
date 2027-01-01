@@ -311,7 +311,9 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     // RAW context-owned demand/park inventory and read-only mounted/at-rest view (3e57109e4).
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn raw_pages (self) -> & 'a RawPageStore",
     "item struct pub (crate) struct ViewerContextId () ;",
-    "inherent fn    ViewerContextId ::  pub (in crate :: app) fn serial (self) -> u64",
+    // 1.372: log calls outside `app` (depth estimation, page turn) name the context by number.
+    // Read-only accessor; it grants no access to the bundle.
+    "inherent fn    ViewerContextId ::  pub (crate) fn serial (self) -> u64",
     "inherent fn    ViewerContextId :: # [cfg (not (windows))] pub (in crate :: app) const fn single_context () -> Self",
     "item enum pub (crate) enum ContextResidence { Mounted , AtRest , Building , Retiring , Retired , Unknown , }",
     "item enum pub (in crate :: app) enum ForkPolicy { LiveMediaPark { window_id : u64 } , MaterializedStillOpen , }",
