@@ -395,6 +395,12 @@ fn sample(row: &[u8], x: usize, depth: u16, color: bool, predicted: bool) -> Res
         _ => return Err(Error::UnsupportedMode),
     })
 }
+/// 16-bit Lab stores a and b as `(value + 128) * 256`, unlike the other samples,
+/// whose full scale is 65,535. Checked against Photoshop's own conversion.
+fn lab16_axis(row: &[u8], x: usize) -> Result<u8> {
+    let b = row.get(x * 2..x * 2 + 2).ok_or(Error::Corrupt)?;
+    Ok(((u32::from(u16::from_be_bytes([b[0], b[1]])) + 128) / 256).min(255) as u8)
+}
 fn lab(p: &mut [u8]) {
     let l = f64::from(p[0]) * 100. / 255.;
     let a = f64::from(p[1]) - 128.;
@@ -551,7 +557,11 @@ impl Rows<'_> {
                         }
                         continue;
                     }
-                    let value = sample(&row, x, self.h.depth, c < self.base, compression == 3)?;
+                    let value = if self.h.mode == 9 && self.h.depth == 16 && matches!(c, 1 | 2) {
+                        lab16_axis(&row, x)?
+                    } else {
+                        sample(&row, x, self.h.depth, c < self.base, compression == 3)?
+                    };
                     if c == self.base {
                         p[3] = value;
                     } else if self.base == 1 {

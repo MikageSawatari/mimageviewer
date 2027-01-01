@@ -999,6 +999,15 @@ fn editor_psd_prediction_16_bit_carry_rows_and_channels() {
     );
 }
 #[test]
+fn editor_psd_lab16_matches_photoshop() {
+    // Stored Lab values and the sRGB value from a file Photoshop 2025 wrote.
+    let raw = [0, 0, 0xa8, 0x35, 0xa7, 0xf1, 0xc1, 0xef];
+    let got = pixels(&psd(1, [1, 1], 3, 16, 9, &[], &[], &[], &raw), "psd");
+    for (got, want) in got.iter().zip([240u8, 128, 32, 255]) {
+        assert!(got.abs_diff(want) <= 1, "{got} vs {want}");
+    }
+}
+#[test]
 fn editor_psd_cmyk_ink_polarity() {
     let mut ink = [0; 8];
     psd::prepare_ink_row(&[255, 128, 0, 64, 0, 1, 254, 255], &mut ink);
