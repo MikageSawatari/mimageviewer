@@ -682,7 +682,12 @@ fn composition_wait_case(
         assert!(app.attach_archive_book_index_continuation(deferred));
     }
     app.poll_sidecar_restore(ctx);
-    assert!(app.sidecar_restore_active());
+    // Only the saved row queues a read behind the paused writer. Without one the
+    // published snapshot already covers the cutoff, so the restore may finish in
+    // this first poll when the page index worker is done.
+    if saved {
+        assert!(app.sidecar_restore_active());
+    }
     assert!(app.fullscreen_idx.is_none());
     resume_release.send(()).unwrap();
     let deadline = Instant::now() + WAIT;
