@@ -4291,6 +4291,7 @@ mod tests {
                     tex: ctx.load_texture("overlay-redraw", pixels.clone(), Default::default()),
                     pixels: Arc::new(pixels),
                     source_dims: Some(image_size),
+                    preview: None,
                     load_seq: 0,
                     animation: crate::fs_animation::StaticAnimationState::Still,
                 },
