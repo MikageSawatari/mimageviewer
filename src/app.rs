@@ -70084,7 +70084,7 @@ impl App {
                 let Some(key) = crate::folder_order::physical_item_key(item) else {
                     continue;
                 };
-                if checked.contains(&key) {
+                if checked.contains(&key) && self.idx_visible(index) {
                     restored_checked.insert(index);
                 }
                 if restored_selected.is_none() && selected.as_ref() == Some(&key) {
@@ -70101,7 +70101,10 @@ impl App {
             }
             self.reconcile_thumbnail_standins();
             self.checked = restored_checked;
-            self.move_grid_cursor(restored_selected, GridCursorIntent::Automatic);
+            // A surviving but hidden row must leave the loader's visible cursor in place.
+            if restored_selected.is_none_or(|index| self.idx_visible(index)) {
+                self.move_grid_cursor(restored_selected, GridCursorIntent::Automatic);
+            }
         }
         accepted
     }

@@ -389,6 +389,18 @@ impl App {
         }
         let filter = &self.settings.facet_filter;
         let automatic = self.auto_tag_listing_row(idx);
+        // In a mixed Any selection, a pending AI row may still satisfy the union.
+        // Only rows with a listing key and a usable read context can be pending.
+        if filter.tag_mode == FacetTagMode::Any
+            && !filter.tags.is_empty()
+            && !filter.auto_tags.is_empty()
+            && automatic.is_none()
+            && self.auto_tag_listing_available()
+            && self.auto_tag_read_context().is_some()
+            && self.auto_tag_listing_key(idx).is_some()
+        {
+            return true;
+        }
         let has_auto_selection = automatic.is_some() && !filter.auto_tags.is_empty();
         let has_selection = !filter.tags.is_empty() || has_auto_selection;
         if !has_selection && !filter.include_untagged {

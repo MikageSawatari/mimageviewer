@@ -3533,7 +3533,7 @@ impl App {
                             .position(|entry| entry.source_key == anchor.source_key)
                     })
             });
-        let checked = old_checked
+        let mut checked = old_checked
             .iter()
             .filter_map(|anchor| {
                 prepared
@@ -3561,6 +3561,11 @@ impl App {
             page_identity_index,
             cause,
         );
+        // Without a local search replay, the installer has already built the final
+        // visibility projection. A replay prunes the restored checks in its own rebuild.
+        if old_search_anchors.is_none() {
+            checked.retain(|&index| self.idx_visible(index));
+        }
         self.checked = checked;
         if let Some(query) = old_search_query {
             self.search_query = query;
@@ -4427,6 +4432,205 @@ mod tests {
         assert_revision(&app);
         assert_eq!(app.items, vec![GridItem::Image(image)]);
         assert_eq!(app.collection_grid_missing_removal().count(), Some(0));
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn section1182_collection_reload_restores_only_visible_selection() {
+        for local_search in [false, true] {
+            let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+            let temp = tempfile::tempdir().unwrap();
+            let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+            let first = temp.path().join("a.png");
+            let second = temp.path().join("b.png");
+            let older = temp.path().join("c.png");
+            for path in [&first, &second, &older] {
+                std::fs::write(path, b"png").unwrap();
+            }
+            let old = std::time::SystemTime::now() - Duration::from_secs(10 * 86_400);
+            let set_old_date = |path: &Path| {
+                std::fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            };
+            set_old_date(&older);
+            let snapshot = collection_with_sources(
+                &client,
+                &[
+                    (first.clone(), CollectionResolvedKind::Image),
+                    (second.clone(), CollectionResolvedKind::Image),
+                    (older, CollectionResolvedKind::Image),
+                ],
+            );
+            app.open_collection_grid(snapshot.collection_id(), None);
+            wait_for_grid(&mut app, snapshot.collection_id());
+
+            let source_index = |app: &App, source: &Path| {
+                app.items
+                    .iter()
+                    .position(
+                        |item| matches!(item, GridItem::Image(path) if path.as_path() == source),
+                    )
+                    .unwrap()
+            };
+            let first_index = source_index(&app, &first);
+            let second_index = source_index(&app, &second);
+            app.settings.facet_filter.date_preset =
+                Some(crate::settings::FacetDatePreset::Last3Days);
+            if local_search {
+                app.search_filter = Some([first_index, second_index].into_iter().collect());
+            }
+            app.rebuild_visible_indices();
+            assert_eq!(app.visible_indices.len(), 2);
+            assert!(app.idx_visible(first_index));
+            assert!(app.idx_visible(second_index));
+            app.checked = [first_index, second_index].into_iter().collect();
+            app.move_grid_cursor(Some(second_index), crate::app::GridCursorIntent::Automatic);
+
+            // The currently installed projection still contains both rows. The new
+            // prepare reads b's older timestamp and excludes it from the date filter.
+            set_old_date(&second);
+            let generation = app.items_generation;
+            let reordered = recv(
+                client
+                    .reorder_manual(
+                        snapshot.collection_id(),
+                        snapshot.revision(),
+                        snapshot
+                            .entries
+                            .iter()
+                            .rev()
+                            .map(|entry| entry.id)
+                            .collect(),
+                    )
+                    .expect("reorder request"),
+            );
+            poll_until(&mut app, "collection reorder did not refresh", |app| {
+                app.top_level_grid_view
+                    .collection_session()
+                    .is_some_and(|session| session.accepted_revision == reordered.revision())
+            });
+            assert_ne!(app.items_generation, generation);
+            let kept = source_index(&app, &first);
+            let hidden = source_index(&app, &second);
+            assert_eq!(app.items.len(), 3);
+            assert_eq!(app.visible_indices, vec![kept]);
+            assert_eq!(app.checked, std::collections::HashSet::from([kept]));
+            assert_eq!(app.selected, Some(kept));
+            assert_eq!(app.grid_selection_indices(), vec![kept]);
+            let targets = app.collect_checked_delete_targets();
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].path(), first.as_path());
+            assert_eq!(
+                app.search_filter
+                    .as_ref()
+                    .map(|filter| filter.matches.clone()),
+                local_search.then(|| [kept, hidden].into_iter().collect())
+            );
+            app.shutdown_collection_runtime_for_exit();
+        }
+    }
+
+    #[test]
+    fn section1182_collection_reload_operations_only_target_visible_adjustments() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let first = temp.path().join("a.png");
+        let hidden = temp.path().join("b.png");
+        let third = temp.path().join("c.png");
+        for path in [&first, &hidden, &third] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
+                .save(path)
+                .unwrap();
+        }
+        let snapshot = collection_with_sources(
+            &client,
+            &[
+                (first.clone(), CollectionResolvedKind::Image),
+                (hidden.clone(), CollectionResolvedKind::Image),
+                (third.clone(), CollectionResolvedKind::Image),
+            ],
+        );
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let source_index = |app: &App, source: &Path| {
+            app.items
+                .iter()
+                .position(|item| matches!(item, GridItem::Image(path) if path.as_path() == source))
+                .unwrap()
+        };
+        let params = crate::adjustment::AdjustParams {
+            brightness: 31.0,
+            ..Default::default()
+        };
+        for idx in 0..app.items.len() {
+            app.set_page_params(idx, params.clone());
+        }
+        app.settings
+            .facet_filter
+            .edits
+            .insert(crate::settings::FacetEditFlag::Adjustment);
+        app.rebuild_visible_indices();
+        assert_eq!(app.visible_indices, [0, 1, 2]);
+        app.checked = [0, 1, 2].into_iter().collect();
+        let hidden_index = source_index(&app, &hidden);
+        app.move_grid_cursor(Some(hidden_index), crate::app::GridCursorIntent::Automatic);
+        app.clear_page_params(hidden_index);
+        assert!(!app.grid_edit_badges(hidden_index).page_override);
+        assert_eq!(app.visible_indices, [0, 1, 2]);
+        assert_eq!(app.checked.len(), 3);
+
+        let generation = app.items_generation;
+        // A collection revision refresh retains the old binding and its checks.
+        let reordered = recv(
+            client
+                .reorder_manual(
+                    snapshot.collection_id(),
+                    snapshot.revision(),
+                    snapshot
+                        .entries
+                        .iter()
+                        .rev()
+                        .map(|entry| entry.id)
+                        .collect(),
+                )
+                .expect("reorder request"),
+        );
+        poll_until(&mut app, "collection reload did not install", |app| {
+            app.top_level_grid_view
+                .collection_session()
+                .is_some_and(|session| session.accepted_revision == reordered.revision())
+        });
+        assert_ne!(app.items_generation, generation);
+        assert_eq!(app.items.len(), 3);
+        let kept = std::collections::HashSet::from([
+            source_index(&app, &first),
+            source_index(&app, &third),
+        ]);
+        assert_eq!(
+            app.visible_indices
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>(),
+            kept
+        );
+        assert_eq!(app.checked, kept);
+        assert_eq!(app.checked.len(), 2);
+        assert!(app.selected.is_some_and(|idx| app.idx_visible(idx)));
+        let mut targets: Vec<_> = app
+            .collect_checked_delete_targets()
+            .into_iter()
+            .map(|target| target.into_path())
+            .collect();
+        targets.sort();
+        let mut clipboard = app.collect_shell_clipboard_paths().unwrap();
+        clipboard.sort();
+        assert_eq!(targets, vec![first.clone(), third.clone()]);
+        assert_eq!(clipboard, vec![first, third]);
         app.shutdown_collection_runtime_for_exit();
     }
 
