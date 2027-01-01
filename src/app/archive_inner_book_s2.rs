@@ -906,3 +906,66 @@ fn section1675_inner_resume_meter_clear_and_reload() {
             .contains_key(&inner.storage_key())
     );
 }
+
+/// A book opened from outside the grid is first listed by main and then moves its
+/// automatic reader into a new window. The saved composition must survive that move.
+#[cfg(windows)]
+fn section_composed_external_open_case(composed: bool) {
+    use crate::book_composition::{
+        BookComposition, BookCompositionService, CompositionPageRef, PageDomain, ReadingDirection,
+    };
+    let mut app = setup_app();
+    let ctx = egui::Context::default();
+    app.indexer_init = IndexerInit::Unavailable;
+    let book = app.tmp.path().join("composed-external.zip");
+    write_pages(&book, &["01.png", "02.png", "03.png"]);
+    let data = app.tmp.path().join("composition-external");
+    let (service, process) = BookCompositionService::spawn_at(data, None).unwrap();
+    if composed {
+        let pages = ["01.png", "02.png", "03.png"]
+            .into_iter()
+            .map(|entry_name| CompositionPageRef::ArchiveEntry {
+                entry_name: entry_name.into(),
+            })
+            .collect();
+        service
+            .save(
+                crate::book_scope::BookScopeKey::archive(&book, &[]).unwrap(),
+                PageDomain::ArchiveLevel {
+                    prefix: String::new(),
+                },
+                BookComposition::new(ReadingDirection::Ltr, pages),
+            )
+            .recv_timeout(WAIT)
+            .unwrap()
+            .status
+            .unwrap();
+    }
+    app.install_book_composition_runtime(service);
+    app.settings.auto_fullscreen_zip_pdf = true;
+    app.settings.detached_viewer_open_images_in_window = true;
+    assert!(matches!(
+        app.load_folder_or_convert_archive_with_auto_fullscreen(book, true),
+        FolderOpenOutcome::Loaded | FolderOpenOutcome::Classifying
+    ));
+    settle(&mut app, &ctx);
+    assert!(app.fullscreen_idx.is_none(), "main keeps its page list");
+    app.with_active_viewer_context(|reader| {
+        assert!(reader.fullscreen_idx.is_some());
+        assert_eq!(current_entry(reader), "01.png");
+    })
+    .expect("the book opens in its own window");
+    process.shutdown_and_join();
+}
+
+#[cfg(windows)]
+#[test]
+fn composed_book_opened_from_outside_reaches_its_own_window() {
+    section_composed_external_open_case(true);
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_book_opened_from_outside_reaches_its_own_window() {
+    section_composed_external_open_case(false);
+}
