@@ -787,3 +787,13 @@ master `76b505cc7` を取り込んだ (`c37ff290d`)。§1.1377・§1.1438 の枝
 | `remote_generation_stream_and_norm_use_the_same_index` | `norm_boost_1377_` + 同じ名前 (持ち上げの値も見る) |
 | `playback_overflow_music_legacy_boundary_885_886_and_fx_reservation` | `playback_overflow_music_legacy_boundary_921_922_and_fx_reservation` (ボタンが 1 つ増えた分の幅) |
 | `playback_overflow_music_fx_first_drop_and_panel_click`・`playback_overflow_native_fx_first_drop_and_panel_click` | `stem_1406_part_music_first_drop_and_fx_panel_click`・`stem_1406_part_native_first_drop_and_fx_panel_click` (先に「…」へ入るのは Part) |
+
+### 取り込みの後の実機確認 (`stem-1406i`)
+
+観測者はサブ PC の Claude (2027-01-01 16:05〜16:21、`1bf05ea3a`、RTX 4060 Ti 16 GB)。ミュートで行い、音は聞いていない。落ち・固まりは無く、手順は下の 1 点を除いて期待どおり。
+
+- 分離の時間: 3 分の曲が歌だけで約 20 秒、4 パートで約 36 秒。1 分半の動画は音量の測定と合わせて約 8 秒。数字は約 0.4〜1 秒おきの写真から読んだ値
+- 分けている途中で窓を閉じると、約 0.9 秒で process が終わった。分け終わって約 1 分で、PC 全体の GPU メモリは 10.5 GB から 1.4 GB に戻った
+- 4 パートのモデルは mIV の画面から約 65 秒で取得でき、大きさと SHA-256 が配布した物と一致した
+- 「静かな所を持ち上げる」は、試験の曲が強弱の幅 1.3〜1.4 LU で対象外のため、効きは未確認
+- 曲の画面で画面の右クリックメニューを開き、メニューの外の左クリックで閉じると、そのクリックで曲も一時停止になった (2/2)。動画では止まらなかった (2/2)。コードで見ると v6.10.0 も同じ経路で、この枝で入った物ではない。取り消したメニューの時刻を覚えて閉じるクリックを捨てる仕組み (`canceled_video_menu_ticks`) が、native の動画の画面にだけあり、egui の曲の画面には無い。この枝では直さず、§1.1471 で扱う

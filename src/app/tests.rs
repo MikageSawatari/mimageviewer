@@ -120900,12 +120900,25 @@ fn stem_1406_playback_poll_stops_fast_wakes_after_the_model_check() {
         let checking = delays();
         assert!(checking.contains(&fast), "{installed}: {checking:?}");
         finish();
-        for pass in 0..4 {
+        // The marker thumbnails of a newly opened video are decoded off this thread:
+        // `poll_fullscreen_video_marker_thumb_decode` asks for 16 ms while it waits, and
+        // that worker and the transcript lookup each ask once when they are done. Those
+        // end by themselves, so wait for quiet polls in a row instead of the first one.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut quiet = 0;
+        while quiet < 4 {
             let settled = delays();
+            assert!(!settled.contains(&fast), "{installed}: {settled:?}");
+            quiet = if settled.iter().all(|delay| *delay > fast) {
+                quiet + 1
+            } else {
+                0
+            };
             assert!(
-                settled.iter().all(|delay| *delay > fast),
-                "installed={installed} pass={pass}: {settled:?}"
+                std::time::Instant::now() < deadline,
+                "installed={installed}: fast wakes go on: {settled:?}"
             );
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 }
