@@ -245,7 +245,7 @@ extern "C" fn read_cb(opaque: *mut c_void, buf: *mut u8, buf_size: i32) -> i32 {
             // demuxer に「正常終了」ではなく「壊れたストリーム」として扱わせる。
             // ログにも残して原因切り分けが効くようにする (短時間で大量に出ないよう
             // 1 回 read_cb 呼び出しで 1 行のみ)。
-            crate::logger::log(format!("AVIO read_cb: I/O error: {e}"));
+            crate::log!("AVIO read_cb: I/O error: {e}");
             AVERROR_EIO
         }
     }
@@ -267,9 +267,7 @@ extern "C" fn seek_cb(opaque: *mut c_void, offset: i64, whence: i32) -> i64 {
         SeekResolution::Pos(p) => p,
         SeekResolution::Unknown => {
             // 未知の whence は log してから -1。原因切り分けが効くよう、whence の生値を残す。
-            crate::logger::log(format!(
-                "AVIO seek_cb: unknown whence={whence}, returning -1"
-            ));
+            crate::log!("AVIO seek_cb: unknown whence={whence}, returning -1");
             return -1;
         }
     };
@@ -330,19 +328,17 @@ pub fn input_with_progress(
         "MIV_DEBUG_VIDEO_PREP_DELAY_MS",
         MAX_DEBUG_VIDEO_PREP_DELAY_MS,
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "input_with_progress: MIV_DEBUG_VIDEO_PREP_DELAY_MS={}ms",
             delay.as_millis()
-        ));
+        );
         std::thread::sleep(delay);
     }
     // 診断スイッチ (Codex 第 14 ラウンド助言): 環境変数 `MIV_DISABLE_AVIO_PROGRESS=1` で
     // custom AVIO 経路を skip して旧 `ffmpeg::format::input` に直接フォールバックする。
     // 再現確認時に「進捗を諦めて再生だけ戻す」切り分けに使う。
     if std::env::var_os("MIV_DISABLE_AVIO_PROGRESS").is_some() {
-        crate::logger::log(
-            "input_with_progress: MIV_DISABLE_AVIO_PROGRESS set, using fallback path".to_string(),
-        );
+        crate::log!("input_with_progress: MIV_DISABLE_AVIO_PROGRESS set, using fallback path");
         return open_with_fallback(path, progress, None);
     }
     // ── 1st pass: custom AVIO 経路で開く ──
@@ -350,9 +346,9 @@ pub fn input_with_progress(
         Ok(v) => Ok(v),
         Err(custom_err) => {
             // ── 2nd pass: fallback to ffmpeg::format::input ──
-            crate::logger::log(format!(
+            crate::log!(
                 "input_with_progress: custom AVIO open failed ({custom_err}), falling back to ffmpeg::format::input(&path)"
-            ));
+            );
             open_with_fallback(path, progress, Some(custom_err))
         }
     }
@@ -407,10 +403,10 @@ fn try_open_with_custom_avio(
     let debug_read_delay =
         debug_delay_from_env("MIV_DEBUG_AVIO_READ_DELAY_MS", MAX_DEBUG_AVIO_READ_DELAY_MS);
     if let Some(delay) = debug_read_delay {
-        crate::logger::log(format!(
+        crate::log!(
             "input_with_progress: MIV_DEBUG_AVIO_READ_DELAY_MS={}ms/read while preparing",
             delay.as_millis()
-        ));
+        );
     }
 
     // av_malloc で AVIO バッファを確保 (FFmpeg ownership)

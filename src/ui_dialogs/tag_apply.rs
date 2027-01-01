@@ -345,7 +345,7 @@ impl App {
             std::sync::Arc::new(context),
             self.settings.auto_tag_name_mode,
         ) {
-            crate::logger::log(format!("auto_tag suggestions: {error}"));
+            crate::log!("auto_tag suggestions: {error}");
             self.show_feedback_warning(format!("AI のタグ候補を読めませんでした: {error}"));
         }
         if let Some(error) = self.auto_tag_suggestions.poll() {

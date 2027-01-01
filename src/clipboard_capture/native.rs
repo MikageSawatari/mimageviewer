@@ -66,7 +66,7 @@ impl Shared {
     }
     fn fail(&self, error: String) {
         self.stop();
-        crate::logger::log(format!("clipboard_capture: {error}"));
+        crate::log!("clipboard_capture: {error}");
         let _ = self.events.send(CaptureEvent::StartupFailed(error));
         (self.repaint)();
     }
@@ -212,7 +212,7 @@ struct ClipboardGuard;
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
         if let Err(e) = unsafe { CloseClipboard() } {
-            crate::logger::log(format!("clipboard_capture: CloseClipboard: {e}"));
+            crate::log!("clipboard_capture: CloseClipboard: {e}");
         }
     }
 }
@@ -552,7 +552,7 @@ fn read_clipboard(intent: ClipboardReadIntent<'_>) -> Result<Observation, String
     let after = unsafe { GetClipboardSequenceNumber() };
     let observed_at = Instant::now();
     for error in origin_warnings {
-        crate::logger::log(format!("clipboard_capture: origin omitted: {error}"));
+        crate::log!("clipboard_capture: origin omitted: {error}");
     }
     Ok(Observation {
         before,
@@ -634,7 +634,7 @@ fn reader(
                     }
                     Err(error) => {
                         if attempt == 4 {
-                            crate::logger::log(format!("clipboard_capture: {error}"));
+                            crate::log!("clipboard_capture: {error}");
                             break;
                         }
                         let delay = [25, 50, 100, 250][attempt];
@@ -680,7 +680,7 @@ fn reader(
                     active = Some(request.reread_at(sequence, observation.observed_at));
                 }
                 ReadDecision::Abandon => {
-                    crate::logger::log("clipboard_capture: sequence changed twice; copy skipped");
+                    crate::log!("clipboard_capture: sequence changed twice; copy skipped");
                     if state.still_latest(&request) {
                         popup.show(
                             request.snapshot.generation,
@@ -732,9 +732,7 @@ fn reader(
                                                     popup::PopupContent::Failure(error.clone()),
                                                 );
                                             }
-                                            crate::logger::log(format!(
-                                                "clipboard_capture: decode: {error}"
-                                            ));
+                                            crate::log!("clipboard_capture: decode: {error}");
                                         }
                                     }
                                 }
@@ -784,7 +782,7 @@ fn reader(
                                 state.generation.load(Ordering::Acquire),
                                 AcceptedContent::Other,
                             );
-                            crate::logger::log(format!("clipboard_capture: read: {error}"));
+                            crate::log!("clipboard_capture: read: {error}");
                             if state.still_latest(&request) {
                                 popup.show(
                                     request.snapshot.generation,
@@ -873,9 +871,7 @@ impl CaptureRuntime {
                 // must not hold the save queue behind a stalled Shell call.
                 if let Some(destination) = super::resolved_save_destination(&initial_destination) {
                     if let Err(error) = data::cleanup_part_files(&destination) {
-                        crate::logger::log(format!(
-                            "clipboard_capture: temporary cleanup: {error}"
-                        ));
+                        crate::log!("clipboard_capture: temporary cleanup: {error}");
                     }
                 }
                 run_save_worker(
@@ -898,7 +894,7 @@ impl CaptureRuntime {
                         match result {
                             Ok(saved) => {
                                 if let Some(error) = saved.metadata_error {
-                                    crate::logger::log(format!("clipboard_capture: MotW: {error}"));
+                                    crate::log!("clipboard_capture: MotW: {error}");
                                 }
                                 save_popup.show(
                                     generation,
@@ -907,7 +903,7 @@ impl CaptureRuntime {
                                 );
                             }
                             Err(error) => {
-                                crate::logger::log(format!("clipboard_capture: save: {error}"));
+                                crate::log!("clipboard_capture: save: {error}");
                                 save_popup.show(
                                     generation,
                                     dark,
@@ -1008,7 +1004,7 @@ fn finish_worker(thread: JoinHandle<()>, allow_wait: bool) {
     if allow_wait || thread.is_finished() {
         let _ = thread.join();
     } else {
-        crate::logger::log("clipboard_capture: worker still in external call; detaching on exit");
+        crate::log!("clipboard_capture: worker still in external call; detaching on exit");
     }
 }
 impl Drop for CaptureRuntime {

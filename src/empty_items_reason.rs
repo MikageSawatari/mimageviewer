@@ -17,8 +17,10 @@
 pub(crate) enum EmptyItemsReason {
     /// PDF のページ列挙ワーカーが、結果を返さないまま切れた。
     PdfWorkerLost,
-    /// PDF のページ列挙が失敗した。`detail` はワーカー由来の生メッセージ。
-    PdfEnumerateFailed { detail: String },
+    /// PDF enumeration failed; detail contains only safe diagnostic fields.
+    PdfEnumerateFailed {
+        detail: mimageviewer_safe_log::SafeText,
+    },
     /// PDF にパスワードが必要で、仮に並べていたページを取り下げた。
     PdfPasswordRequired,
     /// 書庫の列挙ワーカーが、結果を返さないまま切れた。
@@ -43,19 +45,38 @@ impl EmptyItemsReason {
         }
     }
 
+    pub(crate) fn pdf_failure(error: &crate::pdf_loader::PdfReadError) -> Self {
+        use crate::pdf_loader::PdfReadError;
+        let detail = match error {
+            PdfReadError::PasswordRequired => crate::safe_format!("kind=PasswordRequired"),
+            PdfReadError::NotConverted => crate::safe_format!("kind=NotConverted"),
+            PdfReadError::EpubUnavailable { .. } => crate::safe_format!("kind=EpubUnavailable"),
+            PdfReadError::Other(error) => {
+                crate::safe_format!("kind=Other error={}", error.as_ref())
+            }
+        };
+        Self::PdfEnumerateFailed { detail }
+    }
+
     /// ログ 1 行。利用者から送られたログはここを起点に切り分ける。
-    pub(crate) fn log_line(&self) -> String {
+    pub(crate) fn log_line(&self) -> mimageviewer_safe_log::SafeText {
         match self {
-            Self::PdfWorkerLost => "empty items: pdf enumerate worker disconnected".to_string(),
+            Self::PdfWorkerLost => {
+                crate::safe_format!("empty items: pdf enumerate worker disconnected")
+            }
             Self::PdfEnumerateFailed { detail } => {
-                format!("empty items: pdf enumerate failed: {detail}")
+                crate::safe_format!("empty items: pdf enumerate failed: {detail}")
             }
             Self::PdfPasswordRequired => {
-                "empty items: pdf password required, placeholder pages withdrawn".to_string()
+                crate::safe_format!(
+                    "empty items: pdf password required, placeholder pages withdrawn"
+                )
             }
-            Self::ZipWorkerLost => "empty items: zip enumerate worker disconnected".to_string(),
+            Self::ZipWorkerLost => {
+                crate::safe_format!("empty items: zip enumerate worker disconnected")
+            }
             Self::ZipEnumerateFailed { detail } => {
-                format!("empty items: zip enumerate failed: {detail}")
+                crate::safe_format!("empty items: zip enumerate failed: {detail}")
             }
         }
     }
@@ -68,15 +89,26 @@ mod tests {
     /// 空表示に出す文へ、ワーカー由来の生メッセージを混ぜない。
     #[test]
     fn the_raw_worker_detail_stays_out_of_the_visible_message() {
-        let reason = EmptyItemsReason::PdfEnumerateFailed {
-            detail: "PdfiumLibraryInternalError(Unknown)".to_string(),
-        };
+        let reason = EmptyItemsReason::pdf_failure(
+            &std::io::Error::other("PdfiumLibraryInternalError(Unknown)").into(),
+        );
         assert!(!reason.message().contains("Pdfium"));
         assert!(
             reason
                 .log_line()
-                .contains("PdfiumLibraryInternalError(Unknown)")
+                .as_str()
+                .contains("kind=Other error=io::Other")
         );
+        assert!(!reason.log_line().as_str().contains("Pdfium"));
+        let missing = EmptyItemsReason::pdf_failure(&crate::pdf_loader::PdfReadError::NotConverted);
+        assert!(missing.log_line().as_str().contains("kind=NotConverted"));
+        assert_ne!(reason.log_line(), missing.log_line());
+        let denied = EmptyItemsReason::pdf_failure(
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "private cafe").into(),
+        );
+        assert!(denied.log_line().as_str().contains("io::PermissionDenied"));
+        assert!(!denied.log_line().as_str().contains("private cafe"));
+        assert_ne!(reason.log_line(), denied.log_line());
     }
 
     /// 中断と失敗は別の文にする。前者は開き直せば直る可能性があり、
@@ -86,7 +118,7 @@ mod tests {
         assert_ne!(
             EmptyItemsReason::PdfWorkerLost.message(),
             EmptyItemsReason::PdfEnumerateFailed {
-                detail: String::new()
+                detail: crate::safe_format!("kind=Other")
             }
             .message()
         );

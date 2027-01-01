@@ -581,8 +581,8 @@ pub(crate) fn write(
     let result = write_with_processes(env, request, crate::process_images::snapshot);
     if result.is_err() {
         // Never log parsed config, raw parser errors or configuration contents.
-        crate::logger::log(
-            "AI registration: operation failed; original configuration retained where possible",
+        crate::log!(
+            "AI registration: operation failed; original configuration retained where possible"
         );
     }
     result

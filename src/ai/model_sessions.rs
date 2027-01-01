@@ -12,7 +12,7 @@ use std::sync::{
 const MANGAJANAI_SESSION_LIMIT: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SessionGroup {
+pub(crate) enum SessionGroup {
     Upscale = 0,
     MangaJaNai = 1,
     Retained = 2,
@@ -239,14 +239,14 @@ impl<S> ModelSessions<S> {
             };
             let entry = lru.remove(position).unwrap();
             drop(self.sessions.remove(&entry.kind));
-            crate::logger::log(&format!(
+            crate::log!(
                 "[AI] session evicted {:?} group={group:?} (kept: {})",
-                entry.kind,
-                lru.iter()
-                    .map(|entry| format!("{:?}", entry.kind))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+                entry.kind.log_label().as_ref(),
+                mimageviewer_safe_log::SafeValue::array(
+                    lru.iter()
+                        .map(|entry| { crate::perf_value!(entry.kind.log_label().as_ref()) })
+                )
+            );
         }
     }
 }

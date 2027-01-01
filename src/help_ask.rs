@@ -198,15 +198,9 @@ fn run_session(
 fn cached_index() -> &'static Bm25Index {
     INDEX.get_or_init(|| {
         let start = std::time::Instant::now();
-        crate::perf::event("help", "index_begin", None, 0, &[]);
+        crate::perf_event!("help", "index_begin", seq = 0);
         let index = Bm25Index::build(PAGES);
-        crate::perf::event(
-            "help",
-            "index_end",
-            None,
-            0,
-            &[("ms", (start.elapsed().as_secs_f64() * 1000.0).into())],
-        );
+        crate::perf_event!("help", "index_end", seq = 0, {"ms": (start.elapsed().as_secs_f64() * 1000.0)});
         index
     })
 }
@@ -267,7 +261,7 @@ fn run_session_with_factory<'a>(
                     if lifetime.exit.load(Ordering::Acquire) {
                         return;
                     }
-                    crate::logger::log("help: chat preparation failed");
+                    crate::log!("help: chat preparation failed");
                     Mode::SearchOnly(Some(SearchOnlyReason::LlmFailed))
                 }
             }
@@ -293,18 +287,13 @@ fn run_session_with_factory<'a>(
             continue;
         };
         let start = std::time::Instant::now();
-        crate::logger::log(format!(
+        crate::log!(
             "help: search request_id={request_id} chars={}",
             question.chars().count()
-        ));
-        let (result, llm_retired) = answer_question(index, &question, &mut client, lifetime);
-        crate::perf::event(
-            "help",
-            "search",
-            None,
-            request_id,
-            &search_metrics(question.chars().count(), start.elapsed()),
         );
+        let (result, llm_retired) = answer_question(index, &question, &mut client, lifetime);
+        let metrics = search_metrics(question.chars().count(), start.elapsed());
+        crate::perf_event!("help", "search", seq = request_id, metrics);
         if lifetime.exit.load(Ordering::Acquire) {
             return;
         }
@@ -332,12 +321,12 @@ fn answer_question(
         match chat::ask(index, question, chat.as_mut(), lifetime) {
             Ok(Some(answer)) => {
                 if answer.status == AnswerStatus::QuestionFailed {
-                    crate::logger::log("help: chat question failed");
+                    crate::log!("help: chat question failed");
                 }
                 return (answer, None);
             }
             Ok(None) => {
-                crate::logger::log("help: chat question failed");
+                crate::log!("help: chat question failed");
                 return (
                     HelpAskResult {
                         places: index.search(question, &[], 1).into_iter().take(4).collect(),
@@ -349,7 +338,7 @@ fn answer_question(
             }
             Err(()) => {
                 client.take();
-                crate::logger::log("help: chat retired");
+                crate::log!("help: chat retired");
                 return (
                     HelpAskResult {
                         places: index.search(question, &[], 1).into_iter().take(4).collect(),
@@ -370,14 +359,8 @@ fn answer_question(
 }
 
 // This interface cannot accept submitted text or result bodies.
-fn search_metrics(
-    chars: usize,
-    elapsed: std::time::Duration,
-) -> [(&'static str, serde_json::Value); 2] {
-    [
-        ("chars", chars.into()),
-        ("ms", (elapsed.as_secs_f64() * 1000.0).into()),
-    ]
+fn search_metrics(chars: usize, elapsed: std::time::Duration) -> mimageviewer_safe_log::SafeFields {
+    crate::perf_fields!("chars": chars, "ms": elapsed.as_secs_f64() * 1000.0)
 }
 
 pub(crate) struct HelpAskWindow {
@@ -709,10 +692,9 @@ mod tests {
                 .any(|line| line.contains("help: search request_id=1"))
         );
         assert!(lines.iter().all(|line| !line.contains(marker)));
-        let metrics = serde_json::to_string(&search_metrics(
-            marker.chars().count(),
-            std::time::Duration::ZERO,
-        ))
+        let metrics = serde_json::to_string(
+            &search_metrics(marker.chars().count(), std::time::Duration::ZERO).as_value(),
+        )
         .unwrap();
         assert!(!metrics.contains(marker));
         assert!(metrics.contains("chars"));

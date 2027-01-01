@@ -58,7 +58,7 @@ pub(crate) fn draw_tools_submenu(
 
 fn send(service: &RefBoardService, command: ServiceCommand) {
     if !service.send(command) {
-        crate::logger::log("[RefBoard] command rejected: service unavailable or retired");
+        crate::log!("[RefBoard] command rejected: service unavailable or retired");
     }
 }
 
@@ -131,7 +131,7 @@ impl crate::app::App {
         match result {
             Ok(command) => send(&self.ref_board_service, command),
             Err(error) => {
-                crate::logger::log(format!("[RefBoard] placement capture failed: {error}"));
+                crate::log!("[RefBoard] placement capture failed: {error}");
                 self.show_feedback_error(error);
             }
         }
@@ -151,7 +151,7 @@ impl crate::app::App {
         }
         let snapshot = self.ref_board_service.snapshot();
         for notice in self.ref_board_service.drain_notices() {
-            crate::logger::log(format!("[RefBoard] {:?}", notice.notice));
+            crate::log!("[RefBoard] {:?}", notice.notice);
             if let Some(text) = crate::ref_board::notices::toast(&notice, &snapshot, visible) {
                 self.show_feedback_warning_on(text, crate::app::ActionSurface::MainWindow);
             }
@@ -211,9 +211,7 @@ impl crate::app::App {
         {
             #[cfg(windows)]
             if let Err(error) = self.close_fullscreen_to_completion(ctx) {
-                crate::logger::log(format!(
-                    "[RefBoard] close main fullscreen for manager: {error:?}"
-                ));
+                crate::log!("[RefBoard] close main fullscreen for manager: {error:?}");
                 return;
             }
             #[cfg(not(windows))]

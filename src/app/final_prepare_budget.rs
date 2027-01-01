@@ -198,19 +198,18 @@ impl App {
         if !saved.first(&identity, reason) {
             return;
         }
-        crate::perf::event(
+        crate::perf_event!(
             "fs",
             "final_prepare_cpu_pressure",
-            None,
-            self.input_seq,
-            &[
-                ("context", unit.context.serial().into()),
-                ("demand_position", position.as_str().into()),
-                ("requested_position", position.as_str().into()),
-                ("reason", reason.into()),
-                ("budget_reason", detail.into()),
-                ("requested_bytes", bytes.into()),
-            ],
+            seq = self.input_seq,
+            {
+                "context": unit.context.serial(),
+                "demand_position": position.as_str(),
+                "requested_position": position.as_str(),
+                "reason": reason,
+                "budget_reason": detail,
+                "requested_bytes": bytes,
+            },
         );
     }
 
@@ -257,21 +256,20 @@ impl App {
         if !saved.first(&identity, reason) {
             return;
         }
-        crate::perf::event(
+        crate::perf_event!(
             "fs",
             "final_prepare_gpu_deferred",
-            None,
-            self.input_seq,
-            &[
-                ("context", route.context.serial().into()),
-                ("stage", "previous_priority".into()),
-                ("demand_position", "previous".into()),
-                ("requested_position", "previous".into()),
-                ("reason", reason.into()),
-                ("blocker_context", blocker.context.serial().into()),
-                ("blocker_reason", detail.into()),
-                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-            ],
+            seq = self.input_seq,
+            {
+                "context": route.context.serial(),
+                "stage": "previous_priority",
+                "demand_position": "previous",
+                "requested_position": "previous",
+                "reason": reason,
+                "blocker_context": blocker.context.serial(),
+                "blocker_reason": detail,
+                "outer_frame": self.speculative_gpu_frame.frame,
+            },
         );
     }
 
@@ -335,25 +333,21 @@ impl App {
         if !saved.first(identity, reason) {
             return;
         }
-        crate::perf::event(
-            "fs",
-            "final_prepare_gpu_deferred",
-            None,
-            self.input_seq,
-            &[
-                ("context", destination.context.serial().into()),
-                ("stage", "native".into()),
-                ("demand_position", position.as_str().into()),
-                ("requested_position", position.as_str().into()),
-                ("reason", reason.into()),
-                (
-                    "native_key",
-                    key.map(|key| key.perf_key().into())
-                        .unwrap_or(serde_json::Value::Null),
-                ),
-                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-            ],
-        );
+        {
+            let fields = crate::perf_fields!(    "context": destination.context.serial(),
+    "stage": "native",
+    "demand_position": position.as_str(),
+    "requested_position": position.as_str(),
+    "reason": reason,
+    "native_key": key.map(|key| key.perf_key()),
+    "outer_frame": self.speculative_gpu_frame.frame);
+            crate::perf_event!(
+                "fs",
+                "final_prepare_gpu_deferred",
+                seq = self.input_seq,
+                fields
+            )
+        };
     }
 
     fn finalize_native_prewarm(
@@ -511,31 +505,73 @@ impl App {
                     if crate::perf::is_enabled() {
                         let key = plan.key();
                         let mut fields = vec![
-                            ("renderer", render_state.renderer.read().diag_id().into()),
-                            ("context", unit.destination.context.serial().into()),
-                            ("demand_position", unit.position.as_str().into()),
-                            ("requested_position", unit.position.as_str().into()),
+                            (
+                                "renderer",
+                                crate::perf_value!(render_state.renderer.read().diag_id()),
+                            ),
+                            (
+                                "context",
+                                crate::perf_value!(unit.destination.context.serial()),
+                            ),
+                            (
+                                "demand_position",
+                                crate::perf_value!(unit.position.as_str()),
+                            ),
+                            (
+                                "requested_position",
+                                crate::perf_value!(unit.position.as_str()),
+                            ),
                             (
                                 "source_texture_id",
-                                format!("{:?}", key.source_texture_id()).into(),
+                                crate::perf_value!(crate::log_words::texture_id(
+                                    key.source_texture_id()
+                                )),
                             ),
-                            ("output_texture_id", format!("{output_texture_id:?}").into()),
-                            ("native_key", key.perf_key().into()),
-                            ("scale_branch", key.scale_branch().as_str().into()),
-                            ("roi", format!("{:?}", key.visible_source_uv_rect()).into()),
-                            ("target", serde_json::json!(key.target_size())),
-                            ("encode_submit_cpu_ms", stats.encode_submit_cpu_ms.into()),
-                            ("output_bytes", allocation.output_bytes.into()),
-                            ("temporary_bytes", allocation.temporary_bytes.into()),
-                            ("outer_frame", self.speculative_gpu_frame.frame.into()),
+                            (
+                                "output_texture_id",
+                                crate::perf_value!(crate::log_words::texture_id(output_texture_id)),
+                            ),
+                            ("native_key", crate::perf_value!(key.perf_key())),
+                            (
+                                "scale_branch",
+                                crate::perf_value!(key.scale_branch().as_str()),
+                            ),
+                            (
+                                "roi",
+                                crate::perf_value!(
+                                    key.visible_source_uv_rect().map(|rect| [
+                                        rect.min.x, rect.min.y, rect.max.x, rect.max.y
+                                    ])
+                                ),
+                            ),
+                            (
+                                "target",
+                                mimageviewer_safe_log::SafeValue::array(
+                                    key.target_size()
+                                        .into_iter()
+                                        .map(|size| crate::perf_value!(size)),
+                                ),
+                            ),
+                            (
+                                "encode_submit_cpu_ms",
+                                crate::perf_value!(stats.encode_submit_cpu_ms),
+                            ),
+                            ("output_bytes", crate::perf_value!(allocation.output_bytes)),
+                            (
+                                "temporary_bytes",
+                                crate::perf_value!(allocation.temporary_bytes),
+                            ),
+                            (
+                                "outer_frame",
+                                crate::perf_value!(self.speculative_gpu_frame.frame),
+                            ),
                         ];
                         stats.append_timing_fields(&mut fields);
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "final_prepare_native_submitted",
-                            None,
-                            self.input_seq,
-                            &fields,
+                            seq = self.input_seq,
+                            mimageviewer_safe_log::SafeFields::from_pairs(fields)
                         );
                     }
                     // Only a remaining miss may request the existing busy-frame
@@ -976,16 +1012,15 @@ impl App {
             .native_diagnostics
             .retain(|saved| live.contains(&saved.destination));
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "final_prepare_output_finalized",
-                None,
-                self.input_seq,
-                &[
-                    ("outer_frame", frame.into()),
-                    ("passes", passes.into()),
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ],
+                seq = self.input_seq,
+                {
+                    "outer_frame": frame,
+                    "passes": passes,
+                    "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                },
             );
         }
     }
@@ -1022,24 +1057,19 @@ impl App {
         let requested_position = pending.gpu_diagnostics.requested_position();
         let request_id = pending.gpu_diagnostics.request_id();
         let demand_position = demand_position.map_or("unknown", FinalUnitPosition::as_str);
-        crate::perf::event(
+        crate::perf_event!(
             "fs",
             "final_prepare_gpu_deferred",
-            None,
-            self.input_seq,
-            &[
-                ("request_id", request_id.into()),
-                ("requested_position", requested_position.into()),
-                ("demand_position", demand_position.into()),
-                (
-                    "context",
-                    self.projected_viewer_context_id().serial().into(),
-                ),
-                ("idx", key.edit_key.idx.into()),
-                ("params_hash", key.params_hash.into()),
-                ("reason", reason.name().into()),
-                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-            ],
+            seq = self.input_seq,
+            {
+                "request_id": request_id,
+                "requested_position": requested_position,
+                "demand_position": demand_position,
+                "context": self.projected_viewer_context_id().serial(),
+                "idx": key.edit_key.idx,
+                "reason": reason.name(),
+                "outer_frame": self.speculative_gpu_frame.frame,
+            },
         );
     }
 }

@@ -117,7 +117,7 @@ impl App {
             }
             Err(err) => {
                 self.facet_name_cache_failed_generation = Some(generation);
-                crate::logger::log(format!("facet_name_cache: failed to spawn worker: {err}"));
+                crate::log!("facet_name_cache: failed to spawn worker: {err}");
             }
         }
     }
@@ -206,15 +206,14 @@ impl App {
                 self.facet_name_cache_generation = Some(result.generation);
                 self.facet_name_cache_failed_generation = None;
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "facet_name",
                         "cache_build",
-                        None,
-                        0,
-                        &[
-                            ("items", serde_json::Value::from(self.items.len())),
-                            ("ms", serde_json::Value::from(result.elapsed_ms)),
-                        ],
+                        seq = 0,
+                        {
+                            "items": self.items.len(),
+                            "ms": result.elapsed_ms,
+                        },
                     );
                 }
                 let color_scope_changed = self.color_filter.enabled;
@@ -247,10 +246,10 @@ impl App {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.facet_name_cache_failed_generation = Some(pending.generation);
-                crate::logger::log(format!(
+                crate::log!(
                     "facet_name_cache: worker disconnected after {:.1}ms",
                     pending.started_at.elapsed().as_secs_f64() * 1000.0
-                ));
+                );
             }
         }
     }

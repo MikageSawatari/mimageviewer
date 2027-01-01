@@ -61,7 +61,7 @@ pub(super) fn run_cancellable<T: Send + 'static>(
             let result = run();
             let _ = tx.send(result);
             if let Err(error) = unsafe { SetEvent(HANDLE(signal.as_raw_handle())) } {
-                crate::logger::log(format!("everything IPC completion signal failed: {error}"));
+                crate::log!("everything IPC completion signal failed: {error}");
             }
         })
         .map_err(|e| EverythingError::Native(e.raw_os_error().unwrap_or(0) as u32))?;
@@ -144,16 +144,15 @@ unsafe extern "system" fn reply_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: L
             if let Some(started) = copy_started {
                 // The existing perf sink uses bounded nonblocking publication;
                 // this callback performs no file I/O and holds no RefCell borrow.
-                crate::perf::event(
+                crate::perf_event!(
                     "everything",
                     "reply_copy",
-                    None,
-                    u64::from(active_id),
-                    &[
-                        ("source", "everything".into()),
-                        ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                        ("reply_bytes", size.into()),
-                    ],
+                    seq = u64::from(active_id),
+                    {
+                        "source": "everything",
+                        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                        "reply_bytes": size,
+                    },
                 );
             }
             Ok(EndpointReply {
@@ -316,13 +315,13 @@ impl WindowsEndpoint {
             // wait or polling: status and query share this failure boundary.
             let hung = unsafe { IsHungAppWindow(self.target) }.as_bool();
             let failure = classify_send_failure(last_error.0, hung);
-            crate::logger::log(format!(
+            crate::log!(
                 "everything IPC send failed: classification={failure:?}, message={message:#x}, status_code={}, win32_error={}, timeout_ms={}, elapsed_ms={:.3}",
                 if message == WM_USER { wp.0 } else { 0 },
                 last_error.0,
                 timeout.as_millis(),
                 send_started.elapsed().as_secs_f64() * 1000.0
-            ));
+            );
             Err(failure)
         } else {
             Ok(response)

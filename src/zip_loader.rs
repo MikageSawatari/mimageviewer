@@ -2755,13 +2755,13 @@ fn read_first_image_bytes_impl(
     if total_ms > 50.0
         && let Some((ref name, ref bytes)) = result
     {
-        crate::logger::log(format!(
-            "      [zip detail] zip_size={:.1}MB total={total_ms:.0}ms bytes={} {}  {}",
-            file_size as f64 / (1024.0 * 1024.0),
-            bytes.len(),
+        crate::log!(
+            "      [zip detail] zip_size={} bytes total={total_ms:.0}ms bytes={} {}  {}",
+            mimageviewer_safe_log::RoundedBytes::new(file_size),
+            mimageviewer_safe_log::RoundedBytes::new(bytes.len() as u64),
             name,
             zip_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-        ));
+        );
     }
     Ok(result)
 }

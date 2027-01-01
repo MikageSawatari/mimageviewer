@@ -1,6 +1,6 @@
 # ネイティブ依存物の管理 (vendor / PDFium / ONNX Runtime / Susie / FFmpeg / LibRaw / VST3)
 
-> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は CLAUDE.md の「移した節の行き先」表を参照。
+> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は [claude-code-notes.md](claude-code-notes.md) の「移した節の行き先」表を参照。
 
 ## vendor/ 一括セットアップ (新規 clone / vendor/ 消失時の復旧)
 

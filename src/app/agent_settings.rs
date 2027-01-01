@@ -253,18 +253,16 @@ impl App {
         // draft and break the consumption assertion below.
         self.commit_preferences_dialog(ctx);
         if crate::settings::save_generation() == saved_generation {
-            crate::logger::log("agent_ipc: set_settings: Preferences settings could not be saved");
+            crate::log!("agent_ipc: set_settings: Preferences settings could not be saved");
             self.show_feedback_warning("AI による設定変更を保存できませんでした".into());
         }
-        crate::perf::event(
+        crate::perf_event!(
             "agent",
             "set_settings_commit",
-            None,
-            0,
-            &[(
-                "duration_ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            )],
+            seq = 0,
+            {
+                "duration_ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
         debug_assert!(
             self.pref_state.is_none(),
@@ -290,10 +288,12 @@ impl App {
                 })
                 .collect();
             for change in &result.changed {
-                crate::logger::log(format!(
+                crate::log!(
                     "agent_ipc: tool=set_settings key={} before={} after={}",
-                    change.key, change.before, change.after
-                ));
+                    change.key,
+                    change.before,
+                    change.after
+                );
             }
             let notice = format!(
                 "AI アプリが設定を変更しました: {}",

@@ -524,15 +524,15 @@ impl SeekThumbnailDecoder {
         } else {
             (dst_w, dst_h)
         };
-        crate::logger::log(format!(
-            "video-thumb: decoder ready codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation={:?}",
-            codec_id.name(),
-            decoder.decoder_name(),
-            if decoder.hw_decode_active() {
+        crate::log!(
+            "video-thumb: decoder ready codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{}",
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
+            decoder.decoder_log_name(),
+            crate::video::decoder::decode_path_log(if decoder.hw_decode_active() {
                 "hw_d3d11va"
             } else {
                 "sw"
-            },
+            }),
             decoder.d3d11va_supported(),
             decoder.d3d11va_config(),
             src_w,
@@ -541,8 +541,7 @@ impl SeekThumbnailDecoder {
             scaled_h,
             dst_w,
             dst_h,
-            orientation,
-        ));
+        );
 
         Ok(Self {
             input,
@@ -700,10 +699,14 @@ impl SeekThumbnailDecoder {
 
         let cur_src_fmt = frame_for_scaler.format();
         if self.scaler.is_none() || self.scaler_src_fmt != Some(cur_src_fmt) {
-            crate::logger::log(format!(
-                "video-thumb: -> ScaleContext::get src_fmt={cur_src_fmt:?} src_size={}x{} dst_size={}x{}",
-                self.src_w, self.src_h, self.scaled_w, self.scaled_h
-            ));
+            crate::log!(
+                "video-thumb: -> ScaleContext::get src_fmt={} src_size={}x{} dst_size={}x{}",
+                crate::video::decoder::pixel_format_perf_value(cur_src_fmt.into()),
+                self.src_w,
+                self.src_h,
+                self.scaled_w,
+                self.scaled_h
+            );
             let scaler = ScaleContext::get(
                 cur_src_fmt,
                 self.src_w,
@@ -716,7 +719,7 @@ impl SeekThumbnailDecoder {
             .map_err(|e| format!("sws_scale init failed: {e}"))?;
             self.scaler = Some(scaler);
             self.scaler_src_fmt = Some(cur_src_fmt);
-            crate::logger::log("video-thumb: <- ScaleContext::get ok");
+            crate::log!("video-thumb: <- ScaleContext::get ok");
         }
 
         let scaler_ref = self.scaler.as_mut().expect("scaler initialized above");
@@ -791,7 +794,7 @@ fn run_worker(
             decoder = match SeekThumbnailDecoder::open(&path, use_hw) {
                 Ok(decoder) => Some(decoder),
                 Err(e) => {
-                    crate::logger::log(format!("video-thumb: decoder open failed: {e}"));
+                    crate::log!("video-thumb: decoder open failed: {e}");
                     ui_wake.wake();
                     return;
                 }
@@ -815,17 +818,13 @@ fn run_worker(
                     .as_ref()
                     .is_some_and(|decoder| decoder.hw_decode_active()) =>
             {
-                crate::logger::log(format!(
-                    "video-thumb: HW decode failed; retrying with SW: {e}"
-                ));
+                crate::log!("video-thumb: HW decode failed; retrying with SW: {e}");
                 hw_decode_failed = true;
                 decoder = None;
                 let mut sw_decoder = match SeekThumbnailDecoder::open(&path, false) {
                     Ok(decoder) => decoder,
                     Err(open_err) => {
-                        crate::logger::log(format!(
-                            "video-thumb: SW fallback open failed: {open_err}"
-                        ));
+                        crate::log!("video-thumb: SW fallback open failed: {open_err}");
                         state.lock().unwrap().mark_attempted(request);
                         requests.lock().unwrap().finish(request);
                         ui_wake.wake();
@@ -839,7 +838,7 @@ fn run_worker(
                         outcome
                     }
                     Err(sw_err) => {
-                        crate::logger::log(format!("video-thumb: SW fallback failed: {sw_err}"));
+                        crate::log!("video-thumb: SW fallback failed: {sw_err}");
                         decoder = Some(sw_decoder);
                         state.lock().unwrap().mark_attempted(request);
                         requests.lock().unwrap().finish(request);
@@ -849,7 +848,7 @@ fn run_worker(
                 }
             }
             Err(e) => {
-                crate::logger::log(format!("video-thumb: decode failed: {e}"));
+                crate::log!("video-thumb: decode failed: {e}");
                 state.lock().unwrap().mark_attempted(request);
                 requests.lock().unwrap().finish(request);
                 ui_wake.wake();
@@ -872,31 +871,25 @@ fn run_worker(
         };
         if crate::perf::is_enabled() {
             let path_key = path.display().to_string();
-            crate::perf::event(
+            crate::perf_event!(
                 "video_thumb",
                 "ready",
-                Some(&path_key),
-                0,
-                &[
-                    ("target_secs", serde_json::Value::from(target_secs)),
-                    (
-                        "tolerance_secs",
-                        serde_json::Value::from(request.tolerance_secs),
-                    ),
-                    ("actual_secs", serde_json::Value::from(thumb.target_secs)),
-                    (
-                        "decode_ms",
-                        serde_json::Value::from(decode_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("decode_path", serde_json::Value::from(decode_path)),
-                ],
+                optional_key = Some(&path_key),
+                seq = 0,
+                {
+                    "target_secs": target_secs,
+                    "tolerance_secs": request.tolerance_secs,
+                    "actual_secs": thumb.target_secs,
+                    "decode_ms": decode_t0.elapsed().as_secs_f64() * 1000.0,
+                    "decode_path": crate::video::decoder::decode_path_log(decode_path.as_ref()),
+                },
             );
         }
         state.lock().unwrap().insert_for_request(request, thumb);
         requests.lock().unwrap().finish(request);
         ui_wake.wake();
     }
-    crate::logger::log("video-thumb: terminated");
+    crate::log!("video-thumb: terminated");
 }
 
 #[cfg(test)]

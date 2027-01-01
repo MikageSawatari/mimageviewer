@@ -1044,13 +1044,16 @@ unsafe extern "system" fn in_window_resize_subclass_proc(
                         let w = (rc.right - rc.left).max(1);
                         let h = (rc.bottom - rc.top).max(1);
                         if detached_window_debug_enabled() {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[detached-window-debug] placement_trace \
                                  source=in_window_resize_subclass \
                                  event=native_set_window_pos hwnd=0x{:x} parent=0x{:x} \
                                  pos=(0,0) size={}x{}",
-                                child_hwnd.0 as usize, hwnd.0 as usize, w, h
-                            ));
+                                child_hwnd.0 as usize,
+                                hwnd.0 as usize,
+                                w,
+                                h
+                            );
                         }
                         let _ = crate::presentation_observer::set_window_pos(
                             child_hwnd,
@@ -1289,10 +1292,10 @@ impl NativeVideoWindow {
         let raise_t0 = std::time::Instant::now();
         let raised = bring_hwnd_to_front(self.hwnd);
         let raise_ms = raise_t0.elapsed().as_secs_f64() * 1000.0;
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] show_and_raise dwm={dwm_ms:.1}ms show_window={show_ms:.1} \
              set_window_pos={raise_ms:.1}"
-        ));
+        );
         log_window_state("shown", self.hwnd);
         raised
     }
@@ -1334,11 +1337,11 @@ impl NativeVideoWindow {
                 "NativeVideoWindow::show_no_activate",
             );
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] show_no_activate dwm={dwm_ms:.1}ms show_window={show_ms:.1} \
              set_window_pos={:.1}",
             swp_t0.elapsed().as_secs_f64() * 1000.0,
-        ));
+        );
         log_window_state("shown-noactivate", self.hwnd);
         true
     }
@@ -1633,23 +1636,30 @@ pub(crate) fn log_vst_button_probe(
                 && (GetWindowLongPtrW(HWND(raw as *mut _), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0)
                     != 0
         };
-        crate::logger::log(format!(
-            "[vst-button] edge={edge} foreground=0x{:x} pid={} editor=0x{:x} editor_alive={} foreground_editor={} editor_count={} owner=0x{:x} visible={} topmost={} iconic={} presenter=0x{:x} presenter_topmost={} hud=0x{:x} hud_topmost={} toggle_ran={toggle_ran}",
-            foreground.0 as u64,
-            foreground_pid,
-            editor_raw,
-            editor_alive,
-            foreground_editor.is_some(),
-            editor_hwnds.len(),
-            owner,
-            editor_alive && IsWindowVisible(editor).as_bool(),
-            editor_alive && topmost(editor_raw),
-            editor_alive && IsIconic(editor).as_bool(),
-            presenter_hwnd,
-            topmost(presenter_hwnd),
-            hud_hwnd,
-            topmost(hud_hwnd),
-        ));
+        {
+            let __log_arg_7 = &(editor_alive && IsWindowVisible(editor).as_bool());
+            let __log_arg_8 = &(editor_alive && topmost(editor_raw));
+            let __log_arg_9 = &(editor_alive && IsIconic(editor).as_bool());
+            let __log_arg_11 = &(topmost(presenter_hwnd));
+            let __log_arg_13 = &(topmost(hud_hwnd));
+            crate::log!(
+                "[vst-button] edge={edge} foreground=0x{:x} pid={} editor=0x{:x} editor_alive={} foreground_editor={} editor_count={} owner=0x{:x} visible={} topmost={} iconic={} presenter=0x{:x} presenter_topmost={} hud=0x{:x} hud_topmost={} toggle_ran={toggle_ran}",
+                foreground.0 as u64,
+                foreground_pid,
+                editor_raw,
+                editor_alive,
+                foreground_editor.is_some(),
+                editor_hwnds.len(),
+                owner,
+                __log_arg_7,
+                __log_arg_8,
+                __log_arg_9,
+                presenter_hwnd,
+                __log_arg_11,
+                hud_hwnd,
+                __log_arg_13,
+            )
+        };
     }
 }
 
@@ -1754,51 +1764,31 @@ impl AttachSpanProbe {
         self,
         attach_ok: bool,
         detach_ok: bool,
-    ) -> Option<Vec<(&'static str, serde_json::Value)>> {
+    ) -> Option<mimageviewer_safe_log::SafeFields> {
         if !self.enabled {
             return None;
         }
-        let samples = self
-            .samples
-            .into_iter()
-            .map(|sample| {
-                let serde_json::Value::Object(mut fields) = sample.modifiers.into_value() else {
-                    unreachable!("sided modifier snapshot must serialize as an object");
-                };
-                fields.insert(
-                    "point".to_owned(),
-                    serde_json::Value::from(sample.point.as_str()),
-                );
-                serde_json::Value::Object(fields)
-            })
-            .collect();
-        Some(vec![
-            ("this_tid", serde_json::Value::from(self.this_tid)),
-            (
-                "foreground_tid",
-                serde_json::Value::from(self.foreground_tid),
-            ),
-            (
-                "partner_is_miv_ui_thread",
-                serde_json::Value::from(self.partner_is_miv_ui_thread),
-            ),
-            ("attach_ok", serde_json::Value::from(attach_ok)),
-            ("detach_ok", serde_json::Value::from(detach_ok)),
-            ("samples", serde_json::Value::Array(samples)),
-        ])
+        let samples =
+            mimageviewer_safe_log::SafeValue::array(self.samples.into_iter().map(|sample| {
+                let mut fields = sample.modifiers.into_safe_fields();
+                fields.insert("point", crate::perf_value!(sample.point.as_str()));
+                fields.into_safe_value()
+            }));
+        Some(crate::perf_fields!(
+            "this_tid": self.this_tid,
+            "foreground_tid": self.foreground_tid,
+            "partner_is_miv_ui_thread": self.partner_is_miv_ui_thread,
+            "attach_ok": attach_ok,
+            "detach_ok": detach_ok,
+            "samples": samples,
+        ))
     }
 
     fn emit(self, attach_ok: bool, detach_ok: bool) {
         let Some(fields) = self.into_fields(attach_ok, detach_ok) else {
             return;
         };
-        crate::perf::event(
-            "native_presenter",
-            "attach_thread_input_probe",
-            None,
-            0,
-            &fields,
-        );
+        crate::perf_event!("native_presenter", "attach_thread_input_probe", fields);
     }
 }
 
@@ -1940,7 +1930,7 @@ fn log_window_state(label: &str, hwnd: HWND) {
         let foreground = GetForegroundWindow();
         #[cfg(test)]
         let foreground = HWND(crate::test_native_focus::foreground_hwnd() as *mut _);
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] window {label}: hwnd=0x{:x} visible={} rect_ok={} rect=({},{} {}x{}) foreground=0x{:x}",
             hwnd.0 as usize,
             visible,
@@ -1950,26 +1940,22 @@ fn log_window_state(label: &str, hwnd: HWND) {
             rect.right - rect.left,
             rect.bottom - rect.top,
             foreground.0 as usize
-        ));
-        crate::perf::event(
+        );
+        crate::perf_event!(
             "native_presenter",
             "window_state",
-            None,
-            0,
-            &[
-                ("label", serde_json::Value::from(label)),
-                ("hwnd", serde_json::Value::from(hwnd.0 as usize as u64)),
-                ("visible", serde_json::Value::from(visible)),
-                ("rect_ok", serde_json::Value::from(rect_ok)),
-                ("left", serde_json::Value::from(rect.left)),
-                ("top", serde_json::Value::from(rect.top)),
-                ("width", serde_json::Value::from(rect.right - rect.left)),
-                ("height", serde_json::Value::from(rect.bottom - rect.top)),
-                (
-                    "foreground",
-                    serde_json::Value::from(foreground.0 as usize as u64),
-                ),
-            ],
+            seq = 0,
+            {
+                "label": label,
+                "hwnd": hwnd.0 as usize as u64,
+                "visible": visible,
+                "rect_ok": rect_ok,
+                "left": rect.left,
+                "top": rect.top,
+                "width": rect.right - rect.left,
+                "height": rect.bottom - rect.top,
+                "foreground": foreground.0 as usize as u64,
+            },
         );
     }
 }
@@ -2816,10 +2802,7 @@ unsafe extern "system" fn wnd_proc(
                     if now_ms - last >= 100 {
                         LAST_LOG_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
                         let evt = native_mouse_event(wparam, lparam);
-                        crate::logger::log(format!(
-                            "[HUD-DEBUG] presenter WM_MOUSEMOVE x={} y={}",
-                            evt.x, evt.y
-                        ));
+                        crate::log!("[HUD-DEBUG] presenter WM_MOUSEMOVE x={} y={}", evt.x, evt.y);
                     }
                 }
                 let event = NativeVideoWindowEvent::MouseMove(native_mouse_event(wparam, lparam));
@@ -3332,7 +3315,7 @@ fn mouse_ctrl(wparam: WPARAM) -> bool {
 
 fn rearm_mouse_leave_after_capture_release(hwnd: HWND, sink: &NativeVideoWindowEventSink) {
     if !track_mouse_leave(hwnd) {
-        crate::logger::log("[CURSOR] presenter release tracking failed".to_string());
+        crate::log!("[CURSOR] presenter release tracking failed");
         sink.send(NativeVideoWindowEvent::CursorOwnership(
             NativeCursorOwnershipEdge::TrackingFailed,
         ));
@@ -3945,10 +3928,10 @@ mod tests {
         assert!(!native_browser_keydown_message_handled(WM_APPCOMMAND, 0xA6));
     }
 
-    fn attach_span_sample_points(fields: &[(&'static str, serde_json::Value)]) -> Vec<String> {
+    fn attach_span_sample_points(fields: &mimageviewer_safe_log::SafeFields) -> Vec<String> {
         fields
-            .iter()
-            .find_map(|(name, value)| (*name == "samples").then_some(value))
+            .as_value()
+            .get("samples")
             .and_then(serde_json::Value::as_array)
             .expect("attach span samples field")
             .iter()
@@ -3987,33 +3970,23 @@ mod tests {
             ]
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "this_tid").then_some(value)),
+            fields.as_value().get("this_tid"),
             Some(&serde_json::Value::from(10))
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "foreground_tid").then_some(value)),
+            fields.as_value().get("foreground_tid"),
             Some(&serde_json::Value::from(20))
         );
         assert_eq!(
-            fields.iter().find_map(|(name, value)| {
-                (*name == "partner_is_miv_ui_thread").then_some(value)
-            }),
+            fields.as_value().get("partner_is_miv_ui_thread"),
             Some(&serde_json::Value::Bool(true))
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "attach_ok").then_some(value)),
+            fields.as_value().get("attach_ok"),
             Some(&serde_json::Value::Bool(true))
         );
         assert_eq!(
-            fields
-                .iter()
-                .find_map(|(name, value)| (*name == "detach_ok").then_some(value)),
+            fields.as_value().get("detach_ok"),
             Some(&serde_json::Value::Bool(true))
         );
     }

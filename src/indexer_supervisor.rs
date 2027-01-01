@@ -591,10 +591,10 @@ fn reflect_derived_text_store(
     let db = match crate::derived_text::PendingStore::open(kind, path) {
         Ok(db) => db,
         Err(error) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "indexer[{}]: derived text {kind:?} reflection open failed: {error}",
                 session.favorite_id
-            ));
+            );
             return;
         }
     };
@@ -634,10 +634,10 @@ fn reflect_derived_text_store(
                     && applied.derived_text_read_errors == 0
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "indexer[{}]: derived text {kind:?} reflection apply failed: {error}",
                     session.favorite_id
-                ));
+                );
                 false
             }
         },
@@ -873,7 +873,7 @@ pub(crate) fn can_skip_initial_scan(
         Ok(Some(marker)) => marker == fingerprint,
         Ok(None) => false,
         Err(e) => {
-            crate::logger::log(format!("indexer[{id}]: scanned_once read failed: {e}"));
+            crate::log!("indexer[{id}]: scanned_once read failed: {e}");
             false
         }
     }
@@ -984,10 +984,10 @@ pub(crate) fn apply_single_change(
         Some(progress),
     ) {
         Ok(applied) => update_stats(stats, &applied),
-        Err(error) => crate::logger::log(format!(
+        Err(error) => crate::log!(
             "indexer[{}]: {kind:?} apply failed: {error}",
             session.favorite_id
-        )),
+        ),
     }
 }
 
@@ -1038,10 +1038,10 @@ fn reingest_images_for_sidecar(
             Some(progress),
         ) {
             Ok(s) => update_stats(stats, &s),
-            Err(e) => crate::logger::log(format!(
+            Err(e) => crate::log!(
                 "indexer[{}]: sidecar reingest apply failed: {e}",
                 session.favorite_id
-            )),
+            ),
         }
     }
 }

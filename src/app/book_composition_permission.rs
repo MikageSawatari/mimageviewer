@@ -852,17 +852,12 @@ impl App {
                 PresentationDecision::Allowed(_) => "presentation_allowed",
                 PresentationDecision::Hidden => "presentation_hidden",
             };
-            crate::perf::event(
-                "book_composition",
-                kind,
-                None,
-                self.input_seq,
-                &[
-                    ("context_id", self.spread_shift_context_id().serial().into()),
-                    ("items_generation", self.items_generation.into()),
-                    ("demand", format!("{demand:?}").into()),
-                ],
-            );
+            {
+                let fields = crate::perf_fields!(    "context_id": self.spread_shift_context_id().serial(),
+    "items_generation": self.items_generation,
+    "demand": mimageviewer_safe_log::SafeValue::array(demand.iter().map(|page| crate::perf_fields!("idx": page.item_index, "anchor": page.navigation_anchor, "role": page.role, "slice": page.slice, "slot": page.slot).into_safe_value())));
+                crate::perf_event!("book_composition", kind, seq = self.input_seq, fields)
+            };
         }
         decision
     }
@@ -1626,15 +1621,11 @@ impl App {
     fn notify_composition_permission_fallback(&mut self, error: CandidatePermissionError) {
         match error {
             CandidatePermissionError::UnsupportedSource(error) => {
-                crate::logger::log(format!(
-                    "book_composition: unsupported candidate source: {error}"
-                ));
+                crate::log!("book_composition: unsupported candidate source: {error}");
                 self.show_feedback_warning(UNSUPPORTED_COMPOSITION_NOTICE.into());
             }
             CandidatePermissionError::Unavailable(error) => {
-                crate::logger::log(format!(
-                    "book_composition: candidate permission unavailable: {error}"
-                ));
+                crate::log!("book_composition: candidate permission unavailable: {error}");
                 self.show_feedback_warning("本の構成を確認できませんでした".into());
             }
         }

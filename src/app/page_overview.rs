@@ -180,17 +180,19 @@ impl App {
             }
         });
         if changed {
-            let line = format!(
+            let line = crate::safe_format!(
                 "[page-overview-demand] stage=Admission context={} viewport={:?} items_generation={} stamp={:?} page_tuple=(idx,reason,requested,kept,visibility) pages={:?}",
                 self.projected_viewer_context_id().serial(),
-                ctx.viewport_id(),
+                mimageviewer_safe_log::StableId::new(ctx.viewport_id().0.value()),
                 self.items_generation,
                 trace.stamp,
                 trace.pages
             );
-            crate::logger::log(&line);
             #[cfg(test)]
-            eprintln!("{line}");
+            let diagnostic = line.as_str().to_owned();
+            crate::logger::write(line);
+            #[cfg(test)]
+            eprintln!("{diagnostic}");
         }
     }
 

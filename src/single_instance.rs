@@ -98,9 +98,7 @@ impl SingleInstanceGuard {
                         let _ = ACTIVATE_EVENT_RAW.set(h.0 as isize);
                     }
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "single_instance: CreateEventW(activate) failed: {e:?}"
-                        ));
+                        crate::log!("single_instance: CreateEventW(activate) failed: {e:?}");
                     }
                 }
                 let shutdown_wide: Vec<u16> =
@@ -110,9 +108,7 @@ impl SingleInstanceGuard {
                         let _ = SHUTDOWN_EVENT_RAW.set(h.0 as isize);
                     }
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "single_instance: CreateEventW(shutdown) failed: {e:?}"
-                        ));
+                        crate::log!("single_instance: CreateEventW(shutdown) failed: {e:?}");
                     }
                 }
             }
@@ -135,13 +131,18 @@ impl SingleInstanceGuard {
         let (_mutex, is_first) = match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
             Ok(handle) => (handle, unsafe { GetLastError() } != ERROR_ALREADY_EXISTS),
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "single_instance: CreateMutexW failed: {error:?} — continuing as first"
-                ));
+                );
                 (HANDLE::default(), true)
             }
         };
         Self { _mutex, is_first }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn valid_primary_mutex(&self) -> bool {
+        self.is_first && !self._mutex.is_invalid()
     }
 
     /// 今のプロセスが 1 個目 (mutex の新規作成者) か。
@@ -170,7 +171,7 @@ pub(crate) fn acquire_for_startup() -> Result<Option<SingleInstanceGuard>, &'sta
         if let Some(start) = wait_started {
             miv_startup::record_detail(
                 "instance_wait_ms",
-                &start.elapsed().as_millis().to_string(),
+                crate::safe_format!("{}", start.elapsed().as_millis()),
             );
         }
         result
@@ -190,7 +191,7 @@ fn probe_existing_instance(
 
     // CreateMutexW has already reported an existing instance.
     instance::probe(mutex, event).unwrap_or_else(|error| {
-        miv_startup::record_detail("instance_probe", &error.to_string());
+        miv_startup::record_detail("instance_probe", crate::safe_format!("{}", error));
         InstanceState::Running
     })
 }
@@ -386,14 +387,14 @@ pub fn signal_activate_existing() -> bool {
                     let ok = SetEvent(handle).is_ok();
                     let _ = CloseHandle(handle);
                     if !ok {
-                        crate::logger::log("single_instance: SetEvent failed");
+                        crate::log!("single_instance: SetEvent failed");
                     }
                     ok
                 }
                 Err(e) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "single_instance: OpenEventW failed (existing instance may not be ready): {e:?}"
-                    ));
+                    );
                     false
                 }
             }
@@ -448,10 +449,10 @@ pub fn send_open_path_to_existing(path: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
         let Some(message) = encode_open_path_message(path) else {
-            crate::logger::log(format!(
+            crate::log!(
                 "single_instance: open path is too long or empty: {}",
                 path.display()
-            ));
+            );
             return false;
         };
         send_open_path_message_to_existing(&message, true)
@@ -549,7 +550,7 @@ fn send_open_path_message_to_existing(message: &[u8], retry_not_found: bool) -> 
                     let _ = CloseHandle(handle);
                 }
                 if !ok {
-                    crate::logger::log("single_instance: open path pipe write failed");
+                    crate::log!("single_instance: open path pipe write failed");
                 }
                 return ok;
             }
@@ -567,14 +568,12 @@ fn send_open_path_message_to_existing(message: &[u8], retry_not_found: bool) -> 
                     ));
                     continue;
                 }
-                crate::logger::log(format!(
-                    "single_instance: open path pipe connect failed: {e:?}"
-                ));
+                crate::log!("single_instance: open path pipe connect failed: {e:?}");
                 return false;
             }
         }
     }
-    crate::logger::log("single_instance: open path pipe connect timed out");
+    crate::log!("single_instance: open path pipe connect timed out");
     false
 }
 
@@ -656,7 +655,7 @@ fn open_path_listener_loop(
             )
         };
         if pipe.is_invalid() {
-            crate::logger::log("single_instance: CreateNamedPipeW(open path) failed");
+            crate::log!("single_instance: CreateNamedPipeW(open path) failed");
             break;
         }
 
@@ -685,16 +684,16 @@ fn open_path_listener_loop(
         let Some(request) = request else {
             continue;
         };
-        crate::logger::log(format!(
+        crate::log!(
             "single_instance: received open path: {}",
             request.path.display()
-        ));
+        );
         if open_path_tx.send(request).is_err() {
             break;
         }
         egui_ctx.request_repaint();
     }
-    crate::logger::log("single_instance: open path listener thread exiting");
+    crate::log!("single_instance: open path listener thread exiting");
 }
 
 #[cfg(windows)]
@@ -713,9 +712,7 @@ fn read_open_path_message(pipe: windows::Win32::Foundation::HANDLE) -> Option<st
         return None;
     }
     if len > OPEN_PATH_MAX_U16 {
-        crate::logger::log(format!(
-            "single_instance: open path message too long: {len} u16"
-        ));
+        crate::log!("single_instance: open path message too long: {len} u16");
         return None;
     }
     let body = read_pipe_exact(pipe, len.checked_mul(2)?)?;
@@ -834,7 +831,7 @@ fn wait_for_activation(
         } else if result.0 == WAIT_OBJECT_0.0 + 2 {
             return Some(ActivationSignal::Shutdown);
         } else if result == WAIT_FAILED {
-            crate::logger::log("single_instance: WaitForMultipleObjects failed");
+            crate::log!("single_instance: WaitForMultipleObjects failed");
             return None;
         }
     }
@@ -868,7 +865,7 @@ fn request_shutdown(
     egui_ctx: &eframe::egui::Context,
 ) {
     ref_board_service.cancel_open_main_request();
-    crate::logger::log("single_instance: shutdown event signaled — requesting clean exit");
+    crate::log!("single_instance: shutdown event signaled — requesting clean exit");
     shutdown_requested.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::window_activation::post_main_window_close(hwnd_raw, "single_instance::shutdown");
     egui_ctx.request_repaint();
@@ -905,8 +902,8 @@ pub(crate) fn spawn_activation_listener(
         use windows::core::PCWSTR;
 
         let Some(&activate_event_raw) = ACTIVATE_EVENT_RAW.get() else {
-            crate::logger::log(
-                "single_instance: ACTIVATE_EVENT_RAW not set (guard did not create event) — skipping listener",
+            crate::log!(
+                "single_instance: ACTIVATE_EVENT_RAW not set (guard did not create event) — skipping listener"
             );
             return None;
         };
@@ -916,7 +913,7 @@ pub(crate) fn spawn_activation_listener(
         let stop_event: HANDLE = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
             Ok(h) => h,
             Err(e) => {
-                crate::logger::log(format!("single_instance: CreateEventW(stop) failed: {e:?}"));
+                crate::log!("single_instance: CreateEventW(stop) failed: {e:?}");
                 return None;
             }
         };
@@ -939,9 +936,7 @@ pub(crate) fn spawn_activation_listener(
         );
         let browser_listener =
             browser_view::Listener::start(egui_ctx.clone(), open_path_tx, remote_session)
-                .map_err(|error| {
-                    crate::logger::log(format!("browser_view: listener start failed: {error}"))
-                })
+                .map_err(|error| crate::log!("browser_view: listener start failed: {error}"))
                 .ok();
 
         let thread = std::thread::Builder::new()
@@ -952,9 +947,7 @@ pub(crate) fn spawn_activation_listener(
                 let shutdown = (handles.shutdown != 0).then(|| HANDLE(handles.shutdown as *mut _));
                 run_activation_waiter(stop, activate, shutdown, |signal| {
                     if signal == ActivationSignal::Activate {
-                        crate::logger::log(
-                            "single_instance: activate event signaled — restoring window",
-                        );
+                        crate::log!("single_instance: activate event signaled — restoring window");
                         crate::window_activation::activate_main_window(
                             hwnd_raw,
                             &placement_slot,
@@ -970,7 +963,7 @@ pub(crate) fn spawn_activation_listener(
                         );
                     }
                 });
-                crate::logger::log("single_instance: listener thread exiting");
+                crate::log!("single_instance: listener thread exiting");
             })
             .ok()?;
 

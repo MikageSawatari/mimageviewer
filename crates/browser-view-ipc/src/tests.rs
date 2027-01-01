@@ -370,7 +370,7 @@ fn browser818_ipc_foreground_failure_logs_and_keeps_single_delivery() {
         stream.grant_fails = true;
         let mut warnings = Vec::new();
         deliver(&mut stream, &request(), |line| {
-            warnings.push(line.to_owned())
+            warnings.push(line.to_string())
         })
         .unwrap();
         assert_eq!(warnings.len(), 1);
@@ -394,7 +394,7 @@ fn browser818_ipc_foreground_failure_logs_and_keeps_single_delivery() {
             grants.push(pid);
             Err(io::Error::other("denied"))
         },
-        |line| warnings.push(line.to_owned()),
+        |line| warnings.push(line.to_string()),
     );
     assert_eq!(grants, vec![77]);
     assert_eq!(warnings.len(), 1);

@@ -832,7 +832,7 @@ fn flush_resampler(resampler: &mut ResampleContext, out: &mut Vec<f32>) -> Resul
         }
         if let Err(e) = resampler.flush(&mut resampled) {
             // flush 失敗は末尾数十サンプルの欠落に留まるので致命的でない。
-            crate::logger::log(format!("[audio] swr flush: {e}"));
+            crate::log!("[audio] swr flush: {e}");
             return Ok(());
         }
         let nb = resampled.samples();
@@ -899,7 +899,7 @@ fn append_resampled(
     }
     if let Err(e) = resampler.run(frame, &mut resampled) {
         // 1 フレームの resample 失敗は致命的でない。
-        crate::logger::log(format!("[audio] swr resample: {e}"));
+        crate::log!("[audio] swr resample: {e}");
         return Ok(());
     }
     let nb = resampled.samples();

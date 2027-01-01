@@ -221,9 +221,7 @@ fn startup(root: &Path) -> Result<InstallationState, crate::addon::StartupError>
         return Ok(
             scan(root, &AtomicBool::new(false), PackVerification::FileSizes).unwrap_or_else(
                 |message| {
-                    crate::logger::log(format!(
-                        "[Sana Colorize addon] Startup pack check: {message}"
-                    ));
+                    crate::log!("[Sana Colorize addon] Startup pack check: {message}");
                     InstallationState::Missing
                 },
             ),
@@ -554,7 +552,7 @@ impl Drop for SanaColorizeAddon {
     }
 }
 fn log_error(message: String) -> AddonEvent {
-    crate::logger::log(format!("[Sana Colorize addon] {message}"));
+    crate::log!("[Sana Colorize addon] {message}");
     AddonEvent::Error { message }
 }
 fn run_task(

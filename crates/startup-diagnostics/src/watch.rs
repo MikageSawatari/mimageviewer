@@ -158,8 +158,8 @@ pub(crate) fn retire(o: &Owner, slot: WatchSlot, outcome: Outcome) {
     let elapsed = o.watches[slot as usize].effective_elapsed(now);
     if o.watches[slot as usize].retire() {
         let mut e = Event::new(1, lane(slot), stage(slot), slot as u64, now)
-            .named("watch.slot")
-            .text("watch.end");
+            .named(mimageviewer_safe_log::safe_format!("watch.slot"))
+            .text(mimageviewer_safe_log::safe_format!("watch.end"));
         e.outcome = outcome;
         e.elapsed = elapsed;
         o.publish(e);
@@ -211,8 +211,8 @@ pub(crate) fn initialize(o: &Owner, entry_us: u64) {
 fn watch_begin(o: &Owner, slot: WatchSlot, at: u64) {
     o.publish(
         Event::new(0, lane(slot), stage(slot), slot as u64, at)
-            .named("watch.slot")
-            .text("watch.begin"),
+            .named(mimageviewer_safe_log::safe_format!("watch.slot"))
+            .text(mimageviewer_safe_log::safe_format!("watch.begin")),
     );
 }
 /// This is an allowlist, not a scan of timeline lane current-stage values.
@@ -343,8 +343,12 @@ impl Poller {
                     self.parent_only = true;
                     o.publish(
                         Event::new(4, lane(slot), stage, slot as u64, now)
-                            .named("watch.children.capacity_exceeded")
-                            .text("capacity=128 per slot;watch=parent-only for remainder of run"),
+                            .named(mimageviewer_safe_log::safe_format!(
+                                "watch.children.capacity_exceeded"
+                            ))
+                            .text(mimageviewer_safe_log::safe_format!(
+                                "capacity=128 per slot;watch=parent-only for remainder of run"
+                            )),
                     );
                 }
             }
@@ -371,9 +375,9 @@ fn emit_due(
             e.parent = slot as u64;
             e.correlation = threshold;
             e = e.text(if parent {
-                "parent.overdue"
+                mimageviewer_safe_log::safe_format!("parent.overdue")
             } else {
-                "stage.overdue"
+                mimageviewer_safe_log::safe_format!("stage.overdue")
             });
             o.publish(e);
         }

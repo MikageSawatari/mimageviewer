@@ -408,21 +408,23 @@ pub(crate) fn is_comparison_key(virtual_key: u32) -> bool {
     matches!(virtual_key, 0x25 | 0x27 | 0xA6 | 0xA7)
 }
 
-fn candidate_event(event: &NativeVideoWindowEvent) -> Option<String> {
+fn candidate_event(event: &NativeVideoWindowEvent) -> Option<mimageviewer_safe_log::SafeText> {
     match event {
-        NativeVideoWindowEvent::MouseActivationEaten(activation) => Some(format!(
-            "kind=mouse_activation_eaten owner={:?}",
-            activation.owner,
+        NativeVideoWindowEvent::MouseActivationEaten(activation) => Some(crate::safe_format!(
+            "kind=mouse_activation_eaten owner={} receiver_hwnd=0x{:X} generation={}",
+            activation.owner.window_source.log_word(),
+            activation.owner.receiver_hwnd,
+            activation.owner.window_generation,
         )),
         NativeVideoWindowEvent::KeyDown(key) | NativeVideoWindowEvent::KeyUp(key)
             if is_comparison_key(key.virtual_key) =>
         {
-            Some(format!(
+            Some(crate::safe_format!(
                 "kind=key edge={} vk=0x{:02X} scan=0x{:04X} extended={} repeat={} ctrl={} shift={} alt={}",
                 if matches!(event, NativeVideoWindowEvent::KeyDown(_)) {
-                    "down"
+                    crate::safe_format!("down")
                 } else {
-                    "up"
+                    crate::safe_format!("up")
                 },
                 key.virtual_key,
                 key.scan_code,
@@ -439,10 +441,18 @@ fn candidate_event(event: &NativeVideoWindowEvent) -> Option<String> {
                 NativeVideoMouseButton::Extra1 | NativeVideoMouseButton::Extra2
             ) =>
         {
-            Some(format!(
-                "kind=xbutton button={:?} edge={} double_click={} x={} y={} ctrl={} shift={}",
-                mouse.button,
-                if mouse.down { "down" } else { "up" },
+            Some(crate::safe_format!(
+                "kind=xbutton button={} edge={} double_click={} x={} y={} ctrl={} shift={}",
+                match mouse.button {
+                    NativeVideoMouseButton::Extra1 => "Extra1",
+                    NativeVideoMouseButton::Extra2 => "Extra2",
+                    _ => "other",
+                },
+                if mouse.down {
+                    crate::safe_format!("down")
+                } else {
+                    crate::safe_format!("up")
+                },
                 mouse.double_click,
                 mouse.x,
                 mouse.y,
@@ -465,31 +475,32 @@ fn event_receipt(event: &NativeVideoWindowEvent) -> Option<NativeVideoInputRecei
     }
 }
 
-fn emit(fields: impl std::fmt::Display) {
+fn emit(fields: mimageviewer_safe_log::SafeText) {
     if !is_enabled() || TRACE_CAP_REPORTED.load(Ordering::Acquire) {
         return;
     }
     match TRACE_DATA_LINES.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
         (count < TRACE_DATA_LINE_LIMIT).then_some(count + 1)
     }) {
-        Ok(_) => crate::logger::log(format!("[mouse-seek-input] {fields}")),
+        Ok(_) => crate::log!("[mouse-seek-input] {fields}"),
         Err(_) if !TRACE_CAP_REPORTED.swap(true, Ordering::AcqRel) => {
-            crate::logger::log(format!(
+            crate::log!(
                 "[mouse-seek-input] trace_capped data_line_limit={TRACE_DATA_LINE_LIMIT} further_records=dropped"
-            ));
+            );
         }
         Err(_) => {}
     }
 }
 
-fn format_origin(origin: NativeVideoInputOrigin) -> String {
+fn format_origin(origin: NativeVideoInputOrigin) -> mimageviewer_safe_log::SafeText {
     match origin {
         NativeVideoInputOrigin::Win32Key {
             window_source,
             receiver_hwnd,
             message,
-        } => format!(
-            "origin=win32_key window_source={window_source:?} receiver_hwnd=0x{receiver_hwnd:X} message=0x{message:04X}"
+        } => crate::safe_format!(
+            "origin=win32_key window_source={} receiver_hwnd=0x{receiver_hwnd:X} message=0x{message:04X}",
+            window_source.log_word()
         ),
         NativeVideoInputOrigin::Win32AppCommand {
             window_source,
@@ -501,6 +512,7 @@ fn format_origin(origin: NativeVideoInputOrigin) -> String {
             key_state,
             delivery,
         } => {
+            let window_source = window_source.log_word();
             let delivery_label = app_command_delivery_label(delivery);
             let frame = match delivery.pump_frame {
                 Some(NativePumpFrameKind::Peek) => "peek",
@@ -510,18 +522,20 @@ fn format_origin(origin: NativeVideoInputOrigin) -> String {
             };
             let paired = delivery
                 .paired_receipt
-                .map(|id| format!(" paired_receipt={id}"))
-                .unwrap_or_default();
+                .map(|id| crate::safe_format!(" paired_receipt={id}"))
+                .unwrap_or_else(|| crate::safe_format!(""));
             let outer = match delivery.outer {
-                Some(outer) => format!(
+                Some(outer) => crate::safe_format!(
                     "outer_hwnd=0x{:X} outer_message=0x{:04X}",
-                    outer.hwnd, outer.message
+                    outer.hwnd,
+                    outer.message
                 ),
-                None => "outer_hwnd=none outer_message=none".to_owned(),
+                None => crate::safe_format!("outer_hwnd=none outer_message=none"),
             };
-            format!(
-                "origin=win32_appcommand window_source={window_source:?} receiver_hwnd=0x{receiver_hwnd:X} command_source_hwnd=0x{command_source_hwnd:X} raw_command_word=0x{raw_command_word:04X} command={command} device_flags=0x{device_flags:04X} key_state=0x{key_state:04X} in_send_flags=0x{:08X} dispatching={} {outer} pump_frame={frame} delivery={delivery_label}{paired}",
-                delivery.in_send_flags, delivery.dispatching
+            crate::safe_format!(
+                "origin=win32_appcommand window_source={window_source} receiver_hwnd=0x{receiver_hwnd:X} command_source_hwnd=0x{command_source_hwnd:X} raw_command_word=0x{raw_command_word:04X} command={command} device_flags=0x{device_flags:04X} key_state=0x{key_state:04X} in_send_flags=0x{:08X} dispatching={} {outer} pump_frame={frame} delivery={delivery_label}{paired}",
+                delivery.in_send_flags,
+                delivery.dispatching
             )
         }
         NativeVideoInputOrigin::Win32MouseButton {
@@ -529,28 +543,33 @@ fn format_origin(origin: NativeVideoInputOrigin) -> String {
             receiver_hwnd,
             message,
             button_code,
-        } => format!(
-            "origin=win32_mouse window_source={window_source:?} receiver_hwnd=0x{receiver_hwnd:X} message=0x{message:04X} button_code={button_code}"
+        } => crate::safe_format!(
+            "origin=win32_mouse window_source={} receiver_hwnd=0x{receiver_hwnd:X} message=0x{message:04X} button_code={button_code}",
+            window_source.log_word()
         ),
         NativeVideoInputOrigin::Win32MouseCleanup {
             window_source,
             receiver_hwnd,
             cause_message,
-        } => format!(
-            "origin=win32_mouse_cleanup window_source={window_source:?} receiver_hwnd=0x{receiver_hwnd:X} cause_message=0x{cause_message:04X}"
+        } => crate::safe_format!(
+            "origin=win32_mouse_cleanup window_source={} receiver_hwnd=0x{receiver_hwnd:X} cause_message=0x{cause_message:04X}",
+            window_source.log_word()
         ),
         NativeVideoInputOrigin::EguiBackdrop { viewport_id } => {
-            format!("origin=egui_backdrop viewport_id={viewport_id:?}")
+            crate::safe_format!(
+                "origin=egui_backdrop viewport_id={}",
+                crate::log_words::viewport_id(viewport_id)
+            )
         }
-        NativeVideoInputOrigin::Gamepad => "origin=gamepad".to_string(),
+        NativeVideoInputOrigin::Gamepad => crate::safe_format!("origin=gamepad"),
         #[cfg(test)]
-        NativeVideoInputOrigin::Test => "origin=test".to_string(),
+        NativeVideoInputOrigin::Test => crate::safe_format!("origin=test"),
     }
 }
 
 pub(crate) fn log_os_key_echo_suppressed(receipt: NativeVideoInputReceipt) {
     if should_prepare_record() {
-        emit(format_args!(
+        emit(crate::safe_format!(
             "stage=producer_receipt input_receipt_id={} {} outcome=os_key_echo_suppressed",
             receipt.input_receipt_id,
             format_origin(receipt.origin),
@@ -588,9 +607,10 @@ pub(crate) fn log_producer_enqueued(
     if let Some(origin_source) = origin_window_source(receipt.origin) {
         debug_assert_eq!(origin_source, source);
     }
-    emit(format_args!(
-        "stage=producer_enqueued input_receipt_id={} envelope_source={source:?} envelope_epoch={epoch} envelope_generation={generation} {} {candidate}",
+    emit(crate::safe_format!(
+        "stage=producer_enqueued input_receipt_id={} envelope_source={} envelope_epoch={epoch} envelope_generation={generation} {} {candidate}",
         receipt.input_receipt_id,
+        source.log_word(),
         format_origin(receipt.origin),
     ));
 }
@@ -609,12 +629,12 @@ pub(crate) fn log_render_gate(
     let Some(receipt) = event_receipt(&envelope.event) else {
         return;
     };
-    emit(format_args!(
-        "stage=render_generation_gate disposition={} input_receipt_id={} render_route_sequence={} envelope_source={:?} envelope_epoch={} envelope_generation={} current_generation={} {} {candidate}",
+    emit(crate::safe_format!(
+        "stage=render_generation_gate disposition={} input_receipt_id={} render_route_sequence={} envelope_source={} envelope_epoch={} envelope_generation={} current_generation={} {} {candidate}",
         if accepted { "accepted" } else { "stale" },
         receipt.input_receipt_id,
         envelope.sequence,
-        envelope.source,
+        envelope.source.log_word(),
         envelope.epoch,
         envelope.generation,
         current_generation,
@@ -635,8 +655,8 @@ pub(crate) fn log_render_disposition(
     let Some(receipt) = event_receipt(&envelope.event) else {
         return;
     };
-    emit(format_args!(
-        "stage=render_disposition disposition={} input_receipt_id={} render_route_sequence={} envelope_source={:?} envelope_epoch={} envelope_generation={} {} {candidate}",
+    emit(crate::safe_format!(
+        "stage=render_disposition disposition={} input_receipt_id={} render_route_sequence={} envelope_source={} envelope_epoch={} envelope_generation={} {} {candidate}",
         if forwarded_to_app {
             "forwarded_to_app"
         } else {
@@ -644,7 +664,7 @@ pub(crate) fn log_render_disposition(
         },
         receipt.input_receipt_id,
         envelope.sequence,
-        envelope.source,
+        envelope.source.log_word(),
         envelope.epoch,
         envelope.generation,
         format_origin(receipt.origin),
@@ -663,7 +683,7 @@ pub(crate) fn log_backdrop_observation(
     if !is_comparison_key(virtual_key) {
         return;
     }
-    emit(format_args!(
+    emit(crate::safe_format!(
         "stage=backdrop_observed disposition={} input_receipt_id={} {} kind=key edge={} vk=0x{virtual_key:02X} scan=0x0000 extended=false repeat={repeat}",
         if pressed {
             "dispatch_to_app"
@@ -672,7 +692,11 @@ pub(crate) fn log_backdrop_observation(
         },
         receipt.input_receipt_id,
         format_origin(receipt.origin),
-        if pressed { "down" } else { "up" },
+        if pressed {
+            crate::safe_format!("down")
+        } else {
+            crate::safe_format!("up")
+        },
     ));
 }
 
@@ -684,7 +708,7 @@ pub(crate) fn log_gamepad_observation(
     if !should_prepare_record() || !is_comparison_key(virtual_key) {
         return;
     }
-    emit(format_args!(
+    emit(crate::safe_format!(
         "stage=gamepad_observed disposition=dispatch_to_app input_receipt_id={} {} kind=key edge=down vk=0x{virtual_key:02X} scan=0x0000 extended=false repeat={repeat}",
         receipt.input_receipt_id,
         format_origin(receipt.origin),
@@ -701,18 +725,21 @@ pub(crate) fn log_app_received(event: &NativeVideoWindowEvent) {
     let Some(receipt) = event_receipt(event) else {
         return;
     };
-    emit(format_args!(
+    emit(crate::safe_format!(
         "stage=app_received input_receipt_id={} {} {candidate}",
         receipt.input_receipt_id,
         format_origin(receipt.origin),
     ));
 }
 
-pub(crate) fn log_app_key(receipt: NativeVideoInputReceipt, outcome: &str) {
+pub(crate) fn log_app_key(
+    receipt: NativeVideoInputReceipt,
+    outcome: mimageviewer_safe_log::SafeText,
+) {
     if !should_prepare_record() {
         return;
     }
-    emit(format_args!(
+    emit(crate::safe_format!(
         "stage=app_key_outcome input_receipt_id={} {} outcome={outcome}",
         receipt.input_receipt_id,
         format_origin(receipt.origin),
@@ -723,7 +750,7 @@ pub(crate) fn log_app_mouse(receipt: NativeVideoInputReceipt, outcome: &str) {
     if !should_prepare_record() {
         return;
     }
-    emit(format_args!(
+    emit(crate::safe_format!(
         "stage=app_mouse_outcome input_receipt_id={} {} outcome={outcome}",
         receipt.input_receipt_id,
         format_origin(receipt.origin),
@@ -738,7 +765,7 @@ pub(crate) fn log_app_mouse_hold_repeat(
     if !should_prepare_record() {
         return;
     }
-    emit(format_args!(
+    emit(crate::safe_format!(
         "stage=app_mouse_hold_repeat input_receipt_id={} {} slot={slot} action={action}",
         initial_receipt.input_receipt_id,
         format_origin(initial_receipt.origin),
@@ -795,7 +822,11 @@ pub(crate) fn log_hook_observation(hook_wparam: usize, hwnd: u64, candidate: Hoo
     if !should_prepare_record() {
         return;
     }
-    let removal = getmessage_removal(hook_wparam);
+    let removal = match getmessage_removal(hook_wparam) {
+        GetMessageRemoval::NoRemove => crate::safe_format!("NoRemove"),
+        GetMessageRemoval::Remove => crate::safe_format!("Remove"),
+        GetMessageRemoval::Unknown(value) => crate::safe_format!("Unknown({value})"),
+    };
     match candidate {
         HookCandidate::Key {
             message,
@@ -803,8 +834,8 @@ pub(crate) fn log_hook_observation(hook_wparam: usize, hwnd: u64, candidate: Hoo
             scan_code,
             extended,
             repeat,
-        } => emit(format_args!(
-            "stage=getmessage_hook removal={removal:?} hwnd=0x{hwnd:X} kind=key message=0x{message:04X} vk=0x{virtual_key:02X} scan=0x{scan_code:04X} extended={extended} repeat={repeat}"
+        } => emit(crate::safe_format!(
+            "stage=getmessage_hook removal={removal} hwnd=0x{hwnd:X} kind=key message=0x{message:04X} vk=0x{virtual_key:02X} scan=0x{scan_code:04X} extended={extended} repeat={repeat}"
         )),
         HookCandidate::AppCommand {
             command_source_hwnd,
@@ -812,8 +843,8 @@ pub(crate) fn log_hook_observation(hook_wparam: usize, hwnd: u64, candidate: Hoo
             command,
             device_flags,
             key_state,
-        } => emit(format_args!(
-            "stage=getmessage_hook removal={removal:?} hwnd=0x{hwnd:X} kind=appcommand command_source_hwnd=0x{command_source_hwnd:X} raw_command_word=0x{raw_command_word:04X} command={command} device_flags=0x{device_flags:04X} key_state=0x{key_state:04X}"
+        } => emit(crate::safe_format!(
+            "stage=getmessage_hook removal={removal} hwnd=0x{hwnd:X} kind=appcommand command_source_hwnd=0x{command_source_hwnd:X} raw_command_word=0x{raw_command_word:04X} command={command} device_flags=0x{device_flags:04X} key_state=0x{key_state:04X}"
         )),
     }
 }
@@ -1014,7 +1045,7 @@ mod tests {
                 },
             );
             assert_eq!(
-                format_origin(receipt.origin),
+                format_origin(receipt.origin).as_str(),
                 format!(
                     "origin=win32_appcommand window_source={source:?} receiver_hwnd=0x2222 command_source_hwnd=0x3333 raw_command_word=0x8001 command=1 device_flags=0x8000 key_state=0x0005 in_send_flags=0x00000000 dispatching=false outer_hwnd=0x1111 outer_message=0x0101 pump_frame=none delivery=nested"
                 )
@@ -1032,7 +1063,7 @@ mod tests {
                     paired_receipt: None,
                 },
             );
-            assert!(format_origin(receipt.origin).ends_with(
+            assert!(format_origin(receipt.origin).as_str().ends_with(
                 "in_send_flags=0x80000001 dispatching=false outer_hwnd=none outer_message=none pump_frame=none delivery=sent_cross_thread"
             ));
         }
@@ -1200,6 +1231,7 @@ mod tests {
         );
         assert!(
             format_origin(receipt.origin)
+                .as_str()
                 .ends_with("pump_frame=peek delivery=os_key_echo paired_receipt=42")
         );
     }

@@ -140,11 +140,11 @@ pub(crate) fn read_search_text_counted(image_path: &Path) -> SidecarTextRead {
         };
     };
     if md.len() > MAX_SIDECAR_BYTES {
-        crate::logger::log(format!(
+        crate::log!(
             "external_metadata: sidecar too large ({} bytes), skipping: {}",
-            md.len(),
+            mimageviewer_safe_log::RoundedBytes::new(md.len()),
             path.display()
-        ));
+        );
         return SidecarTextRead {
             text: None,
             bytes_read: 0,
@@ -166,10 +166,10 @@ pub(crate) fn read_search_text_counted(image_path: &Path) -> SidecarTextRead {
                 (!out.trim().is_empty()).then_some(out)
             }
             Err(e) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "external_metadata: JSON parse failed ({}): {e}",
                     path.display()
-                ));
+                );
                 None
             }
         }

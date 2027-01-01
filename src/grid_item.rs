@@ -611,6 +611,31 @@ pub fn pdf_page_perf_key(pdf_path: &Path, page_num: u32) -> String {
     format!("pdf::{}#{}", pdf_path.display(), page_num)
 }
 
+/// Document identity for display-integrity diagnostics, without a page suffix.
+pub(crate) fn perf_document(key: Option<&str>) -> (&'static str, Option<&Path>) {
+    match key.and_then(|key| key.strip_prefix("pdf::")) {
+        Some(page) => (
+            "pdf",
+            page.rsplit_once('#').map(|(path, _)| Path::new(path)),
+        ),
+        None => ("other", None),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_document_excludes_only_pdf_page_suffix() {
+    let first = pdf_page_perf_key(Path::new("book#part.pdf"), 1);
+    let second = pdf_page_perf_key(Path::new("book#part.pdf"), 7);
+    let other = pdf_page_perf_key(Path::new("other.pdf"), 1);
+    assert_eq!(
+        perf_document(Some(&first)),
+        ("pdf", Some(Path::new("book#part.pdf")))
+    );
+    assert_eq!(perf_document(Some(&first)), perf_document(Some(&second)));
+    assert_ne!(perf_document(Some(&first)), perf_document(Some(&other)));
+}
+
 /// PDF ページのカタログキーを生成する。
 /// サムネイルキャッシュの保存・参照で一致させるため、全箇所でこの関数を使うこと。
 pub fn pdf_page_cache_key(page_num: u32) -> String {

@@ -162,6 +162,7 @@ impl ChatWorkerClient {
     }
 
     fn fail<T>(&mut self, error: WorkerError) -> Result<T, WorkerError> {
+        crate::log!("chat_worker failure kind={}", error.log_kind());
         self.state = State::Dead;
         let _ = self.kill.kill();
         self.writer.take();
@@ -399,8 +400,12 @@ mod tests {
                     "QUESTION_PRIVATE_MARKER",
                 )
                 .unwrap_err();
-            crate::logger::log(e.to_string());
+            assert!(!e.to_string().contains("PRIVATE_MARKER"));
+            crate::log!("chat fake failure: {}", e.to_string());
         });
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "chat_worker failure kind=Fatal");
+        assert!(lines[1].starts_with("chat fake failure: <s "));
         assert!(lines.iter().all(|line| !line.contains("PRIVATE_MARKER")));
     }
 }

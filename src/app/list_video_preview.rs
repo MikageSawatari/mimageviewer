@@ -113,28 +113,24 @@ impl<P: Player> ListVideoPreviewOwner<P> {
         };
         let roots = s.root_ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let (decoded, published, reanchors, cpu) = s.player.counters();
-        crate::perf::event(
+        crate::perf_event!(
             "list_video_preview",
             kind,
-            s.target.path.to_str(),
-            0,
-            &[
-                ("decoded_frames", decoded.into()),
-                ("publications", published.into()),
-                ("texture_uploads", s.uploads.into()),
-                ("root_frames", roots.saturating_sub(s.root_start).into()),
-                ("reanchors", reanchors.into()),
-                ("worker_cpu_ms", cpu.into()),
-                ("reason", reason.into()),
-                (
-                    "elapsed_ms",
-                    s.started
+            optional_key = s.target.path.to_str(),
+            seq = 0,
+            {
+                "decoded_frames": decoded,
+                "publications": published,
+                "texture_uploads": s.uploads,
+                "root_frames": roots.saturating_sub(s.root_start),
+                "reanchors": reanchors,
+                "worker_cpu_ms": cpu,
+                "reason": reason,
+                "elapsed_ms": s.started
                         .elapsed()
                         .as_secs_f64()
-                        .mul_add(1000.0, 0.0)
-                        .into(),
-                ),
-            ],
+                        .mul_add(1000.0, 0.0),
+            },
         );
     }
     pub(crate) fn finish_pass(&mut self, ctx: &egui::Context) {
@@ -222,22 +218,18 @@ impl<P: Player> ListVideoPreviewOwner<P> {
             }
             if let Some(player) = spawn(&target) {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "list_video_preview",
                         "activate",
-                        target.path.to_str(),
-                        0,
-                        &[
-                            ("dwell_ms", waited.as_secs_f64().mul_add(1000.0, 0.0).into()),
-                            (
-                                "permit_wait_ms",
-                                waited
+                        optional_key = target.path.to_str(),
+                        seq = 0,
+                        {
+                            "dwell_ms": waited.as_secs_f64().mul_add(1000.0, 0.0),
+                            "permit_wait_ms": waited
                                     .saturating_sub(DWELL)
                                     .as_secs_f64()
-                                    .mul_add(1000.0, 0.0)
-                                    .into(),
-                            ),
-                        ],
+                                    .mul_add(1000.0, 0.0),
+                        },
                     );
                 }
 
@@ -293,12 +285,14 @@ impl<P: Player> ListVideoPreviewOwner<P> {
                     self.last_upload_frame = Some(nr);
                     if crate::perf::is_enabled() {
                         s.uploads += 1;
-                        crate::perf::event(
+                        crate::perf_event!(
                             "list_video_preview",
                             "texture_upload",
-                            s.target.path.to_str(),
-                            seq,
-                            &[("frame", nr.into())],
+                            optional_key = s.target.path.to_str(),
+                            seq = seq,
+                            {
+                                "frame": nr,
+                            },
                         );
                     }
                 }

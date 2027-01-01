@@ -238,21 +238,20 @@ impl SampleMetrics {
             Err(SampleAbort::Cancelled) => "cancelled",
             Err(SampleAbort::ReadFailed(_)) => "read_failed",
         };
-        crate::perf::event(
+        crate::perf_event!(
             "thumb",
             "auto_cover_sample",
-            Some(&crate::path_key::normalize_keep_drive(path)),
-            0,
-            &[
-                ("format", format.into()),
-                ("selected", self.selected.into()),
-                ("read", self.read.into()),
-                ("skipped_limit", self.skipped_limit.into()),
-                ("bytes", self.bytes.into()),
-                ("list_ms", self.list_ms.into()),
-                ("read_ms", self.read_ms.into()),
-                ("outcome", outcome.into()),
-            ],
+            key = path,
+            {
+                "format": format,
+                "selected": self.selected,
+                "read": self.read,
+                "skipped_limit": self.skipped_limit,
+                "bytes": mimageviewer_safe_log::RoundedBytes::new(self.bytes as u64),
+                "list_ms": self.list_ms,
+                "read_ms": self.read_ms,
+                "outcome": outcome,
+            },
         );
     }
 }
@@ -338,6 +337,7 @@ pub(crate) enum PageAspectDecline {
     Inconsistent,
 }
 
+#[cfg(test)]
 impl PageAspectDecline {
     pub(crate) fn as_str(self) -> &'static str {
         match self {

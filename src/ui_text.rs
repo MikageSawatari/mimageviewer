@@ -2063,7 +2063,7 @@ impl App {
         self.maybe_prompt_editing_addon();
 
         let obj_count = self.comic_docs.get(&key).map(Vec::len).unwrap_or(0);
-        crate::logger::log(format!("text: enter mode, key={key}, objects={obj_count}"));
+        crate::log!("text: enter mode, key={key}, objects={obj_count}");
     }
 
     /// テキスト編集モードを抜ける。作業セットを comic.db + サイドカーへ保存してから
@@ -2190,7 +2190,7 @@ impl App {
 
         let pivot = self.text_spread_ctx.take();
         self.leave_page_edit_single_view(pivot);
-        crate::logger::log("text: reset mode".to_string());
+        crate::log!("text: reset mode");
     }
 
     // ── Undo / Redo (Inc 6、エディタ専用スナップショットスタック、D7) ──────
@@ -5315,13 +5315,11 @@ impl App {
                 move || match crate::comic_user_stamps::ComicUserStampDb::open() {
                     Ok(db) => {
                         if let Err(e) = db.upsert_embedded(&db_source, use_at) {
-                            crate::logger::log(format!(
-                                "[comic] user stamp history save failed: {e}"
-                            ));
+                            crate::log!("[comic] user stamp history save failed: {e}");
                         }
                     }
                     Err(e) => {
-                        crate::logger::log(format!("[comic] user stamp history open failed: {e}"));
+                        crate::log!("[comic] user stamp history open failed: {e}");
                     }
                 },
             );

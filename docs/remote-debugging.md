@@ -1,6 +1,6 @@
 # mIV Remote の不具合調査
 
-> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は CLAUDE.md の「移した節の行き先」表を参照。
+> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は [claude-code-notes.md](claude-code-notes.md) の「移した節の行き先」表を参照。
 
 ## mIV Remote の不具合調査は、まずサーバ側ログを見る ⚠️
 
@@ -8,7 +8,7 @@
 リモートの不具合を調べるとき、**推測する前にこのログを開くこと。**
 
 ```
-%APPDATA%\mimageviewer-remote\remote-web-log.jsonl
+%APPDATA%\mimageviewer-remote\remote-web-log-v2.jsonl
 ```
 
 **data_dir の兄弟ディレクトリ** `<data_dir>-remote` に出る
@@ -20,8 +20,12 @@
 > 2026-08-23 の調査でリポジトリ root と `%APPDATA%\mimageviewer` を探しても
 > 見つからず時間を使った。`--log` 必須化で本体がパスを決める形に変わっている。
 
+端末から来た JSON は、決めた項目・値の型・決めた語だけから組み立て直して書く (§1.1372)。知らない項目は捨て、
+ファイル名・パス・タグ・URL は番号か、書かない。番号の鍵は Remote の起動ごとに変わるので、本体のログとは突き合わせられない。
+前の版の `remote-web-log.jsonl` とその世代は、通常版・ポータブル版の既定の場所では本体の起動時に消える。
+
 16 MiB を超えるとローテーションし、現在ファイルと
-`remote-web-log.1.jsonl`〜`.4.jsonl` の計 5 世代を保持する (合計およそ 80 MiB)。
+`remote-web-log-v2.1.jsonl`〜`.4.jsonl` の計 5 世代を保持する (合計およそ 80 MiB)。
 本体の perf log と違い**起動時にはローテーションしない** — PIN 変更・serve 設定・
 全端末ログアウトで core が child を再起動するため、起動契機にすると数回の操作で履歴が消える。
 
@@ -53,7 +57,7 @@ PIN cookie が無い状態での起動の失敗はサーバ側のログに残ら
 ```python
 import json, io, os, collections
 c = collections.Counter()
-p = os.path.join(os.environ['APPDATA'], 'mimageviewer-remote', 'remote-web-log.jsonl')
+p = os.path.join(os.environ['APPDATA'], 'mimageviewer-remote', 'remote-web-log-v2.jsonl')
 for line in io.open(p, encoding='utf-8'):
     if not line.strip():
         continue

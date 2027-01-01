@@ -177,9 +177,9 @@ pub(crate) fn run_inpaint_pure(
                 let lease = match runtime.acquire_model(kind, &model_path) {
                     Ok(lease) => lease,
                     Err(error) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[erase] {log_prefix} MI-GAN load failed: {error}, falling back to diffusion"
-                        ));
+                        );
                         crate::ui_erase::report_inpaint_progress(
                             progress_tx,
                             EraseInpaintProgress::DiffusionFallback,
@@ -207,19 +207,17 @@ pub(crate) fn run_inpaint_pure(
                             used_diffusion_fallback: false,
                         };
                     }
-                    Err(error) => crate::logger::log(format!(
+                    Err(error) => crate::log!(
                         "[erase] {log_prefix} MI-GAN failed: {error}, falling back to diffusion"
-                    )),
+                    ),
                 }
             }
-            None => crate::logger::log(format!(
+            None => crate::log!(
                 "[erase] {log_prefix} MI-GAN model not found, falling back to diffusion"
-            )),
+            ),
         }
     } else {
-        crate::logger::log(format!(
-            "[erase] {log_prefix} AI runtime not available, falling back to diffusion"
-        ));
+        crate::log!("[erase] {log_prefix} AI runtime not available, falling back to diffusion");
     }
     crate::ui_erase::report_inpaint_progress(progress_tx, EraseInpaintProgress::DiffusionFallback);
     crate::ui_erase::InpaintOutcome {

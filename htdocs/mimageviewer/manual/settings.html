@@ -1685,7 +1685,7 @@
 
     <h2 id="help-menu">ヘルプメニュー</h2>
     <p>メニューバーの「ヘルプ」からオンラインマニュアル、バージョン情報、ログフォルダを開けます。
-    問題が発生した場合は「ログフォルダを開く」で <code>%APPDATA%\mimageviewer\logs\</code> を表示できます。
+    問題が発生した場合は「ログフォルダを開く」で <code>%APPDATA%\mimageviewer\logs\v2\</code> を表示できます。
     不具合を報告するときは、環境設定の「拡張と診断 → 開発者」にある「ログを zip にする」を使うと、
     必要なログをまとめてデスクトップに書き出せます（後述）。</p>
 
@@ -2054,9 +2054,32 @@
       <div class="box-body">
         動作ログとエラーログは常に記録されています（古いものは自動的に整理されるため
         ディスクを圧迫しません）。不具合が起きた直後に「ログを zip にする」を押せば、
-        その記録がそのまま zip に含まれます。zip にはファイル名やフォルダのパスが含まれます。
+        その記録がそのまま zip に含まれます。
       </div>
     </div>
+
+    <h3 id="log-contents">ログに残るもの</h3>
+    <p>ログには、ファイルやフォルダの名前、タグの名前、窓の題名などを書きません。代わりに番号を書きます。
+    検索した言葉、入力した文字、画像の中のプロンプトは、番号でも書きません。
+    番号は起動のたびに変わり、番号から元の名前へ戻すことはできません。</p>
+    <p>次のものはログに残ります。</p>
+    <ul>
+      <li>操作の種類、時刻、結果、エラーの種類と番号</li>
+      <li>ファイルの拡張子、名前の長さ、フォルダの深さ、おおよその大きさ</li>
+      <li>画像の寸法、ページの番号、項目の数</li>
+      <li>GPU とドライバーの名前、Windows と mImageViewer の版</li>
+    </ul>
+    <p>スタック表示のスクリプトが <code>print</code> / <code>debug</code> で出力した文は、ログとは別のファイル
+    （<code>logs\script-output\stack-script.txt</code>）に書きます。文にはファイル名などが入ることがありますが、
+    「ログを zip にする」には入りません。詳しくは<a href="stack.html#customize">スタック表示のカスタマイズ</a>を見てください。</p>
+    <p>以前の版が書いたログには、ファイル名などが入っていることがあります。
+    mImageViewer は起動したときに、以前の版が決まった場所に作った、決まった名前のログを自動で削除します。
+    使用中などで削除できなかったものは、次に起動したときにもう一度削除します。次のものは自動では削除しません。不要なら自分で削除してください。</p>
+    <ul>
+      <li>以前に「ログを zip にする」で作った zip</li>
+      <li>自分で名前を変えたり、別の場所へ写したりしたログ</li>
+      <li><code>--data-dir</code> などで、自分で指定した保存先にある以前のログ</li>
+    </ul>
 
     <h2 id="startup-options">起動オプション（コマンドライン引数）</h2>
     <div class="table-wrap">
@@ -2130,7 +2153,7 @@
           <tr><td>動画の場面画像キャッシュ</td><td><code>%APPDATA%\mimageviewer\video_tile_thumbs.db</code>（<kbd>S</kbd> キーの動画タイルとシークストリップで使用。シークストリップは見た範囲の画像だけを保存）</td><td>動画 ファイル単位（A）</td></tr>
           <tr><td>変換済みアーカイブキャッシュ</td><td><code>%APPDATA%\mimageviewer\archive_cache\</code>（変換済み ZIP）+ <code>archive_cache.db</code>（マッピング）</td><td>ファイル単位（A）</td></tr>
           <tr><td>Susie プラグイン</td><td><code>%APPDATA%\mimageviewer\susie_plugins\</code>（<code>.spi</code> ファイル配置場所）</td><td>—</td></tr>
-          <tr><td>ログ</td><td><code>%APPDATA%\mimageviewer\logs\</code>（動作ログ・エラーログ）</td><td>—</td></tr>
+          <tr><td>ログ</td><td><code>%APPDATA%\mimageviewer\logs\v2\</code>（動作ログ・エラーログ）</td><td>—</td></tr>
           <tr><td>AI モデル</td><td><code>%APPDATA%\mimageviewer\models\</code></td><td>—</td></tr>
           <tr><td>自分で追加したアップスケールのモデルと登録情報</td><td><code>%APPDATA%\mimageviewer\models\user-upscale\</code></td><td>環境設定の「アップスケールのモデル」で管理。削除したファイルは次回起動時に消去。ポータブル版は <code>data\models\user-upscale\</code></td></tr>
           <tr><td>AI 着色の追加モデル</td><td><code>%APPDATA%\mimageviewer\addons\sana-colorize\</code>（Sana）、<code>%APPDATA%\mimageviewer\addons\light-v6-colorize\</code>（V6）</td><td>環境設定の「AI 着色モデル」から取得・削除予約。削除は次回起動時。ポータブル版は <code>data\addons\sana-colorize\</code>、<code>data\addons\light-v6-colorize\</code></td></tr>

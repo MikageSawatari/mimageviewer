@@ -54,7 +54,7 @@ impl PhysicalStart {
             started: false,
         }
     }
-    fn record(&mut self, fields: &[(&str, serde_json::Value)]) {
+    fn record(&mut self, fields: &[(&str, mimageviewer_safe_log::SafeValue)]) {
         self.started = true;
         super::event("stream_open", self.request_id, fields);
     }
@@ -66,7 +66,7 @@ impl Drop for PhysicalStart {
                 "stream_end",
                 self.request_id,
                 self.stream_id,
-                &[("backend", "WasapiExclusive".into())],
+                &[("backend", crate::perf_value!("WasapiExclusive"))],
             );
         }
     }
@@ -1096,7 +1096,10 @@ mod tests {
                                             || Ok(100),
                                             |_| Ok(()),
                                             || {
-                                                physical.record(&[("stream_id", stream_id.into())]);
+                                                physical.record(&[(
+                                                    "stream_id",
+                                                    crate::perf_value!(stream_id),
+                                                )]);
                                                 Ok(origin)
                                             },
                                             |_| panic!("device never consumed any frames"),

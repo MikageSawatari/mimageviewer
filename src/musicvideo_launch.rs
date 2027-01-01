@@ -131,7 +131,7 @@ impl crate::app::App {
         match result {
             Ok(pending) => self.musicvideo_launches.push(pending),
             Err(error) => {
-                crate::logger::log(&error);
+                crate::log!("musicvideo launch failed: {error}");
                 self.show_feedback_toast(error);
             }
         }
@@ -153,7 +153,7 @@ impl crate::app::App {
             };
             self.musicvideo_launches.remove(index);
             if let Err(error) = result {
-                crate::logger::log(&error);
+                crate::log!("musicvideo launch failed: {error}");
                 self.show_feedback_toast(error);
             }
         }

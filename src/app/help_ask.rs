@@ -133,7 +133,7 @@ impl App {
                 self.poll_help_preparation();
             }
             Err(_) => {
-                crate::logger::log("help: session thread startup failed");
+                crate::log!("help: session thread startup failed");
                 self.show_feedback_toast(
                     "マニュアルの検索を開始できませんでした。窓を開き直してください".into(),
                 );

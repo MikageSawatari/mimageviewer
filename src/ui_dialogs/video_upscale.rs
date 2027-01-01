@@ -351,9 +351,9 @@ impl App {
             .video_upscale_task_window_diag
             .enter(self.show_video_upscale_tasks)
         {
-            crate::logger::log(line(
+            crate::logger::write(line(
                 TaskWindowEvent::Opened,
-                format!("cause={}", cause.as_str()),
+                crate::safe_format!("cause={}", cause.as_str()),
             ));
         }
         if !self.show_video_upscale_tasks {
@@ -463,7 +463,7 @@ impl App {
             ctx.cumulative_frame_nr(),
             ctx.input(|i| i.time),
         ) {
-            crate::logger::log(message);
+            crate::logger::write(message);
         }
         self.log_video_upscale_tasks_after_menu(
             ctx,
@@ -474,9 +474,9 @@ impl App {
             },
         );
         if !open {
-            crate::logger::log(line(
+            crate::logger::write(line(
                 TaskWindowEvent::Closed,
-                format!(
+                crate::safe_format!(
                     "cause={} {}",
                     CloseCause::CloseButton.as_str(),
                     self.video_upscale_task_window_observation(ctx)
@@ -580,7 +580,7 @@ impl App {
             .video_upscale_queue
             .save_atomic(&self.video_upscale_queue_path)
         {
-            crate::logger::log(format!("[VideoUpscale] queue save failed: {e}"));
+            crate::log!("[VideoUpscale] queue save failed: {e}");
         }
     }
 
@@ -602,7 +602,7 @@ impl App {
             crate::ai::runtime::AiRuntimeInitSnapshot::Ready(runtime) => runtime,
             crate::ai::runtime::AiRuntimeInitSnapshot::Failed(err) => {
                 let detail = format!("AI の準備に失敗しました: {err}");
-                crate::logger::log(format!("[VideoUpscale] task failed: {detail}"));
+                crate::log!("[VideoUpscale] task failed: {detail}");
                 self.fail_video_upscale_start(task.task_id, detail, ctx);
                 return None;
             }
@@ -759,7 +759,7 @@ impl App {
                 self.reload_folder_after_video_upscale(&output_path);
             }
             Err(e) => {
-                crate::logger::log(format!("[VideoUpscale] task failed: {e}"));
+                crate::log!("[VideoUpscale] task failed: {e}");
                 let failure_reason = failure_reason_from_error_text(&e);
                 self.video_upscale_queue.mark_failed_with_detail(
                     running.task_id,
@@ -796,7 +796,7 @@ impl App {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.video_upscale_delete_pending.remove(i);
-                    crate::logger::log("[VideoUpscale] deletion worker disconnected".to_owned());
+                    crate::log!("[VideoUpscale] deletion worker disconnected");
                     self.show_feedback_toast(
                         "[アップスケールの削除結果を受け取れませんでした]".to_owned(),
                     );
@@ -924,7 +924,7 @@ fn record_work_dir_cleanup(result: &mut VideoUpscaleDeleteResult, work_dir: &Pat
         Ok(WorkDirOwnership::Unreadable) => result.retained_unreadable = true,
         Ok(WorkDirOwnership::NoData | WorkDirOwnership::Own) => {}
         Err(e) => {
-            crate::logger::log(format!("[VideoUpscale] {e}"));
+            crate::log!("[VideoUpscale] {e}");
             result.errors.push(e);
         }
     }
@@ -964,17 +964,17 @@ fn delete_video_upscale_artifacts(target_path: &Path) -> VideoUpscaleDeleteResul
         });
     if other_output {
         result.retained_other = true;
-        crate::logger::log(format!(
+        crate::log!(
             "[VideoUpscale] output and sidecar retained (other source): {}",
             target_path.display()
-        ));
+        );
     } else {
         for path in [&artifacts.output_path, &artifacts.sidecar_path] {
             if let Err(e) = std::fs::remove_file(path)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 let message = format!("削除できません: {}: {e}", path.display());
-                crate::logger::log(format!("[VideoUpscale] {message}"));
+                crate::log!("[VideoUpscale] 削除できません: {}: {e}", path.display());
                 result.errors.push(message);
             }
         }

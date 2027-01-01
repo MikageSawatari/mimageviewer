@@ -371,7 +371,7 @@ pub(crate) fn execute_selected_final_ai(
                 return Err(FinalAiExecutionError::Failed(error.into()));
             }
             Err(error) => {
-                crate::logger::log(format!("[AI] Final denoise failed: {error}"));
+                crate::log!("[AI] Final denoise failed: {error}");
             }
         }
     }
@@ -471,19 +471,18 @@ fn apply_manga_levels(
         return None;
     }
     if let Some(started) = started {
-        crate::perf::event(
+        crate::perf_event!(
             "ai",
             "manga_levels",
-            None,
-            0,
-            &[
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("strength", strength.into()),
-                ("w", rgb.width().into()),
-                ("h", rgb.height().into()),
-                ("black", bounds.map(|(black, _)| black).into()),
-                ("white", bounds.map(|(_, white)| white).into()),
-            ],
+            seq = 0,
+            {
+                "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                "strength": strength,
+                "w": rgb.width(),
+                "h": rgb.height(),
+                "black": bounds.map(|(black, _)| black),
+                "white": bounds.map(|(_, white)| white),
+            },
         );
     }
     *image = image::DynamicImage::ImageRgb8(rgb);
@@ -579,9 +578,7 @@ fn load_requested_model_with<K: Copy + Into<UpscaleModelRef> + std::fmt::Debug>(
         prepare(kind, path)
     })();
     result.map(Some).map_err(|error| {
-        crate::logger::log(format!(
-            "[AI] Final model load failed kind={kind:?}: {error}"
-        ));
+        crate::log!("[AI] Final model load failed kind={kind:?}: {error}");
         error
     })
 }

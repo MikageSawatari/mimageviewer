@@ -2739,7 +2739,7 @@ active viewer を passive へ移譲する場合は元の入力所有を終了し
   更新時刻が読めなかった世代は消さない (上限を一時的に超えるほうを選ぶ)。
 - **診断ログ**: 復旧経路で起きたイベント (SQLite open エラーの primary/extended code /
   quarantine / bak recovery / preupgrade / save 抑止) は
-  **`<data_dir>/logs/settings.log` に常に append** される。logger の初期化状態に
+  **`<data_dir>/logs/v2/settings.log` に常に append** される。logger の初期化状態に
   依存しない独立 sink なので、起動ごく初期の設定復旧フェーズでも確実に残り、
   ユーザー報告時の調査に使える。
 - **ネットワーク上の data_dir 案内**: 設定読込後、解決済み `data_dir` が UNC
@@ -3657,7 +3657,7 @@ AI 生成メタデータが含まれる場合、**Negative Prompt は検索対�
   に記録する。AI facet 件数は表示集合と遅延メタキャッシュが変わるまでメモリキャッシュする。
 - **環境設定「開発者」タブ** (`PreferencesPage::Developer`): 上記 `perf_log_enabled`
   のトグルと、「ログを zip にする」ボタンを置く。
-- **診断 zip 書き出し** (`diagnostics.rs` `export_diagnostics_zip`): logs ディレクトリの
+- **診断 zip 書き出し** (`diagnostics.rs` `export_diagnostics_zip`): `logs/v2` と `native-exception.log` のうち、名前の決まった
   ログ群 (動作ログ・`panic.log`・`native-exception.log` とその `.bak`・`settings.log`・worker ログ・現行 `perf_events.jsonl`)
   と `system_info.txt` (バージョン/OS/GPU) を 1 つの zip にまとめ、デスクトップ
   (`SHGetKnownFolderPath(FOLDERID_Desktop)` で解決) に

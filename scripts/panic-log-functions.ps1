@@ -9,9 +9,9 @@ function ConvertFrom-FileTimeIntervals {
 
 function Get-PanicFingerprint {
     param([string]$Location, [string]$Payload)
-    # Ids, addresses and counts differ between occurrences of the same defect.
-    $normalized = [regex]::Replace($Payload, '\d+', '#')
-    return "$Location`t$normalized"
+    # The first word is the fixed panic category; numeric details are supplementary.
+    $kind = ($Payload -split ' ', 2)[0]
+    return "$Location`t$kind"
 }
 
 function Read-PanicRecords {

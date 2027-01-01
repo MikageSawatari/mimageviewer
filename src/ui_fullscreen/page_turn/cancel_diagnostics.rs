@@ -2,12 +2,12 @@
 use super::*;
 
 impl PaintedUnit {
-    pub(super) fn different_fields(&self, other: &Self) -> Vec<String> {
+    pub(super) fn different_fields(&self, other: &Self) -> Vec<mimageviewer_safe_log::SafeText> {
         let mut fields = Vec::new();
         macro_rules! diff {
             ($name:literal, $same:expr) => {
                 if !$same {
-                    fields.push($name.to_owned());
+                    fields.push(crate::safe_format!($name));
                 }
             };
         }
@@ -29,7 +29,7 @@ impl PaintedUnit {
             macro_rules! page_diff {
                 ($name:literal, $same:expr) => {
                     if !$same {
-                        fields.push(format!("pages[{i}].{}", $name));
+                        fields.push(crate::safe_format!("pages[{}].{}", i, $name));
                     }
                 };
             }
@@ -74,7 +74,7 @@ impl PaintedUnit {
             page_diff!("underlay", same_underlay(&a.underlay, &b.underlay));
         }
         if self.binding != other.binding && fields.is_empty() {
-            fields.push("prepared_binding".to_owned());
+            fields.push(crate::safe_format!("prepared_binding"));
         }
         fields
     }
@@ -83,15 +83,15 @@ impl PaintedUnit {
         &self,
         layout: &PageTurnLayoutBinding,
         pages: &[PreparedPagedPage],
-    ) -> serde_json::Value {
-        serde_json::json!({
+    ) -> SafeValue {
+        crate::perf_fields!(
             "occurrences_equal": self.binding.layout.pages == layout.pages
                 && self.pages.iter().map(|p| p.occurrence).eq(pages.iter().map(|p| p.occurrence)),
             "formation_equal": self.binding.layout.formation == layout.formation,
             "placement_equal": self.binding.layout.composition.singleton_placement == layout.composition.singleton_placement
                 && self.pages.len() == pages.len()
                 && self.pages.iter().zip(pages).all(|(a,b)| a.transform.placement == b.transform.placement),
-        })
+        ).into_safe_value()
     }
 
     pub(super) fn turn_cancel_comparison_fields(
@@ -99,19 +99,22 @@ impl PaintedUnit {
         other: &Self,
         outgoing: &Self,
         app: &App,
-    ) -> Vec<(&'static str, serde_json::Value)> {
+    ) -> Vec<(&'static str, SafeValue)> {
         let mut different = self.different_fields(other);
         // The current prepared unit is incoming. Outgoing has no new paint to
         // compare with, so diagnose the same binding projections used to cancel.
         if !outgoing.binding.matches_current(app) {
-            different.push("outgoing.current_binding".to_owned());
+            different.push(crate::safe_format!("outgoing.current_binding"));
         }
         if !outgoing.binding.matches_unit_view(app) {
-            different.push("outgoing.unit_view".to_owned());
+            different.push(crate::safe_format!("outgoing.unit_view"));
         }
         let mut fields = vec![
-            ("origin", "turn_compare".into()),
-            ("different_fields", different.into()),
+            ("origin", crate::perf_value!("turn_compare")),
+            (
+                "different_fields",
+                SafeValue::array(different.into_iter().map(|field| crate::perf_value!(field))),
+            ),
         ];
         if self.binding.layout != other.binding.layout {
             fields.push((
@@ -131,8 +134,8 @@ impl App {
         painter: &egui::Painter,
         underlay: &FsBgStyle,
         live: bool,
-    ) -> Vec<(&'static str, serde_json::Value)> {
-        let mut fields = vec![("origin", "prepare_reuse".into())];
+    ) -> Vec<(&'static str, SafeValue)> {
+        let mut fields = vec![("origin", crate::perf_value!("prepare_reuse"))];
         let mut different = Vec::<&str>::new();
         if let PresentationState::Turning { incoming, .. }
         | PresentationState::Completing { incoming, .. } = &self.page_turn_presentation.state
@@ -243,7 +246,10 @@ impl App {
                 fields.push(("layout", incoming.layout_comparison(&layout, &pages)));
             }
         }
-        fields.push(("different_fields", different.into()));
+        fields.push((
+            "different_fields",
+            SafeValue::array(different.into_iter().map(|field| crate::perf_value!(field))),
+        ));
         fields
     }
 }

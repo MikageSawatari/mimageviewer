@@ -373,7 +373,7 @@ impl App {
             self.book_resume_meters.update(Delta::Clear);
             self.last_book_resume = None;
         } else if let Some(surface) = surface {
-            crate::logger::log("book-resume clear: writer unavailable");
+            crate::log!("book-resume clear: writer unavailable");
             self.show_feedback_warning_on(
                 "読書位置をクリアできませんでした。再起動してください".into(),
                 surface,
@@ -462,7 +462,7 @@ impl App {
     pub(crate) fn poll_book_resume_meters(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.book_resume_meters.poll() {
             if let Err(error) = result {
-                crate::logger::log(format!("book-resume meter: {error}"));
+                crate::log!("book-resume meter: {error}");
                 self.show_feedback_warning(
                     "読書位置のメーターを取得できませんでした。再起動してください".into(),
                 );
@@ -483,7 +483,7 @@ impl App {
         if let Some(result) = clear_result {
             let pending = self.book_resume_meters.clear.take().expect("pending clear");
             if let Err(error) = &result {
-                crate::logger::log(format!("book-resume clear: {error}"));
+                crate::log!("book-resume clear: {error}");
                 self.reload_book_resume_meters();
             }
             let kind = crate::feedback::FeedbackKind::result(result.is_err());
@@ -505,10 +505,10 @@ impl App {
                     })
                     .is_err()
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "book-resume clear feedback: origin context {} is gone",
                         context.serial()
-                    ));
+                    );
                 }
             } else if self.pref_state.is_none() {
                 self.show_feedback_result(message, kind);

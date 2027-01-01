@@ -87,7 +87,7 @@ impl DestinationResolution {
 
     fn publish(&self, result: Result<PathBuf, String>) {
         if let Err(error) = &result {
-            crate::logger::log(format!("clipboard_capture: destination: {error}"));
+            crate::log!("clipboard_capture: destination: {error}");
         }
         *self.state.lock().unwrap_or_else(|p| p.into_inner()) = DestinationState::Ready(result);
         self.ready.notify_all();
@@ -611,7 +611,7 @@ impl ClipboardCaptureService {
     }
 
     fn record_startup_error(&mut self, error: String) {
-        crate::logger::log(format!("clipboard_capture: startup failed: {error}"));
+        crate::log!("clipboard_capture: startup failed: {error}");
         self.startup_error = Some(error);
         #[cfg(windows)]
         if let Some(runtime) = self.runtime.take() {

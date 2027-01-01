@@ -96,13 +96,13 @@ pub(crate) fn spawn_with_activity(
             };
             let result = run(input, &mut resources, &control, &rx, &notify);
             if let Err(error) = &result {
-                crate::logger::log(format!("image folder ZIP {}: {error}", source.display()));
+                crate::log!("image folder ZIP {}: {error}", source.display());
             }
             // Both success and ordinary errors reopen the handed-off tag connection.
             if resources.tags.is_none() {
                 match crate::tags_db::TagsDb::open_at(&data_dir.join("tags.db")) {
                     Ok(tags) => resources.tags = Some(tags),
-                    Err(e) => crate::logger::log(format!("image ZIP tag DB reopen: {e}")),
+                    Err(e) => crate::log!("image ZIP tag DB reopen: {e}"),
                 }
             }
             drop(resources);
@@ -483,7 +483,7 @@ fn run(
     if copied.is_err()
         && let Err(error) = published.remove_owned()
     {
-        crate::logger::log(format!("image folder ZIP cleanup: {error}"));
+        crate::log!("image folder ZIP cleanup: {error}");
     }
     copied
 }

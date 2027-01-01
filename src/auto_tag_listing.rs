@@ -157,7 +157,7 @@ impl AutoTagListing {
         if let Some(last) = &mut self.last_request {
             last.response = None;
         }
-        crate::logger::log(&error);
+        crate::log!("auto_tag listing failed: {error}");
         Err(error)
     }
 
@@ -201,24 +201,20 @@ impl AutoTagListing {
                     rows,
                 });
                 if let Some(started) = started {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "auto_tag_listing",
                         "table_swap",
-                        None,
-                        self.next_request,
-                        &[
-                            ("rows", serde_json::Value::from(row_count)),
-                            (
-                                "elapsed_ms",
-                                serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                        ],
+                        seq = self.next_request,
+                        {
+                            "rows": row_count,
+                            "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
+                        },
                     );
                 }
                 (true, None)
             }
             Err(error) => {
-                crate::logger::log(&error);
+                crate::log!("auto_tag listing failed: {error}");
                 (false, Some(error))
             }
         }

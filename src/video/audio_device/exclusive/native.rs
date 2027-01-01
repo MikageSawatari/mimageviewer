@@ -37,7 +37,7 @@ impl Drop for Event {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = CloseHandle(self.0) {
-                crate::logger::log(format!("exclusive event close: {error}"));
+                crate::log!("exclusive event close: {error}");
             }
         }
     }
@@ -64,7 +64,7 @@ impl Drop for Timer {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = CloseHandle(self.0) {
-                crate::logger::log(format!("exclusive timer close: {error}"));
+                crate::log!("exclusive timer close: {error}");
             }
         }
     }
@@ -74,7 +74,7 @@ impl Drop for Mmcss {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = AvRevertMmThreadCharacteristics(self.0) {
-                crate::logger::log(format!("exclusive MMCSS release: {error}"));
+                crate::log!("exclusive MMCSS release: {error}");
             }
         }
     }
@@ -95,7 +95,7 @@ impl Drop for StreamResources {
         let stop_started = Instant::now();
         unsafe {
             if let Err(error) = client.Stop() {
-                crate::logger::log(format!("exclusive stop: {error}"));
+                crate::log!("exclusive stop: {error}");
             }
         }
         let stop_ms = stop_started.elapsed().as_secs_f64() * 1000.0;
@@ -107,8 +107,8 @@ impl Drop for StreamResources {
             self.physical.request_id,
             self.physical.stream_id,
             &[
-                ("stop_ms", stop_ms.into()),
-                ("com_release_ms", com_release_ms.into()),
+                ("stop_ms", crate::perf_value!(stop_ms)),
+                ("com_release_ms", crate::perf_value!(com_release_ms)),
             ],
         );
         // PhysicalStart drops after Stop and the endpoint COM releases, even if
@@ -124,12 +124,12 @@ impl Drop for WasapiExclusive {
     fn drop(&mut self) {
         unsafe {
             if let Err(error) = SetEvent(self.stop.0) {
-                crate::logger::log(format!("exclusive stop signal: {error}"));
+                crate::log!("exclusive stop signal: {error}");
             }
         }
         if let Some(worker) = self.worker.take() {
             if worker.join().is_err() {
-                crate::logger::log("exclusive renderer join failed");
+                crate::log!("exclusive renderer join failed");
             }
         }
     }
@@ -278,9 +278,7 @@ fn device_info_with_rates(
     let rates = match query() {
         Ok(rates) => rates,
         Err(error) => {
-            crate::logger::log(format!(
-                "audio exclusive rate capabilities query failed: {error}"
-            ));
+            crate::log!("audio exclusive rate capabilities query failed: {error}");
             Vec::new()
         }
     };
@@ -314,9 +312,9 @@ pub(in crate::video) fn open<R, T>(
                             unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
                                 .map(Mmcss),
                             |error| {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "exclusive MMCSS registration failed: {error}"
-                                ))
+                                )
                             },
                         );
                         let timer = Timer::new()?;
@@ -344,7 +342,7 @@ pub(in crate::video) fn open<R, T>(
                             };
                             if let Err(error) = &result {
                                 if error.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
-                                    crate::logger::log("exclusive timer initialization: buffer size not aligned; using shared output");
+                                    crate::log!("exclusive timer initialization: buffer size not aligned; using shared output");
                                 }
                             }
                             result
@@ -399,13 +397,13 @@ pub(in crate::video) fn open<R, T>(
                                 let start_time = Instant::now();
                                 physical.record(
                                     &[
-                                        ("stream_id", stream_id.into()),
-                                        ("backend", "WasapiExclusive".into()),
-                                        ("sample_rate", rate.into()),
-                                        ("period_100ns", period.into()),
-                                        ("buffer_frames", frames.into()),
-                                        ("wake_100ns", wake_100ns.into()),
-                                        ("mmcss", mmcss.is_some().into()),
+                                        ("stream_id", crate::perf_value!(stream_id)),
+                                        ("backend", crate::perf_value!("WasapiExclusive")),
+                                        ("sample_rate", crate::perf_value!(rate)),
+                                        ("period_100ns", crate::perf_value!(period)),
+                                        ("buffer_frames", crate::perf_value!(frames)),
+                                        ("wake_100ns", crate::perf_value!(wake_100ns)),
+                                        ("mmcss", crate::perf_value!(mmcss.is_some())),
                                     ],
                                 );
                                 Ok(start_time)
@@ -418,19 +416,19 @@ pub(in crate::video) fn open<R, T>(
                                     "exclusive_started",
                                     request_id,
                                     &[
-                                        ("stream_id", stream_id.into()),
-                                        ("first_consumption_ms", first_ms.into()),
-                                        ("startup_ms", elapsed_ms.into()),
-                                        ("first_frames", progress.first_frames.into()),
-                                        ("consumed_frames", progress.consumed_frames.into()),
-                                        ("longest_gap_ms", longest_gap_ms.into()),
+                                        ("stream_id", crate::perf_value!(stream_id)),
+                                        ("first_consumption_ms", crate::perf_value!(first_ms)),
+                                        ("startup_ms", crate::perf_value!(elapsed_ms)),
+                                        ("first_frames", crate::perf_value!(progress.first_frames)),
+                                        ("consumed_frames", crate::perf_value!(progress.consumed_frames)),
+                                        ("longest_gap_ms", crate::perf_value!(longest_gap_ms)),
                                     ],
                                 );
                                 if progress.elapsed > Duration::from_millis(220) {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "exclusive startup delayed: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={elapsed_ms:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={longest_gap_ms:.1}",
                                         progress.first_frames, progress.consumed_frames,
-                                    ));
+                                    );
                                 }
                                 reply.ready(opened);
                             },
@@ -439,11 +437,11 @@ pub(in crate::video) fn open<R, T>(
                             Instant::now,
                             |progress| {
                                 let first_ms = progress.first_consumption.map(|duration| duration.as_secs_f64() * 1000.0);
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "exclusive startup timeout: request_id={request_id}, first_consumption_ms={first_ms:?}, startup_ms={:.1}, first_frames={}, consumed_frames={}, longest_gap_ms={:.1}",
                                     progress.elapsed.as_secs_f64() * 1000.0, progress.first_frames,
                                     progress.consumed_frames, progress.longest_gap.as_secs_f64() * 1000.0,
-                                ));
+                                );
                                 start_timeout_error()
                             },
                             || windows::core::Error::new(AUDCLNT_E_DEVICE_INVALIDATED, "audio buffer remained full").into(),
@@ -489,9 +487,13 @@ mod tests {
             assert_eq!(info, (Some(44_100), Vec::new()));
             assert_eq!(
                 logs,
-                vec![format!(
-                    "audio exclusive rate capabilities query failed: {reason}"
-                )]
+                vec![
+                    crate::safe_format!(
+                        "audio exclusive rate capabilities query failed: {}",
+                        reason.to_owned()
+                    )
+                    .into_string()
+                ]
             );
         }
         assert_eq!(

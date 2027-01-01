@@ -309,9 +309,7 @@ pub(crate) fn startup(root: &Path) -> TrtEngineState {
     match result {
         Ok(state) => {
             if let TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(message)) = &state {
-                crate::logger::log(format!(
-                    "[MangaJaNai TensorRT addon] Startup check: {message}"
-                ));
+                crate::log!("[MangaJaNai TensorRT addon] Startup check: {message}");
             }
             state
         }
@@ -324,9 +322,7 @@ pub(crate) fn startup(root: &Path) -> TrtEngineState {
                     (TrtEngineUnavailable::RemovalPending, message)
                 }
             };
-            crate::logger::log(format!(
-                "[MangaJaNai TensorRT addon] Startup check: {message}"
-            ));
+            crate::log!("[MangaJaNai TensorRT addon] Startup check: {message}");
             TrtEngineState::Unusable(reason)
         }
     }

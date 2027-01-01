@@ -258,7 +258,7 @@ impl App {
                             }
                             Ok(Some(loaded)) => self.adopt_image_combine_reopen(ctx, loaded),
                             Err(error) => {
-                                crate::logger::log(format!("image combine reopen: {error}"));
+                                crate::log!("image combine reopen: {error}");
                                 self.show_feedback_error(format!(
                                     "結合の構成を読み込めません: {error}"
                                 ));
@@ -272,7 +272,7 @@ impl App {
                         Some(CombineSession::ReopenLoading(pending))
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        crate::logger::log("image combine reopen worker disconnected");
+                        crate::log!("image combine reopen worker disconnected");
                         self.show_feedback_error("結合の構成の読み込みが中断されました".into());
                         None
                     }

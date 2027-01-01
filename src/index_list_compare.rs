@@ -424,7 +424,7 @@ fn submit<E: std::fmt::Display>(
             !stats.cancelled
         }
         Err(e) => {
-            crate::logger::log(format!("index list comparison apply: {e}"));
+            crate::log!("index list comparison apply: {e}");
             result.failed += count;
             result.apply_failed = true;
             false

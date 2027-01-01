@@ -151,7 +151,7 @@ pub(crate) fn generate_with_options(
                     }));
                 }
                 Ok(None) => {
-                    crate::logger::log(format!("audio sidecar has no image: {image_path:?}"))
+                    crate::log!("audio sidecar has no image: {image_path:?}")
                 }
                 Err(crate::raw::RawError::Cancelled | crate::raw::RawError::Stale) => {
                     return Err(AudioThumbnailError::Canceled);
@@ -161,7 +161,7 @@ pub(crate) fn generate_with_options(
                     | crate::raw::RawError::Unsupported(_)
                     | crate::raw::RawError::NoUsablePreview(_)
                     | crate::raw::RawError::TooLarge),
-                ) => crate::logger::log(format!("audio sidecar fallback: {e:?}")),
+                ) => crate::log!("audio sidecar fallback: {e:?}"),
                 Err(e) => return Err(AudioThumbnailError::Failed(format!("audio sidecar: {e:?}"))),
             }
         }
@@ -188,7 +188,7 @@ pub(crate) fn generate_with_options(
         };
     let report_cache_error = |error: &rusqlite::Error, proof: CatalogAdmission| {
         if access.is_admitted(proof) {
-            crate::logger::log(format!("audio art catalog: {error}"));
+            crate::log!("audio art catalog: {error}");
             access.record_cache_error(error.to_string());
         }
     };
@@ -250,7 +250,7 @@ pub(crate) fn generate_with_options(
     let decoded = match decoded {
         Ok(result) => result,
         Err(error @ (Error::Malformed | Error::Limit)) => {
-            crate::logger::log(format!("audio art rejected: {path:?}: {error:?}"));
+            crate::log!("audio art rejected: {path:?}: {error:?}");
             None
         }
         Err(e) => return Err(map_error(e)),
@@ -318,7 +318,7 @@ pub(crate) fn generate_with_options(
             },
         }))
     } else {
-        crate::logger::log(format!("audio art: no usable embedded picture {path:?}"));
+        crate::log!("audio art: no usable embedded picture {path:?}");
         if options.cache_decision.should_cache(
             path,
             original.file_size,

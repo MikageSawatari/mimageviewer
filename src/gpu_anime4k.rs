@@ -99,7 +99,7 @@ const MAX_CONVOLUTION_PASSES: usize = {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Anime4kCreationTimings {
-    variant: &'static str,
+    variant: Anime4kVariant,
     bind_group_layout_ms: f64,
     pipeline_layout_ms: f64,
     shader_module_ms: f64,
@@ -109,21 +109,56 @@ pub(crate) struct Anime4kCreationTimings {
 }
 
 impl Anime4kCreationTimings {
-    pub(crate) fn perf_value(self) -> serde_json::Value {
-        let pipelines: serde_json::Map<String, serde_json::Value> = self.convolution_pipelines_ms
-            [..self.convolution_count]
+    pub(crate) fn perf_value(self) -> mimageviewer_safe_log::SafeValue {
+        const FIELDS: [&str; MAX_CONVOLUTION_PASSES] = [
+            "fs_anime4k_0",
+            "fs_anime4k_1",
+            "fs_anime4k_2",
+            "fs_anime4k_3",
+            "fs_anime4k_4",
+            "fs_anime4k_5",
+            "fs_anime4k_6",
+            "fs_anime4k_7",
+            "fs_anime4k_8",
+            "fs_anime4k_9",
+            "fs_anime4k_10",
+            "fs_anime4k_11",
+            "fs_anime4k_12",
+            "fs_anime4k_13",
+            "fs_anime4k_14",
+            "fs_anime4k_15",
+            "fs_anime4k_16",
+            "fs_anime4k_17",
+            "fs_anime4k_18",
+            "fs_anime4k_19",
+            "fs_anime4k_20",
+            "fs_anime4k_21",
+            "fs_anime4k_22",
+            "fs_anime4k_23",
+        ];
+        let mut pipelines = mimageviewer_safe_log::SafeFields::empty();
+        for (name, ms) in FIELDS
             .iter()
-            .enumerate()
-            .map(|(index, ms)| (format!("fs_anime4k_{index}"), (*ms).into()))
-            .collect();
-        serde_json::json!({
-            "variant": self.variant,
+            .zip(&self.convolution_pipelines_ms[..self.convolution_count])
+        {
+            pipelines.insert(name, crate::perf_value!(ms));
+        }
+        let variant = match self.variant {
+            Anime4kVariant::Small => "anime4k_x2_s",
+            Anime4kVariant::Medium => "anime4k_x2_m",
+            Anime4kVariant::Large => "anime4k_x2_l",
+            Anime4kVariant::VeryLarge => "anime4k_x2_vl",
+            Anime4kVariant::UltraLarge => "anime4k_x2_ul",
+        };
+        crate::perf_fields!(
+            "variant": variant,
             "bind_group_layout_ms": self.bind_group_layout_ms,
             "pipeline_layout_ms": self.pipeline_layout_ms,
             "shader_module_ms": self.shader_module_ms,
-            "convolution_pipelines_ms": pipelines,
+            "convolution_pipelines_ms": pipelines.into_safe_value(),
             "resolve_pipeline_ms": self.resolve_pipeline_ms,
-        })
+        )
+        .into_safe_value()
     }
 }
 
@@ -192,7 +227,7 @@ impl Anime4kResampler {
     pub(crate) fn new(device: &wgpu::Device, variant: Anime4kVariant) -> Self {
         let variant_data = variant.data();
         let mut creation_timings = Anime4kCreationTimings {
-            variant: variant_data.label,
+            variant,
             bind_group_layout_ms: 0.0,
             pipeline_layout_ms: 0.0,
             shader_module_ms: 0.0,

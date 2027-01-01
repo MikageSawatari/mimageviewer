@@ -31,7 +31,7 @@ pub(super) fn start_service() -> Option<Box<FolderOrderService>> {
     match FolderOrderService::start() {
         Ok(service) => Some(Box::new(service)),
         Err(error) => {
-            crate::logger::log(format!("folder_order: actor startup failed: {error}"));
+            crate::log!("folder_order: actor startup failed: {error}");
             None
         }
     }
@@ -175,9 +175,7 @@ impl App {
         for completion in completions {
             if self.folder_order_completion_owner_is_current(&completion) {
                 if let Err(error) = completion.result {
-                    crate::logger::log(format!(
-                        "folder_order: current listing write failed: {error}"
-                    ));
+                    crate::log!("folder_order: current listing write failed: {error}");
                     self.show_feedback_warning("手動順を保存できませんでした".into());
                 }
             }
@@ -209,7 +207,7 @@ impl App {
 
     pub(super) fn notify_folder_order_read_failure(&mut self) {
         if let Some(error) = self.folder_order.input.error() {
-            crate::logger::log(format!("folder_order: listing read failed: {error}"));
+            crate::log!("folder_order: listing read failed: {error}");
             self.show_feedback_warning(
                 "手動順を読み取れなかったため、通常の並び順で表示しました".into(),
             );
@@ -237,7 +235,7 @@ impl App {
                 .map_err(|error| error.to_string())
             });
         if let Err(error) = result {
-            crate::logger::log(format!("folder_order: submit failed: {error}"));
+            crate::log!("folder_order: submit failed: {error}");
             self.show_feedback_warning("手動順を保存できませんでした".into());
         }
     }
@@ -314,7 +312,7 @@ impl App {
             }
             Ok(None) => {}
             Err(error) => {
-                crate::logger::log(format!("folder_order: invalid reorder: {error}"));
+                crate::log!("folder_order: invalid reorder: {error}");
                 self.show_feedback_warning("手動順を変更できませんでした".into());
             }
         }
@@ -380,7 +378,7 @@ impl App {
                     .map_err(|error| error.to_string())
             });
         if let Err(error) = result {
-            crate::logger::log(format!("folder_order: rename submit failed: {error}"));
+            crate::log!("folder_order: rename submit failed: {error}");
             self.show_feedback_warning("手動順の名前を更新できませんでした".into());
         }
     }

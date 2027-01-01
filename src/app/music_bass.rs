@@ -65,19 +65,13 @@ pub(super) fn run(
         let frames = perf_enabled.then(|| publisher.track.frame_count());
         let emit_start = |spawned: usize| {
             if perf_enabled {
-                crate::perf::event(
-                    "music_analysis",
-                    "bass_start",
-                    None,
-                    run_id,
-                    &[
-                        ("run_id", run_id.into()),
-                        ("threads", threads.into()),
-                        ("spawned", spawned.into()),
-                        ("segments", segments.into()),
-                        ("frames", frames.into()),
-                    ],
-                );
+                crate::perf_event!("music_analysis", "bass_start", seq = run_id, {
+                "run_id": run_id,
+                "threads": threads,
+                "spawned": spawned,
+                "segments": segments,
+                "frames": frames,
+                });
             }
         };
         if publisher.remaining == 0 || cancel.load(Ordering::Relaxed) {
@@ -152,23 +146,14 @@ pub(super) fn run(
         }
     });
     if let Some(started) = perf_started {
-        crate::perf::event(
-            "music_analysis",
-            "bass_done",
-            None,
-            run_id,
-            &[
-                ("run_id", run_id.into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("segments_done", segments_done.into()),
-                ("cancelled", cancel.load(Ordering::Relaxed).into()),
-                ("publications", publications.into()),
-                (
-                    "busy_ms",
-                    (busy_us.load(Ordering::Relaxed) as f64 / 1000.0).into(),
-                ),
-            ],
-        );
+        crate::perf_event!("music_analysis", "bass_done", seq = run_id, {
+        "run_id": run_id,
+        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+        "segments_done": segments_done,
+        "cancelled": cancel.load(Ordering::Relaxed),
+        "publications": publications,
+        "busy_ms": (busy_us.load(Ordering::Relaxed) as f64 / 1000.0),
+        });
     }
 }
 

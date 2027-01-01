@@ -445,7 +445,7 @@ pub(super) fn log_toast_activation(
         foreground,
         foreground_hwnd,
     } = sample;
-    crate::logger::log(format!(
+    crate::log!(
         "native-toast: stage={stage} output_id={} window_epoch={} toast_id={} \
          toast_id_scope=adopted_visual reason={:?} \
          presenter_hwnd=0x{:x} hud_hwnd=0x{:x} hud_visibility={visibility:?} \
@@ -458,7 +458,7 @@ pub(super) fn log_toast_activation(
         presenter.0 as usize,
         hud.0 as usize,
         foreground_hwnd,
-    ));
+    );
 }
 
 #[cfg(test)]

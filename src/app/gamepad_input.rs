@@ -3441,11 +3441,11 @@ impl App {
         if LAST_LOGGED_DPAD_ROUTE.swap(key, std::sync::atomic::Ordering::Relaxed) == key {
             return;
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[gamepad] dpad route: {route:?} surface={surface:?} fs_idx={fs_idx:?} \
              is_music={is_music} detached_context_at_rest={at_rest} \
              session_detached_or_switching={detached}"
-        ));
+        );
     }
 
     pub(crate) fn ring_shortcut_context_for_surface(
@@ -4538,9 +4538,9 @@ impl App {
                     close_results.merge(closed);
                     return (navigation, true);
                 }
-                super::assigned_action::AssignedOutcome::Rejected(reason) => crate::logger::log(
-                    format!("Assigned action rejected: {}: {reason}", key.ini_name()),
-                ),
+                super::assigned_action::AssignedOutcome::Rejected(reason) => {
+                    crate::log!("Assigned action rejected: {}: {reason}", key.ini_name())
+                }
                 super::assigned_action::AssignedOutcome::Fullscreen { .. } => {}
             }
             return (None, false);
@@ -4583,10 +4583,10 @@ impl App {
                     &action,
                     crate::assigned_route::AssignmentInput::Ring,
                 ) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "ring shortcut ignored invalid action={} context={context:?}",
                         action.as_str()
-                    ));
+                    );
                     return None;
                 }
                 if matches!(action, RingActionId::None) {
@@ -4646,10 +4646,10 @@ impl App {
                             )
                         ));
                     }
-                    crate::logger::log(format!(
+                    crate::log!(
                         "mouse gesture ignored invalid action={} context={context:?}",
                         action.as_str()
-                    ));
+                    );
                     return None;
                 }
                 if matches!(action, RingActionId::None) {
@@ -4700,9 +4700,7 @@ impl App {
                     return None;
                 }
                 let Some(fs_idx) = self.fullscreen_idx else {
-                    crate::logger::log(
-                        "passive right-drag short click dropped: fullscreen_idx_missing",
-                    );
+                    crate::log!("passive right-drag short click dropped: fullscreen_idx_missing");
                     return None;
                 };
                 // Enabled ring/gesture modes preserve the existing configurable short-click
@@ -5111,7 +5109,7 @@ impl App {
                     ordinal: action.operation_id.ordinal,
                 };
                 crate::key_input::trace_page_turn_operation_ingress(
-                    || format!("{operation_id:?}"),
+                    || operation_id.log_text(),
                     ctx.viewport_id(),
                     None,
                     match action.kind {
@@ -5128,7 +5126,7 @@ impl App {
                     ordinal: batch.events.len() as u32,
                 };
                 crate::key_input::trace_page_turn_operation_ingress(
-                    || format!("{operation_id:?}"),
+                    || operation_id.log_text(),
                     ctx.viewport_id(),
                     None,
                     "Continuous",
@@ -9667,10 +9665,10 @@ impl App {
             crate::assigned_route::AssignmentInput::MouseButton,
             opened,
         ) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[input-nav] source={source} ignored invalid mouse button action={} context={context:?}",
                 action.as_str()
-            ));
+            );
             return MouseButtonDispatchResult::default();
         }
         if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
@@ -9700,20 +9698,20 @@ impl App {
             return MouseButtonDispatchResult::default();
         }
         if mouse_button_action_blocked_by_edit_mode(self.is_overlay_edit_mode_active(), &action) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[input-nav] source={source} ignored mouse button action={} during edit mode",
                 action.as_str()
-            ));
+            );
             return MouseButtonDispatchResult::default();
         }
         if matches!(action, RingActionId::None | RingActionId::Unknown(_)) {
             return MouseButtonDispatchResult::default();
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[input-nav] source={source} mouse_button={} action={} context={context:?}",
             slot.log_name(),
             action.as_str()
-        ));
+        );
         let dispatched_action = action.clone();
         if let RingActionId::Key(key) = &action {
             let press = self.assigned_press(
@@ -9746,11 +9744,11 @@ impl App {
                     result.navigation = navigation;
                     result.close_results = close_results;
                 }
-                super::assigned_action::AssignedOutcome::Rejected(reason) => crate::logger::log(
-                    format!("Assigned action rejected: {}: {reason}", key.ini_name()),
-                ),
+                super::assigned_action::AssignedOutcome::Rejected(reason) => {
+                    crate::log!("Assigned action rejected: {}: {reason}", key.ini_name())
+                }
                 super::assigned_action::AssignedOutcome::Fullscreen { .. } => {
-                    crate::logger::log("Immediate assigned input returned a draw result".to_owned())
+                    crate::log!("Immediate assigned input returned a draw result")
                 }
             }
             return result;
@@ -9800,10 +9798,10 @@ impl App {
         } else {
             AddressBarNav::HistoryBack
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[input-nav] source={source} action=folder_history_{}",
             if forward { "forward" } else { "back" }
-        ));
+        );
         Some(nav)
     }
 
@@ -10234,9 +10232,7 @@ impl App {
                 let close_failed = match self.close_fullscreen_to_completion(ctx) {
                     Ok(()) => false,
                     Err(error) => {
-                        crate::logger::log(format!(
-                            "[saved-group] fullscreen close failed: {error:?}"
-                        ));
+                        crate::log!("[saved-group] fullscreen close failed: {error:?}");
                         true
                     }
                 };
@@ -10246,7 +10242,7 @@ impl App {
                     false
                 };
                 if close_failed || self.projected_viewer_session_open() {
-                    crate::logger::log("[saved-group] fullscreen remained open; request rejected");
+                    crate::log!("[saved-group] fullscreen remained open; request rejected");
                     self.show_feedback_warning(
                         "全画面を閉じられなかったため開けませんでした".into(),
                     );
@@ -10303,24 +10299,19 @@ impl App {
                             navigation
                         }
                         super::assigned_action::AssignedOutcome::Rejected(reason) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "Assigned action rejected: {}: {reason}",
                                 action.ini_name()
-                            ));
+                            );
                             None
                         }
                         super::assigned_action::AssignedOutcome::Fullscreen { .. } => {
-                            crate::logger::log(
-                                "Immediate assigned input returned a draw result".to_owned(),
-                            );
+                            crate::log!("Immediate assigned input returned a draw result");
                             None
                         }
                     };
                 }
-                crate::logger::log(format!(
-                    "Unconnected assigned action: {}",
-                    action.ini_name()
-                ));
+                crate::log!("Unconnected assigned action: {}", action.ini_name());
                 None
             }
             RingActionId::None | RingActionId::Unknown(_) => None,
@@ -10996,16 +10987,11 @@ impl App {
                     navigation
                 }
                 super::assigned_action::AssignedOutcome::Rejected(reason) => {
-                    crate::logger::log(format!(
-                        "Assigned action rejected: {}: {reason}",
-                        key.ini_name()
-                    ));
+                    crate::log!("Assigned action rejected: {}: {reason}", key.ini_name());
                     None
                 }
                 super::assigned_action::AssignedOutcome::Fullscreen { .. } => {
-                    crate::logger::log(
-                        "Immediate assigned input returned a draw result".to_owned(),
-                    );
+                    crate::log!("Immediate assigned input returned a draw result");
                     None
                 }
             };
@@ -11183,9 +11169,7 @@ impl App {
     fn apply_ring_minimize_window(&mut self, ctx: &egui::Context, context: RingShortcutContext) {
         #[cfg(all(windows, not(test)))]
         if let Some(hwnd) = self.ring_minimize_target_hwnd(context) {
-            crate::logger::log(format!(
-                "[input-nav] minimize_window context={context:?} hwnd=0x{hwnd:x}"
-            ));
+            crate::log!("[input-nav] minimize_window context={context:?} hwnd=0x{hwnd:x}");
             let _ = crate::video::native_window::minimize_window(hwnd);
             ctx.request_repaint();
             return;

@@ -227,18 +227,14 @@ fn count_targets(
     }
     summary.dirs = diag.dirs_scanned;
     summary.unreadable = diag.read_dir_errors;
-    crate::perf::event(
+    crate::perf_event!(
         "auto_tag",
         "folder_count_done",
-        None,
-        0,
-        &[
-            (
-                "ms",
-                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-            ),
-            ("targets", serde_json::json!(collected.paths.len())),
-        ],
+        seq = 0,
+        {
+            "ms": started.elapsed().as_secs_f64() * 1000.0,
+            "targets": collected.paths.len(),
+        },
     );
     (collected, summary)
 }
@@ -308,7 +304,7 @@ impl App {
 
     fn folder_target_failed(&mut self, error: String) {
         self.cancel_folder_targets();
-        crate::logger::log(format!("[AUTO_TAG] folder count: {error}"));
+        crate::log!("[AUTO_TAG] folder count: {error}");
         self.show_feedback_result(
             "フォルダの中を数えられませんでした".into(),
             FeedbackKind::Error,

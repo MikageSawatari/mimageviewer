@@ -162,27 +162,32 @@ impl PacketReader {
             Err(_) => "SeekFailed",
         };
         let m = &self.metrics;
-        crate::logger::log(format!(
+        crate::log!(
             "keyframe_seek: outcome={outcome} stream={original_stream} locator={locator} back={} attempts={} packets={} packet_bytes={} bytes_read={} held_bytes={} ms={:.3}",
-            m.back, m.attempts, m.packets, m.packet_bytes, m.bytes_read, m.held_bytes, m.elapsed_ms,
-        ));
-        crate::perf::event(
+            m.back,
+            m.attempts,
+            m.packets,
+            m.packet_bytes,
+            m.bytes_read,
+            m.held_bytes,
+            m.elapsed_ms,
+        );
+        crate::perf_event!(
             "video",
             "keyframe_seek",
-            None,
-            0,
-            &[
-                ("outcome", outcome.into()),
-                ("stream", original_stream.into()),
-                ("locator", locator.into()),
-                ("back", m.back.into()),
-                ("attempts", m.attempts.into()),
-                ("packets", m.packets.into()),
-                ("packet_bytes", m.packet_bytes.into()),
-                ("bytes_read", m.bytes_read.into()),
-                ("held_bytes", m.held_bytes.into()),
-                ("ms", m.elapsed_ms.into()),
-            ],
+            seq = 0,
+            {
+                "outcome": outcome,
+                "stream": original_stream,
+                "locator": locator,
+                "back": m.back,
+                "attempts": m.attempts,
+                "packets": m.packets,
+                "packet_bytes": m.packet_bytes,
+                "bytes_read": m.bytes_read,
+                "held_bytes": m.held_bytes,
+                "ms": m.elapsed_ms,
+            },
         );
         result
     }
@@ -297,7 +302,7 @@ impl PacketReader {
                 break;
             }
             if let Err(error) = seek {
-                crate::logger::log(format!("keyframe_seek: back={back} seek failed: {error}"));
+                crate::log!("keyframe_seek: back={back} seek failed: {error}");
                 continue;
             }
             self.clear();
@@ -321,9 +326,7 @@ impl PacketReader {
                 }
                 if let Err(error) = read {
                     if error != ffmpeg::Error::Eof {
-                        crate::logger::log(format!(
-                            "keyframe_seek: back={back} read ended window: {error}"
-                        ));
+                        crate::log!("keyframe_seek: back={back} read ended window: {error}");
                     }
                     break; // EOF/read error ends this window; no recovery flow.
                 }

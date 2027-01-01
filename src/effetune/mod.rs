@@ -557,21 +557,21 @@ impl CaptureQueue {
                             job.confirmation.effective_state(effective.clone()),
                             &worker_publication,
                         )?;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[EffeTune] capture generation={} confirmation={:?} state={effective:?} bytes={} elapsed_ms={}",
                             generation,
                             job.confirmation,
                             bytes.len(),
                             started.elapsed().as_millis()
-                        ));
+                        );
                         Ok(bytes)
                     });
                     if let Err(error) = &result {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[EffeTune] capture generation={} failed after {}ms: {error}",
                             generation,
                             started.elapsed().as_millis()
-                        ));
+                        );
                     }
                     let _ = job.reply.send(result);
                 }
@@ -675,7 +675,7 @@ impl CaptureQueue {
                 publication: Arc::clone(&self.publication),
             }),
             Err(error) => {
-                crate::logger::log(format!("[EffeTune] exit capture enqueue: {error}"));
+                crate::log!("[EffeTune] exit capture enqueue: {error}");
                 None
             }
         }
@@ -685,14 +685,16 @@ impl CaptureQueue {
         let remaining = fence.deadline.saturating_duration_since(Instant::now());
         match fence.rx.recv_timeout(remaining) {
             Ok(Ok(_)) => {}
-            Ok(Err(error)) => crate::logger::log(format!("[EffeTune] exit capture: {error}")),
+            Ok(Err(error)) => crate::log!("[EffeTune] exit capture: {error}"),
             Err(_) => {
                 let admitted = fence.publication.expire();
-                crate::logger::log(if admitted {
-                    "[EffeTune] exit capture fence expired; admitted state replacement may finish"
+                if admitted {
+                    crate::log!(
+                        "[EffeTune] exit capture fence expired; admitted state replacement may finish"
+                    );
                 } else {
-                    "[EffeTune] exit capture fence expired; previous state retained"
-                });
+                    crate::log!("[EffeTune] exit capture fence expired; previous state retained");
+                }
                 fence.bridge.terminate_host_now();
             }
         }
@@ -1145,7 +1147,7 @@ impl EffetuneController {
             }
         };
         if let Err(reason) = &bundle {
-            crate::logger::log(format!("[EffeTune] unavailable: {reason:?}"));
+            crate::log!("[EffeTune] unavailable: {reason:?}");
         }
         let (failure_tx, failure_rx) = mpsc::channel();
         let (gui_failure_tx, gui_failure_rx) = mpsc::channel();
@@ -1500,7 +1502,7 @@ impl EffetuneController {
                 );
                 return;
             }
-            crate::logger::log(format!("[EffeTune GUI] show via host intent={permit:?}"));
+            crate::log!("[EffeTune GUI] show via host intent={permit:?}");
             let _ = self.host_tx.send(HostCommand::Show {
                 bridge: Arc::clone(bridge),
                 permit,
@@ -1598,9 +1600,7 @@ impl EffetuneController {
                             Err(error)
                         }
                         Err(error) => {
-                            crate::logger::log(format!(
-                                "[EffeTune] preparation retry unavailable: {error:?}"
-                            ));
+                            crate::log!("[EffeTune] preparation retry unavailable: {error:?}");
                             Err(original)
                         }
                     }
@@ -1703,7 +1703,7 @@ impl EffetuneController {
                         }
                     }
                     LoadCompletion::Unavailable(reason) => {
-                        crate::logger::log(format!("[EffeTune] unavailable: {reason:?}"));
+                        crate::log!("[EffeTune] unavailable: {reason:?}");
                         // Retryability belongs to the next explicit request,
                         // never to jobs waiting for this completed load.
                         self.reject_waiting_sound(reason.user_reason());
@@ -1723,12 +1723,12 @@ impl EffetuneController {
                     if matches!(error, CaptureError::HostExited { .. }) {
                         self.fail(EffetuneFailure::HostLost(error.to_string()));
                     } else {
-                        crate::logger::log(format!("[EffeTune] hide capture: {error}"));
+                        crate::log!("[EffeTune] hide capture: {error}");
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending_capture = None;
-                    crate::logger::log("[EffeTune] capture worker disconnected");
+                    crate::log!("[EffeTune] capture worker disconnected");
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -1809,7 +1809,7 @@ impl EffetuneController {
         if let Some(bridge) = self.bridge.as_ref() {
             match self.captures.request(Arc::clone(bridge)) {
                 Ok(rx) => self.pending_capture = Some(rx),
-                Err(error) => crate::logger::log(format!("[EffeTune] hide capture: {error}")),
+                Err(error) => crate::log!("[EffeTune] hide capture: {error}"),
             }
         }
     }
@@ -1883,7 +1883,7 @@ impl EffetuneController {
         if matches!(self.runtime, EffetuneRuntime::Failed(_)) {
             return;
         }
-        crate::logger::log(format!("[EffeTune] failed: {failure:?}"));
+        crate::log!("[EffeTune] failed: {failure:?}");
         self.slot.clear();
         self.now_playing.set_active(false);
         self.pending_load = None;

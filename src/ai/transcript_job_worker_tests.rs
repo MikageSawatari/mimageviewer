@@ -56,7 +56,7 @@ fn pipes(root: &Path) -> (AsrInput, AsrOutput) {
     client.split().unwrap()
 }
 
-fn wav(path: &Path) {
+pub(super) fn wav(path: &Path) {
     let data_len = 3200u32;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");

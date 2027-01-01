@@ -189,7 +189,7 @@ pub fn builtin_dimensions(
     };
     let result = libavif_sys::dimensions(bytes, libavif_sys::Limits::default(), workload.threads());
     if let Err(error) = &result {
-        crate::logger::log(error.to_string());
+        crate::log!("{error}");
     }
     Some(result.map_err(avif_image_error))
 }
@@ -382,29 +382,20 @@ fn editor_decode(
         }
     });
     if crate::perf::is_enabled() {
-        crate::perf::event(
-            "decode",
-            "backend",
-            None,
-            0,
-            &[
-                ("format", source.extension().to_ascii_lowercase().into()),
-                (
-                    "decoder",
-                    if preview { "editor-preview" } else { "editor" }.into(),
-                ),
-                ("ms", (start.elapsed().as_secs_f64() * 1000.).into()),
-                ("success", result.is_ok().into()),
-                (
-                    "stage",
-                    result
-                        .as_ref()
-                        .err()
-                        .map_or("complete", EditorError::stage)
-                        .into(),
-                ),
-            ],
-        );
+        let format: &'static str = crate::editor_format::EDITOR_EXTENSIONS
+            .iter()
+            .copied()
+            .find(|known| known.eq_ignore_ascii_case(source.extension()))
+            .unwrap_or("other");
+        let decoder: &'static str = if preview { "editor-preview" } else { "editor" };
+        let stage: &'static str = result.as_ref().err().map_or("complete", EditorError::stage);
+        crate::perf_event!("decode", "backend", {
+            "format": format,
+            "decoder": decoder,
+            "ms": start.elapsed().as_secs_f64() * 1000.,
+            "success": result.is_ok(),
+            "stage": stage,
+        });
     }
     result
 }
@@ -668,17 +659,16 @@ pub fn susie(
 }
 pub(crate) fn record_backend(decoder: &str, started: std::time::Instant, success: bool) {
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "decode",
             "backend",
-            None,
-            0,
-            &[
-                ("decoder", decoder.into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("stage", if success { "complete" } else { "decode" }.into()),
-                ("success", success.into()),
-            ],
+            seq = 0,
+            {
+                "decoder": decoder,
+                "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                "stage": if success { "complete" } else { "decode" },
+                "success": success,
+            },
         );
     }
 }

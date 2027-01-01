@@ -216,7 +216,7 @@ pub fn get_monitor_logical_rect_at(x: f32, y: f32) -> Option<egui::Rect> {
             )
         };
         if monitor == 0 {
-            crate::logger::log("[monitor] MonitorFromPoint returned null".to_string());
+            crate::log!("[monitor] MonitorFromPoint returned null");
             return None;
         }
 
@@ -237,7 +237,7 @@ pub fn get_monitor_logical_rect_at(x: f32, y: f32) -> Option<egui::Rect> {
             dw_flags: 0,
         };
         if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
-            crate::logger::log("[monitor] GetMonitorInfoW failed".to_string());
+            crate::log!("[monitor] GetMonitorInfoW failed");
             return None;
         }
 
@@ -246,9 +246,7 @@ pub fn get_monitor_logical_rect_at(x: f32, y: f32) -> Option<egui::Rect> {
         let dpi_hr =
             unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
         if dpi_hr != 0 {
-            crate::logger::log(format!(
-                "[monitor] GetDpiForMonitor failed: HRESULT={dpi_hr:#x}, using 96 DPI"
-            ));
+            crate::log!("[monitor] GetDpiForMonitor failed: HRESULT={dpi_hr:#x}, using 96 DPI");
             dpi_x = 96;
         }
         let scale = dpi_x.max(1) as f32 / 96.0;

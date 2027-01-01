@@ -1145,7 +1145,7 @@ impl Target for RecordingPresentation<'_> {
                 || self.host.0.flash_now.get(),
                 &mut backend,
             ) {
-                crate::logger::log(format!("[RefBoard] item flash: {error}"));
+                crate::log!("[RefBoard] item flash: {error}");
             }
         }
         self.host.0.drawn_marks.borrow_mut().insert(item, drawn);

@@ -70,7 +70,7 @@ impl App {
                     if iconic {
                         let normal = geometry::read_normal_outer_rect(hwnd);
                         if normal.is_none() {
-                            crate::logger::log("[detached-placement] minimized main normal rect unavailable; using fixed default seed");
+                            crate::log!("[detached-placement] minimized main normal rect unavailable; using fixed default seed");
                         }
                         normal
                     } else {
@@ -91,7 +91,7 @@ impl App {
                 geometry::decorated_frame(monitor.dpi).unwrap_or_default(),
             )
         } else {
-            crate::logger::log("[detached-placement] no monitor available for default seed");
+            crate::log!("[detached-placement] no monitor available for default seed");
             PhysicalWindowPlacement {
                 outer: main_outer,
                 maximized: false,
@@ -314,17 +314,19 @@ impl App {
         } else {
             match self.apply_detached_host_rect(window_id, claim.hwnd, target.outer) {
                 Ok(applied) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[detached-placement] window_id={window_id} incarnation={} target={:?} outcome=Exact moved={}",
-                        claim.incarnation, target.outer, applied.moved
-                    ));
+                        claim.incarnation,
+                        target.outer,
+                        applied.moved
+                    );
                     PlacementOutcome::Exact
                 }
                 Err(mismatch) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[detached-placement] window_id={window_id} incarnation={} outcome=Mismatch {mismatch:?}",
                         claim.incarnation
-                    ));
+                    );
                     self.show_feedback_toast(
                         "別ウィンドウを指定の位置に置けませんでした".to_string(),
                     );
@@ -617,17 +619,17 @@ impl App {
             self.detached_host_client_size(window_id, hwnd)
         };
         let Some(candidate_client) = candidate_client else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[detached-placement] client observation unavailable window_id={window_id}"
-            ));
+            );
             return None;
         };
         let previous_frame = geometry::monitor_for_rect(previous.outer)
             .and_then(|monitor| geometry::decorated_frame(monitor.dpi));
         let Some(previous_frame) = previous_frame else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[detached-placement] previous frame extent unavailable window_id={window_id}"
-            ));
+            );
             return None;
         };
         let previous_client = [
@@ -653,9 +655,9 @@ impl App {
             )
         };
         if rejected {
-            crate::logger::log(format!(
+            crate::log!(
                 "[detached-placement] rejected default viewport observation window_id={window_id} source={source} previous={previous:?} candidate={candidate:?}"
-            ));
+            );
             self.detached_window_manager
                 .mark_host_unplaced(window_id, false);
             return Some(previous);

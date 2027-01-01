@@ -293,24 +293,11 @@ impl App {
         let identity = self.collect_operation_script_event_identity(surface);
         let events = self.operation_script_events.observe(identity);
         if let Some(started) = started {
-            crate::perf::event(
-                "script",
-                "event_detect",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "events",
-                        serde_json::json!(
-                            events.iter().map(|event| event.name()).collect::<Vec<_>>()
-                        ),
-                    ),
-                ],
-            );
+            {
+                let fields = crate::perf_fields!(    "ms": started.elapsed().as_secs_f64() * 1000.0,
+    "events": mimageviewer_safe_log::SafeValue::array(events.iter().map(|event| crate::perf_value!(event.name()))));
+                crate::perf_event!("script", "event_detect", seq = 0, fields)
+            };
         }
         if events.is_empty() {
             return;
@@ -346,18 +333,14 @@ impl App {
             }
         });
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "script",
                 "event_execute",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("actions", serde_json::json!(actions)),
-                ],
+                seq = 0,
+                {
+                    "ms": started.elapsed().as_secs_f64() * 1000.0,
+                    "actions": actions,
+                },
             );
         }
     }
@@ -430,7 +413,7 @@ impl App {
         reason: impl std::fmt::Display,
     ) {
         let message = format!("スクリプトのイベント: {reason}");
-        crate::logger::log(&message);
+        crate::log!("スクリプトのイベント: {reason}");
         self.publish_script_feedback_on_surface(surface, ScriptFeedback::Warning(message));
     }
 }

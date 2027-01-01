@@ -53,16 +53,15 @@ impl PreparedSearchRows {
             LegacyResumeSource::General,
         ));
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "search",
                 "page_identity_prepare",
-                None,
-                0,
-                &[
-                    ("surface", surface.into()),
-                    ("items", items.len().into()),
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ],
+                seq = 0,
+                {
+                    "surface": surface,
+                    "items": items.len(),
+                    "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                },
             );
         }
         Self {

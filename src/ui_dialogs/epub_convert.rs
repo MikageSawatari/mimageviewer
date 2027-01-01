@@ -554,13 +554,13 @@ fn send_save_done(
     tx: &mpsc::Sender<EpubConvertMsg>,
     result: Result<epub_convert::SavedPdf, EpubConvertError>,
 ) -> bool {
-    send_save_done_with_log(tx, result, |message| crate::logger::log(message))
+    send_save_done_with_log(tx, result, crate::logger::write)
 }
 
 fn send_save_done_with_log(
     tx: &mpsc::Sender<EpubConvertMsg>,
     result: Result<epub_convert::SavedPdf, EpubConvertError>,
-    log: impl FnOnce(String),
+    log: impl FnOnce(mimageviewer_safe_log::SafeText),
 ) -> bool {
     if let Err(error) = tx.send(EpubConvertMsg::SaveDone(result)) {
         if let EpubConvertMsg::SaveDone(Ok(saved)) = error.0 {
@@ -1267,8 +1267,12 @@ mod tests {
         let (not_received, logged) = worker.join().unwrap();
         assert!(not_received, "the old dialog receiver was retired");
         let logged = logged.expect("send failure must log deferred display adoption");
-        assert!(logged.contains("次回起動時"));
-        assert!(logged.contains(&source.with_extension("pdf").display().to_string()));
+        assert!(logged.as_str().contains("次回起動時"));
+        assert!(
+            logged
+                .as_str()
+                .contains(crate::safe_format!("{}", source.with_extension("pdf")).as_str())
+        );
         egui::Context::default()
             .run_pass(Default::default(), |ctx| app.show_epub_convert_dialog(ctx))
             .drop_without_applying_deltas();

@@ -1866,6 +1866,7 @@ dependencies = [
  "image",
  "js-sys",
  "log",
+ "mimageviewer-safe-log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -1925,6 +1926,7 @@ dependencies = [
  "egui",
  "epaint",
  "log",
+ "mimageviewer-safe-log",
  "profiling",
  "thiserror 2.0.24",
  "type-map",
@@ -4131,6 +4133,7 @@ dependencies = [
  "mimageviewer-browser-view-ipc",
  "mimageviewer-capture-file",
  "mimageviewer-ipc",
+ "mimageviewer-safe-log",
  "mimalloc",
  "miv-startup",
  "moxcms",
@@ -4246,6 +4249,7 @@ version = "6.10.0"
 dependencies = [
  "fs4",
  "mimageviewer-browser-view-ipc",
+ "mimageviewer-safe-log",
  "miv-startup",
  "sha2",
  "tempfile",
@@ -4292,6 +4296,34 @@ dependencies = [
  "uuid",
  "webp",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "mimageviewer-safe-log"
+version = "6.10.0"
+dependencies = [
+ "emath",
+ "ffmpeg-the-third",
+ "getrandom 0.3.4",
+ "hmac",
+ "mimageviewer-safe-log-macros",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+ "uuid",
+ "wgpu",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mimageviewer-safe-log-macros"
+version = "6.10.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4360,6 +4392,7 @@ name = "miv-startup"
 version = "0.1.0"
 dependencies = [
  "fs4",
+ "mimageviewer-safe-log",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
@@ -4474,6 +4507,7 @@ dependencies = [
  "egui",
  "image",
  "mimageviewer",
+ "mimageviewer-safe-log",
  "music-core",
  "musicvideo-core",
  "musicvideo-ui",

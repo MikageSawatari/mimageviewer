@@ -94,7 +94,7 @@ pub(super) fn cached_grid_current(
             },
         ),
         Err(error) => {
-            crate::logger::log(format!("folder grid rotation proof unverifiable: {error}"));
+            crate::log!("folder grid rotation proof unverifiable: {error}");
             false
         }
     };
@@ -273,7 +273,7 @@ pub(super) fn compose(
         return Err(false);
     };
     let db = rotation_reader().map_err(|error| {
-        crate::logger::log(format!("folder grid rotation read failed: {error}"));
+        crate::log!("folder grid rotation read failed: {error}");
         false
     })?;
     #[cfg(test)]
@@ -308,10 +308,7 @@ pub(super) fn compose(
             match std::fs::metadata(path) {
                 Ok(meta) => (crate::ui_helpers::mtime_secs(&meta), meta.len() as i64),
                 Err(error) => {
-                    crate::logger::log(format!(
-                        "folder grid slot stamp failed {}: {error}",
-                        path.display()
-                    ));
+                    crate::log!("folder grid slot stamp failed {}: {error}", path.display());
                     (0, 0)
                 }
             }
@@ -327,7 +324,7 @@ pub(super) fn compose(
         );
         let angle = crate::edit_source::read_caption_rotation(db.as_ref(), key.as_deref())
             .map_err(|error| {
-                crate::logger::log(format!("folder grid slot rotation failed: {error}"));
+                crate::log!("folder grid slot rotation failed: {error}");
                 false
             })?;
         rotations.push(CompositeSlotRotation {
@@ -343,10 +340,7 @@ pub(super) fn compose(
         ) {
             Ok((img, dims)) => Some(rotate_slot(img, dims, angle)),
             Err(error) => {
-                crate::logger::log(format!(
-                    "folder grid slot decode failed {}: {error}",
-                    path.display()
-                ));
+                crate::log!("folder grid slot decode failed {}: {error}", path.display());
                 None
             }
         };

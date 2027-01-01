@@ -1063,7 +1063,7 @@ fn g3_projection_keeps_hidden_pending_trim_in_existing_page_store() {
         });
     env.view_trim_page_overrides.insert(1, trim);
     env.view_trim_dirty_page_overrides.insert(1);
-    env.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    env.mark_current_view_trim_pending_for_test();
     let mut composition = four_page_book(ReadingDirection::Ltr);
     composition
         .hidden_pages

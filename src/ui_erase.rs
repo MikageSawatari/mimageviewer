@@ -151,7 +151,7 @@ pub(crate) fn read_saved_erase_mask(
     };
     let unreadable = edit_error.is_some();
     if let Some(error) = edit_error {
-        crate::logger::log(format!("erase display unreadable: key={key} error={error}"));
+        crate::log!("erase display unreadable: key={key} error={error}");
     }
     if [mw, mh] != [w, h] {
         bitmap = crate::mask_db::rescale_mask(&bitmap, mw, mh, w, h);
@@ -538,10 +538,10 @@ impl App {
 
         self.erase_mask = Some(loaded_mask);
         self.erase_shapes = loaded_vectors;
-        crate::logger::log(format!(
+        crate::log!(
             "erase: enter mode, image={w}x{h}, vectors={}",
             self.erase_shapes.len()
-        ));
+        );
     }
 
     /// 消しゴムモードをリセットする。
@@ -1598,20 +1598,16 @@ impl App {
         let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
         let tex = ctx.load_texture("erase_mask", ci, egui::TextureOptions::NEAREST);
         self.erase_mask_texture = Some(tex);
-        crate::perf::event(
+        crate::perf_event!(
             "mask",
             "texture_rebuild",
-            None,
-            0,
-            &[
-                ("tool", "erase".into()),
-                ("width", w.into()),
-                ("height", h.into()),
-                (
-                    "ms",
-                    (rebuild_start.elapsed().as_secs_f64() * 1000.0).into(),
-                ),
-            ],
+            seq = 0,
+            {
+                "tool": "erase",
+                "width": w,
+                "height": h,
+                "ms": (rebuild_start.elapsed().as_secs_f64() * 1000.0),
+            },
         );
     }
 
@@ -3441,9 +3437,7 @@ impl App {
                     Ok(Err(EraseInpaintResult::MaskAbsent)) => {
                         self.mask_page_keys.remove(&key);
                     }
-                    Err(error) => crate::logger::log(format!(
-                        "erase display unreadable: key={key} error={error}"
-                    )),
+                    Err(error) => crate::log!("erase display unreadable: key={key} error={error}"),
                     _ => {}
                 }
                 return None;
@@ -3495,9 +3489,7 @@ impl App {
             );
             self.invalidate_compare_prepared_for_idx(fs_idx);
             self.clear_conceal_caches(fs_idx);
-            crate::logger::log(format!(
-                "erase: promoted preview result to commit cache idx={fs_idx}"
-            ));
+            crate::log!("erase: promoted preview result to commit cache idx={fs_idx}");
             return ApplyInpaintOutcome::CompletedFromPreview;
         }
         let Some(original) = self.resolve_erase_input_source(fs_idx) else {
@@ -3507,20 +3499,18 @@ impl App {
             // 消しゴム入場後に AI 完了などで入力解像度が変わった場合は、ここで
             // 無理に古いサイズの source を流さず、保存済みマスクから通常表示側の
             // ensure_erase_result_texture に再生成させる。
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: commit deferred (size mismatch: source={}x{} mask={}x{})",
                 original.resolution()[0],
                 original.resolution()[1],
                 w,
                 h
-            ));
+            );
             self.clear_erase_result_caches_for_idx(fs_idx);
             return ApplyInpaintOutcome::Deferred;
         }
         let masked_count = composite.iter().filter(|&&m| m).count();
-        crate::logger::log(format!(
-            "erase: inpaint start, masked pixels={masked_count}"
-        ));
+        crate::log!("erase: inpaint start, masked pixels={masked_count}");
         self.run_inpaint_and_cache(ctx, fs_idx, original, composite, w, h, "exec", false);
         ApplyInpaintOutcome::Launched
     }
@@ -3564,13 +3554,14 @@ impl App {
         let Some((adjusted, source_name)) =
             self.resolve_erase_input_source_matching(fs_idx, Some([w, h]))
         else {
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: preview skipped (no matching source for mask={}x{})",
-                w, h
-            ));
+                w,
+                h
+            );
             return false;
         };
-        crate::logger::log(format!("erase: preview source={source_name} {w}x{h}"));
+        crate::log!("erase: preview source={source_name} {w}x{h}");
         // is_preview = true: 完了時 fs_cache を書き換えず preview_cache に流す。
         self.run_inpaint_and_cache(ctx, fs_idx, adjusted, composite, w, h, "preview", true);
         true
@@ -3601,13 +3592,13 @@ impl App {
         let outcome = self.start_saved_erase_for_accepted_source(ctx, idx);
         let context = self.virtual_list_context_id();
         match outcome {
-            Ok(()) => crate::logger::log(format!(
-                "erase: auto-applying saved mask for idx={idx} context={context:?}"
-            )),
-            Err(reason) => crate::logger::log(format!(
+            Ok(()) => {
+                crate::log!("erase: auto-applying saved mask for idx={idx} context={context:?}")
+            }
+            Err(reason) => crate::log!(
                 "erase: auto-apply skipped reason={reason:?} idx={idx} context={context:?} key={:?}",
                 self.current_erase_result_key(idx)
-            )),
+            ),
         }
     }
 
@@ -3716,9 +3707,7 @@ impl App {
 
         self.save_mask_with_sidecar(fs_idx, &new_mask, &new_vectors, w, h);
 
-        crate::logger::log(format!(
-            "erase: apply_slot_in_viewing_mode slot={slot} idx={fs_idx}"
-        ));
+        crate::log!("erase: apply_slot_in_viewing_mode slot={slot} idx={fs_idx}");
 
         self.run_inpaint_and_cache(ctx, fs_idx, pixels, composite, w, h, "viewing-mode", false);
         self.show_feedback_toast(format!("[消しゴムスロット{slot}適用]"));
@@ -3873,9 +3862,7 @@ impl App {
                         let db = match crate::mask_db::MaskDb::open_readonly_at(&db_path) {
                             Ok(db) => db,
                             Err(error) => {
-                                crate::logger::log(format!(
-                                    "erase: saved-stage read failed: {error}"
-                                ));
+                                crate::log!("erase: saved-stage read failed: {error}");
                                 let _ = tx.send(EraseInpaintResult::MaskUnreadable);
                                 return;
                             }
@@ -3883,9 +3870,7 @@ impl App {
                         let bitmap = match read_saved_erase_mask(&db, &page_key, w, h) {
                             Ok(Ok(bitmap)) => bitmap,
                             Err(error) => {
-                                crate::logger::log(format!(
-                                    "erase: saved-stage read failed: {error}"
-                                ));
+                                crate::log!("erase: saved-stage read failed: {error}");
                                 let _ = tx.send(EraseInpaintResult::MaskUnreadable);
                                 return;
                             }
@@ -3913,9 +3898,9 @@ impl App {
                 {
                     crate::ai::runtime::AiRuntimeInitWait::Ready(runtime) => Some(runtime),
                     crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "erase: AI runtime unavailable; using diffusion fallback: {error}"
-                        ));
+                        );
                         None
                     }
                     crate::ai::runtime::AiRuntimeInitWait::Cancelled => return,
@@ -3944,7 +3929,7 @@ impl App {
             // 劣化させる。pending を入れずに抜ける (tx は closure と共に drop 済みなので
             // rx 側 disconnect、ここでは pending 未挿入なので poll もされない)
             // (v1.0.0 安定性レビュー P3-9)。
-            crate::logger::log(format!("erase: inpaint worker spawn FAILED: {e}"));
+            crate::log!("erase: inpaint worker spawn FAILED: {e}");
             self.show_feedback_error("[補完失敗]".to_string());
             return;
         }
@@ -4026,12 +4011,12 @@ impl App {
         if pending.items_generation != self.items_generation
             || pending.path_key != self.page_path_key(idx)
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: inpaint result discarded (stale: gen {} → {}, prefix={})",
                 pending.items_generation,
                 self.items_generation,
                 pending.purpose.origin()
-            ));
+            );
             return;
         }
         let current_input_generation = self.input_generation.get(&idx).copied().unwrap_or(0);
@@ -4039,7 +4024,7 @@ impl App {
         if pending.input_generation != current_input_generation
             || pending.mask_generation != current_mask_generation
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: {} inpaint result discarded (stale generation: input {} -> {}, mask {} -> {}, prefix={})",
                 if pending.purpose.is_preview() {
                     "preview"
@@ -4051,7 +4036,7 @@ impl App {
                 pending.mask_generation,
                 current_mask_generation,
                 pending.purpose.origin()
-            ));
+            );
             return;
         }
         // pixels と texture で同じ ColorImage を共有することで、UI スレッド上の
@@ -4095,11 +4080,11 @@ impl App {
                     texture: tex,
                 },
             );
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: preview inpaint complete ({} ms, prefix={})",
                 elapsed.as_millis(),
                 pending.purpose.origin()
-            ));
+            );
             if self.erase_inpaint_notification_pages().contains(&idx) {
                 self.show_feedback_toast("[補完プレビュー完了]".to_string());
             }
@@ -4128,11 +4113,11 @@ impl App {
                 self.clear_local_adjust_caches_for_idx(idx);
                 self.clear_conceal_caches(idx);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "erase: inpaint complete ({} ms, prefix={})",
                 elapsed.as_millis(),
                 pending.purpose.origin()
-            ));
+            );
             if self.erase_inpaint_notification_pages().contains(&idx) {
                 self.show_feedback_toast("[補完完了]".to_string());
             }
@@ -4427,9 +4412,9 @@ pub(crate) fn inpaint_migan(
         max_distance.div_ceil(INPAINT_STAGE_DEPTH) as usize
     };
     let pass_count = finite_passes.max(1);
-    crate::logger::log(format!(
+    crate::log!(
         "[erase] MI-GAN staged: max-known-depth={max_distance}px, passes={pass_count}, band={INPAINT_STAGE_DEPTH}px"
-    ));
+    );
 
     let mut working = original.clone();
     let mut remaining = mask.to_vec();
@@ -4537,10 +4522,10 @@ fn inpaint_migan_single_pass(
     // タイル分割を計算
     let tiles = compute_inpaint_tiles(region_w, region_h, MIGAN_SIZE, TILE_OVERLAP);
 
-    crate::logger::log(format!(
+    crate::log!(
         "[erase] MI-GAN pass {pass_index}/{pass_count}: region ({region_x0},{region_y0})-({region_x1},{region_y1}) = {region_w}x{region_h}, {} tiles",
         tiles.len()
-    ));
+    );
     report_inpaint_progress(
         progress_tx,
         EraseInpaintProgress::Running {
@@ -4674,11 +4659,11 @@ fn inpaint_migan_single_pass(
             }
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "[erase] MI-GAN pass {pass_index}/{pass_count} tile {}/{}",
             ti + 1,
             tiles.len()
-        ));
+        );
         report_inpaint_progress(
             progress_tx,
             EraseInpaintProgress::Running {
@@ -4690,9 +4675,7 @@ fn inpaint_migan_single_pass(
         );
     }
 
-    crate::logger::log(format!(
-        "[erase] MI-GAN pass {pass_index}/{pass_count} done, compositing..."
-    ));
+    crate::log!("[erase] MI-GAN pass {pass_index}/{pass_count} done, compositing...");
     report_inpaint_progress(
         progress_tx,
         EraseInpaintProgress::Compositing {

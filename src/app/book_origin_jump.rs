@@ -52,7 +52,7 @@ impl App {
                 return;
             }
             Err(error) => {
-                crate::logger::log(format!("[book-page-origin] read failed: {error}"));
+                crate::log!("[book-page-origin] read failed: {error}");
                 self.show_feedback_warning("元の場所の記録を読み取れませんでした".into());
                 return;
             }

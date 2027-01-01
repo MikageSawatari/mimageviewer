@@ -240,8 +240,8 @@
     <div class="info-box">
       音楽ビデオエディタの最近使ったプロジェクトのパスは、mImageViewer のデータフォルダ内の
       <code>musicvideo/recent-projects.json</code> に保存します。
-      動作記録は <code>logs/musicvideo.log</code>、エラーログは <code>logs/musicvideo-panic.log</code> に保存します。
-      動作記録には開いた素材やプロジェクト、保存先のパスなどが含まれます。これらは開発者へ自動送信しません。
+      動作記録は <code>logs/v2/musicvideo.log</code>、エラーログは <code>logs/v2/musicvideo-panic.log</code> に保存します。
+      素材・プロジェクト・保存先の名前は番号に置き換えて記録します。これらは開発者へ自動送信しません。
       編集中の音声・画像を元に戻すための一時データは、Windows の一時フォルダに置きます。
       プロジェクトと MP4 の保存時には保存先フォルダにも一時ファイルを作ります。
       データフォルダの外に保存した作品や素材は、データフォルダを削除しても残ります。
@@ -293,8 +293,14 @@
     </div>
     <div class="info-box">
       不具合を調べるための<strong>通常の動作記録は常に有効</strong>で、
-      開いたファイルの場所を含む記録が PC 内の <code>logs</code> フォルダに残ります。
-      これも外部へ送信されることはなく、不要になれば削除できます。
+      記録は PC 内の <code>logs</code> フォルダに残ります。ファイル・フォルダ・タグの名前などは番号に置き換え、
+      検索した言葉や画像の中のプロンプトは書きません。拡張子、名前の長さ、おおよその大きさ、画像の寸法、GPU の名前などは残ります
+      （<a href="manual/settings.html#log-contents">ログに残るもの</a>）。
+      外部へ送信されることはなく、不要になれば削除できます。
+      スタック表示のスクリプトが出力した文は、ログとは別のファイル（<code>logs\script-output\stack-script.txt</code>）に書きます。
+      ファイル名などが入ることがありますが、診断ZIPには入れず、起動するたびに新しくします。
+      以前の版が書いたログには名前が入っていることがあるため、起動したときに、決まった場所にある決まった名前のものを自動で削除します。
+      以前に作った診断ZIP、自分で名前を変えたり写したりしたログ、自分で指定した保存先にある以前のログは残ります。
         診断ZIPを保存すると、保存済みログと保存完了・欠落の説明もPC内にまとめます。保存確認用の接続は同じPCの利用者だけが使えるもので、外部へ送信しません。
     </div>
     <div class="info-box">
@@ -304,7 +310,7 @@
       保存できた場合は、エラーの固定分類・例外番号・観測時刻・描画用 GPU を使えなくなった記録も、この実行に結び付けて保存します。
       保存するのは決められた数値・分類だけです。この小さな記録は今回と前回の分だけを保持し、
       ファイル名・パス・検索語・画像内容・GPU 名・ドライバーの説明文やエラーの原文を含めません。
-      これとは別の従来の詳細エラーログには、元のエラー本文やファイルの場所が残る場合があります。詳細ログはこの案内へ自動で添付しません。
+      これとは別の動作ログとエラーログにも、エラーの原文やファイルの名前は書きません。ログはこの案内へ自動で添付しません。
       活動中の記録は約1秒を目標に最新状態へ置き換え、全操作の履歴は保存しません。活動が終わると最後の状態を記録し、定期記録を止めます。
       記録が古い場合や取得できない項目もあり、描画用 GPU と AI が使う GPU の一致や、終了との時間差は分からない場合があります。
       正常終了を確認できない場合は次回起動時に案内を表示し、利用者が押したときだけ本文をクリップボードへコピーします。自動送信は行いません。
@@ -314,10 +320,9 @@
     <div class="info-box">
       AI 連携の要求の記録には、ツール名・所要時間・件数・結果やエラーの種類が残ります。
       AI からの検索語や読み取り結果は、mImageViewer の履歴・診断ログへ保存しません。
-      AI にタグや★の変更を許可した場合は、通常の操作と共通の動作記録に、変更したファイルの場所やタグ名などが残ります。
-      AI による設定の変更では、変えた項目と変更前後の値（場所・外部ツールの実行ファイルと引数を含む）、お気に入りへの登録では場所も通常のログに残ります。
+      AI がタグ・★・設定・お気に入りを変更した場合は、通常の操作と共通の動作記録に、変更したことが残ります。ファイルの場所・タグ名・設定した文字は番号に置き換えます。
       スタック用・操作スクリプトの変更は、通知・「AI による変更」・通常のログに変更前後の行数だけを残し、本文は記録しません。
-      mIV Sound の変更では、ロックと解除、変更前後のエフェクトの種類と段数、使う側、プリセット名などを記録し、各つまみの設定値はログへ記録しません。
+      mIV Sound の変更でも、プリセット名や各つまみの設定値はログへ記録しません。
       「AI による変更」と「最近使った AI アプリ」の表示用の記録はメモリ内に持ち、本アプリを終了すると消えます。
       変更済みのタグ・★・コレクション・設定・お気に入りや、通常の動作記録はこの表示用の記録とは別に保存されます。
     </div>
@@ -332,8 +337,8 @@
     <div class="info-box">
       起動の不具合を調べられるように、<strong>起動のたびに起動時の記録</strong>を PC 内に保存します
       （インストーラ版・単体exe版は <code>%LOCALAPPDATA%\mimageviewer\startup-logs</code>、
-      ポータブル版はデータフォルダ内の <code>logs\startup</code>）。起動時に開いた場所や、
-      データの保存場所を含みます。外部へ送信されることはなく、直近 10 回分だけを残して
+      ポータブル版はデータフォルダ内の <code>logs\startup</code>）。起動時に開いた場所と
+      データの保存場所は番号に置き換えます。外部へ送信されることはなく、直近 10 回分だけを残して
       古いものは自動で削除します。
     </div>
   </section>
@@ -608,8 +613,8 @@
     </div>
     <div class="info-box">
       The music video editor stores recent project paths in <code>musicvideo/recent-projects.json</code> inside mImageViewer's data folder.
-      It saves operation records in <code>logs/musicvideo.log</code> and error logs in <code>logs/musicvideo-panic.log</code>.
-      Operation records include paths of opened source files and projects and save destinations. They are not automatically sent to the developer.
+      It saves operation records in <code>logs/v2/musicvideo.log</code> and error logs in <code>logs/v2/musicvideo-panic.log</code>.
+      Names of source files, projects, and save destinations are replaced with numbers in these records. They are not automatically sent to the developer.
       Temporary audio and image data used to undo edits is stored in the Windows temporary folder.
       Saving projects and MP4 videos also creates temporary files in the destination folder.
       Removing the data folder does not remove works or source files saved outside it.
@@ -653,18 +658,22 @@
     </div>
     <div class="info-box">
       <strong>Normal operation logging is always enabled</strong> to help investigate problems. The records
-      kept in the <code>logs</code> folder on your PC include the locations of the files you
-      opened. These are not sent anywhere either, and you can delete them once you no longer
-      need them.
+      are kept in the <code>logs</code> folder on your PC. Names of files, folders, and tags are replaced with
+      numbers, and search queries and prompts stored in images are not written. File extensions, name lengths, approximate
+      sizes, image dimensions, and GPU names remain. The records are not sent anywhere, and you can delete them once you no longer need them.
+      Text printed by your stack script is written to a separate file (<code>logs\script-output\stack-script.txt</code>). It may
+      contain file names, but it is not included in diagnostic ZIP files and starts empty each time the App starts.
+      Logs written by earlier versions may contain names, so at startup the App automatically deletes those with
+      known names in known locations. Diagnostic ZIP files you created earlier, logs you renamed or copied, and
+      earlier logs in a location you specified yourself are not deleted.
     </div>
     <div class="info-box">
       AI integration request logs record tool names, duration, counts, and outcome or error types.
       mImageViewer does not save AI search queries or read results in its history or diagnostic logs.
-      If you allow AI to change tags or ratings, the operation logs shared with normal user actions
-      contain information such as the locations of changed files and tag names.
-      AI settings changes also leave the changed settings and their old and new values (including paths and external-tool executables and arguments) in normal logs. Favorite registration also logs the location.
+      When AI changes tags, ratings, settings, or favorites, the operation logs shared with normal user actions record that
+      a change was made. File locations, tag names, and text values are replaced with numbers.
       Stack and operation script changes show only the old and new line counts in notifications, "AI changes", and normal logs; the script body is not recorded there.
-      mIV Sound changes record locks and releases, effect types and counts before and after changes, the selected side, and preset names; individual parameter values are not recorded in logs.
+      For mIV Sound changes as well, preset names and individual parameter values are not recorded in logs.
       The display records for "AI changes" and "Recent AI apps" are held in memory and cleared when the App exits.
       Saved changes to tags, ratings, collections, settings, and favorites, and normal operation logs, are stored separately from these display records.
     </div>
@@ -683,7 +692,7 @@
       So that startup problems can be investigated, the App saves a <strong>startup record on your PC
       every time it starts</strong> (<code>%LOCALAPPDATA%\mimageviewer\startup-logs</code> for the installer
       and single-exe editions; <code>logs\startup</code> inside the data folder for the portable edition).
-      It includes the locations opened at startup and where the App stores its data. It is not sent
+      The locations opened at startup and where the App stores its data are replaced with numbers. It is not sent
       anywhere, and only the 10 most recent records are kept; older ones are deleted automatically.
     </div>
   </section>

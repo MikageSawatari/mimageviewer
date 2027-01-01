@@ -374,7 +374,7 @@ impl CollectionEngine {
             collection_settings_error("最新の並び順を読み込めませんでした", &error)
         })?;
         let favorites = self.favorites.current().map_err(|error| {
-            crate::logger::log(format!("remote_ipc: {error}"));
+            crate::log!("remote_ipc: {error}");
             CollectionError::new(
                 if error.is_busy() {
                     CollectionErrorCode::Busy
@@ -402,9 +402,7 @@ impl CollectionEngine {
         let db = match SearchIndexDb::open_readonly() {
             Ok(db) => db,
             Err(error) => {
-                crate::logger::log(format!(
-                    "remote_ipc: favorite search index open failed: {error}"
-                ));
+                crate::log!("remote_ipc: favorite search index open failed: {error}");
                 return Ok(self.favorite_search_state_payload(
                     &settings,
                     sort_order,
@@ -432,9 +430,7 @@ impl CollectionEngine {
         ) {
             Ok(entries) => entries,
             Err(error) => {
-                crate::logger::log(format!(
-                    "remote_ipc: favorite search index read failed: {error}"
-                ));
+                crate::log!("remote_ipc: favorite search index read failed: {error}");
                 return Ok(self.favorite_search_state_payload(
                     &settings,
                     sort_order,
@@ -497,7 +493,7 @@ impl CollectionEngine {
         let db = match crate::tags_db::TagsDb::open_readonly(&db_path) {
             Ok(db) => db,
             Err(error) => {
-                crate::logger::log(format!("remote_ipc: tags index open failed: {error}"));
+                crate::log!("remote_ipc: tags index open failed: {error}");
                 return empty_tag_browse_payload(TagIndexState::Unavailable);
             }
         };
@@ -533,7 +529,7 @@ impl CollectionEngine {
         let db = match crate::tags_db::TagsDb::open_readonly(&db_path) {
             Ok(db) => db,
             Err(error) => {
-                crate::logger::log(format!("remote_ipc: tags index open failed: {error}"));
+                crate::log!("remote_ipc: tags index open failed: {error}");
                 return Ok(self.tag_items_state_payload(
                     &settings,
                     sort_order,
@@ -573,7 +569,7 @@ impl CollectionEngine {
                 ));
             }
             Err(error) => {
-                crate::logger::log(format!("remote_ipc: tags index query failed: {error}"));
+                crate::log!("remote_ipc: tags index query failed: {error}");
                 return Ok(self.tag_items_state_payload(
                     &settings,
                     sort_order,
@@ -1283,7 +1279,7 @@ fn tag_browse_payload_from_db(
     let automatic = match crate::auto_tags::tag_counts(db.connection(), context, None, usize::MAX) {
         Ok(counts) => counts,
         Err(error) => {
-            crate::logger::log(format!("remote_ipc: automatic tags query failed: {error}"));
+            crate::log!("remote_ipc: automatic tags query failed: {error}");
             return empty_tag_browse_payload(TagIndexState::Unavailable);
         }
     };
@@ -1908,9 +1904,7 @@ fn file_name(path: &Path) -> String {
 }
 
 fn internal_error(context: &str, error: impl std::fmt::Display) -> CollectionError {
-    crate::logger::log(format!(
-        "remote_ipc: collection error context={context} error={error}"
-    ));
+    crate::log!("remote_ipc: collection error context={context} error={error}");
     CollectionError::new(CollectionErrorCode::Internal, context)
 }
 
@@ -1918,9 +1912,7 @@ fn collection_settings_error(
     context: &str,
     error: &crate::settings_db::SettingsDbError,
 ) -> CollectionError {
-    crate::logger::log(format!(
-        "remote_ipc: collection settings error context={context} error={error}"
-    ));
+    crate::log!("remote_ipc: collection settings error context={context} error={error}");
     if matches!(
         error,
         crate::settings_db::SettingsDbError::SettingsFamilyQuiescing

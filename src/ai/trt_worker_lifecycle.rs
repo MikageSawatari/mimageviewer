@@ -694,7 +694,7 @@ impl TrtWorkerLifecycleOwner {
                 match result {
                     Ok(engines) => owner.publish_builtin_engine_set(epoch, engines),
                     Err(_) => {
-                        crate::logger::log("[AI] TRT engine set computation panicked");
+                        crate::log!("[AI] TRT engine set computation panicked");
                         owner.publish_builtin_engine_set(epoch, BuiltinEngineSet::default());
                     }
                 }
@@ -709,7 +709,7 @@ impl TrtWorkerLifecycleOwner {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .background_pending = false;
-            crate::logger::log(format!("[AI] TRT engine set task failed: {error}"));
+            crate::log!("[AI] TRT engine set task failed: {error}");
             self.publish_builtin_engine_set(epoch, BuiltinEngineSet::default());
         }
     }
@@ -1146,7 +1146,11 @@ impl TrtWorkerLifecycleOwner {
             // Cancellation wins over every lifecycle terminal, including a concurrently
             // attached pool or failed startup, just as it does for runtime initialization.
             if cancel.load(Ordering::Acquire) {
-                break (Err(AiError::Cancelled), "cancelled", "cancelled".to_owned());
+                break (
+                    Err(AiError::Cancelled),
+                    "cancelled",
+                    crate::safe_format!("cancelled"),
+                );
             }
             // Terminal states do not need pack metadata, even if the cache is empty.
             match &inner.state {
@@ -1156,7 +1160,31 @@ impl TrtWorkerLifecycleOwner {
                             inner.state.revision(),
                         )),
                         "direct_ml",
-                        format!("disabled: {reason:?}"),
+                        match reason {
+                            TrtDisabledReason::BackendNotRequested => {
+                                crate::safe_format!("disabled: BackendNotRequested")
+                            }
+                            TrtDisabledReason::PackUninstalling => {
+                                crate::safe_format!("disabled: PackUninstalling")
+                            }
+                            TrtDisabledReason::AppRetired => {
+                                crate::safe_format!("disabled: AppRetired")
+                            }
+                            TrtDisabledReason::PackUnavailable(status) => match status {
+                                PackStatus::Valid => {
+                                    crate::safe_format!("disabled: PackUnavailable(Valid)")
+                                }
+                                PackStatus::Missing => {
+                                    crate::safe_format!("disabled: PackUnavailable(Missing)")
+                                }
+                                PackStatus::Stale(version) => crate::safe_format!(
+                                    "disabled: PackUnavailable(Stale({version}))"
+                                ),
+                                PackStatus::Corrupt(detail) => crate::safe_format!(
+                                    "disabled: PackUnavailable(Corrupt({detail}))"
+                                ),
+                            },
+                        },
                     );
                 }
                 TrtWorkerState::Failed { failure, .. } => {
@@ -1165,7 +1193,25 @@ impl TrtWorkerLifecycleOwner {
                             inner.state.revision(),
                         )),
                         "direct_ml",
-                        format!("start failed: {}", failure.detail()),
+                        {
+                            let kind = match failure {
+                                TrtLifecycleFailure::Start(error) => match error.kind {
+                                    WorkerStartFailureKind::ProcessSpawn => "ProcessSpawn",
+                                    WorkerStartFailureKind::Transport => "Transport",
+                                    WorkerStartFailureKind::Timeout => "Timeout",
+                                    WorkerStartFailureKind::Protocol => "Protocol",
+                                    WorkerStartFailureKind::ParentSetup => "ParentSetup",
+                                    WorkerStartFailureKind::RuntimeInit => "RuntimeInit",
+                                    WorkerStartFailureKind::CommandRejected => "CommandRejected",
+                                },
+                                TrtLifecycleFailure::DiedDuringInfer { .. } => "DiedDuringInfer",
+                                TrtLifecycleFailure::Internal { .. } => "Internal",
+                            };
+                            crate::safe_format!(
+                                "start failed: kind={kind} detail_chars={}",
+                                failure.detail().chars().count()
+                            )
+                        },
                     );
                 }
                 _ => {}
@@ -1190,7 +1236,7 @@ impl TrtWorkerLifecycleOwner {
                         inner.state.revision(),
                     )),
                     "direct_ml",
-                    "model outside pack".to_owned(),
+                    crate::safe_format!("model outside pack"),
                 );
             }
             // Begin only for a worker route, before waiting for startup. Moving this
@@ -1213,7 +1259,7 @@ impl TrtWorkerLifecycleOwner {
                             ai_use.take().expect("worker route owns AI activity"),
                         )),
                         "trt",
-                        "attached".to_owned(),
+                        crate::safe_format!("attached"),
                     );
                 }
                 TrtWorkerState::Eligible {
@@ -1255,20 +1301,10 @@ impl TrtWorkerLifecycleOwner {
         drop(inner);
         if let Some(started) = wait_started {
             let wait_ms = started.elapsed().as_secs_f64() * 1000.0;
-            crate::logger::log(format!(
-                "[AI] TRT route wait: {wait_ms:.1} ms -> {outcome} ({reason})"
-            ));
-            crate::perf::event(
-                "ai",
-                "trt_route_wait",
-                None,
-                0,
-                &[
-                    ("wait_ms", wait_ms.into()),
-                    ("result", outcome.into()),
-                    ("reason", reason.into()),
-                ],
-            );
+            crate::log!("[AI] TRT route wait: {wait_ms:.1} ms -> {outcome} ({reason})");
+            crate::perf_event!("ai", "trt_route_wait", {
+                "wait_ms": wait_ms, "result": outcome, "reason": reason,
+            });
         }
         result
     }
@@ -1373,10 +1409,12 @@ impl TrtWorkerLifecycleOwner {
         if !self.ticket_is_current(ticket) {
             return None;
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[AI] TRT worker lifecycle start cause={:?} revision={} attempt={}",
-            ticket.cause, ticket.revision.0, ticket.attempt_id
-        ));
+            ticket.cause,
+            ticket.revision.0,
+            ticket.attempt_id
+        );
         self.compute_builtin_engine_set();
         match self.factory.pack_status() {
             PackStatus::Valid => {}
@@ -1489,19 +1527,18 @@ impl TrtWorkerLifecycleOwner {
                         pool: TrtAttachedPool::new(pool, activity, retire_tx),
                         budget,
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[AI] TRT worker attached revision={} pool={}",
-                        ticket.revision.0, pool_id.0
-                    ));
+                        ticket.revision.0,
+                        pool_id.0
+                    );
                 }
                 TrtStartOutcome::PackUnavailable(status) => {
                     inner.state = TrtWorkerState::Disabled {
                         revision: ticket.revision,
                         reason: TrtDisabledReason::PackUnavailable(status.clone()),
                     };
-                    crate::logger::log(format!(
-                        "[AI] TensorRT pack unavailable ({status:?}); DirectML で動作"
-                    ));
+                    crate::log!("[AI] TensorRT pack unavailable ({status:?}); DirectML で動作");
                 }
                 TrtStartOutcome::StartFailed(error)
                     if error.kind.is_automatic_retry_allowed()
@@ -1516,24 +1553,25 @@ impl TrtWorkerLifecycleOwner {
                         budget,
                         resume_pool_id,
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[AI] TRT worker transient start failure; retry #{} / {}: {}",
-                        budget.start_retries_used, MAX_START_RETRIES, error.detail
-                    ));
+                        budget.start_retries_used,
+                        MAX_START_RETRIES,
+                        error.detail
+                    );
                     retry = Some(next);
                 }
                 TrtStartOutcome::StartFailed(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[AI] TRT worker spawn failed ({:?}): {}",
-                        error.kind, error.detail
-                    ));
+                        error.kind,
+                        error.detail
+                    );
                     let failure = TrtLifecycleFailure::Start(error);
                     Self::publish_failed(&mut inner, ticket.revision, failure);
                 }
                 TrtStartOutcome::Internal { kind, detail } => {
-                    crate::logger::log(format!(
-                        "[AI] TRT worker lifecycle internal failure ({kind:?}): {detail}"
-                    ));
+                    crate::log!("[AI] TRT worker lifecycle internal failure ({kind:?}): {detail}");
                     let failure = TrtLifecycleFailure::Internal { kind, detail };
                     Self::publish_failed(&mut inner, ticket.revision, failure);
                 }
@@ -1609,13 +1647,13 @@ impl TrtWorkerLifecycleOwner {
                             budget,
                             resume_pool_id: None,
                         };
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] TRT worker death pool={} recovery #{} / {}: {}",
                             pool_id.0,
                             budget.infer_death_recoveries_used,
                             MAX_INFER_DEATH_RECOVERIES,
                             detail
-                        ));
+                        );
                         launch = Some(ticket);
                     } else {
                         let failure = TrtLifecycleFailure::DiedDuringInfer { pool_id, detail };
@@ -1624,10 +1662,7 @@ impl TrtWorkerLifecycleOwner {
                 }
                 state => {
                     inner.state = state;
-                    crate::logger::log(format!(
-                        "[AI] stale TRT worker death ignored pool={}",
-                        pool_id.0
-                    ));
+                    crate::log!("[AI] stale TRT worker death ignored pool={}", pool_id.0);
                 }
             }
         }
@@ -1711,7 +1746,7 @@ fn retain_stranded_retire_job(job: TrtRetireJob) {
     // An attached pool can only exist after the reaper was created. If its receiver dies,
     // process-lifetime retention is safer than running a blocking Child::drop on a UI/request
     // caller. The retirement barrier intentionally remains closed in this internal-failure case.
-    crate::logger::log("[AI] TRT worker reaper unavailable; retaining orphan until exit");
+    crate::log!("[AI] TRT worker reaper unavailable; retaining orphan until exit");
     static STRANDED_JOBS: OnceLock<Mutex<Vec<TrtRetireJob>>> = OnceLock::new();
     STRANDED_JOBS
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -1867,7 +1902,7 @@ impl TrtInferenceRoute {
 impl TrtWorkerLease {
     fn report_failure(&self, detail: String) {
         if matches!(self.source, TrtModelSource::MangaJaNai { .. }) {
-            crate::logger::log(format!("[AI] MangaJaNai TensorRT fallback: {detail}"));
+            crate::log!("[AI] MangaJaNai TensorRT fallback: {detail}");
             if let Some(owner) = self.owner.upgrade() {
                 let mut inner = owner
                     .inner
@@ -1887,10 +1922,12 @@ impl TrtWorkerLease {
             return;
         }
         if let Some(owner) = self.owner.upgrade() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] TRT worker died during infer revision={} pool={}: {}",
-                self.revision.0, self.pool_id.0, detail
-            ));
+                self.revision.0,
+                self.pool_id.0,
+                detail
+            );
             owner.report_worker_died(self.pool_id, detail);
         }
     }
@@ -3434,14 +3471,20 @@ mod tests {
                 .collect();
         assert_eq!(events.len(), 3);
         for ((event, normal), (outcome, reason)) in events.iter().zip(waits).zip([
-            ("trt", "attached"),
-            ("direct_ml", "start failed: fake RuntimeInit"),
-            ("cancelled", "cancelled"),
+            ("trt", crate::safe_format!("attached")),
+            (
+                "direct_ml",
+                crate::safe_format!(
+                    "start failed: kind=RuntimeInit detail_chars={}",
+                    "fake RuntimeInit".chars().count()
+                ),
+            ),
+            ("cancelled", crate::safe_format!("cancelled")),
         ]) {
             assert_eq!(event["result"], outcome);
-            assert_eq!(event["reason"], reason);
+            assert_eq!(event["reason"], reason.as_str());
             assert!(event["wait_ms"].as_f64().unwrap() >= 0.0);
-            assert!(normal.contains(&format!("-> {outcome} ({reason})")));
+            assert!(normal.contains(crate::safe_format!("-> {outcome} ({reason})").as_str()));
         }
     }
 

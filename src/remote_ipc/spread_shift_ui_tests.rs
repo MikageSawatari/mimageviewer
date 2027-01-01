@@ -430,7 +430,7 @@ mod spread_shift_d3 {
                 });
                 owner.view_trim_page_overrides.insert(0, page);
                 owner.view_trim_dirty_page_overrides.insert(0);
-                owner.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+                owner.mark_current_view_trim_pending_for_test();
                 owner.persist_pending_view_trim_state();
             });
             let barrier = service.prepare(BookScopeKey::document(&root).unwrap(), PageDomain::Document)

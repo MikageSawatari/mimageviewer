@@ -211,11 +211,17 @@ try {
                 if (Test-Path -LiteralPath $logDir -PathType Container) {
                     [void](Assert-SafePath $logDir)
                     foreach ($name in @('perf_events.jsonl','mimageviewer.log')) {
-                        $source = Join-Path $logDir $name
+                        $source = if ($name -eq 'mimageviewer.log') { Join-Path $logDir "v2\$name" } else { Join-Path $logDir $name }
                         if (Test-Path -LiteralPath $source -PathType Leaf) {
                             Copy-Item -LiteralPath (Assert-SafePath $source) -Destination (Join-Path $clipRoot $name)
+                        } elseif ($meta.result -eq 'completed') {
+                            $meta.result = 'failed'
+                            $meta.detail = "Log file not found: $source"
                         }
                     }
+                } elseif ($meta.result -eq 'completed') {
+                    $meta.result = 'failed'
+                    $meta.detail = "Log directory not found: $logDir"
                 }
                 $trace = Join-Path $evidenceDir 'trace.jsonl'
                 if (Test-Path -LiteralPath $trace -PathType Leaf) {

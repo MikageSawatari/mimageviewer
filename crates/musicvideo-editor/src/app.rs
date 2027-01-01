@@ -2099,8 +2099,10 @@ impl MusicVideoLabApp {
         let path = match crate::project_file::absolute_lexical(&path) {
             Ok(path) => path,
             Err(error) => {
+                let detail =
+                    mimageviewer_safe_log::safe_format!("project save path failed: {error}");
                 self.status = error;
-                self.project_save_failed();
+                self.project_save_failed(detail);
                 return;
             }
         };
@@ -2126,7 +2128,9 @@ impl MusicVideoLabApp {
             }
             Err(error) => {
                 self.status = format!("プロジェクト保存ワーカーを開始できません: {error}");
-                self.project_save_failed();
+                self.project_save_failed(mimageviewer_safe_log::safe_format!(
+                    "project save worker spawn failed: {error}"
+                ));
             }
         }
     }
@@ -2211,13 +2215,16 @@ impl MusicVideoLabApp {
             }
             Some(Ok(Err(error))) => {
                 self.project_save_pending = None;
+                let detail = mimageviewer_safe_log::safe_format!("project save failed: {error}");
                 self.status = error;
-                self.project_save_failed();
+                self.project_save_failed(detail);
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.project_save_pending = None;
                 self.status = "プロジェクト保存ワーカーが終了しました".to_owned();
-                self.project_save_failed();
+                self.project_save_failed(mimageviewer_safe_log::safe_format!(
+                    "project save worker disconnected"
+                ));
             }
             Some(Err(mpsc::TryRecvError::Empty)) | None => {}
         }

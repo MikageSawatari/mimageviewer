@@ -516,16 +516,17 @@ pub(in crate::app) fn prepare_collection_grid_install(
         return Err(CollectionPrepareError::Cancelled);
     };
     if sidecars.skipped_parents > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "collection grid: aggregate sidecar parent scan capped limit=64 scanned={} skipped_parents={}",
-            sidecars.scanned_parents, sidecars.skipped_parents,
-        ));
+            sidecars.scanned_parents,
+            sidecars.skipped_parents,
+        );
     }
     for (parent, error) in sidecars.scan_errors {
-        crate::logger::log(format!(
+        crate::log!(
             "collection grid: aggregate sidecar scan failed parent={} error={error}",
             parent.display()
-        ));
+        );
     }
     if cancel.load(Ordering::Acquire) {
         return Err(CollectionPrepareError::Cancelled);
@@ -579,28 +580,18 @@ pub(in crate::app) fn prepare_collection_grid_install(
         .map(|db| db.lookup_webps_many(videos.iter()))
         .unwrap_or_default();
     if let Some(start) = pin_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "prepare",
-            None,
-            0,
-            &[
-                (
-                    "collection_id",
-                    serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-                ),
-                ("revision", serde_json::Value::from(snapshot.revision())),
-                ("stage", serde_json::Value::from("pin_db")),
-                ("entries", serde_json::Value::from(videos.len())),
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                (
-                    "outcome",
-                    serde_json::Value::from(if pin_db_available { "ok" } else { "fallback" }),
-                ),
-            ],
+            seq = 0,
+            {
+                "collection_id": snapshot.collection_id().as_uuid(),
+                "revision": snapshot.revision(),
+                "stage": "pin_db",
+                "entries": videos.len(),
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "outcome": if pin_db_available { crate::safe_format!("ok") } else { crate::safe_format!("fallback") },
+            },
         );
     }
     if cancel.load(Ordering::Acquire) {
@@ -639,25 +630,18 @@ pub(in crate::app) fn prepare_collection_grid_install(
         return Err(CollectionPrepareError::Cancelled);
     }
     if let Some(start) = perf_start {
-        crate::perf::event(
+        crate::perf_event!(
             "collection",
             "prepare",
-            None,
-            0,
-            &[
-                (
-                    "collection_id",
-                    serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-                ),
-                ("revision", serde_json::Value::from(snapshot.revision())),
-                ("entries", serde_json::Value::from(snapshot.entries.len())),
-                ("videos", serde_json::Value::from(videos.len())),
-                (
-                    "ms",
-                    serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("outcome", serde_json::Value::from("ok")),
-            ],
+            seq = 0,
+            {
+                "collection_id": snapshot.collection_id().as_uuid(),
+                "revision": snapshot.revision(),
+                "entries": snapshot.entries.len(),
+                "videos": videos.len(),
+                "ms": start.elapsed().as_secs_f64() * 1000.0,
+                "outcome": crate::safe_format!("ok"),
+            },
         );
     }
     let page_identity_index =
@@ -733,33 +717,23 @@ fn collection_prepare_stage_event<T>(
     result: &Result<T, CollectionPrepareError>,
 ) {
     let Some(start) = start else { return };
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "prepare",
-        None,
-        0,
-        &[
-            (
-                "collection_id",
-                serde_json::Value::from(snapshot.collection_id().as_uuid().to_string()),
-            ),
-            ("revision", serde_json::Value::from(snapshot.revision())),
-            ("stage", serde_json::Value::from(stage)),
-            ("entries", serde_json::Value::from(entries)),
-            ("parents", serde_json::Value::from(parents)),
-            (
-                "ms",
-                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-            ),
-            (
-                "outcome",
-                serde_json::Value::from(match result {
-                    Ok(_) => "ok",
-                    Err(CollectionPrepareError::Cancelled) => "cancelled",
-                    Err(_) => "error",
-                }),
-            ),
-        ],
+        seq = 0,
+        {
+            "collection_id": snapshot.collection_id().as_uuid(),
+            "revision": snapshot.revision(),
+            "stage": stage,
+            "entries": entries,
+            "parents": parents,
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+            "outcome": match result {
+                    Ok(_) => crate::safe_format!("ok"),
+                    Err(CollectionPrepareError::Cancelled) => crate::safe_format!("cancelled"),
+                    Err(_) => crate::safe_format!("error"),
+                },
+        },
     );
 }
 
@@ -793,10 +767,10 @@ impl App {
             .with_viewer_context(origin_context, |app| app.show_feedback_warning(message))
             .is_err()
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "collection physical jump feedback dropped because origin context is gone context_id={}",
                 origin_context.serial()
-            ));
+            );
         }
     }
 
@@ -1164,30 +1138,21 @@ impl App {
             retired.push(Box::new(presentation));
         }
         self.retire_smart_folder_payloads(retired);
-        crate::logger::log(format!(
+        crate::log!(
             "{source}: collection thumbnail sources invalidated changes={} epoch={} contexts={invalidated_contexts}",
-            committed_thumbnail_pin_changes, self.collection_thumbnail_source_epoch,
-        ));
+            committed_thumbnail_pin_changes,
+            self.collection_thumbnail_source_epoch,
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 source,
                 "collection_thumbnail_sources_invalidated",
-                None,
-                0,
-                &[
-                    (
-                        "changes",
-                        serde_json::Value::from(committed_thumbnail_pin_changes as u64),
-                    ),
-                    (
-                        "epoch",
-                        serde_json::Value::from(self.collection_thumbnail_source_epoch),
-                    ),
-                    (
-                        "contexts",
-                        serde_json::Value::from(invalidated_contexts as u64),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "changes": committed_thumbnail_pin_changes as u64,
+                    "epoch": self.collection_thumbnail_source_epoch,
+                    "contexts": invalidated_contexts as u64,
+                },
             );
         }
     }
@@ -1955,7 +1920,7 @@ impl App {
         if let CollectionMainContextChange::Blocked(reason) =
             self.prepare_collection_main_context_change(collection_id)
         {
-            crate::logger::log(format!("collection open blocked: {reason}"));
+            crate::log!("collection open blocked: {reason}");
             return;
         }
         self.open_collection_grid_after_context_change(collection_id, restore, return_to, cause);
@@ -2027,27 +1992,13 @@ impl App {
         }
         self.schedule_collection_grid_snapshot();
         if let Some(start) = perf_start {
-            crate::perf::event(
-                "collection",
-                "open",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(collection_id.as_uuid().to_string()),
-                    ),
-                    (
-                        "context",
-                        serde_json::Value::from(format!("{:?}", self.collection_grid_context_id())),
-                    ),
-                    ("restore", serde_json::Value::from(restoring)),
-                    (
-                        "ms",
-                        serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
-            );
+            {
+                let fields = crate::perf_fields!(    "collection_id": collection_id.as_uuid(),
+    "context": self.collection_grid_context_id().serial(),
+    "restore": restoring,
+    "ms": start.elapsed().as_secs_f64() * 1000.0);
+                crate::perf_event!("collection", "open", seq = 0, fields)
+            };
         }
     }
 
@@ -3213,32 +3164,19 @@ impl App {
                         Ok(Err(_)) => ("error", 0),
                         Err(_) => ("disconnected", 0),
                     };
-                    crate::perf::event(
+                    crate::perf_event!(
                         "collection",
                         "actor_rtt",
-                        None,
-                        0,
-                        &[
-                            ("operation", serde_json::Value::from("load_collection")),
-                            (
-                                "collection_id",
-                                serde_json::Value::from(stamp.collection_id.as_uuid().to_string()),
-                            ),
-                            (
-                                "request_generation",
-                                serde_json::Value::from(stamp.surface_generation),
-                            ),
-                            (
-                                "context",
-                                serde_json::Value::from(format!("{:?}", stamp.context_id)),
-                            ),
-                            ("entries", serde_json::Value::from(entries)),
-                            (
-                                "ms",
-                                serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("outcome", serde_json::Value::from(outcome)),
-                        ],
+                        seq = 0,
+                        {
+                            "operation": "load_collection",
+                            "collection_id": stamp.collection_id.as_uuid(),
+                            "request_generation": stamp.surface_generation,
+                            "context": stamp.context_id.serial(),
+                            "entries": entries,
+                            "ms": start.elapsed().as_secs_f64() * 1000.0,
+                            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
+                        },
                     );
                 }
                 match reply {
@@ -3352,29 +3290,17 @@ impl App {
                             .collection_session()
                             .is_some_and(|session| session.wanted_revision <= exact_revision);
                     if !accepts && crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "collection",
                             "prepare_result",
-                            None,
-                            0,
-                            &[
-                                (
-                                    "collection_id",
-                                    serde_json::Value::from(
-                                        stamp.collection_id.as_uuid().to_string(),
-                                    ),
-                                ),
-                                (
-                                    "request_generation",
-                                    serde_json::Value::from(stamp.surface_generation),
-                                ),
-                                ("revision", serde_json::Value::from(exact_revision)),
-                                (
-                                    "entries",
-                                    serde_json::Value::from(prepared.prepared.entries.len()),
-                                ),
-                                ("outcome", serde_json::Value::from("stale")),
-                            ],
+                            seq = 0,
+                            {
+                                "collection_id": stamp.collection_id.as_uuid(),
+                                "request_generation": stamp.surface_generation,
+                                "revision": exact_revision,
+                                "entries": prepared.prepared.entries.len(),
+                                "outcome": "stale",
+                            },
                         );
                     }
                     if accepts {
@@ -3694,34 +3620,18 @@ impl App {
             self.start_submitted_local_search(submitted);
         }
         if let Some(start) = perf_start {
-            crate::perf::event(
-                "collection",
-                "install",
-                None,
-                0,
-                &[
-                    (
-                        "collection_id",
-                        serde_json::Value::from(
-                            self.top_level_grid_view
+            {
+                let fields = crate::perf_fields!(    "collection_id": self.top_level_grid_view
                                 .collection_session()
                                 .map(|session| {
-                                    session.identity.collection_id.as_uuid().to_string()
+                                    session.identity.collection_id.as_uuid()
                                 }),
-                        ),
-                    ),
-                    (
-                        "request_generation",
-                        serde_json::Value::from(self.top_level_grid_view.generation()),
-                    ),
-                    ("entries", serde_json::Value::from(self.items.len())),
-                    (
-                        "ms",
-                        serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("reused", serde_json::Value::from(false)),
-                ],
-            );
+    "request_generation": self.top_level_grid_view.generation(),
+    "entries": self.items.len(),
+    "ms": start.elapsed().as_secs_f64() * 1000.0,
+    "reused": false);
+                crate::perf_event!("collection", "install", seq = 0, fields)
+            };
         }
     }
 
@@ -4044,23 +3954,16 @@ fn collection_grid_prepare_result_event(
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
+    crate::perf_event!(
         "collection",
         "prepare_result",
-        None,
-        0,
-        &[
-            (
-                "collection_id",
-                serde_json::Value::from(stamp.collection_id.as_uuid().to_string()),
-            ),
-            (
-                "request_generation",
-                serde_json::Value::from(stamp.surface_generation),
-            ),
-            ("revision", serde_json::Value::from(revision)),
-            ("outcome", serde_json::Value::from(outcome)),
-        ],
+        seq = 0,
+        {
+            "collection_id": stamp.collection_id.as_uuid(),
+            "request_generation": stamp.surface_generation,
+            "revision": revision,
+            "outcome": if outcome == "ok" { crate::safe_format!("ok") } else { crate::safe_format!("{outcome}") },
+        },
     );
 }
 

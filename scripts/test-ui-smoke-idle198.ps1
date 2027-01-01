@@ -58,7 +58,7 @@ foreach ($functionName in @(
 # reader must observe flushed markers without waiting for the application to
 # close its perf log.
 $markerProbeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('miv-idle198-live-reader-' + [Guid]::NewGuid().ToString('N'))
-$markerProbeLogs = Join-Path $markerProbeRoot 'logs'
+$markerProbeLogs = Join-Path $markerProbeRoot 'logs\names'
 $markerProbePath = Join-Path $markerProbeLogs 'perf_events.jsonl'
 $markerWriter = $null
 try {

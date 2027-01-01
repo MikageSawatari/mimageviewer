@@ -11,6 +11,7 @@ mod binding;
 pub(super) use binding::PageTurnUnitBinding;
 use binding::{PageTurnLayoutBinding, same_page_turn_view};
 mod cancel_diagnostics;
+use mimageviewer_safe_log::{SafeFields, SafeValue};
 #[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
@@ -94,6 +95,22 @@ pub(crate) enum ViewerOperationId {
     /// that command-local fact is never added to the input observation transaction.
     /// Never eligible to start an effect or invent a physical input edge.
     UnattributedNavigation(u64),
+}
+
+impl ViewerOperationId {
+    pub(crate) fn log_text(self) -> mimageviewer_safe_log::SafeText {
+        match self {
+            Self::Key(id) => id.log_text(),
+            Self::Pointer { batch, ordinal, .. } => {
+                crate::safe_format!("Pointer({batch}, {ordinal})")
+            }
+            Self::Pad { batch, ordinal } => crate::safe_format!("Pad({batch}, {ordinal})"),
+            Self::Slideshow(batch) => crate::safe_format!("Slideshow({batch})"),
+            Self::UnattributedNavigation(batch) => {
+                crate::safe_format!("UnattributedNavigation({batch})")
+            }
+        }
+    }
 }
 
 pub(crate) fn next_operation_batch() -> u64 {
@@ -259,7 +276,7 @@ fn observe_pointer_transaction(ctx: &egui::Context) {
             if let Some(fact) = fact {
                 if fact.2 != "focus_lost" && fact.0.id() == Some(operation_id) {
                     crate::key_input::trace_page_turn_operation_ingress(
-                        || format!("{operation_id:?}"),
+                        || operation_id.log_text(),
                         viewport,
                         None,
                         match fact.1 {
@@ -604,7 +621,7 @@ struct SubmissionEvent {
     tessellation_ms: f64,
     outer_mask_ms: f64,
     visible_pages: u8,
-    proof: Option<serde_json::Value>,
+    proof: Option<SafeValue>,
 }
 
 #[derive(Clone, Copy)]
@@ -764,53 +781,61 @@ impl egui::Plugin for SubmissionPlugin {
             fields.extend([
                 (
                     "elapsed_ms",
-                    (event
-                        .projected_at
-                        .saturating_duration_since(event.accepted_at)
-                        .as_secs_f64()
-                        * 1000.0)
-                        .into(),
+                    crate::perf_value!(
+                        (event
+                            .projected_at
+                            .saturating_duration_since(event.accepted_at)
+                            .as_secs_f64()
+                            * 1000.0)
+                    ),
                 ),
-                ("progress", event.progress.into()),
-                ("motion_frames", ledger.motion_frames.into()),
+                ("progress", crate::perf_value!(event.progress)),
+                ("motion_frames", crate::perf_value!(ledger.motion_frames)),
                 (
                     "motion_max_gap_ms",
-                    (ledger.max_curl_gap.as_secs_f64() * 1000.0).into(),
+                    crate::perf_value!((ledger.max_curl_gap.as_secs_f64() * 1000.0)),
                 ),
-                ("retain_bytes", event.retained_bytes.into()),
-                ("mesh_cpu_ms", event.mesh_ms.into()),
+                ("retain_bytes", crate::perf_value!(event.retained_bytes)),
+                ("mesh_cpu_ms", crate::perf_value!(event.mesh_ms)),
                 (
                     "silhouette_visibility_cpu_ms",
-                    event.silhouette_visibility_ms.into(),
+                    crate::perf_value!(event.silhouette_visibility_ms),
                 ),
-                ("tessellation_cpu_ms", event.tessellation_ms.into()),
-                ("outer_mask_cpu_ms", event.outer_mask_ms.into()),
-                ("frame", pending.receipt.frame.into()),
-                ("pass", pending.receipt.pass.into()),
-                ("clock_origin", "first_accepted_curl".into()),
+                (
+                    "tessellation_cpu_ms",
+                    crate::perf_value!(event.tessellation_ms),
+                ),
+                ("outer_mask_cpu_ms", crate::perf_value!(event.outer_mask_ms)),
+                ("frame", crate::perf_value!(pending.receipt.frame)),
+                ("pass", crate::perf_value!(pending.receipt.pass)),
+                ("clock_origin", crate::perf_value!("first_accepted_curl")),
             ]);
             if let MotionClock::Running { start_at } = ledger.motion {
                 fields.extend([
                     (
                         "accept_to_first_curl_ms",
-                        (start_at
-                            .saturating_duration_since(event.accepted_at)
-                            .as_secs_f64()
-                            * 1000.0)
-                            .into(),
+                        crate::perf_value!(
+                            (start_at
+                                .saturating_duration_since(event.accepted_at)
+                                .as_secs_f64()
+                                * 1000.0)
+                        ),
                     ),
                     (
                         "motion_elapsed_ms",
-                        (event
-                            .projected_at
-                            .saturating_duration_since(start_at)
-                            .as_secs_f64()
-                            * 1000.0)
-                            .into(),
+                        crate::perf_value!(
+                            (event
+                                .projected_at
+                                .saturating_duration_since(start_at)
+                                .as_secs_f64()
+                                * 1000.0)
+                        ),
                     ),
                     (
                         "output_motion_elapsed_ms",
-                        (now.saturating_duration_since(start_at).as_secs_f64() * 1000.0).into(),
+                        crate::perf_value!(
+                            (now.saturating_duration_since(start_at).as_secs_f64() * 1000.0)
+                        ),
                     ),
                 ]);
             }
@@ -822,9 +847,9 @@ impl egui::Plugin for SubmissionPlugin {
             // the same frame/pass receipt, only under the existing perf switch.
             fields.push((
                 "output_paint",
-                output_paint_diagnostics(&output.shapes).into(),
+                SafeValue::array(output_paint_diagnostics(&output.shapes)),
             ));
-            fields.push(("submitted_pages",serde_json::Value::Array(pending.receipt.pages().iter().map(|(occurrence,source,native,area)|serde_json::json!({"idx":occurrence.idx,"role":format!("{:?}",occurrence.role),"navigation_anchor_idx":occurrence.navigation_anchor_idx,"source_texture_id":format!("{source:?}"),"native_texture_id":format!("{native:?}"),"visible_area":area})).collect())));
+            fields.push(("submitted_pages",SafeValue::array(pending.receipt.pages().iter().map(|(occurrence,source,native,area)|crate::perf_fields!("idx": occurrence.idx, "role": occurrence.role, "navigation_anchor_idx": occurrence.navigation_anchor_idx, "source_texture_id": crate::log_words::texture_id(*source), "native_texture_id": crate::log_words::texture_id(*native), "visible_area": area).into_safe_value()))));
         }
         match (event.kind, ledger.status) {
             (SubmissionKind::Curl, SubmissionStatus::Offered) => {
@@ -907,9 +932,9 @@ impl egui::Plugin for SubmissionPlugin {
                     ledger.visible_pages |= bit;
                     let mut page_fields = fields.clone();
                     page_fields.extend([
-                        ("idx", occurrence.idx.into()),
-                        ("role", format!("{:?}", occurrence.role).into()),
-                        ("visible_area", (*area).into()),
+                        ("idx", crate::perf_value!(occurrence.idx)),
+                        ("role", crate::perf_value!(occurrence.role)),
+                        ("visible_area", crate::perf_value!((*area))),
                     ]);
                     emit(
                         &event.fact,
@@ -991,24 +1016,24 @@ struct AcceptedSource {
 struct AcceptedSources(Vec<AcceptedSource>, PageTurnUnitBinding);
 
 impl AcceptedSources {
-    fn diagnostics(&self) -> serde_json::Value {
+    fn diagnostics(&self) -> SafeValue {
         if !crate::perf::is_enabled() {
-            return serde_json::Value::Null;
+            return crate::perf_value!(None::<u64>);
         }
-        serde_json::json!(self.0.iter().map(|source| {
+        SafeValue::array(self.0.iter().map(|source| {
             let mut allocation = material_diagnostics(&source.resource);
             if let crate::gpu_lanczos::FullscreenPaintPayload::NormalResource(resource) = &source.resource {
                 let input_bytes = crate::vram_budget::texture_size_texels(resource.size(), source.source_mipmapped) as u64 * 4;
                 let output_bytes = resource.lanczos_output().map_or(0, |output| output.size()[0] as u64 * output.size()[1] as u64 * 4);
-                allocation["retained_bytes"] = (input_bytes + output_bytes).into();
+                allocation.insert("retained_bytes", crate::perf_value!(input_bytes + output_bytes));
             }
-            serde_json::json!({
-            "idx": source.occurrence.idx,
-            "quality": source.quality,
-            "temporary_input": matches!(source.resource, crate::gpu_lanczos::FullscreenPaintPayload::NormalResource(_)),
-            "input_mipmapped": source.source_mipmapped,
-            "allocation": allocation,
-        })}).collect::<Vec<_>>())
+            crate::perf_fields!(
+                "idx": source.occurrence.idx,
+                "quality": source.quality,
+                "temporary_input": matches!(source.resource, crate::gpu_lanczos::FullscreenPaintPayload::NormalResource(_)),
+                "input_mipmapped": source.source_mipmapped,
+                "allocation": allocation.into_safe_value()
+            ).into_safe_value()}))
     }
 
     fn account(&self, accountant: &mut crate::vram_budget::VramAccountant) {
@@ -1039,19 +1064,14 @@ impl AcceptedSources {
 }
 
 impl PaintedUnit {
-    fn material_diagnostics(&self) -> serde_json::Value {
+    fn material_diagnostics(&self) -> SafeValue {
         if !crate::perf::is_enabled() {
-            return serde_json::Value::Null;
+            return crate::perf_value!(None::<u64>);
         }
-        serde_json::json!(
-            self.pages
+        SafeValue::array(self.pages
                 .iter()
-                .map(|page| serde_json::json!({
-                    "idx": page.occurrence.idx,
-                    "allocation": material_diagnostics(&page.resource),
-                }))
-                .collect::<Vec<_>>()
-        )
+                .map(|page| crate::perf_fields!("idx": page.occurrence.idx, "allocation": material_diagnostics(&page.resource).into_safe_value()).into_safe_value())
+                )
     }
     fn select_flat(previous: Arc<Self>, current: &Arc<Self>) -> Arc<Self> {
         if previous.evidence.was_accepted()
@@ -1086,21 +1106,19 @@ impl PaintedUnit {
     }
 }
 
-fn material_diagnostics(
-    resource: &crate::gpu_lanczos::FullscreenPaintPayload,
-) -> serde_json::Value {
+fn material_diagnostics(resource: &crate::gpu_lanczos::FullscreenPaintPayload) -> SafeFields {
     let mut accountant = crate::vram_budget::VramAccountant::default();
     resource.account_material(&mut accountant);
-    serde_json::json!({
+    crate::perf_fields!(
         "kind": if resource.lanczos_output().is_some() { "native" } else { "managed" },
-        "source_texture_id": format!("{:?}", resource.source_texture_id()),
-        "paint_texture_id": format!("{:?}", resource.paint_texture_id()),
-        "logical_size": resource.size(),
-        "paint_size": resource.lanczos_output().map_or(resource.size(), |output| output.size()),
+        "source_texture_id": crate::log_words::texture_id(resource.source_texture_id()),
+        "paint_texture_id": crate::log_words::texture_id(resource.paint_texture_id()),
+        "logical_size": SafeValue::array((resource.size()).into_iter().map(|value| crate::perf_value!(value))),
+        "paint_size": SafeValue::array((resource.lanczos_output().map_or(resource.size(), |output| output.size())).into_iter().map(|value| crate::perf_value!(value))),
         "source_handle_retained": resource.source_texture().is_some(),
         "retained_bytes": accountant.finish().total_bytes(),
-        "source_uv_domain": resource.visible_source_uv_rect().map(rect_diagnostics),
-    })
+        "source_uv_domain": resource.visible_source_uv_rect().map(rect_diagnostics)
+    )
 }
 
 fn same_fit_policy(a: FullscreenFitInput, b: FullscreenFitInput) -> bool {
@@ -1454,11 +1472,7 @@ impl PageTurnPresentation {
     pub(crate) fn cancel(&mut self, reason: &'static str) {
         self.cancel_with_fields(reason, &[]);
     }
-    pub(super) fn cancel_with_fields(
-        &mut self,
-        reason: &'static str,
-        extra: &[(&str, serde_json::Value)],
-    ) {
+    pub(super) fn cancel_with_fields(&mut self, reason: &'static str, extra: &[(&str, SafeValue)]) {
         let old = std::mem::replace(&mut self.state, PresentationState::Inactive);
         match old {
             PresentationState::Turning {
@@ -1470,7 +1484,10 @@ impl PageTurnPresentation {
                     SubmissionStatus::Offered | SubmissionStatus::Started
                 ) {
                     let mut fields = extra.to_vec();
-                    fields.push(("retain_bytes", incoming.retained_bytes().into()));
+                    fields.push((
+                        "retain_bytes",
+                        crate::perf_value!(incoming.retained_bytes()),
+                    ));
                     emit(
                         &offer.fact,
                         offer.style,
@@ -1632,7 +1649,7 @@ fn emit(
     style: PageTurnAnimationStyle,
     kind: &'static str,
     reason: &'static str,
-    extra: &[(&str, serde_json::Value)],
+    extra: &[(&str, SafeValue)],
 ) {
     #[cfg(test)]
     TEST_EVENTS.with(|events| events.borrow_mut().push((*fact, kind, reason)));
@@ -1641,12 +1658,9 @@ fn emit(
     #[cfg(test)]
     if reason == "source_geometry_or_binding_changed" {
         TEST_CANCEL_DIAGNOSTICS.with(|events| {
-            events.borrow_mut().push(serde_json::Value::Object(
-                extra
-                    .iter()
-                    .map(|(key, value)| ((*key).into(), value.clone()))
-                    .collect(),
-            ));
+            events
+                .borrow_mut()
+                .push(SafeFields::from_pairs(extra.iter().cloned()).into_value());
         });
     }
     // One line per lifecycle transition, never per projected frame. A normal
@@ -1656,54 +1670,49 @@ fn emit(
         let sub_check = extra
             .iter()
             .find(|(key, _)| *key == "sub_check")
-            .and_then(|(_, value)| value.as_str())
-            .unwrap_or(reason);
-        crate::logger::log(format!(
+            .and_then(|(_, value)| value.string_text())
+            .unwrap_or_else(|| crate::safe_format!("{reason}"));
+        crate::log!(
             "[page-turn] {kind} reason={reason} sub_check={sub_check} operation={:?} context={:?}",
-            fact.operation_id, fact.destination.context
-        ));
+            fact.operation_id.log_text(),
+            fact.destination.context.serial()
+        );
         if reason == "source_geometry_or_binding_changed" {
-            crate::logger::log(format!(
+            crate::log!(
                 "[page-turn] binding_mismatch {}",
-                serde_json::Value::Object(
-                    extra
-                        .iter()
-                        .map(|(key, value)| ((*key).into(), value.clone()))
-                        .collect()
-                )
-            ));
+                SafeFields::from_pairs(extra.iter().cloned()).json_text()
+            );
         }
     }
     if !crate::perf::is_enabled() {
         return;
     }
-    let mut fields = vec![
-        ("style", style_name(style).into()),
-        ("context", format!("{:?}", fact.destination.context).into()),
-        (
-            "window",
-            fact.destination
-                .window
-                .map_or_else(|| "main".into(), |id| id.to_string())
-                .into(),
-        ),
-        (
-            "viewport",
-            format!("{:?}", fact.destination.viewport).into(),
-        ),
-        ("source_viewport", format!("{:?}", fact.source).into()),
-        ("operation_id", format!("{:?}", fact.operation_id).into()),
-        ("phase", format!("{:?}", fact.phase).into()),
-        ("cause", fact.cause.into()),
-        ("reason", reason.into()),
-    ];
-    fields.extend_from_slice(extra);
-    crate::perf::event(
+    let mut fields = crate::perf_fields!(
+        "style": style_name(style),
+        "context": fact.destination.context.serial(),
+        "window": match fact.destination.window {
+            Some(id) => crate::perf_value!(id),
+            None => crate::perf_value!("main"),
+        },
+        "viewport": crate::log_words::viewport_id(fact.destination.viewport),
+        "source_viewport": crate::log_words::viewport_id(fact.source),
+        "operation_id": fact.operation_id.log_text(),
+        "phase": match fact.phase {
+            OperationPhase::Press => "Press",
+            OperationPhase::Repeat => "Repeat",
+            OperationPhase::Continuous => "Continuous",
+        },
+        "cause": fact.cause,
+        "reason": reason,
+    );
+    for (name, value) in extra {
+        fields.insert(name, value.clone());
+    }
+    crate::perf_event!(
         "page_turn_animation",
         kind,
-        None,
-        fact.diagnostic_input_seq,
-        &fields,
+        seq = fact.diagnostic_input_seq,
+        fields
     );
 }
 
@@ -1734,7 +1743,7 @@ impl App {
                 "{:p}:{}:{}",
                 Arc::as_ptr(unit),
                 unit.reserved_bytes.load(Ordering::Relaxed),
-                unit.material_diagnostics()
+                unit.material_diagnostics().as_value()
             )
         };
         let state = match &self.page_turn_presentation.state {
@@ -2070,7 +2079,7 @@ impl App {
                 let id = egui::Id::unique("page_turn_slideshow_ingress");
                 if ctx.data(|d| d.get_temp::<u64>(id)) != Some(batch) {
                     crate::key_input::trace_page_turn_operation_ingress(
-                        || format!("{operation_id:?}"),
+                        || operation_id.log_text(),
                         ctx.viewport_id(),
                         None,
                         "Press",
@@ -2215,7 +2224,7 @@ impl App {
             self.settings.page_turn_animation_style,
             "skip",
             reason,
-            &[("sub_check", sub_check.into())],
+            &[("sub_check", crate::perf_value!(sub_check))],
         );
     }
 
@@ -2741,15 +2750,16 @@ impl App {
                     "skip",
                     "no_displayable_source_at_accept",
                     &[
-                        ("idx", occurrence.idx.into()),
+                        ("idx", crate::perf_value!(occurrence.idx)),
                         (
                             "sub_check",
-                            if self.colorize_display_requires_final_effect(occurrence.idx) {
+                            crate::perf_value!(if self
+                                .colorize_display_requires_final_effect(occurrence.idx)
+                            {
                                 "faithful_effect_not_resident"
                             } else {
                                 "no_resident_texture"
-                            }
-                            .into(),
+                            }),
                         ),
                     ],
                 );
@@ -2776,8 +2786,8 @@ impl App {
                     "skip",
                     "fit_basis_unavailable",
                     &[
-                        ("idx", occurrence.idx.into()),
-                        ("basis_unavailable", format!("{reason:?}").into()),
+                        ("idx", crate::perf_value!(occurrence.idx)),
+                        ("basis_unavailable", crate::perf_value!(reason)),
                     ],
                 );
                 return;
@@ -2799,8 +2809,8 @@ impl App {
             "opportunity",
             "ready_at_accept",
             &[
-                ("target", target.into()),
-                ("resolved_forward", forward.into()),
+                ("target", crate::perf_value!(target)),
+                ("resolved_forward", crate::perf_value!(forward)),
             ],
         );
         let old = std::mem::replace(
@@ -2835,7 +2845,7 @@ impl App {
                 "outgoing_content_changed",
                 &[(
                     "sub_check",
-                    if outgoing
+                    crate::perf_value!(if outgoing
                         .content
                         .iter()
                         .any(|saved| saved.gap != self.settings.spread_page_gap_px)
@@ -2843,8 +2853,7 @@ impl App {
                         "gap_setting_changed"
                     } else {
                         "page_content_changed"
-                    }
-                    .into(),
+                    }),
                 )],
             );
             self.page_turn_presentation.state = PresentationState::Flat(outgoing);
@@ -2883,8 +2892,8 @@ impl App {
                 "skip",
                 "memory_pressure",
                 &[
-                    ("resident_bytes", resident_bytes.into()),
-                    ("pin_bytes", pin_bytes.into()),
+                    ("resident_bytes", crate::perf_value!(resident_bytes)),
+                    ("pin_bytes", crate::perf_value!(pin_bytes)),
                 ],
             );
             self.page_turn_presentation.state = PresentationState::Flat(outgoing);
@@ -2897,20 +2906,20 @@ impl App {
                 "skip",
                 "pin_budget",
                 &[
-                    ("retain_bytes", bytes.into()),
-                    ("resident_bytes", resident_bytes.into()),
-                    ("pin_bytes", pin_bytes.into()),
-                    ("pin_limit_bytes", limit.into()),
+                    ("retain_bytes", crate::perf_value!(bytes)),
+                    ("resident_bytes", crate::perf_value!(resident_bytes)),
+                    ("pin_bytes", crate::perf_value!(pin_bytes)),
+                    ("pin_limit_bytes", crate::perf_value!(limit)),
                     ("outgoing_materials", outgoing.material_diagnostics()),
                     ("incoming_inputs", ready_sources.diagnostics()),
                     (
                         "fullscreen_budget_bytes",
-                        serde_json::json!(budget.fullscreen_bytes),
+                        crate::perf_value!(budget.fullscreen_bytes),
                     ),
-                    ("pool_budget_bytes", serde_json::json!(budget.pool_bytes)),
+                    ("pool_budget_bytes", crate::perf_value!(budget.pool_bytes)),
                     (
                         "pin_limit_policy",
-                        "fullscreen_tenth_or_unlimited_1gib".into(),
+                        crate::perf_value!("fullscreen_tenth_or_unlimited_1gib"),
                     ),
                 ],
             );
@@ -2929,14 +2938,14 @@ impl App {
             "offered",
             "ready_at_accept",
             &[
-                ("retain_bytes", bytes.into()),
-                ("resident_bytes", resident_bytes.into()),
-                ("pin_bytes", pin_bytes.into()),
-                ("pin_limit_bytes", limit.into()),
-                ("fullscreen_budget_bytes", serde_json::json!(budget.fullscreen_bytes)),
-                ("pool_budget_bytes", serde_json::json!(budget.pool_bytes)),
-                ("pin_limit_policy", "fullscreen_tenth_or_unlimited_1gib".into()),
-                ("accepted_quality", serde_json::json!(ready_sources.0.iter().map(|s| serde_json::json!({"idx":s.occurrence.idx,"quality":s.quality,"size":s.resource.size()})).collect::<Vec<_>>())),
+                ("retain_bytes", crate::perf_value!(bytes)),
+                ("resident_bytes", crate::perf_value!(resident_bytes)),
+                ("pin_bytes", crate::perf_value!(pin_bytes)),
+                ("pin_limit_bytes", crate::perf_value!(limit)),
+                ("fullscreen_budget_bytes", crate::perf_value!(budget.fullscreen_bytes)),
+                ("pool_budget_bytes", crate::perf_value!(budget.pool_bytes)),
+                ("pin_limit_policy", crate::perf_value!("fullscreen_tenth_or_unlimited_1gib")),
+                ("accepted_quality", SafeValue::array(ready_sources.0.iter().map(|s| crate::perf_fields!("idx": s.occurrence.idx, "quality": s.quality, "size": SafeValue::array((s.resource.size()).into_iter().map(|value| crate::perf_value!(value)))).into_safe_value()))),
                 ("outgoing_materials", outgoing.material_diagnostics()),
                 ("incoming_inputs", ready_sources.diagnostics()),
             ],
@@ -3209,8 +3218,8 @@ impl App {
                                 "material",
                                 "prepared",
                                 &[
-                                    ("pin_bytes", pin_bytes.into()),
-                                    ("pin_limit_bytes", limit.into()),
+                                    ("pin_bytes", crate::perf_value!(pin_bytes)),
+                                    ("pin_limit_bytes", crate::perf_value!(limit)),
                                     ("outgoing_materials", outgoing.material_diagnostics()),
                                     ("incoming_materials", unit.material_diagnostics()),
                                 ],
@@ -3223,17 +3232,22 @@ impl App {
                                     "skip",
                                     "pin_budget",
                                     &[
-                                        ("sub_check", "prepared_incoming_roi".into()),
-                                        ("pin_bytes", pin_bytes.into()),
-                                        ("pin_limit_bytes", limit.into()),
+                                        ("sub_check", crate::perf_value!("prepared_incoming_roi")),
+                                        ("pin_bytes", crate::perf_value!(pin_bytes)),
+                                        ("pin_limit_bytes", crate::perf_value!(limit)),
                                         (
                                             "fullscreen_budget_bytes",
-                                            serde_json::json!(budget.fullscreen_bytes),
+                                            crate::perf_value!(budget.fullscreen_bytes),
                                         ),
-                                        ("pool_budget_bytes", serde_json::json!(budget.pool_bytes)),
+                                        (
+                                            "pool_budget_bytes",
+                                            crate::perf_value!(budget.pool_bytes),
+                                        ),
                                         (
                                             "pin_limit_policy",
-                                            "fullscreen_tenth_or_unlimited_1gib".into(),
+                                            crate::perf_value!(
+                                                "fullscreen_tenth_or_unlimited_1gib"
+                                            ),
                                         ),
                                     ],
                                 );
@@ -3360,14 +3374,14 @@ impl App {
                                 .iter()
                                 .map(|draw| draw.mesh.indices.len())
                                 .sum();
-                            serde_json::json!({
+                            crate::perf_fields!(
                                 "vertices": vertices,
                                 "triangles": indices / 3,
                                 "draws": projection.meshes.len(),
                                 "vertex_bytes": vertices * std::mem::size_of::<egui::epaint::Vertex>(),
                                 "index_bytes": indices * std::mem::size_of::<u32>(),
-                                "paint_order": projection.meshes.iter().map(|draw| mesh_paint_diagnostics(&draw.mesh, draw.clip_rect)).collect::<Vec<_>>()
-                            })
+                                "paint_order": SafeValue::array(projection.meshes.iter().map(|draw| mesh_paint_diagnostics(&draw.mesh, draw.clip_rect)))
+                            ).into_safe_value()
                         });
                         for draw in projection.meshes {
                             let painter = unit.pages[0].painter.with_clip_rect(draw.clip_rect);
@@ -3433,7 +3447,20 @@ impl App {
                             outer_mask_ms: projection.cost.outer_mask_cpu_ms,
                             visible_pages: actual_visibility.iter().fold(0, |mask, v| if v.fraction() >= 0.05 && v.short_edge >= 8.0 { mask | (1 << v.occurrence) } else { mask }),
                             proof: crate::perf::is_enabled()
-                                .then(||serde_json::json!({"recipe":if offer.style == PageTurnAnimationStyle::Slide { "Slide" } else if unit.mode.is_spread() { "BookLeaf" } else if offer.forward { "SingleDeparture" } else { "SingleArrival" },"angle_degrees":projection.angle_degrees,"hinge_x":projection.hinge_x,"face":if projection.showing_back {"back"} else {"front"},"recipe_prepare_cpu_ms":prepared.prepare_cpu_ms,"mesh":mesh_stats,"static_clip_loss_fraction":projection.cost.static_clip_loss_fraction,"static_support_loss_fraction":projection.cost.static_support_loss_fraction,"visible":actual_visibility.iter().map(|v|serde_json::json!({"occurrence":v.occurrence,"area":v.visible_area,"fraction":v.fraction(),"short_edge":v.short_edge})).collect::<Vec<_>>(),"projection_faces":projection.visibility.incoming.iter().map(|v|serde_json::json!({"face":v.occurrence,"area":v.visible_area,"fraction":v.fraction(),"short_edge":v.short_edge})).collect::<Vec<_>>(),"incoming":unit_diagnostics(incoming,offer),"outgoing":unit_diagnostics(outgoing,offer)})),
+                                .then(||crate::perf_fields!(
+                                    "recipe": if offer.style == PageTurnAnimationStyle::Slide { "Slide" } else if unit.mode.is_spread() { "BookLeaf" } else if offer.forward { "SingleDeparture" } else { "SingleArrival" },
+                                    "angle_degrees": projection.angle_degrees,
+                                    "hinge_x": projection.hinge_x,
+                                    "face": if projection.showing_back {"back"} else {"front"},
+                                    "recipe_prepare_cpu_ms": prepared.prepare_cpu_ms,
+                                    "mesh": mesh_stats,
+                                    "static_clip_loss_fraction": projection.cost.static_clip_loss_fraction,
+                                    "static_support_loss_fraction": projection.cost.static_support_loss_fraction,
+                                    "visible": SafeValue::array(actual_visibility.iter().map(|v|crate::perf_fields!("occurrence": v.occurrence, "area": v.visible_area, "fraction": v.fraction(), "short_edge": v.short_edge).into_safe_value())),
+                                    "projection_faces": SafeValue::array(projection.visibility.incoming.iter().map(|v|crate::perf_fields!("face": v.occurrence, "area": v.visible_area, "fraction": v.fraction(), "short_edge": v.short_edge).into_safe_value())),
+                                    "incoming": unit_diagnostics(incoming,offer),
+                                    "outgoing": unit_diagnostics(outgoing,offer)
+                                ).into_safe_value()),
                         });
                         curl = true;
                         ctx.request_repaint();
@@ -3892,13 +3919,17 @@ fn stage_one_shape_reason(
         None
     }
 }
-fn rect_diagnostics(rect: egui::Rect) -> [f32; 4] {
-    [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
+fn rect_diagnostics(rect: egui::Rect) -> SafeValue {
+    SafeValue::array(
+        [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
+            .into_iter()
+            .map(|value| crate::perf_value!(value)),
+    )
 }
 
 // These summaries inspect the submitted data without tessellating a second time
 // or retaining any additional texture, material, receipt, or presentation state.
-fn mesh_paint_diagnostics(mesh: &egui::Mesh, clip: egui::Rect) -> serde_json::Value {
+fn mesh_paint_diagnostics(mesh: &egui::Mesh, clip: egui::Rect) -> SafeValue {
     let bounds = |uv: bool| {
         mesh.vertices
             .iter()
@@ -3907,17 +3938,20 @@ fn mesh_paint_diagnostics(mesh: &egui::Mesh, clip: egui::Rect) -> serde_json::Va
                 bounds.union(egui::Rect::from_min_max(point, point))
             })
     };
-    serde_json::json!({
-        "kind":"mesh", "texture_id":format!("{:?}",mesh.texture_id),
-        "rect":rect_diagnostics(bounds(false)), "uv_rect":rect_diagnostics(bounds(true)),
-        "clip_rect":rect_diagnostics(clip), "vertices":mesh.vertices.len(),
-        "triangles":mesh.indices.len()/3,
-        "alpha_range":[mesh.vertices.iter().map(|v|v.color.a()).min(),mesh.vertices.iter().map(|v|v.color.a()).max()],
-        "black":!mesh.vertices.is_empty() && mesh.vertices.iter().all(|v|v.color == egui::Color32::BLACK)
-    })
+    crate::perf_fields!(
+        "kind": "mesh",
+        "texture_id": crate::log_words::texture_id(mesh.texture_id),
+        "rect": rect_diagnostics(bounds(false)),
+        "uv_rect": rect_diagnostics(bounds(true)),
+        "clip_rect": rect_diagnostics(clip),
+        "vertices": mesh.vertices.len(),
+        "triangles": mesh.indices.len()/3,
+        "alpha_range": SafeValue::array([mesh.vertices.iter().map(|v|v.color.a()).min(),mesh.vertices.iter().map(|v|v.color.a()).max()].into_iter().map(|value| crate::perf_value!(value))),
+        "black": !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v|v.color == egui::Color32::BLACK)
+    ).into_safe_value()
 }
-fn output_paint_diagnostics(shapes: &[egui::epaint::ClippedShape]) -> Vec<serde_json::Value> {
-    fn visit(shape: &egui::Shape, clip: egui::Rect, result: &mut Vec<serde_json::Value>) {
+fn output_paint_diagnostics(shapes: &[egui::epaint::ClippedShape]) -> Vec<SafeValue> {
+    fn visit(shape: &egui::Shape, clip: egui::Rect, result: &mut Vec<SafeValue>) {
         match shape {
             egui::Shape::Vec(shapes) => {
                 for shape in shapes {
@@ -3925,15 +3959,9 @@ fn output_paint_diagnostics(shapes: &[egui::epaint::ClippedShape]) -> Vec<serde_
                 }
             }
             egui::Shape::Mesh(mesh) => result.push(mesh_paint_diagnostics(mesh, clip)),
-            egui::Shape::Rect(rect) => result.push(serde_json::json!({
-                "kind":"rect", "rect":rect_diagnostics(rect.rect),
-                "clip_rect":rect_diagnostics(clip), "fill":rect.fill.to_array()
-            })),
+            egui::Shape::Rect(rect) => result.push(crate::perf_fields!("kind": "rect", "rect": rect_diagnostics(rect.rect), "clip_rect": rect_diagnostics(clip), "fill": SafeValue::array((rect.fill.to_array()).into_iter().map(|value| crate::perf_value!(value)))).into_safe_value()),
             egui::Shape::Noop | egui::Shape::Callback(_) => {}
-            _ => result.push(serde_json::json!({
-                "kind":"other", "rect":rect_diagnostics(shape.visual_bounding_rect()),
-                "clip_rect":rect_diagnostics(clip)
-            })),
+            _ => result.push(crate::perf_fields!("kind": "other", "rect": rect_diagnostics(shape.visual_bounding_rect()), "clip_rect": rect_diagnostics(clip)).into_safe_value()),
         }
     }
     let mut result = Vec::new();
@@ -3943,36 +3971,48 @@ fn output_paint_diagnostics(shapes: &[egui::epaint::ClippedShape]) -> Vec<serde_
     result
 }
 
-fn unit_diagnostics(unit: &PaintedUnit, offer: &AcceptedOffer) -> serde_json::Value {
-    serde_json::json!({
-        "items_generation":unit.items,
-        "resident_bytes_at_accept":offer.resident_bytes,
-        "global_pin_bytes_at_accept":offer.pin_bytes,
-        "expected_sources":offer.ready_sources.0.iter().map(|s|serde_json::json!({"idx":s.occurrence.idx,"source_texture_id":format!("{:?}",s.resource.source_texture_id()),"quality":s.quality,"source_generation":s.resource.source_generation().map(|g|serde_json::json!({"items":g.items,"input":g.input}))})).collect::<Vec<_>>(),
-        "style":style_name(offer.style),
-        "reading_rtl":unit.reading_rtl,
-        "forward":offer.forward,
-        "duration_ms":offer.duration.as_millis() as u64,
-        "mode":format!("{:?}",unit.mode),
-        "slice":format!("{:?}",unit.slice),
-        "projection_shape":if unit.mode.is_spread() && unit.pages.len()==1 { if displayed_landscape(&unit.pages[0].transform) { "landscape_halves" } else { "real_and_vacant" } } else { "ordinary" },
-        "pages":unit.pages.iter().map(|page|{
+fn unit_diagnostics(unit: &PaintedUnit, offer: &AcceptedOffer) -> SafeValue {
+    crate::perf_fields!(
+        "items_generation": unit.items,
+        "resident_bytes_at_accept": offer.resident_bytes,
+        "global_pin_bytes_at_accept": offer.pin_bytes,
+        "expected_sources": SafeValue::array(offer.ready_sources.0.iter().map(|s|crate::perf_fields!(
+        "idx": s.occurrence.idx,
+        "source_texture_id": crate::log_words::texture_id(s.resource.source_texture_id()),
+        "quality": s.quality,
+        "source_generation": s.resource.source_generation().map(|g|crate::perf_fields!("items": g.items, "input": g.input).into_safe_value())
+    ).into_safe_value())),
+        "style": style_name(offer.style),
+        "reading_rtl": unit.reading_rtl,
+        "forward": offer.forward,
+        "duration_ms": offer.duration.as_millis() as u64,
+        "mode": unit.mode,
+        "slice": unit.slice,
+        "projection_shape": if unit.mode.is_spread() && unit.pages.len()==1 { if displayed_landscape(&unit.pages[0].transform) { "landscape_halves" } else { "real_and_vacant" } } else { "ordinary" },
+        "pages": SafeValue::array(unit.pages.iter().map(|page|{
             let resource=&page.resource;
             let uv=canonical_source_uv(&page.transform);
-            serde_json::json!({
-                "idx":page.occurrence.idx,"role":format!("{:?}",page.occurrence.role),"navigation_anchor_idx":page.occurrence.navigation_anchor_idx,
-                "source_texture_id":format!("{:?}",resource.source_texture_id()),"native_texture_id":format!("{:?}",resource.paint_texture_id()),
-                "source_size":resource.size(),"native_size":resource.lanczos_output().map_or(resource.size(),|o|o.size()),
-                "source_generation":resource.source_generation().map(|g|serde_json::json!({"items":g.items,"input":g.input})),
-                "visible_source_roi":resource.visible_source_uv_rect().map(rect_diagnostics),
-                "canonical_rect":rect_diagnostics(page.transform.paint_rect),"clip_rect":rect_diagnostics(page.painter.clip_rect()),
-                "effective_projection_clip":rect_diagnostics(page.painter.clip_rect().intersect(page.transform.viewport_rect)),
-                "normal_layout_spine":page.spine.map(|(h, g)|serde_json::json!({"hinge_x":h,"gutter_width":g})),
-                "viewport_rect":rect_diagnostics(page.transform.viewport_rect),"pixels_per_point":page.transform.pixels_per_point,
-                "uv":uv.map(|p|[p.x,p.y]),"quality":"normal_selected_processed_resource"
-            })
-        }).collect::<Vec<_>>()
-    })
+            crate::perf_fields!(
+                "idx": page.occurrence.idx,
+                "role": page.occurrence.role,
+                "navigation_anchor_idx": page.occurrence.navigation_anchor_idx,
+                "source_texture_id": crate::log_words::texture_id(resource.source_texture_id()),
+                "native_texture_id": crate::log_words::texture_id(resource.paint_texture_id()),
+                "source_size": SafeValue::array((resource.size()).into_iter().map(|value| crate::perf_value!(value))),
+                "native_size": SafeValue::array((resource.lanczos_output().map_or(resource.size(),|o|o.size())).into_iter().map(|value| crate::perf_value!(value))),
+                "source_generation": resource.source_generation().map(|g|crate::perf_fields!("items": g.items, "input": g.input).into_safe_value()),
+                "visible_source_roi": resource.visible_source_uv_rect().map(rect_diagnostics),
+                "canonical_rect": rect_diagnostics(page.transform.paint_rect),
+                "clip_rect": rect_diagnostics(page.painter.clip_rect()),
+                "effective_projection_clip": rect_diagnostics(page.painter.clip_rect().intersect(page.transform.viewport_rect)),
+                "normal_layout_spine": page.spine.map(|(h, g)|crate::perf_fields!("hinge_x": h, "gutter_width": g).into_safe_value()),
+                "viewport_rect": rect_diagnostics(page.transform.viewport_rect),
+                "pixels_per_point": page.transform.pixels_per_point,
+                "uv": SafeValue::array(uv.into_iter().map(|p| SafeValue::array([p.x,p.y].into_iter().map(|value| crate::perf_value!(value))))),
+                "quality": "normal_selected_processed_resource"
+            ).into_safe_value()
+        }))
+    ).into_safe_value()
 }
 
 fn emit_projection_failure(
@@ -3990,7 +4030,7 @@ fn emit_projection_failure(
             offer.style,
             kind,
             "geometry_visibility_or_roi",
-            &[("sub_check", reason.into())],
+            &[("sub_check", crate::perf_value!(reason))],
         );
         return;
     }
@@ -4013,10 +4053,20 @@ fn emit_projection_failure(
         kind,
         "geometry_visibility_or_roi",
         &[
-            ("sub_check", reason.into()),
+            ("sub_check", crate::perf_value!(reason)),
             (
                 "geometry",
-                serde_json::json!({"outgoing":unit_diagnostics(outgoing, offer),"incoming":unit_diagnostics(incoming, offer),"max_static_clip_loss_fraction":loss.map(|l|l.static_clip_loss_fraction),"max_static_support_loss_fraction":loss.map(|l|l.static_support_loss_fraction),"static_clip_loss_surface":loss.map(|l|l.static_clip_loss_surface),"static_clip_loss_hinge":loss.map(|l|l.static_clip_loss_hinge),"static_support_loss_surface":loss.map(|l|l.static_support_loss_surface),"static_support_loss_hinge":loss.map(|l|l.static_support_loss_hinge)}),
+                crate::perf_fields!(
+                    "outgoing": unit_diagnostics(outgoing, offer),
+                    "incoming": unit_diagnostics(incoming, offer),
+                    "max_static_clip_loss_fraction": loss.map(|l|l.static_clip_loss_fraction),
+                    "max_static_support_loss_fraction": loss.map(|l|l.static_support_loss_fraction),
+                    "static_clip_loss_surface": loss.map(|l|l.static_clip_loss_surface),
+                    "static_clip_loss_hinge": loss.map(|l|l.static_clip_loss_hinge),
+                    "static_support_loss_surface": loss.map(|l|l.static_support_loss_surface),
+                    "static_support_loss_hinge": loss.map(|l|l.static_support_loss_hinge)
+                )
+                .into_safe_value(),
             ),
         ],
     );

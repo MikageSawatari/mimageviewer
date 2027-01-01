@@ -114,9 +114,9 @@ fn locked_zip_publish_reports_plain_message_and_native_error_without_overwrite()
         .find(|line| line.contains("failed operation=publish_zip"))
         .expect("publish failure must use the existing file logger");
     for expected in [
-        format!("src={src:?}"),
-        format!("tmp={tmp:?}"),
-        format!("dst={dst:?}"),
+        mimageviewer_safe_log::safe_format!("src={src:?}").into_string(),
+        mimageviewer_safe_log::safe_format!("tmp={tmp:?}").into_string(),
+        mimageviewer_safe_log::safe_format!("dst={dst:?}").into_string(),
         "native_error=Some(5)".to_string(),
         "PermissionDenied".to_string(),
     ] {

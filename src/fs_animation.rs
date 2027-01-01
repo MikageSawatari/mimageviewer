@@ -436,9 +436,7 @@ fn frame_delay_secs(format: &str, delay: image::Delay) -> f64 {
     let delay = if denom > 0 {
         numer as f64 / denom as f64 / 1000.0
     } else {
-        crate::logger::log(format!(
-            "{format} animation frame denom=0, using 0.1s default"
-        ));
+        crate::log!("{format} animation frame denom=0, using 0.1s default");
         0.1
     };
     delay.max(0.02)

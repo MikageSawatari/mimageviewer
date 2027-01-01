@@ -157,23 +157,19 @@ fn notify(result: ExternalOpenFailure, sink: Option<&FailureSink>) {
 
 fn report_failure(
     kind: &str,
-    error: &str,
+    os: Option<i32>,
     failure: Option<ExternalOpenFailure>,
     sink: Option<&FailureSink>,
 ) {
     // Opener errors may embed the target. GPS coordinates must never enter logs.
-    crate::logger::log(failure_log(kind, error));
+    crate::logger::write(failure_log(kind, os));
     if let Some(failure) = failure {
         notify(failure, sink);
     }
 }
 
-fn failure_log(kind: &str, error: &str) -> String {
-    if matches!(kind, "map" | "ai_app" | "ai_web") {
-        format!("external_open {kind} failed")
-    } else {
-        format!("external_open {kind} failed: {error}")
-    }
+fn failure_log(kind: &str, os: Option<i32>) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("external_open {kind} opened ok=false os={os:?}")
 }
 
 /// Validate on the caller, then submit once without waiting for Shell.
@@ -190,8 +186,8 @@ pub(crate) fn spawn_open(
         OpenTarget::AiApp(_) => Some(ExternalOpenFailure::ChatGptApp),
         _ => None,
     };
-    let target = target.normalize().inspect_err(|error| {
-        report_failure(kind, error, failure, on_failure.as_ref());
+    let target = target.normalize().inspect_err(|_| {
+        report_failure(kind, None, failure, on_failure.as_ref());
     })?;
     let opener = WorkerOpener::for_caller();
     let clipboard = WorkerClipboard::for_caller(&target);
@@ -218,7 +214,7 @@ pub(crate) fn spawn_open(
                         ExternalOpenFailure::AiWebClipboardSkipped
                     }
                     ClipboardImageWriteResult::Failed(_) => {
-                        crate::logger::log("external_open ai_web clipboard failed");
+                        crate::log!("external_open ai_web clipboard failed");
                         ExternalOpenFailure::AiWebClipboardFailed
                     }
                 };
@@ -226,27 +222,27 @@ pub(crate) fn spawn_open(
             }
             let result = opener.open(&target);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "ext",
                     "open_end",
-                    None,
-                    0,
-                    &[
-                        // `kind` is reserved for the event name by perf::event.
-                        ("target_kind", kind.into()),
-                        ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                        ("ok", result.is_ok().into()),
-                    ],
+                    seq = 0,
+                    {
+                        "target_kind": kind,
+                        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+                        "ok": result.is_ok(),
+                    },
                 );
             }
-            if let Err(error) = result {
-                report_failure(kind, &error, failure, worker_sink.as_ref());
+            match result {
+                Ok(()) => crate::log!("external_open {kind} opened ok=true"),
+                Err((_error, os)) => {
+                    report_failure(kind, os, failure, worker_sink.as_ref());
+                }
             }
         });
     spawn_result.map(|_| ()).map_err(|error| {
-        let error = format!("worker start failed: {error}");
-        report_failure(kind, &error, failure, on_failure.as_ref());
-        error
+        report_failure(kind, error.raw_os_error(), failure, on_failure.as_ref());
+        format!("worker start failed: {error}")
     })
 }
 
@@ -324,23 +320,36 @@ impl WorkerOpener {
         }
     }
 
-    fn open(self, target: &OpenTarget) -> Result<(), String> {
+    fn open(self, target: &OpenTarget) -> Result<(), (String, Option<i32>)> {
         #[cfg(windows)]
-        let _com = crate::open_with::initialize_com_sta()
-            .map_err(|error| format!("COM initialization failed: {error}"))?;
+        let _com = crate::open_with::initialize_com_sta().map_err(|error| {
+            (
+                format!("COM initialization failed: {error}"),
+                Some(error.code().0),
+            )
+        })?;
         #[cfg(test)]
         if let Some(opener) = self.opener {
-            return opener(target);
+            return opener(target).map_err(|error| (error, None));
         }
         let result = match target {
             OpenTarget::Url(url) | OpenTarget::Tweet(url) | OpenTarget::Map(url) => {
                 opener::open(url)
             }
             OpenTarget::Player(path) => opener::open(path),
-            OpenTarget::AiApp(link) => opener::open(link.url()?),
+            OpenTarget::AiApp(link) => opener::open(link.url().map_err(|error| (error, None))?),
             OpenTarget::AiWeb { site, .. } => opener::open(site.url()),
         };
-        result.map_err(|error| format!("open failed: {error}"))
+        result.map_err(|error| {
+            let os = match &error {
+                opener::OpenError::Io(error) | opener::OpenError::Spawn { source: error, .. } => {
+                    error.raw_os_error()
+                }
+                opener::OpenError::ExitStatus { status, .. } => status.code(),
+                _ => None,
+            };
+            (format!("open failed: {error}"), os)
+        })
     }
 }
 
@@ -551,9 +560,158 @@ mod tests {
         }
         for kind in ["ai_app", "ai_web"] {
             assert_eq!(
-                failure_log(kind, "claude://claude.ai/new?q=private prompt"),
-                format!("external_open {kind} failed")
+                failure_log(kind, None).as_str(),
+                format!("external_open {kind} opened ok=false os=None")
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated URL log writer"]
+    fn url_privacy_child() {
+        let directory = std::env::var_os("MIV_URL_PRIVACY_DIR").unwrap();
+        let _lock = crate::data_dir::test_override_lock();
+        crate::data_dir::set_test_override(Some(directory.clone().into()));
+        let logs = crate::data_dir::logs_dir();
+        let writer = crate::log_writer::test_support::writer(&logs, 256, 1024 * 1024);
+        crate::log_writer::test_support::install_global(&writer);
+        let _opener = TestOpenerGuard::install(|target| match target {
+            OpenTarget::Url(url) => Err(format!("open failed {url}")),
+            OpenTarget::Player(path) => Err(format!("open failed {}", path.display())),
+            OpenTarget::AiWeb { .. } => Err("open failed".into()),
+            _ => panic!("unexpected fixture target"),
+        });
+        let _clipboard = TestClipboardGuard::install(|text, _| {
+            ClipboardImageWriteResult::Failed(text.to_owned())
+        });
+        let path = logs.join("mimageviewer.log");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let markers = [
+            "日本語 空白🙂\u{202e}2024.jpg cafe",
+            "別文字 別名🙃\u{202e}2035.jpg babe",
+        ];
+        assert_eq!(markers[0].len(), markers[1].len());
+        for (i, marker) in markers.into_iter().enumerate() {
+            // Percent-encode the fixture to pass the same HTTP validation as a real URL.
+            let url = format!(
+                "https://example.com/{}",
+                percent_encoding::utf8_percent_encode(marker, percent_encoding::NON_ALPHANUMERIC)
+            );
+            open_url(&url).unwrap();
+            spawn_open(OpenTarget::Player(logs.join(marker)), None).unwrap();
+            spawn_open(
+                OpenTarget::AiWeb {
+                    site: AiWebSite::ChatGpt,
+                    text: marker.to_owned(),
+                    clipboard_seq: EditedClipboardWriteRequest::fixture(),
+                },
+                None,
+            )
+            .unwrap();
+            loop {
+                if std::fs::read_to_string(&path).is_ok_and(|text| {
+                    text.lines()
+                        .filter(|line| line.contains("opened ok=false"))
+                        .count()
+                        == (i + 1) * 3
+                }) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "external results were not written"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert!(writer.shutdown());
+    }
+
+    #[test]
+    fn url_diagnostic_file_has_only_result_and_os_code() {
+        let directory = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "external_links::tests::url_privacy_child",
+                "--ignored",
+            ])
+            .env("MIV_URL_PRIVACY_DIR", directory.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let output =
+            std::fs::read_to_string(directory.path().join("logs/v2/mimageviewer.log")).unwrap();
+        for kind in ["url", "player", "ai_web"] {
+            let message = format!("external_open {kind} opened ok=false os=None");
+            assert_eq!(
+                output
+                    .lines()
+                    .filter(|line| line.ends_with(&message))
+                    .count(),
+                2
+            );
+        }
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.ends_with("external_open ai_web clipboard failed"))
+                .count(),
+            2
+        );
+        for marker in [
+            "日本語",
+            "空白",
+            "🙂",
+            "\u{202e}",
+            "2024.jpg",
+            "cafe",
+            "example.com",
+            "別文字",
+            "別名",
+            "🙃",
+            "2035.jpg",
+            "babe",
+        ] {
+            assert!(!output.contains(marker));
+        }
+        let perf =
+            std::fs::read_to_string(directory.path().join("logs/v2/perf_events.jsonl")).unwrap();
+        let plain_perf = crate::log_privacy_tests::without_text_numbers(&perf);
+        for marker in [
+            "日本語",
+            "空白",
+            "🙂",
+            "\u{202e}",
+            "2024.jpg",
+            "cafe",
+            "example.com",
+            "別文字",
+            "別名",
+            "🙃",
+            "2035.jpg",
+            "babe",
+        ] {
+            assert!(!plain_perf.contains(marker));
+        }
+        for kind in ["url", "player", "ai_web"] {
+            let rows = perf
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .filter(|row| {
+                    row["cat"] == "ext" && row["kind"] == "open_end" && row["target_kind"] == kind
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 2);
+            let payload = |mut row: serde_json::Value| {
+                let fields = row.as_object_mut().unwrap();
+                for key in ["t", "tid", "ms"] {
+                    fields.remove(key);
+                }
+                row
+            };
+            assert_eq!(payload(rows[0].clone()), payload(rows[1].clone()));
+            assert_eq!(rows[0]["ok"], false);
         }
     }
 

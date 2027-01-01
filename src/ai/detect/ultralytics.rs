@@ -657,20 +657,19 @@ impl UltraPerf {
 impl Drop for UltraPerf {
     fn drop(&mut self) {
         if let Some(start) = self.start {
-            crate::perf::event(
+            crate::perf_event!(
                 "ai",
                 self.event,
-                None,
-                0,
-                &[
-                    ("trace_label", self.trace_label.into()),
-                    ("format", self.format.into()),
-                    ("input_size", self.input_size.into()),
-                    ("w", self.original[0].into()),
-                    ("h", self.original[1].into()),
-                    ("count", self.count.into()),
-                    ("ms", (start.elapsed().as_secs_f64() * 1000.0).into()),
-                ],
+                seq = 0,
+                {
+                    "trace_label": self.trace_label,
+                    "format": self.format,
+                    "input_size": self.input_size,
+                    "w": self.original[0],
+                    "h": self.original[1],
+                    "count": self.count,
+                    "ms": (start.elapsed().as_secs_f64() * 1000.0),
+                },
             );
         }
     }

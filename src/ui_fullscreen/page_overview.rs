@@ -28,10 +28,10 @@ fn trace_overview_surface(
         }
     });
     if changed {
-        crate::logger::log(format!(
+        crate::log!(
             "[page-overview-demand] stage=Surface route={route:?} viewport={:?} stamp={stamp:?}",
-            ctx.viewport_id()
-        ));
+            mimageviewer_safe_log::StableId::new(ctx.viewport_id().0.value())
+        );
     }
 }
 

@@ -524,9 +524,9 @@ impl FtsMetaDb {
             version_requires_rebuild || needs_rebuild(&conn)?
         };
         if rebuild_needed {
-            crate::logger::log(format!(
+            crate::log!(
                 "fts_meta: detected old schema (index_version < {INDEX_VERSION}) — dropping `files` table for rebuild"
-            ));
+            );
         }
 
         // v5 → v6 データマイグレーション: status を Ok(0) と Failed(2) の 2 値に正規化。
@@ -562,10 +562,10 @@ impl FtsMetaDb {
                 let pending = tx.execute("UPDATE files SET status = 2 WHERE status = 1", [])?;
                 let tombstones = tx.execute("UPDATE files SET status = 2 WHERE status = 3", [])?;
                 if pending > 0 || tombstones > 0 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "fts_meta: v{user_version}→v{INDEX_VERSION} migration: \
                          pending→failed={pending} rows, tombstone→failed={tombstones} rows"
-                    ));
+                    );
                 }
             }
             tx.execute_batch(&format!("PRAGMA user_version = {INDEX_VERSION};"))?;
@@ -712,10 +712,11 @@ impl FtsMetaDb {
             return;
         }
         let before = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
-        crate::logger::log(format!(
+        crate::log!(
             "fts_meta: running housekeeping VACUUM (housekeeping {HOUSEKEEPING_VERSION}, \
-             file size {before} bytes)"
-        ));
+             file size {} bytes)",
+            mimageviewer_safe_log::RoundedBytes::new(before)
+        );
         let t = std::time::Instant::now();
         match conn.execute_batch("VACUUM;") {
             Ok(()) => {
@@ -724,23 +725,19 @@ impl FtsMetaDb {
                 if let Err(e) =
                     conn.execute_batch(&format!("PRAGMA application_id = {HOUSEKEEPING_VERSION};"))
                 {
-                    crate::logger::log(format!(
-                        "fts_meta: housekeeping marker bump failed (will retry): {e}"
-                    ));
+                    crate::log!("fts_meta: housekeeping marker bump failed (will retry): {e}");
                     return;
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "fts_meta: VACUUM done in {:?} ({} → {} bytes, reclaimed {} bytes)",
                     elapsed,
-                    before,
-                    after,
-                    before.saturating_sub(after)
-                ));
+                    mimageviewer_safe_log::RoundedBytes::new(before),
+                    mimageviewer_safe_log::RoundedBytes::new(after),
+                    mimageviewer_safe_log::RoundedBytes::new(before.saturating_sub(after))
+                );
             }
             Err(e) => {
-                crate::logger::log(format!(
-                    "fts_meta: VACUUM failed (non-fatal, will retry next launch): {e}"
-                ));
+                crate::log!("fts_meta: VACUUM failed (non-fatal, will retry next launch): {e}");
             }
         }
     }

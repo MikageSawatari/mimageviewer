@@ -173,9 +173,9 @@ impl Request {
                     !crate::thumbnail_cache_key::inventory_retains_key(&retained, key)
                 })),
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "metadata pin materialization inventory failed: {error} ({prefix})"
-                    ));
+                    );
                     catalog.record_cache_error(format!("pin materialization inventory: {error}"));
                 }
             }
@@ -223,9 +223,7 @@ impl Request {
                 webp.filter(|bytes| crate::catalog::decode_thumb_dims(bytes).is_some())
             else {
                 if catalog.contains_filename(&key).unwrap_or_else(|error| {
-                    crate::logger::log(format!(
-                        "metadata video seed existence failed: {error} ({key})"
-                    ));
+                    crate::log!("metadata video seed existence failed: {error} ({key})");
                     catalog.record_cache_error(format!("video seed existence: {error}"));
                     false
                 }) {
@@ -247,9 +245,7 @@ impl Request {
                     catalog
                         .matches_video_seed(&key, resolved.mtime, resolved.file_size, &webp, &cover)
                         .unwrap_or_else(|error| {
-                            crate::logger::log(format!(
-                                "metadata video seed lookup failed: {error} ({key})"
-                            ));
+                            crate::log!("metadata video seed lookup failed: {error} ({key})");
                             catalog.record_cache_error(format!("video seed lookup: {error}"));
                             false
                         })
@@ -282,15 +278,13 @@ impl Request {
                 map.extend(seeds);
             }
             Err(error) => {
-                crate::logger::log(format!("metadata pin materialization failed: {error}"));
+                crate::log!("metadata pin materialization failed: {error}");
                 // Keep the existing seed failure contract: changed video bytes must never
                 // reload an old frame under the unchanged key. This is cleanup, not a seed
                 // retry; each purge checks cancellation inside the catalog writer boundary.
                 for (key, _) in seeds {
                     if !catalog.contains_filename(&key).unwrap_or_else(|error| {
-                        crate::logger::log(format!(
-                            "metadata video seed existence failed: {error} ({key})"
-                        ));
+                        crate::log!("metadata video seed existence failed: {error} ({key})");
                         catalog.record_cache_error(format!("video seed existence: {error}"));
                         false
                     }) {
@@ -305,9 +299,9 @@ impl Request {
                         Ok(true) => {
                             map.remove(&key);
                         }
-                        Err(error) => crate::logger::log(format!(
-                            "metadata video seed purge failed: {error} ({key})"
-                        )),
+                        Err(error) => {
+                            crate::log!("metadata video seed purge failed: {error} ({key})")
+                        }
                     }
                 }
             }

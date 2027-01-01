@@ -1037,19 +1037,15 @@ fn collect_folder_listing_metadata_facts_with_open(
                 (Vec::new(), true)
             }
         };
-        crate::perf::event(
+        crate::perf_event!(
             "folder_scan",
             "duration_facts",
-            None,
-            0,
-            &[
-                ("rows", serde_json::Value::from(rows.len())),
-                (
-                    "ms",
-                    serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("failed", serde_json::Value::from(failed)),
-            ],
+            seq = 0,
+            {
+                "rows": rows.len(),
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "failed": failed,
+            },
         );
         scan.duration_facts = Some(FolderDurationFacts {
             rows: rows
@@ -1074,22 +1070,15 @@ fn collect_folder_listing_metadata_facts_with_open(
                 (Default::default(), true)
             }
         };
-        crate::perf::event(
+        crate::perf_event!(
             "listing",
             "page_count_facts",
-            None,
-            0,
-            &[
-                (
-                    "rows",
-                    serde_json::Value::from(containers.len() + pdfs.len()),
-                ),
-                (
-                    "ms",
-                    serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("failed", serde_json::Value::from(failed)),
-            ],
+            seq = 0,
+            {
+                "rows": containers.len() + pdfs.len(),
+                "ms": started.elapsed().as_secs_f64() * 1000.0,
+                "failed": failed,
+            },
         );
         scan.page_count_facts = Some(FolderPageCountFacts {
             fingerprint,

@@ -589,7 +589,7 @@ impl PrepareWorker {
             deliver,
             Box::new(move |job| {
                 if let Err(error) = super::image_history::save(job) {
-                    crate::logger::log(format!("[RefBoard] Image history save failed: {error}"));
+                    crate::log!("[RefBoard] Image history save failed: {error}");
                     history_failed(error);
                 }
             }),
@@ -607,7 +607,7 @@ impl PrepareWorker {
             deliver,
             Box::new(|job| {
                 if let Err(error) = super::image_history::save(job) {
-                    crate::logger::log(format!("[RefBoard] Image history save failed: {error}"));
+                    crate::log!("[RefBoard] Image history save failed: {error}");
                 }
             }),
         )

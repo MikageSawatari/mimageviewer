@@ -124,9 +124,7 @@ impl TileThumbnailWorker {
                 // tile overlay が unfinished 状態のまま 80ms ごとに repaint を要求し続ける
                 // (= 永久再描画ループ)。finished=true でループを終わらせ、ログで原因を残す。
                 // state は空のまま (= 全 slot None) で「タイル無し」表示になる。
-                crate::logger::log(format!(
-                    "[tile thumbnails] worker spawn failed: {e} — overlay will stay empty"
-                ));
+                crate::log!("[tile thumbnails] worker spawn failed: {e} — overlay will stay empty");
                 finished.store(true, Ordering::Release);
                 None
             }
@@ -296,7 +294,7 @@ fn run_worker(
     }
 
     if let Err(e) = ffmpeg::init() {
-        crate::logger::log(format!("{log_label}: ffmpeg init failed: {e}"));
+        crate::log!("{log_label}: ffmpeg init failed: {e}");
         return;
     }
     // 全スロット既にキャッシュから埋まっているなら ffmpeg open 自体スキップ。
@@ -326,7 +324,7 @@ fn run_worker(
                 decoder = match TileThumbnailDecoder::open(&path, max_w, max_h, use_hw, log_label) {
                     Ok(decoder) => Some(decoder),
                     Err(e) => {
-                        crate::logger::log(format!("{log_label}: decoder open failed: {e}"));
+                        crate::log!("{log_label}: decoder open failed: {e}");
                         return;
                     }
                 };
@@ -343,15 +341,13 @@ fn run_worker(
                         .as_ref()
                         .is_some_and(TileThumbnailDecoder::hw_decode_active) =>
                 {
-                    crate::logger::log(format!(
-                        "{log_label}: HW decode failed; retrying with SW: {e}"
-                    ));
+                    crate::log!("{log_label}: HW decode failed; retrying with SW: {e}");
                     hw_decode_failed = true;
                     decoder = None;
                     continue;
                 }
                 Err(e) => {
-                    crate::logger::log(format!("{log_label}: decode failed: {e}"));
+                    crate::log!("{log_label}: decode failed: {e}");
                     break None;
                 }
             }
@@ -386,7 +382,7 @@ fn run_worker(
                 ),
             };
             if let Err(e) = store_result {
-                crate::logger::log(format!("{log_label}: cache store failed: {e}"));
+                crate::log!("{log_label}: cache store failed: {e}");
             }
         }
 
@@ -469,15 +465,15 @@ impl TileThumbnailDecoder {
         } else {
             (dst_w, dst_h)
         };
-        crate::logger::log(format!(
-            "{log_label}: decoder ready codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{} orientation={:?}",
-            codec_id.name(),
-            decoder.decoder_name(),
-            if decoder.hw_decode_active() {
+        crate::log!(
+            "{log_label}: decoder ready codec={} decoder={} decode_path={} d3d11va_supported={} d3d11va_config={} src_size={}x{} scale_size={}x{} display_size={}x{}",
+            mimageviewer_safe_log::FfmpegCodecName::from_id(codec_id),
+            decoder.decoder_log_name(),
+            crate::video::decoder::decode_path_log(if decoder.hw_decode_active() {
                 "hw_d3d11va"
             } else {
                 "sw"
-            },
+            }),
             decoder.d3d11va_supported(),
             decoder.d3d11va_config(),
             src_w,
@@ -486,8 +482,7 @@ impl TileThumbnailDecoder {
             scaled_h,
             dst_w,
             dst_h,
-            orientation,
-        ));
+        );
 
         Ok(Self {
             input,
@@ -621,10 +616,14 @@ impl TileThumbnailDecoder {
         // **最初の frame を取った後の `frame.format()` で scaler を lazy 構築** する。
         let cur_src_fmt = frame_for_scaler.format();
         if self.scaler.is_none() || self.scaler_src_fmt != Some(cur_src_fmt) {
-            crate::logger::log(format!(
-                "{log_label}: -> ScaleContext::get src_fmt={cur_src_fmt:?} src_size={}x{} dst_size={}x{}",
-                self.src_w, self.src_h, self.scaled_w, self.scaled_h
-            ));
+            crate::log!(
+                "{log_label}: -> ScaleContext::get src_fmt={} src_size={}x{} dst_size={}x{}",
+                crate::video::decoder::pixel_format_perf_value(cur_src_fmt.into()),
+                self.src_w,
+                self.src_h,
+                self.scaled_w,
+                self.scaled_h
+            );
             let scaler = ScaleContext::get(
                 cur_src_fmt,
                 self.src_w,
@@ -637,7 +636,7 @@ impl TileThumbnailDecoder {
             .map_err(|e| format!("sws_scale init failed: {e}"))?;
             self.scaler = Some(scaler);
             self.scaler_src_fmt = Some(cur_src_fmt);
-            crate::logger::log(format!("{log_label}: <- ScaleContext::get ok"));
+            crate::log!("{log_label}: <- ScaleContext::get ok");
         }
         let scaler_ref = self.scaler.as_mut().expect("scaler initialized above");
         let mut rgba = Video::empty();

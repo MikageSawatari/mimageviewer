@@ -45,13 +45,13 @@ fn restore_tray_window(
                     }
                     return;
                 }
-                Err(error) => crate::logger::log(format!(
-                    "{reason}: initial maximized placement failed: {error:?}"
-                )),
+                Err(error) => {
+                    crate::log!("{reason}: initial maximized placement failed: {error:?}")
+                }
             }
         }
         Some(TrayPlacement::MaximizeOnShow | TrayPlacement::MaximizedOnShow) => {}
-        None => crate::logger::log(format!("{reason}: hidden window has no saved placement")),
+        None => crate::log!("{reason}: hidden window has no saved placement"),
     }
     // A missing/failed placement, or a nonactivating first restore, takes the
     // ordinary show path. App retains its deferred startup maximize request.
@@ -229,7 +229,7 @@ pub(crate) fn minimize_main_without_activation(hwnd_raw: isize, reason: &'static
             reason,
         );
         if !IsIconic(hwnd).as_bool() {
-            crate::logger::log(format!("{reason}: SW_SHOWMINNOACTIVE failed"));
+            crate::log!("{reason}: SW_SHOWMINNOACTIVE failed");
         }
     }
     #[cfg(not(windows))]
@@ -325,7 +325,7 @@ impl MainWindowRestoreActivity {
                 );
             },
             MainRestoreAction::KeepMinimized => {
-                crate::logger::log(format!("{reason}: preserving minimized main window"));
+                crate::log!("{reason}: preserving minimized main window");
             }
             MainRestoreAction::KeepVisible => {}
         }
@@ -339,12 +339,12 @@ impl MainWindowRestoreActivity {
                 )
             };
         if !foregrounded {
-            crate::logger::log(format!("{reason}: SetForegroundWindow failed"));
+            crate::log!("{reason}: SetForegroundWindow failed");
         }
         if was_hidden
             && let Err(error) = unsafe { PostMessageW(Some(hwnd), WM_PAINT, WPARAM(0), LPARAM(0)) }
         {
-            crate::logger::log(format!("{reason}: restore WM_PAINT post failed: {error:?}"));
+            crate::log!("{reason}: restore WM_PAINT post failed: {error:?}");
         }
         ctx.request_repaint();
         state

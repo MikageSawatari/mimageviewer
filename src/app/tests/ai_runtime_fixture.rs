@@ -438,7 +438,7 @@ fn app_test_constructors_require_explicit_ai_runtime_fixture() {
     let exemptions = [
         (
             "src/app/tests.rs",
-            "let app = App::new_from_settings(settings);",
+            "let app = App::new_from_settings_with_load_meta(settings, load_meta);",
             "settings-reload helper applies the mandatory fixture policy immediately",
         ),
         (

@@ -20,15 +20,13 @@ impl CompositionPerf {
 impl Drop for CompositionPerf {
     fn drop(&mut self) {
         if let Some(started) = self.started {
-            crate::perf::event(
+            crate::perf_event!(
                 "book_composition",
                 self.kind,
-                None,
-                0,
-                &[(
-                    "elapsed_ms",
-                    started.elapsed().as_secs_f64().mul_add(1000.0, 0.0).into(),
-                )],
+                seq = 0,
+                {
+                    "elapsed_ms": started.elapsed().as_secs_f64().mul_add(1000.0, 0.0),
+                },
             );
         }
     }
@@ -56,19 +54,18 @@ impl CompositionTrace {
     }
     pub(crate) fn event(&self, kind: &str, key: impl FnOnce() -> String) {
         if let Some((started, id)) = self.stamp {
-            crate::perf::event(
-                "book_composition",
-                kind,
-                Some(&key()),
-                0,
-                &[
-                    ("trace_id", id.into()),
-                    (
-                        "elapsed_ms",
-                        (started.elapsed().as_secs_f64() * 1000.0).into(),
-                    ),
-                ],
-            );
+            {
+                let key = key();
+                let fields = crate::perf_fields!(    "trace_id": id,
+    "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0));
+                crate::perf_event!(
+                    "book_composition",
+                    kind,
+                    optional_key = Some(&key),
+                    seq = 0,
+                    fields
+                )
+            };
         }
     }
 }
@@ -152,16 +149,15 @@ pub(crate) struct CandidateCorrelation {
 impl CandidateCorrelation {
     pub(crate) fn perf_event(&self, kind: &str) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "book_composition",
                 kind,
-                None,
-                0,
-                &[
-                    ("context_id", self.context_id.into()),
-                    ("request_id", self.request_id.into()),
-                    ("items_generation", self.items_generation.into()),
-                ],
+                seq = 0,
+                {
+                    "context_id": self.context_id,
+                    "request_id": self.request_id,
+                    "items_generation": self.items_generation,
+                },
             );
         }
     }
@@ -860,9 +856,9 @@ impl CompositionOutputCheck {
         match resolver.permission(&snapshot, &self.candidate, || self.service.snapshot()) {
             Ok(value) => Ok(value),
             Err(CandidatePermissionError::UnsupportedSource(reason)) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "composition output: unsupported source, preserving ordinary output: {reason}"
-                ));
+                );
                 Ok(true)
             }
             Err(CandidatePermissionError::Unavailable(reason)) => Err(reason),

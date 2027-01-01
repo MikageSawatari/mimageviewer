@@ -157,8 +157,8 @@ impl App {
                         self.ref_board_service.clone(),
                     );
                     if self.tray_controller.is_none() {
-                        crate::logger::log(
-                            "tray: controller start returned None (non-Windows or spawn failed)",
+                        crate::log!(
+                            "tray: controller start returned None (non-Windows or spawn failed)"
                         );
                     } else {
                         // checkmark は設定値 (pause_indexer_while_minimized) を反映する
@@ -171,7 +171,7 @@ impl App {
                 }
             }
             (false, Some(controller)) if controller.wants_icon() => {
-                self.restore_main_when_tray_unavailable(ctx, "tray disabled");
+                self.restore_main_when_tray_unavailable(ctx, "tray_disabled");
                 self.tray_controller
                     .as_ref()
                     .unwrap()
@@ -208,12 +208,15 @@ impl App {
                 crate::set_ui_heartbeat_suspended(
                     !self.window_visible && !keep_heartbeat_alive,
                     if !self.window_visible && keep_heartbeat_alive {
-                        "App::update heartbeat kept alive for active hidden viewer session"
-                            .to_string()
+                        crate::safe_format!(
+                            "App::update heartbeat kept alive for active hidden viewer session"
+                        )
                     } else if self.window_visible {
-                        "App::update heartbeat follows visible window".to_string()
+                        crate::safe_format!("App::update heartbeat follows visible window")
                     } else {
-                        "App::update heartbeat suspended for idle tray residency".to_string()
+                        crate::safe_format!(
+                            "App::update heartbeat suspended for idle tray residency"
+                        )
                     },
                 );
             }
@@ -272,9 +275,7 @@ impl App {
         }
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::CancelClose);
         if let Some(owner) = modal_owner {
-            crate::logger::log(format!(
-                "[tray] kept main window visible for modal owner={owner}"
-            ));
+            crate::log!("[tray] kept main window visible for modal owner={owner}");
             return false;
         }
         #[cfg(all(windows, feature = "test-script"))]
@@ -352,11 +353,12 @@ impl App {
         crate::set_ui_heartbeat_suspended(
             !keep_heartbeat_alive,
             if keep_heartbeat_alive {
-                "App::update heartbeat kept alive for active viewer session while hidden to tray"
+                crate::safe_format!(
+                    "App::update heartbeat kept alive for active viewer session while hidden to tray"
+                )
             } else {
-                "App::update heartbeat suspended for idle tray residency"
-            }
-            .to_string(),
+                crate::safe_format!("App::update heartbeat suspended for idle tray residency")
+            },
         );
 
         if hide_window {
@@ -386,7 +388,7 @@ impl App {
                     ))
                     .as_bool()
                     {
-                        crate::logger::log("tray: SW_HIDE failed; main window remains visible");
+                        crate::log!("tray: SW_HIDE failed; main window remains visible");
                     }
                 }
             }
@@ -419,10 +421,10 @@ impl App {
             self.persist_window_state_and_flush(crate::app::PersistScope::ProcessKeepsRunning);
         }
         if hide_window {
-            crate::logger::log(format!(
+            crate::log!(
                 "tray: window hidden to tray (Win32 SW_HIDE, placement saved); \
                  retained_viewports={retained_viewports} routed_presenters={routed_presenters}"
-            ));
+            );
         }
     }
 
@@ -467,7 +469,7 @@ impl App {
         self.sync_idle_prepare_reasons();
         crate::set_ui_heartbeat_suspended(
             false,
-            "App::update heartbeat resumed after tray restore".to_string(),
+            crate::safe_format!("App::update heartbeat resumed after tray restore"),
         );
         if let Some(mgr) = self.indexer_init.as_ref() {
             mgr.set_io_throttled(false);
@@ -486,10 +488,10 @@ impl App {
         if policy.requests_focus() {
             self.restore_media_surface_after_tray(ctx);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "tray: App state synced after restore; \
              restored_viewports={restored_viewports} routed_presenters={restored_presenters}"
-        ));
+        );
     }
 
     /// Apply the media half of the tray transition without changing playback transport.
@@ -541,21 +543,25 @@ impl App {
             native_video_pending,
             self.viewer_session_is_detached_or_switching(),
         ) {
-            crate::logger::log(format!(
+            crate::log!(
                 "tray: closing fullscreen/media session before residency \
                  fullscreen={:?} fs_video={} native_pending={}",
-                self.fullscreen_idx, fs_cache_has_video, native_video_pending
-            ));
+                self.fullscreen_idx,
+                fs_cache_has_video,
+                native_video_pending
+            );
             self.close_main_still_fullscreen_for_tray();
         } else if fs_cache_has_video
             || native_video_pending
             || self.viewer_session_is_detached_or_switching()
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "tray: keeping media/detached session during residency \
                  fullscreen={:?} fs_video={} native_pending={}",
-                self.fullscreen_idx, fs_cache_has_video, native_video_pending
-            ));
+                self.fullscreen_idx,
+                fs_cache_has_video,
+                native_video_pending
+            );
         }
     }
 
@@ -595,12 +601,12 @@ impl App {
                     device.release_unused(crate::video::gpu_renderer::ReleaseReason::Tray);
                 })
             {
-                crate::logger::log(format!("[video] tray release thread spawn failed: {error}"));
+                crate::log!("[video] tray release thread spawn failed: {error}");
             }
         }
         if keep_detached_viewer_alive {
-            crate::logger::log(
-                "tray: skipped active viewer GPU/cache release for detached viewer session",
+            crate::log!(
+                "tray: skipped active viewer GPU/cache release for detached viewer session"
             );
             return;
         }
@@ -619,9 +625,9 @@ impl App {
             self.fs_cache.retain(|_, entry| {
                 matches!(entry, crate::fs_animation::FsCacheEntry::Video { .. })
             });
-            crate::logger::log(format!(
+            crate::log!(
                 "tray: retained {active_media_entries} active media player(s) while releasing GPU caches"
-            ));
+            );
         }
         self.ai_upscale_cache.clear();
         self.adjustment_cache.clear();
@@ -772,7 +778,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|controller| !controller.is_available())
         {
-            self.restore_main_when_tray_unavailable(ctx, "tray registration failed");
+            self.restore_main_when_tray_unavailable(ctx, "tray_registration_failed");
         }
         // イベント drop を考慮し、必ず atomic から最新状態を reconcile する (Codex P3)。
         self.reconcile_pause_state();

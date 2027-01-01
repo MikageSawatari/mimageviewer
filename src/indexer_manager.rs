@@ -114,7 +114,8 @@ pub struct StartupDiag {
 ///
 /// `IndexerManager::new` 内部で各 sub-step の前に呼ばれる。
 /// `None` を渡せば従来の挙動。`Some` の場合は文字列を Mutex に書き込む。
-pub type StartupProgressHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+pub type StartupProgressHook =
+    std::sync::Arc<dyn Fn(mimageviewer_safe_log::SafeText) + Send + Sync>;
 
 /// App の既存 startup completion channel に載せる typed outcome。状態を App field に
 /// 重複保持せず、store initialization failure の user message を poll owner が 1 回だけ通知する。
@@ -142,13 +143,13 @@ fn open_stores_with_rebuild_sync(
         let result = crate::ai_caption_db::CaptionDb::open_existing_for_write(&caption_path)
             .and_then(|db| db.normalize_saved_captions_once());
         match result {
-            Ok(changed) if changed != 0 => crate::logger::log(format!(
-                "ai_caption: startup repetition cleanup updated {changed} rows"
-            )),
+            Ok(changed) if changed != 0 => {
+                crate::log!("ai_caption: startup repetition cleanup updated {changed} rows")
+            }
             Ok(_) => {}
-            Err(error) => crate::logger::log(format!(
+            Err(error) => crate::log!(
                 "ai_caption: startup repetition cleanup failed; retry next startup: {error}"
-            )),
+            ),
         }
     }
     open_stores_with_rebuild_sync_using(data_dir, log_tag, progress, |path| {
@@ -179,7 +180,9 @@ fn open_stores_with_rebuild_sync_using_probe(
     probe_fts: impl FnOnce(&std::path::Path) -> tantivy::Result<crate::fts_index::FtsIndexProbe>,
 ) -> Result<(Arc<FtsMetaDb>, Arc<FtsIndex>), StoreOpenFailure> {
     if let Some(p) = progress {
-        p("アイテム索引データベースを開いています…");
+        p(crate::safe_format!(
+            "アイテム索引データベースを開いています…"
+        ));
     }
     let meta_path = data_dir.join("fts_meta.db");
     let fts_dir = data_dir.join("fts_index");
@@ -195,7 +198,7 @@ fn open_stores_with_rebuild_sync_using_probe(
         Ok(db) => db,
         Err(e) => {
             meta_open.finish(Outcome::Error);
-            crate::logger::log(format!("{log_tag}: FtsMetaDb open failed: {e}"));
+            crate::log!("{log_tag}: FtsMetaDb open failed: {e}");
             return Err(StoreOpenFailure::Unavailable);
         }
     };
@@ -206,16 +209,14 @@ fn open_stores_with_rebuild_sync_using_probe(
         Ok(pending) => pending,
         Err(e) => {
             rebuild_read.finish(Outcome::Error);
-            crate::logger::log(format!(
-                "{log_tag}: read Tantivy rebuild marker failed: {e}"
-            ));
+            crate::log!("{log_tag}: read Tantivy rebuild marker failed: {e}");
             return Err(StoreOpenFailure::Unavailable);
         }
     };
     rebuild_read.finish(Outcome::Ok);
     if !rebuild_pending {
         if let Some(p) = progress {
-            p("全文検索インデックスを開いています…");
+            p(crate::safe_format!("全文検索インデックスを開いています…"));
         }
     }
     let t_fts_open = std::time::Instant::now();
@@ -227,9 +228,7 @@ fn open_stores_with_rebuild_sync_using_probe(
             Ok(crate::fts_index::FtsIndexProbe::Compatible(index)) => Some(index),
             Ok(crate::fts_index::FtsIndexProbe::RebuildRequired) => None,
             Err(error) => {
-                crate::logger::log(format!(
-                    "{log_tag}: non-destructive FtsIndex probe failed: {error}"
-                ));
+                crate::log!("{log_tag}: non-destructive FtsIndex probe failed: {error}");
                 return Err(StoreOpenFailure::Unavailable);
             }
         }
@@ -247,42 +246,44 @@ fn open_stores_with_rebuild_sync_using_probe(
             Outcome::Error
         });
         if let Err(error) = reset_result {
-            crate::logger::log(format!(
+            crate::log!(
                 "{log_tag}: prepare Tantivy rebuild failed before destructive work: {error}"
-            ));
+            );
             return Err(StoreOpenFailure::RebuildDeferred);
         }
         if let Some(p) = progress {
-            p("索引を作り直しています…");
+            p(crate::safe_format!("索引を作り直しています…"));
         }
-        crate::logger::log(format!(
+        crate::log!(
             "{log_tag}: inventory reset and durable pending committed → wiping Tantivy index dir {}",
             fts_dir.display()
-        ));
+        );
         let t_wipe = std::time::Instant::now();
         let wipe = span(Lane::Indexer, Stage::IndexerOldIndexWipe);
         if let Err(e) = remove_fts_dir(&fts_dir) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 wipe.finish(Outcome::Error);
-                crate::logger::log(format!(
+                crate::log!(
                     "{log_tag}: wipe fts_index failed for {}: {e}; old index will not be opened, rebuild remains pending",
                     fts_dir.display()
-                ));
+                );
                 return Err(StoreOpenFailure::RebuildDeferred);
             }
         }
         wipe.finish(Outcome::Ok);
         crate::perf::emit_ms("startup", "fts_index_wipe", 0, t_wipe);
         if let Some(p) = progress {
-            p("全文検索インデックスを作り直しています…");
+            p(crate::safe_format!(
+                "全文検索インデックスを作り直しています…"
+            ));
         }
         let t_create = std::time::Instant::now();
         let index = match FtsIndex::create_at(&fts_dir) {
             Ok(index) => Arc::new(index),
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "{log_tag}: FtsIndex create/open failed: {error}; rebuild remains pending"
-                ));
+                );
                 return Err(StoreOpenFailure::RebuildDeferred);
             }
         };
@@ -294,9 +295,9 @@ fn open_stores_with_rebuild_sync_using_probe(
         let complete = span(Lane::Indexer, Stage::IndexerRebuildComplete);
         if let Err(e) = meta_db.complete_tantivy_rebuild() {
             complete.finish(Outcome::Error);
-            crate::logger::log(format!(
+            crate::log!(
                 "{log_tag}: clear Tantivy rebuild marker failed: {e}; rebuild remains pending"
-            ));
+            );
             return Err(StoreOpenFailure::RebuildDeferred);
         }
         complete.finish(Outcome::Ok);
@@ -455,22 +456,22 @@ impl IndexerManager {
         // IndexWriter は dispatcher に owner として渡す (Tantivy は 1 Index 1 writer 制約)。
         // dispatcher が常駐スレッドで処理するので、reconciliation も submit ベースで行う。
         if let Some(p) = progress.as_ref() {
-            p("インデックスライターを初期化中…");
+            p(crate::safe_format!("インデックスライターを初期化中…"));
         }
         let t_writer = std::time::Instant::now();
         let raw_writer = match fts.writer() {
             Ok(w) => w,
             Err(e) => {
-                crate::logger::log(format!("IndexerManager: writer init failed: {e}"));
+                crate::log!("IndexerManager: writer init failed: {e}");
                 return None;
             }
         };
         crate::perf::emit_ms("startup", "fts_writer_init", 0, t_writer);
         let permits = speed.io_permits().max(1); // 0 は GlobalIoSemaphore で panic するので防御
-        crate::logger::log(format!(
+        crate::log!(
             "IndexerManager: speed profile = {:?} → io_permits = {permits}",
             speed
-        ));
+        );
         let io_sem = shared_io_sem.unwrap_or_else(|| Arc::new(GlobalIoSemaphore::new(permits)));
 
         let dispatcher = span(Lane::Indexer, Stage::IndexerDispatcher);
@@ -485,7 +486,7 @@ impl IndexerManager {
         // supervisor が走る前に status != ok の残留行を整理する。dispatcher 経由で
         // Interactive 優先度で submit する (起動直後で他ジョブはほぼ無い)。
         if let Some(p) = progress.as_ref() {
-            p("アイテム索引を整理中…");
+            p(crate::safe_format!("アイテム索引を整理中…"));
         }
         let derived_text_epoch = Arc::new(AtomicU64::new(0));
         let runtime_spawn = span(Lane::Indexer, Stage::IndexerMetadataSpawn);
@@ -787,7 +788,7 @@ fn spawn_reconciliation(
                 Err(e) => Err(format!("fts writer init: {e}")),
             };
             if let Err(e) = result {
-                crate::logger::log(format!("reconciliation: failed: {e}"));
+                crate::log!("reconciliation: failed: {e}");
             }
             done_flag.store(false, Ordering::SeqCst);
         })
@@ -844,10 +845,10 @@ pub(crate) fn run_reconciliation_via_dispatcher(
             })?;
         report.failed_cleaned = deletes_for_sqlite.len();
     }
-    crate::logger::log(format!(
+    crate::log!(
         "reconciliation done: failed cleaned = {}",
         report.failed_cleaned
-    ));
+    );
     Ok(report)
 }
 
@@ -873,16 +874,16 @@ fn run_reconciliation(
         for (path, _status) in not_ok {
             crate::fts_index::delete_doc(writer, fields, &path);
             if let Err(e) = meta_db.delete_paths(&[path.clone()]) {
-                crate::logger::log(format!("reconciliation: delete_paths {path} failed: {e}"));
+                crate::log!("reconciliation: delete_paths {path} failed: {e}");
             }
             report.failed_cleaned += 1;
         }
     }
     writer.commit().map_err(|e| format!("writer.commit: {e}"))?;
-    crate::logger::log(format!(
+    crate::log!(
         "reconciliation done: failed cleaned = {}",
         report.failed_cleaned
-    ));
+    );
     Ok(report)
 }
 

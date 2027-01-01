@@ -153,7 +153,7 @@ impl App {
     }
 
     fn transcript_deletion_failed(&mut self, error: String) {
-        crate::logger::log(format!("[ASR] transcript deletion: {error}"));
+        crate::log!("[ASR] transcript deletion: {error}");
         self.show_feedback_result(
             "文字起こしを削除できませんでした".into(),
             FeedbackKind::Error,

@@ -108,6 +108,7 @@ wgpu = [
     "egui-wgpu/default",
 ]
 wgpu_no_default_features = [
+    "dep:mimageviewer-safe-log",
     "dep:wgpu",
     "dep:egui-wgpu",
     "dep:pollster",
@@ -125,6 +126,10 @@ x11 = [
 [lib]
 name = "eframe"
 path = "src/lib.rs"
+
+[dependencies.mimageviewer-safe-log]
+path = "../../crates/safe-log"
+optional = true
 
 [dependencies.ahash]
 version = "0.8.12"

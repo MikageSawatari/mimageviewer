@@ -128,7 +128,7 @@ pub(crate) fn record_pending_disposition(
     frame: Option<u64>,
     pass: Option<usize>,
     entry: &'static std::panic::Location<'static>,
-    proof: Option<serde_json::Value>,
+    proof: Option<mimageviewer_safe_log::SafeFields>,
 ) {
     let Some(input) = pending.state.edit_input() else {
         return;
@@ -157,39 +157,129 @@ pub(crate) fn record_pending_disposition(
         reason,
     };
     if crate::perf::is_enabled() {
-        crate::perf::event(
+        let reason_text = match reason {
+            PreparedEditDisposition::Cancelled(cancel) => {
+                let (nested, word) = match cancel {
+                    PreparedEditCancel::Rejected(reason) => (
+                        Some("Rejected"),
+                        match reason {
+                            PreparedEditReject::Cancelled => "Cancelled",
+                            PreparedEditReject::ItemsGeneration => "ItemsGeneration",
+                            PreparedEditReject::ItemIdentity => "ItemIdentity",
+                            PreparedEditReject::EditGeneration => "EditGeneration",
+                            PreparedEditReject::CompositeKey => "CompositeKey",
+                            PreparedEditReject::Context => "Context",
+                            PreparedEditReject::PageIdentity => "PageIdentity",
+                            PreparedEditReject::Params => "Params",
+                            PreparedEditReject::ProducerConflict => "ProducerConflict",
+                            PreparedEditReject::LayersChanged => "LayersChanged",
+                            PreparedEditReject::NormalizationRequired => "NormalizationRequired",
+                            PreparedEditReject::FinalBaseChanged => "FinalBaseChanged",
+                            PreparedEditReject::SourceMissing => "SourceMissing",
+                            PreparedEditReject::SourceArcChanged => "SourceArcChanged",
+                        },
+                    ),
+                    PreparedEditCancel::EditingEntry => (None, "EditingEntry"),
+                    PreparedEditCancel::DisplayComputing => (None, "DisplayComputing"),
+                    PreparedEditCancel::DemandObsolete => (None, "DemandObsolete"),
+                    PreparedEditCancel::KeepSetEviction => (None, "KeepSetEviction"),
+                    PreparedEditCancel::Pressure => (None, "Pressure"),
+                    PreparedEditCancel::NextPriority => (None, "NextPriority"),
+                    PreparedEditCancel::FullResolutionDeferred => (None, "FullResolutionDeferred"),
+                    PreparedEditCancel::PipelineInvalidation(reason) => (
+                        Some("PipelineInvalidation"),
+                        match reason {
+                            FinalPipelineInvalidation::CreativeLutLoaded => "CreativeLutLoaded",
+                            FinalPipelineInvalidation::CreativeLutSettingsChanged => {
+                                "CreativeLutSettingsChanged"
+                            }
+                            FinalPipelineInvalidation::ItemsChanged => "ItemsChanged",
+                            FinalPipelineInvalidation::PageEditsReplaced => "PageEditsReplaced",
+                            FinalPipelineInvalidation::VirtualPagesReprepared => {
+                                "VirtualPagesReprepared"
+                            }
+                            FinalPipelineInvalidation::EraseGenerationChanged => {
+                                "EraseGenerationChanged"
+                            }
+                            FinalPipelineInvalidation::ConcealGenerationChanged => {
+                                "ConcealGenerationChanged"
+                            }
+                            FinalPipelineInvalidation::EditStagesChanged => "EditStagesChanged",
+                            FinalPipelineInvalidation::AdjustmentChanged => "AdjustmentChanged",
+                            FinalPipelineInvalidation::AiGenerationChanged => "AiGenerationChanged",
+                            FinalPipelineInvalidation::FinalAiCompleted => "FinalAiCompleted",
+                            FinalPipelineInvalidation::DisplayEffectReplaced => {
+                                "DisplayEffectReplaced"
+                            }
+                            FinalPipelineInvalidation::AcceptedAdjustment => "AcceptedAdjustment",
+                            FinalPipelineInvalidation::SessionClosed => "SessionClosed",
+                        },
+                    ),
+                    PreparedEditCancel::RequestSuperseded => (None, "RequestSuperseded"),
+                    PreparedEditCancel::WorkerDisconnected => (None, "WorkerDisconnected"),
+                    PreparedEditCancel::WorkerFailed => (None, "WorkerFailed"),
+                    PreparedEditCancel::SessionRetired => (None, "SessionRetired"),
+                };
+                match nested {
+                    Some(nested) => crate::safe_format!("Cancelled({nested}({word}))"),
+                    None => crate::safe_format!("Cancelled({word})"),
+                }
+            }
+            PreparedEditDisposition::ComicExcluded(exclusion) => {
+                let word = match exclusion {
+                    ComicExclusion::Generation => "Generation",
+                    ComicExclusion::DocumentChanged => "DocumentChanged",
+                    ComicExclusion::FontSetChanged => "FontSetChanged",
+                    ComicExclusion::FontKeysChanged => "FontKeysChanged",
+                };
+                crate::safe_format!("ComicExcluded({word})")
+            }
+        };
+        let edit_key = crate::perf_fields!(
+            "item_id": key.edit_key.item_id.serial(),
+            "items_generation": key.edit_key.items_generation,
+            "idx": key.edit_key.idx,
+            "source_gen": key.edit_key.source_gen,
+            "erase_mask_gen": key.edit_key.erase_mask_gen,
+            "local_gen": key.edit_key.local_gen,
+            "conceal_mask_gen": key.edit_key.conceal_mask_gen,
+            "conceal_gen": key.edit_key.conceal_gen,
+        )
+        .into_safe_value();
+        let mut composite_key = crate::perf_fields!(
+            "params_hash": mimageviewer_safe_log::StableId::new(key.params_hash),
+            "bg": key.bg,
+        );
+        composite_key.insert("edit_key", edit_key.clone());
+        let mut fields = crate::perf_fields!(
+            "request_id": event.request_id,
+            "context": event.context,
+            "idx": key.edit_key.idx,
+            "params_hash": mimageviewer_safe_log::StableId::new(key.params_hash),
+            "state": event.state,
+            "frame": frame,
+            "pass": pass,
+            "entry": crate::safe_format!("{}:{}", entry.file().rsplit(['/', '\\']).next().unwrap_or("unknown"), entry.line()),
+            "disposition": match reason {
+                PreparedEditDisposition::Cancelled(_) => "cancelled",
+                PreparedEditDisposition::ComicExcluded(_) => "comic_excluded",
+            },
+            "reason": reason_text,
+        );
+        fields.insert("edit_key", edit_key);
+        fields.insert("composite_key", composite_key.into_safe_value());
+        fields.insert(
+            "proof",
+            proof.map_or_else(
+                || crate::perf_value!(None::<u64>),
+                mimageviewer_safe_log::SafeFields::into_safe_value,
+            ),
+        );
+        crate::perf_event!(
             "fs",
             "prepared_edit_disposition",
-            Some(&input.page_key),
-            0,
-            &[
-                ("request_id", event.request_id.into()),
-                ("context", event.context.into()),
-                ("idx", key.edit_key.idx.into()),
-                ("edit_key", format!("{:?}", key.edit_key).into()),
-                ("composite_key", format!("{key:?}").into()),
-                ("params_hash", key.params_hash.into()),
-                ("state", event.state.into()),
-                (
-                    "frame",
-                    frame.map(serde_json::Value::from).unwrap_or_default(),
-                ),
-                (
-                    "pass",
-                    pass.map(serde_json::Value::from).unwrap_or_default(),
-                ),
-                ("entry", format!("{}:{}", entry.file(), entry.line()).into()),
-                (
-                    "disposition",
-                    match reason {
-                        PreparedEditDisposition::Cancelled(_) => "cancelled",
-                        PreparedEditDisposition::ComicExcluded(_) => "comic_excluded",
-                    }
-                    .into(),
-                ),
-                ("reason", format!("{reason:?}").into()),
-                ("proof", proof.unwrap_or_default()),
-            ],
+            key = &input.page_key,
+            fields
         );
     }
     #[cfg(test)]
@@ -220,16 +310,16 @@ impl App {
         // unless an observer is enabled. The same source resolver validates B.
         let proof = if crate::perf::is_enabled() {
             let current = self.current_prepared_edit_source(input);
-            Some(serde_json::json!({
+            Some(crate::perf_fields!(
                 "expected_allocation": Arc::as_ptr(&input.source) as usize,
-                "expected_size": input.source.resolution(),
+                "expected_size": (input.source.resolution()[0], input.source.resolution()[1]),
                 "current_allocation": current.as_ref().map(|p| Arc::as_ptr(p) as usize),
-                "current_size": current.as_ref().map(|p| p.resolution()),
+                "current_size": current.as_ref().map(|p| { let [w, h] = p.resolution(); (w, h) }),
                 "memory_layers_equal": match &input.local {
                     Some(LocalMaterializeLayers::Memory(layers)) => Some(self.local_adjust_page_layers.get(&key.edit_key.idx) == Some(layers)),
                     _ => None,
                 },
-            }))
+            ))
         } else {
             None
         };

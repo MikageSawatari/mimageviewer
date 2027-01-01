@@ -875,7 +875,7 @@ impl App {
                 Ok(None) => state.skipped += 1,
                 Err(err) => {
                     state.skipped += 1;
-                    crate::logger::log(format!("batch export skip {target:?}: {err}"));
+                    crate::log!("batch export skip {target:?}: {err}");
                 }
             }
             if started.elapsed() >= BUDGET {

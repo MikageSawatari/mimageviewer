@@ -195,7 +195,7 @@ impl App {
             return;
         }
         if self.current_conceal_source_pixels(target_idx).is_none() {
-            crate::logger::log("conceal: enter deferred (no base pixels)".to_string());
+            crate::log!("conceal: enter deferred (no base pixels)");
             return;
         }
         self.maybe_start_conceal_materialize(
@@ -306,12 +306,12 @@ impl App {
 
         self.conceal_mask = Some(loaded_mask);
         self.conceal_shapes = loaded_shapes;
-        crate::logger::log(format!(
+        crate::log!(
             "conceal: enter mode, source={source_kind}, image={w}x{h}, shapes={}, type={:?}, tool={:?}",
             self.conceal_shapes.len(),
             self.settings.conceal_type,
             self.conceal_tool,
-        ));
+        );
         true
     }
 
@@ -437,7 +437,7 @@ impl App {
         // 見開きから入っていた場合は spread_mode と表示ページを復元
         let pivot = self.conceal_spread_ctx.take();
         self.leave_page_edit_single_view(pivot);
-        crate::logger::log("conceal: reset mode".to_string());
+        crate::log!("conceal: reset mode");
     }
 
     /// 見開き隠蔽加工中に「左ページ」「右ページ」ボタンで編集対象を切り替える。
@@ -1619,37 +1619,60 @@ impl App {
         let mask = self.conceal_mask.as_ref()?;
         let [w, h] = self.conceal_mask_size;
         let [tw, th] = self.conceal_overlay_size();
-        let xs = crate::conceal_db::overlap_range(rect.x0, rect.x1, w, tw);
-        let ys = crate::conceal_db::overlap_range(rect.y0, rect.y1, h, th);
-        let composite = crate::mask_db::composite_conceal_region(
-            mask,
-            &self.conceal_shapes,
-            w,
-            h,
-            (xs.start, ys.start, xs.end, ys.end),
-        )?;
-        let [rw, rh] = rect.size();
-        let mut rgba = vec![0u8; rw * rh * 4];
-        for y in rect.y0..rect.y1 {
-            let yr = crate::conceal_db::overlap_range(y, y + 1, h, th);
-            for x in rect.x0..rect.x1 {
-                let xr = crate::conceal_db::overlap_range(x, x + 1, w, tw);
-                let covered = yr.clone().any(|sy| {
-                    xr.clone()
-                        .any(|sx| composite[(sy - ys.start) * xs.len() + sx - xs.start])
-                });
-                if covered {
-                    let i = ((y - rect.y0) * rw + x - rect.x0) * 4;
-                    rgba[i..i + 4].copy_from_slice(&[
-                        MASK_OVERLAY_R,
-                        MASK_OVERLAY_G,
-                        MASK_OVERLAY_B,
-                        MASK_OVERLAY_A,
-                    ]);
+        let rgba = if [w, h] == [tw, th] {
+            let composite = crate::mask_db::composite_conceal_region(
+                mask,
+                &self.conceal_shapes,
+                w,
+                h,
+                (rect.x0, rect.y0, rect.x1, rect.y1),
+            )?;
+            let mut rgba = vec![0u8; composite.len() * 4];
+            for (i, masked) in composite.iter().copied().enumerate() {
+                if masked {
+                    rgba[i * 4] = MASK_OVERLAY_R;
+                    rgba[i * 4 + 1] = MASK_OVERLAY_G;
+                    rgba[i * 4 + 2] = MASK_OVERLAY_B;
+                    rgba[i * 4 + 3] = MASK_OVERLAY_A;
                 }
             }
-        }
-        Some(egui::ColorImage::from_rgba_unmultiplied([rw, rh], &rgba))
+            rgba
+        } else {
+            let xs = crate::conceal_db::overlap_range(rect.x0, rect.x1, w, tw);
+            let ys = crate::conceal_db::overlap_range(rect.y0, rect.y1, h, th);
+            let composite = crate::mask_db::composite_conceal_region(
+                mask,
+                &self.conceal_shapes,
+                w,
+                h,
+                (xs.start, ys.start, xs.end, ys.end),
+            )?;
+            let columns: Vec<_> = (rect.x0..rect.x1)
+                .map(|x| crate::conceal_db::overlap_range(x, x + 1, w, tw))
+                .collect();
+            let [rw, rh] = rect.size();
+            let mut rgba = vec![0u8; rw * rh * 4];
+            for y in rect.y0..rect.y1 {
+                let yr = crate::conceal_db::overlap_range(y, y + 1, h, th);
+                for (x, xr) in columns.iter().enumerate() {
+                    let covered = yr.clone().any(|sy| {
+                        xr.clone()
+                            .any(|sx| composite[(sy - ys.start) * xs.len() + sx - xs.start])
+                    });
+                    if covered {
+                        let i = ((y - rect.y0) * rw + x) * 4;
+                        rgba[i..i + 4].copy_from_slice(&[
+                            MASK_OVERLAY_R,
+                            MASK_OVERLAY_G,
+                            MASK_OVERLAY_B,
+                            MASK_OVERLAY_A,
+                        ]);
+                    }
+                }
+            }
+            rgba
+        };
+        Some(egui::ColorImage::from_rgba_unmultiplied(rect.size(), &rgba))
     }
 
     fn conceal_mask_partial_update(
@@ -2482,13 +2505,13 @@ impl App {
             ShapeOp::Subtract
         };
         self.conceal_shapes.push(shape.with_op(op));
-        crate::logger::log(format!(
+        crate::log!(
             "conceal: shape commit tool={:?} op={op:?} mask={}x{} shapes={}",
             self.conceal_tool,
             self.conceal_mask_size[0],
             self.conceal_mask_size[1],
             self.conceal_shapes.len(),
-        ));
+        );
         // 新規 shape を自動選択 (実機 FB)。コミット直後にハンドルが描画される
         // ので、ユーザーは [S] で選択ツールへ切替→ハンドル操作で太さ/サイズを
         // 微調整できる (= 「線幅をパネルで設定 → 引いた線にハンドルで調整」
@@ -3740,8 +3763,9 @@ fn conceal_preview_pointer_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        App, Arc, ConcealTool, DisplayedImageTransform, KeyAction, MaskDirtyRect, UNDO_MAX,
-        conceal_preview_pointer_active, conceal_preview_pointer_state, egui,
+        App, Arc, ConcealTool, DisplayedImageTransform, KeyAction, MASK_OVERLAY_A, MASK_OVERLAY_B,
+        MASK_OVERLAY_G, MASK_OVERLAY_R, MaskDirtyRect, UNDO_MAX, conceal_preview_pointer_active,
+        conceal_preview_pointer_state, egui,
     };
     use crate::mask_db::{Shape, ShapeOp};
 
@@ -4191,6 +4215,298 @@ mod tests {
             patched.pixels(),
             app.conceal_mask_region_image(full_rect).unwrap().pixels()
         );
+    }
+
+    // The overlay calculation before the redraw optimization.
+    fn section1453_overlay_before(app: &App, rect: MaskDirtyRect) -> Option<egui::ColorImage> {
+        let mask = app.conceal_mask.as_ref()?;
+        let [w, h] = app.conceal_mask_size;
+        let [tw, th] = app.conceal_overlay_size();
+        let xs = crate::conceal_db::overlap_range(rect.x0, rect.x1, w, tw);
+        let ys = crate::conceal_db::overlap_range(rect.y0, rect.y1, h, th);
+        let composite = crate::mask_db::composite_conceal_region(
+            mask,
+            &app.conceal_shapes,
+            w,
+            h,
+            (xs.start, ys.start, xs.end, ys.end),
+        )?;
+        let [rw, rh] = rect.size();
+        let mut rgba = vec![0u8; rw * rh * 4];
+        for y in rect.y0..rect.y1 {
+            let yr = crate::conceal_db::overlap_range(y, y + 1, h, th);
+            for x in rect.x0..rect.x1 {
+                let xr = crate::conceal_db::overlap_range(x, x + 1, w, tw);
+                let covered = yr.clone().any(|sy| {
+                    xr.clone()
+                        .any(|sx| composite[(sy - ys.start) * xs.len() + sx - xs.start])
+                });
+                if covered {
+                    let i = ((y - rect.y0) * rw + x - rect.x0) * 4;
+                    rgba[i..i + 4].copy_from_slice(&[
+                        MASK_OVERLAY_R,
+                        MASK_OVERLAY_G,
+                        MASK_OVERLAY_B,
+                        MASK_OVERLAY_A,
+                    ]);
+                }
+            }
+        }
+        Some(egui::ColorImage::from_rgba_unmultiplied([rw, rh], &rgba))
+    }
+
+    #[test]
+    fn section1453_overlay_redraw_matches_reference() {
+        let mut env = crate::app::setup_app_for_test();
+        let page = env.tmp.path().join("overlay-redraw.png");
+        let app = &mut env.app;
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        app.fullscreen_idx = Some(0);
+        let ctx = egui::Context::default();
+        let painted = egui::Color32::from_rgba_unmultiplied(
+            MASK_OVERLAY_R,
+            MASK_OVERLAY_G,
+            MASK_OVERLAY_B,
+            MASK_OVERLAY_A,
+        );
+        let transparent = egui::Color32::TRANSPARENT;
+        for (size, image_size, overlay_size) in [
+            ([31, 27], [31, 27], [31, 27]),
+            ([31, 27], [19, 17], [19, 17]),
+            ([19, 17], [31, 27], [19, 17]),
+            ([31, 17], [19, 27], [19, 27]),
+            ([19, 27], [31, 17], [31, 17]),
+            // One equal side must not select the same-size path.
+            ([31, 27], [31, 17], [31, 17]),
+            ([31, 27], [19, 27], [19, 27]),
+        ] {
+            app.conceal_mask_size = size;
+            app.conceal_entry_image_size = image_size;
+            let pixels = egui::ColorImage::filled(image_size, egui::Color32::WHITE);
+            app.fs_cache.insert(
+                0,
+                crate::fs_animation::FsCacheEntry::Static {
+                    pdf_metadata: None,
+                    pdf_rerender_failures: Vec::new(),
+                    tex: ctx.load_texture("overlay-redraw", pixels.clone(), Default::default()),
+                    pixels: Arc::new(pixels),
+                    source_dims: Some(image_size),
+                    load_seq: 0,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+            assert_eq!(app.conceal_overlay_source_size(), image_size);
+            assert_eq!(app.conceal_overlay_size(), overlay_size);
+            let [tw, th] = overlay_size;
+            let regions = [
+                (0, 0, tw, th),
+                (2, 3, tw - 4, th - 5),
+                (0, 0, 1, 1),
+                (tw - 1, 0, tw, 1),
+                (0, th - 1, 1, th),
+                (tw - 1, th - 1, tw, th),
+                (2, 0, tw - 2, 3),
+                (2, th - 3, tw - 2, th),
+                (0, 2, 3, th - 2),
+                (tw - 3, 2, tw, th - 2),
+                (0, th / 2, tw, th / 2 + 1),
+                (tw / 2, 0, tw / 2 + 1, th),
+            ];
+            let check_regions = |app: &App, uniform: Option<bool>| {
+                for (x0, y0, x1, y1) in regions {
+                    let rect = MaskDirtyRect::new(x0, y0, x1, y1).unwrap();
+                    let expected = section1453_overlay_before(app, rect).unwrap();
+                    let actual = app.conceal_mask_region_image(rect).unwrap();
+                    let context = format!(
+                        "mask={size:?}, image={image_size:?}, shapes={}, rect={rect:?}",
+                        app.conceal_shapes.len()
+                    );
+                    assert_eq!(actual.resolution(), rect.size(), "{context}");
+                    assert_eq!(actual.resolution(), expected.resolution(), "{context}");
+                    assert_eq!(actual.pixels(), expected.pixels(), "{context}");
+                    if let Some(value) = uniform {
+                        let color = if value { painted } else { transparent };
+                        assert!(actual.pixels().iter().all(|&p| p == color), "{context}");
+                    } else if (x0, y0, x1, y1) == (0, 0, tw, th) {
+                        assert!(actual.pixels().contains(&painted), "{context}");
+                        assert!(actual.pixels().contains(&transparent), "{context}");
+                    }
+                }
+            };
+
+            let [w, h] = size;
+            app.conceal_shapes.clear();
+            for value in [false, true] {
+                app.conceal_mask = Some(vec![value; w * h]);
+                check_regions(app, Some(value));
+            }
+            let mut bitmap = vec![false; w * h];
+            let mut seed = 0x1453_0001_u32;
+            let mut random = || {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 8) as f32 / 16777216.0
+            };
+            let (wf, hf) = (w as f32, h as f32);
+            for _ in 0..12 {
+                let point = (random() * wf, random() * hf);
+                crate::mask_db::paint_brush_line_bitmap(&mut bitmap, w, h, point, point, 1.0, true);
+            }
+            app.conceal_mask = Some(bitmap);
+            check_regions(app, None);
+
+            // Include additions and erasures of each shape type, also crossing image edges.
+            let shapes = [
+                Shape::Rect {
+                    op: ShapeOp::Add,
+                    center: (wf * 0.15, hf * 0.35),
+                    half_w: wf * 0.25,
+                    half_h: hf * 0.18,
+                    rotation_rad: 0.41,
+                },
+                Shape::Rect {
+                    op: ShapeOp::Subtract,
+                    center: (wf * 0.05, hf * 0.35),
+                    half_w: wf * 0.12,
+                    half_h: hf * 0.10,
+                    rotation_rad: -0.28,
+                },
+                Shape::Ellipse {
+                    op: ShapeOp::Add,
+                    center: (wf * 0.82, hf * 0.75),
+                    rx: wf * 0.23,
+                    ry: hf * 0.14,
+                    rotation_rad: 0.63,
+                },
+                Shape::Ellipse {
+                    op: ShapeOp::Subtract,
+                    center: (wf * 0.84, hf * 0.75),
+                    rx: wf * 0.13,
+                    ry: hf * 0.09,
+                    rotation_rad: -0.51,
+                },
+                Shape::Line {
+                    op: ShapeOp::Add,
+                    kind: crate::mask_db::LineKind::Diagonal,
+                    p0: (wf * 0.35, -2.0),
+                    p1: (wf * 0.65, hf + 2.0),
+                    thickness: 2.5,
+                },
+                Shape::Line {
+                    op: ShapeOp::Subtract,
+                    kind: crate::mask_db::LineKind::Diagonal,
+                    p0: (wf * 0.2, hf * 0.7),
+                    p1: (wf * 0.8, hf * 0.3),
+                    thickness: 3.0,
+                },
+            ];
+            for shape in shapes {
+                app.conceal_shapes.push(shape);
+                check_regions(app, None);
+            }
+        }
+    }
+
+    // Full redraw in c98f35c96 (v6.9), excluding texture creation.
+    fn section1453_composite_v690(app: &App) -> Option<Vec<bool>> {
+        let mask = app.conceal_mask.as_ref()?;
+        let [w, h] = app.conceal_mask_size;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if app.conceal_shapes.is_empty() && !mask.iter().any(|&b| b) {
+            return Some(vec![false; w * h]);
+        }
+        let mut out = mask.clone();
+        crate::mask_db::rasterize_shapes_into(&mut out, &app.conceal_shapes, w, h);
+        Some(out)
+    }
+
+    fn section1453_overlay_v690(app: &App) -> Option<egui::ColorImage> {
+        let [w, h] = app.conceal_mask_size;
+        let composite = section1453_composite_v690(app)?;
+        let mut rgba = vec![0u8; w * h * 4];
+        for i in 0..composite.len() {
+            if composite[i] {
+                rgba[i * 4] = MASK_OVERLAY_R;
+                rgba[i * 4 + 1] = MASK_OVERLAY_G;
+                rgba[i * 4 + 2] = MASK_OVERLAY_B;
+                rgba[i * 4 + 3] = MASK_OVERLAY_A;
+            }
+        }
+        Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+    }
+
+    #[test]
+    #[ignore]
+    fn section1453_measure_overlay_redraw() {
+        let mut env = crate::app::setup_app_for_test();
+        let page = env.tmp.path().join("overlay-redraw-measure.png");
+        let app = &mut env.app;
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        app.fullscreen_idx = Some(0);
+        for (size, target) in [
+            ([5789, 8192], [5789, 8192]),
+            ([2400, 3200], [2400, 3200]),
+            ([5789, 8192], [883, 1249]),
+        ] {
+            app.conceal_mask_size = size;
+            app.conceal_entry_image_size = target;
+            app.conceal_base_cache.insert(
+                0,
+                Arc::new(egui::ColorImage::filled(target, egui::Color32::WHITE)),
+            );
+            assert_eq!(app.conceal_overlay_source_size(), target);
+            assert_eq!(app.conceal_overlay_size(), target);
+            let [w, h] = size;
+            let (wf, hf) = (w as f32, h as f32);
+            let mut bitmap = vec![false; w * h];
+            for fraction in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                crate::mask_db::paint_brush_line_bitmap(
+                    &mut bitmap,
+                    w,
+                    h,
+                    (wf * 0.05, hf * fraction),
+                    (wf * 0.95, hf * (1.0 - fraction)),
+                    2.0,
+                    true,
+                );
+            }
+            app.conceal_mask = Some(bitmap);
+            app.conceal_shapes = [(0.25, 0.25), (0.75, 0.25), (0.5, 0.75)]
+                .into_iter()
+                .map(|(x, y)| Shape::Rect {
+                    op: ShapeOp::Add,
+                    center: (wf * x, hf * y),
+                    half_w: wf * 0.25,
+                    half_h: hf * 0.25,
+                    rotation_rad: 0.0,
+                })
+                .collect();
+            let rect = MaskDirtyRect::new(0, 0, target[0], target[1]).unwrap();
+            for name in ["v6.9", "before", "new"] {
+                if name == "v6.9" && size != target {
+                    continue;
+                }
+                let mut times = Vec::with_capacity(5);
+                for _ in 0..5 {
+                    let start = std::time::Instant::now();
+                    let result = match name {
+                        "v6.9" => section1453_overlay_v690(app).unwrap(),
+                        "before" => section1453_overlay_before(app, rect).unwrap(),
+                        _ => app.conceal_mask_region_image(rect).unwrap(),
+                    };
+                    times.push(start.elapsed().as_secs_f64() * 1000.0);
+                    let result = std::hint::black_box(result);
+                    assert_eq!(result.resolution(), target);
+                    assert!(result.pixels().iter().any(|p| p.a() != 0));
+                }
+                times.sort_by(f64::total_cmp);
+                eprintln!(
+                    "{size:?}->{target:?} {name} median={:.2}ms max={:.2}ms",
+                    times[2], times[4]
+                );
+            }
+        }
     }
 
     #[test]

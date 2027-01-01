@@ -2023,10 +2023,11 @@ fn send_real_pointer_move(hwnd_raw: u64, point: egui::Pos2, ppp: f32) -> Result<
             "SendInput inserted {inserted} of 1 Details pointer events"
         ));
     }
-    crate::logger::log(format!(
+    crate::log!(
         "[test-script] Details preview real pointer moved to screen=({}, {}) root=0x{hwnd_raw:x}",
-        target.x, target.y
-    ));
+        target.x,
+        target.y
+    );
     Ok(())
 }
 
@@ -2976,17 +2977,24 @@ fn native_top_panorama_click_receipt_to_rhai_map(
     map
 }
 
-fn emit_perf_step(message: &str) {
+/// Script text reaches the log verbatim only in opt-in test-script builds.
+#[cfg(feature = "test-script")]
+pub(crate) fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("{}", mimageviewer_safe_log::ScriptMarker::new(message))
+}
+
+#[cfg(not(feature = "test-script"))]
+pub(crate) fn script_log_text(message: &str) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!("{}", message.to_owned())
+}
+
+pub(crate) fn emit_perf_step(message: &str) {
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
-        "test_script",
-        "step",
-        None,
-        0,
-        &[("message", serde_json::Value::from(message))],
-    );
+    crate::perf_event!("test_script", "step", {
+        "message": script_log_text(message),
+    });
 }
 
 fn emit_perf_precondition(trace: &PreconditionTrace) {
@@ -2994,46 +3002,37 @@ fn emit_perf_precondition(trace: &PreconditionTrace) {
         return;
     }
     let mut extras = vec![
-        ("name", serde_json::Value::from(trace.name)),
-        ("satisfied", serde_json::Value::from(trace.satisfied)),
-        ("elapsed_ms", serde_json::Value::from(trace.elapsed_ms)),
+        ("name", crate::perf_value!(trace.name)),
+        ("satisfied", crate::perf_value!(trace.satisfied)),
+        ("elapsed_ms", crate::perf_value!(trace.elapsed_ms)),
     ];
     if let Some(timeout_ms) = trace.timeout_ms {
-        extras.push(("timeout_ms", serde_json::Value::from(timeout_ms)));
+        extras.push(("timeout_ms", crate::perf_value!(timeout_ms)));
     }
     if let Some(target_registered) = trace.target_registered {
-        extras.push((
-            "target_registered",
-            serde_json::Value::from(target_registered),
-        ));
+        extras.push(("target_registered", crate::perf_value!(target_registered)));
     }
     if let Some(focused) = trace.focused {
-        extras.push(("focused", serde_json::Value::from(focused)));
+        extras.push(("focused", crate::perf_value!(focused)));
     }
-    crate::perf::event("test_script", "precondition", None, 0, &extras);
+    crate::perf_event!(
+        "test_script",
+        "precondition",
+        seq = 0,
+        mimageviewer_safe_log::SafeFields::from_pairs(extras)
+    );
 }
 
 fn emit_perf_fail(outcome: &ScriptOutcome) {
     if outcome.kind == ScriptOutcomeKind::Success || !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
-        "test_script",
-        "fail",
-        None,
-        0,
-        &[
-            (
-                "failure_kind",
-                serde_json::Value::from(outcome.kind.as_str()),
-            ),
-            (
-                "exit_code",
-                serde_json::Value::from(outcome.kind.exit_code()),
-            ),
-            ("message", serde_json::Value::from(outcome.message.as_str())),
-        ],
-    );
+    {
+        let fields = crate::perf_fields!(    "failure_kind": outcome.kind.as_str(),
+    "exit_code": outcome.kind.exit_code(),
+    "message": outcome.message.as_str());
+        crate::perf_event!("test_script", "fail", seq = 0, fields)
+    };
 }
 
 fn emit_perf_level_reads(observations: &[KeymapLevelObservation]) {
@@ -3042,17 +3041,17 @@ fn emit_perf_level_reads(observations: &[KeymapLevelObservation]) {
     }
     for observation in observations {
         for hold_id in &observation.hold_ids {
-            crate::perf::event(
+            crate::perf_event!(
                 "test_script",
                 "level_read",
-                Some(&observation.key),
-                0,
-                &[
-                    ("hold_id", serde_json::Value::from(*hold_id)),
-                    ("held", serde_json::Value::from(observation.held)),
-                    ("frame_nr", serde_json::Value::from(observation.frame_nr)),
-                    ("reader", serde_json::Value::from("Keymap::key_held_chord")),
-                ],
+                optional_key = Some(&observation.key),
+                seq = 0,
+                {
+                    "hold_id": *hold_id,
+                    "held": observation.held,
+                    "frame_nr": observation.frame_nr,
+                    "reader": "Keymap::key_held_chord",
+                },
             );
         }
     }
@@ -4229,10 +4228,10 @@ impl UiRuntime {
                     owner.describe()
                 );
                 pending.request.reject(message.clone());
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] action rejected target_mode=targeted owner={} reason=stale",
                     owner.describe()
-                ));
+                );
             } else {
                 retained_actions.push_back(pending);
             }
@@ -4423,9 +4422,9 @@ impl UiRuntime {
         if let (Some(capture), Ok(targets)) = (self.capture.as_mut(), targets) {
             match capture.request(ctx, "failure", targets, capture::FAILURE_TIMEOUT, None) {
                 Ok(batch) => self.failure_capture_batch = Some(batch),
-                Err(error) => crate::logger::log(format!(
-                    "[test-script] automatic failure screenshot unavailable: {error}"
-                )),
+                Err(error) => {
+                    crate::log!("[test-script] automatic failure screenshot unavailable: {error}")
+                }
             }
         }
     }
@@ -4662,10 +4661,10 @@ impl UiRuntime {
                     dispatch: PendingActionDispatch::LegacyImplicit,
                     request,
                 });
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] run_action action={} target_mode=legacy_implicit",
                     action.ini_name()
-                ));
+                );
                 None
             }
             TestScriptActionSelection::Targeted(owner) => {
@@ -4708,11 +4707,11 @@ impl UiRuntime {
                 };
                 let focus =
                     (phase == TargetedActionPhase::AwaitingFocus).then(|| owner.viewport_id());
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] run_action action={} target_mode=targeted owner={} phase={phase:?}",
                     action.ini_name(),
                     owner.describe()
-                ));
+                );
                 self.pending_actions.push_back(PendingAction {
                     action,
                     dispatch: PendingActionDispatch::Targeted { owner, phase },
@@ -4843,18 +4842,18 @@ impl UiRuntime {
                 {
                     *phase = TargetedActionPhase::AwaitingFocus;
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] action target ready owner={}",
                     owner.describe()
-                ));
+                );
             }
             Err(message) => {
                 let pending = self.pending_actions.remove(index).expect("index exists");
                 pending.request.reject(message.clone());
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] action target resolution failed owner={} error={message}",
                     owner.describe()
-                ));
+                );
             }
         }
     }
@@ -4881,10 +4880,10 @@ impl UiRuntime {
                 && pending.request.is_pending()
             {
                 *phase = TargetedActionPhase::AwaitingPass;
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] run_action focus ready owner={}",
                     owner.describe()
-                ));
+                );
                 ready.push(owner.viewport_id());
             }
         }
@@ -5044,10 +5043,10 @@ pub(crate) fn start(path: PathBuf, run_dir: PathBuf, ctx: &egui::Context) -> Res
     if let Err(error) = &result {
         let outcome = ScriptOutcome::environment_failure(format!("runner start failed: {error}"));
         PROCESS_EXIT_CODE.store(EXIT_ENVIRONMENT_FAILURE, Ordering::Release);
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] finished kind=EnvironmentFailure exit_code={} message=runner start failed: {error}",
             EXIT_ENVIRONMENT_FAILURE
-        ));
+        );
         emit_perf_fail(&outcome);
         let _ = crate::key_input::cancel_synthetic_input(Instant::now());
         crate::key_input::disarm_synthetic_input();
@@ -5162,10 +5161,10 @@ pub(crate) fn request_action_target_focus(
             #[cfg(windows)]
             {
                 let report = crate::video::native_window::claim_foreground(hwnd);
-                crate::logger::log(format!(
+                crate::log!(
                     "[test-script] action target keyboard focus claim owner={} report={report:?}",
                     owner.describe()
-                ));
+                );
             }
             #[cfg(not(windows))]
             let _ = hwnd;
@@ -5393,10 +5392,10 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
     if SHUTDOWN_WATCHDOG_ARMED.swap(true, Ordering::AcqRel) {
         return;
     }
-    crate::logger::log(format!(
+    crate::log!(
         "[test-script] shutdown path=watchdog-armed trigger={trigger} grace_ms={}",
         SHUTDOWN_WATCHDOG_GRACE.as_millis()
-    ));
+    );
     // Persist every event produced before Close even if third-party GPU
     // teardown wedges before the watchdog reaches its final flush.
     flush_exit_logs();
@@ -5410,9 +5409,7 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
             // API with which to complete or cancel its stuck GPU submission.
             // The opt-in test harness must nevertheless expose the already
             // determined script result as the real process exit code.
-            crate::logger::log(format!(
-                "[test-script] shutdown path=forced-watchdog exit_code={exit_code}"
-            ));
+            crate::log!("[test-script] shutdown path=forced-watchdog exit_code={exit_code}");
             flush_exit_logs();
             #[cfg(feature = "test-script")]
             exit_record::exit("forced-watchdog", exit_code, Some(trigger));
@@ -5420,10 +5417,10 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
             std::process::exit(exit_code);
         });
     if let Err(error) = spawned {
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] shutdown path=watchdog-spawn-failed exit_code={} error={error}",
             EXIT_ENVIRONMENT_FAILURE
-        ));
+        );
         flush_exit_logs();
         #[cfg(feature = "test-script")]
         exit_record::exit(
@@ -5473,10 +5470,10 @@ pub(crate) fn ui_update(
         let outcome =
             ScriptOutcome::environment_failure("test-script runtime is poisoned".to_string());
         PROCESS_EXIT_CODE.store(EXIT_ENVIRONMENT_FAILURE, Ordering::Release);
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] finished kind=EnvironmentFailure exit_code={} message=test-script runtime is poisoned",
             EXIT_ENVIRONMENT_FAILURE
-        ));
+        );
         emit_perf_fail(&outcome);
         let _ = crate::key_input::cancel_synthetic_input(Instant::now());
         crate::key_input::disarm_synthetic_input();
@@ -5554,9 +5551,7 @@ pub(crate) fn ui_update(
                 // already began finishing before this command queue was drained.
                 if injected.load(Ordering::Acquire) {
                     if let Err(error) = inject_gamepad(&[crate::gamepad::PadEvent::Disconnected]) {
-                        crate::logger::log(format!(
-                            "[test-script] gamepad terminal cleanup: {error}"
-                        ));
+                        crate::log!("[test-script] gamepad terminal cleanup: {error}");
                     }
                 }
             }
@@ -5722,7 +5717,7 @@ pub(crate) fn ui_update(
                         .and_then(|targets| {
                             for target in targets.iter().take(16) {
                                 let window = runtime.authoritative_windows.iter().find(|window| window.viewport_id == target.viewport_id);
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[capture-probe] batch_start label={label} role={} viewport={:?} expected={} residence={} presentation={:?} backend_token={:?} hwnd={:?} native_registered={}",
                                     target.role,
                                     target.viewport_id,
@@ -5732,13 +5727,13 @@ pub(crate) fn ui_update(
                                     window.and_then(|window| window.backend_token),
                                     window.and_then(|window| window.hwnd),
                                     native_viewports.contains(&target.viewport_id)
-                                ));
+                                );
                             }
                             if targets.len() > 16 {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[capture-probe] batch_start additional_targets_suppressed={}",
                                     targets.len() - 16
-                                ));
+                                );
                             }
                             runtime
                                 .capture
@@ -5761,7 +5756,7 @@ pub(crate) fn ui_update(
                 }
             }
             UiCommand::Log(message) => {
-                crate::logger::log(format!("[test-script] {message}"));
+                crate::log!("[test-script] {}", script_log_text(&message));
                 emit_perf_step(&message);
             }
             UiCommand::Precondition(trace) => emit_perf_precondition(&trace),
@@ -5779,10 +5774,11 @@ pub(crate) fn ui_update(
     runtime.request_failure_capture(ctx, |outcome| {
         let exit_code = outcome.kind.exit_code();
         PROCESS_EXIT_CODE.store(exit_code, Ordering::Release);
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] failure capture guarded kind={:?} exit_code={exit_code} message={}",
-            outcome.kind, outcome.message
-        ));
+            outcome.kind,
+            outcome.message
+        );
         arm_shutdown_watchdog(exit_code, "failure-capture");
     });
     if let Some(capture) = runtime.capture.as_mut() {
@@ -5803,12 +5799,12 @@ pub(crate) fn ui_update(
         if finish.newer_frames >= 2 && crate::key_input::synthetic_input_is_idle() && capture_done {
             let outcome = finish.outcome.clone();
             PROCESS_EXIT_CODE.store(outcome.kind.exit_code(), Ordering::Release);
-            crate::logger::log(format!(
+            crate::log!(
                 "[test-script] finished kind={:?} exit_code={} message={}",
                 outcome.kind,
                 outcome.kind.exit_code(),
                 outcome.message
-            ));
+            );
             emit_perf_fail(&outcome);
             crate::key_input::disarm_synthetic_input();
             arm_shutdown_watchdog(outcome.kind.exit_code(), "close-request");
@@ -6156,10 +6152,10 @@ pub(crate) fn on_app_exit() {
     runtime.release_pending_actions("application exited before run_action was consumed");
     let _ = crate::key_input::cancel_synthetic_input(Instant::now());
     crate::key_input::disarm_synthetic_input();
-    crate::logger::log(format!(
+    crate::log!(
         "[test-script] finished kind=EnvironmentFailure exit_code={} message=application exited before the test script completed",
         EXIT_ENVIRONMENT_FAILURE
-    ));
+    );
     emit_perf_fail(&outcome);
     arm_shutdown_watchdog(EXIT_ENVIRONMENT_FAILURE, "premature-app-exit");
 }
@@ -6190,9 +6186,7 @@ pub(crate) fn exit_after_run_native_error() -> ! {
 
 pub(crate) fn log_run_native_return() {
     let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
-    crate::logger::log(format!(
-        "[test-script] shutdown path=run-native-return exit_code={exit_code}"
-    ));
+    crate::log!("[test-script] shutdown path=run-native-return exit_code={exit_code}");
 }
 
 pub(crate) fn cli_script_path_from(args: &[std::ffi::OsString]) -> Result<Option<PathBuf>, String> {
@@ -8093,8 +8087,10 @@ mod tests {
                         ["suspend", "record", "cleanup", "terminal", "flushed"]
                     );
                     let log = std::fs::read_to_string(logs.join("mimageviewer.log")).unwrap();
-                    assert!(log.contains("run_native failed: kind="));
-                    assert!(log.contains("logging shutdown requested"));
+                    assert!(
+                        log.find("run_native failed: kind=").unwrap()
+                            < log.find("logging shutdown requested").unwrap()
+                    );
                     assert!(!directory.join("exit-record.json").exists());
                     std::fs::write(directory.join("main-boundary-saved"), b"saved").unwrap();
                 });

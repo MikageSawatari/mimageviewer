@@ -597,13 +597,13 @@ fn gpu_failure_log_transitions_are_bounded_and_identify_the_kind() {
     let kind = Kind::AutoTag;
     assert_eq!(streak.recovered(kind), None);
     assert_eq!(
-        streak.failed(kind, FAILURE).as_deref(),
+        streak.failed(kind, FAILURE).as_ref().map(SafeText::as_str),
         Some("idle_prepare: GPU counters failed for AutoTag at Collect 0xC0000001 (1 in a row)")
     );
     assert_eq!(streak.failed(kind, FAILURE), None);
     let changed = CounterFailure { code: 7, ..FAILURE };
     assert_eq!(
-        streak.failed(kind, changed).as_deref(),
+        streak.failed(kind, changed).as_ref().map(SafeText::as_str),
         Some("idle_prepare: GPU counters failed for AutoTag at Collect 0x00000007 (3 in a row)")
     );
     assert_eq!(streak.failed(kind, changed), None);
@@ -612,7 +612,10 @@ fn gpu_failure_log_transitions_are_bounded_and_identify_the_kind() {
         ..changed
     };
     assert_eq!(
-        streak.failed(kind, changed_site).as_deref(),
+        streak
+            .failed(kind, changed_site)
+            .as_ref()
+            .map(SafeText::as_str),
         Some("idle_prepare: GPU counters failed for AutoTag at EngineData 0x00000007 (5 in a row)")
     );
     let changed_code = CounterFailure {
@@ -620,11 +623,14 @@ fn gpu_failure_log_transitions_are_bounded_and_identify_the_kind() {
         ..changed_site
     };
     assert_eq!(
-        streak.failed(kind, changed_code).as_deref(),
+        streak
+            .failed(kind, changed_code)
+            .as_ref()
+            .map(SafeText::as_str),
         Some("idle_prepare: GPU counters failed for AutoTag at EngineData 0x00000008 (6 in a row)")
     );
     assert_eq!(
-        streak.recovered(kind).as_deref(),
+        streak.recovered(kind).as_ref().map(SafeText::as_str),
         Some("idle_prepare: GPU counters recovered for AutoTag after 6")
     );
     assert_eq!(streak.recovered(kind), None);
@@ -632,7 +638,7 @@ fn gpu_failure_log_transitions_are_bounded_and_identify_the_kind() {
     // An unchanged failure still logs on the third sample.
     let kind = Kind::Caption;
     assert_eq!(
-        streak.failed(kind, FAILURE).as_deref(),
+        streak.failed(kind, FAILURE).as_ref().map(SafeText::as_str),
         Some("idle_prepare: GPU counters failed for Caption at Collect 0xC0000001 (1 in a row)")
     );
     assert_eq!(streak.failed(kind, FAILURE), None);
@@ -640,6 +646,7 @@ fn gpu_failure_log_transitions_are_bounded_and_identify_the_kind() {
         streak
             .failed(kind, FAILURE)
             .unwrap()
+            .as_str()
             .ends_with("(3 in a row)")
     );
     assert_eq!(streak.failed(kind, FAILURE), None);
@@ -648,12 +655,12 @@ fn gpu_failure_log_transitions_are_bounded_and_identify_the_kind() {
     let failure = memory_rows(&[(instance.into(), Ok(42))], (1, 0), 1000).unwrap_err();
     let message = streak.failed(kind, failure).unwrap();
     assert_eq!(
-        message,
+        message.as_str(),
         "idle_prepare: GPU counters failed for Caption at MemoryValueInvalid 0x00000000 (5 in a row)"
     );
-    assert!(!message.contains(instance));
+    assert!(!message.as_str().contains(instance));
     assert_eq!(
-        streak.recovered(kind).as_deref(),
+        streak.recovered(kind).as_ref().map(SafeText::as_str),
         Some("idle_prepare: GPU counters recovered for Caption after 5")
     );
 }

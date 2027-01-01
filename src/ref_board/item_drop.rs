@@ -51,7 +51,7 @@ impl Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Err(error) = unsafe { RevokeDragDrop(self.hwnd) } {
-            crate::logger::log(format!("[RefBoard] RevokeDragDrop: {error:?}"));
+            crate::log!("[RefBoard] RevokeDragDrop: {error:?}");
         }
     }
 }

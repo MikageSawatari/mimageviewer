@@ -422,9 +422,9 @@ impl VideoBookmarkDb {
                 let exists = match exists_result {
                     Ok(b) => b,
                     Err(e) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video bookmark bulk: dedup SELECT failed for pts={pts_secs:.2}: {e}"
-                        ));
+                        );
                         errors += 1;
                         continue;
                     }
@@ -444,9 +444,9 @@ impl VideoBookmarkDb {
                 ]) {
                     Ok(_) => added += 1,
                     Err(e) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "video bookmark bulk: INSERT failed for pts={pts_secs:.2}: {e}"
-                        ));
+                        );
                         errors += 1;
                     }
                 }

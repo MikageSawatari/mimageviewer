@@ -412,7 +412,7 @@ impl App {
                 match result {
                     Ok(()) => self.show_feedback_result(job.summary(), FeedbackKind::Info),
                     Err(error) => {
-                        crate::logger::log(format!("[ASR] job: {error}"));
+                        crate::log!("[ASR] job: {error}");
                         self.show_feedback_result(
                             format!("文字起こしの作成を停止しました: {error}"),
                             FeedbackKind::Error,

@@ -207,12 +207,12 @@ pub(in crate::video) fn open(
                 event(
                     "exclusive_reopen",
                     request.id(),
-                    &[("outcome", outcome.into())],
+                    &[("outcome", crate::perf_value!(outcome))],
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "exclusive reopen: request_id={}, outcome={outcome}",
                     request.id()
-                ));
+                );
                 reopened
             }
             result => result,
@@ -222,11 +222,18 @@ pub(in crate::video) fn open(
                 return Ok(ledger.insert(stream, feed, format, stream_id, None, request));
             }
             Err(error) => {
+                let failure_kind = match &error {
+                    OpenError::NotStarted(_) => "not_started",
+                    OpenError::Failed(_) => "failed",
+                };
                 let error = error.into_reason();
                 event(
                     "exclusive_open_failed",
                     request.id(),
-                    &[("reason", error.clone().into())],
+                    &[
+                        ("reason", crate::perf_value!(error)),
+                        ("failure_kind", crate::perf_value!(failure_kind)),
+                    ],
                 );
                 exclusive_failure = Some(error);
             }

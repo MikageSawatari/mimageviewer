@@ -884,7 +884,7 @@ impl App {
                 failed,
             };
             if failed {
-                crate::logger::log(format!("[DepthExport] {message}"));
+                crate::log!("[DepthExport] {message}");
                 self.show_feedback_error(message);
             } else {
                 self.show_feedback_toast(message);
@@ -1015,7 +1015,7 @@ impl App {
                     status: RunStatus::Active,
                 },
                 Err(error) => {
-                    crate::logger::log(format!("[DepthExport] {error}"));
+                    crate::log!("[DepthExport] {error}");
                     Phase::Finished {
                         message: format!("3D 写真を書き出せませんでした: {error}"),
                         failed: true,

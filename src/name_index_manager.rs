@@ -374,9 +374,7 @@ fn finish_supervisor(shared: &Shared, key: &str, supervisor: ManagedSupervisor) 
             .shutdown_deadline()
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            crate::logger::log(format!(
-                "name-index-manager: shutdown deadline, detaching {key}"
-            ));
+            crate::log!("name-index-manager: shutdown deadline, detaching {key}");
             shared.state.lock().unwrap().monitors.remove(key);
             return;
         }
@@ -449,10 +447,10 @@ impl Worker {
                 return;
             }
             if let Err(error) = backend.clear(&path) {
-                crate::logger::log(format!(
+                crate::log!(
                     "name-index-manager: clear for {} failed: {error}",
                     path.display()
-                ));
+                );
             }
             // v7: 回復待ち状態を持たず、失敗は次回起動の作り直しへ委ねる。
             self.cleared.insert(key);
@@ -468,10 +466,10 @@ impl Worker {
             match self.spawn_root(&key, &root, shared, backend) {
                 Ok(true) => {}
                 Ok(false) => return,
-                Err(error) => crate::logger::log(format!(
+                Err(error) => crate::log!(
                     "name-index-manager: spawn for {} failed: {error}",
                     root.path.display()
-                )),
+                ),
             }
         }
     }

@@ -380,7 +380,7 @@ impl Driver {
     }
 
     pub fn report_placement_failure(&self, source: NoticeSource, error: &str) {
-        crate::logger::log(format!("[RefBoard] window monitor: {error}"));
+        crate::log!("[RefBoard] window monitor: {error}");
         self.service
             .notify_from(RefBoardNotification::PlacementFailed, source);
     }
@@ -465,10 +465,10 @@ impl Driver {
                         &plan.text,
                     ),
                 ) {
-                    crate::logger::log(format!("[RefBoard] notice: {error}"));
+                    crate::log!("[RefBoard] notice: {error}");
                 }
             }
-            Err(error) => crate::logger::log(format!("[RefBoard] notice position: {error}")),
+            Err(error) => crate::log!("[RefBoard] notice position: {error}"),
         }
     }
 
@@ -695,7 +695,7 @@ impl Driver {
                 }
                 let desktop = result
                     .map_err(|error| {
-                        crate::logger::log(format!("[RefBoard] capture menu: {error}"));
+                        crate::log!("[RefBoard] capture menu: {error}");
                         self.service.notify_from(
                             RefBoardNotification::PreparationFailed(error.clone()),
                             NoticeSource::Board,
@@ -746,10 +746,11 @@ impl Driver {
         let guard = Executing(&self.executing);
         self.execute_inner(action, source);
         if let Some(failure) = self.host.borrow_mut().take_failure() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[RefBoard] {}: HRESULT/Win32=0x{:08X}",
-                failure.operation, failure.code as u32
-            ));
+                failure.operation,
+                failure.code as u32
+            );
             self.effect_results
                 .borrow_mut()
                 .push_back(Event::RenderingFailed(failure.kind));
@@ -954,7 +955,7 @@ impl Driver {
                 match monitor {
                     Ok(monitor) => self.host.borrow_mut().begin_memo(edit, text, monitor, self),
                     Err(error) => {
-                        crate::logger::log(format!("[RefBoard] memo monitor: {error}"));
+                        crate::log!("[RefBoard] memo monitor: {error}");
                         self.effect_results
                             .borrow_mut()
                             .push_back(Event::MemoFailed {
@@ -976,9 +977,7 @@ impl Driver {
                     .as_ref()
                     .and_then(BoardState::paste_request);
                 if current != Some(id) || read.token.ensure_current().is_err() {
-                    crate::logger::log(format!(
-                        "[RefBoard] stale clipboard completion skipped: {id:?}"
-                    ));
+                    crate::log!("[RefBoard] stale clipboard completion skipped: {id:?}");
                     self.service.0.preparation.release_clipboard(id);
                     if current == Some(id) {
                         self.effect_results
@@ -994,7 +993,7 @@ impl Driver {
                         .borrow_mut()
                         .push_back(Event::PasteFinished(id)),
                     Err(error) => {
-                        crate::logger::log(format!("[RefBoard] read clipboard: {error}"));
+                        crate::log!("[RefBoard] read clipboard: {error}");
                         self.service
                             .notify_from(RefBoardNotification::PreparationFailed(error), source);
                         self.effect_results
@@ -1008,7 +1007,7 @@ impl Driver {
                     .effect_results
                     .borrow_mut()
                     .push_back(Event::PointerObserved(pointer)),
-                Err(error) => crate::logger::log(format!("[RefBoard] pointer survey: {error}")),
+                Err(error) => crate::log!("[RefBoard] pointer survey: {error}"),
             },
             Action::Effect(Effect::SetEdgeHint(hint)) => {
                 if let Some(hint) = hint {
@@ -1027,7 +1026,7 @@ impl Driver {
                     match monitor {
                         Ok(monitor) => self.platform.edge_hint(Some((&hint, &monitor))),
                         Err(error) => {
-                            crate::logger::log(format!("[RefBoard] hint monitor: {error}"));
+                            crate::log!("[RefBoard] hint monitor: {error}");
                             self.platform.edge_hint(None);
                         }
                     }
@@ -1076,10 +1075,12 @@ impl Driver {
                 let image = match result {
                     Ok(Response::DisplayImage(image)) => image,
                     other => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[RefBoard] display image {}: {other:?}",
-                            key.hash
-                        ));
+                            mimageviewer_safe_log::StableId::new(u64::from_le_bytes(
+                                key.hash.0[..8].try_into().expect("eight digest bytes")
+                            ))
+                        );
                         None
                     }
                 };
@@ -1205,7 +1206,7 @@ impl Driver {
                             },
                         )),
                         Err(error) => {
-                            crate::logger::log(format!("[RefBoard] collect placement: {error}"));
+                            crate::log!("[RefBoard] collect placement: {error}");
                             self.service
                                 .notify_from(RefBoardNotification::PlacementFailed, source);
                         }
@@ -1226,9 +1227,7 @@ impl Driver {
                     .and_then(BoardState::paste_request)
                     != Some(request)
                 {
-                    crate::logger::log(format!(
-                        "[RefBoard] stale clipboard read skipped: {request:?}"
-                    ));
+                    crate::log!("[RefBoard] stale clipboard read skipped: {request:?}");
                     return;
                 }
                 let reply = self.service.reply();
@@ -1290,7 +1289,7 @@ impl Driver {
                         },
                     )),
                     Err(error) => {
-                        crate::logger::log(format!("[RefBoard] clipboard position: {error}"));
+                        crate::log!("[RefBoard] clipboard position: {error}");
                         self.service
                             .notify_from(RefBoardNotification::PlacementFailed, source);
                     }
@@ -1308,7 +1307,7 @@ impl Driver {
                         .borrow_mut()
                         .push_back(Event::Command(command)),
                     Err(error) => {
-                        crate::logger::log(format!("[RefBoard] collect windows: {error}"));
+                        crate::log!("[RefBoard] collect windows: {error}");
                         self.service
                             .notify_from(RefBoardNotification::PlacementFailed, source);
                     }
@@ -1450,7 +1449,7 @@ impl Driver {
                     monitors.push((window.item, monitor));
                 }
                 Err(error) => {
-                    crate::logger::log(format!("[RefBoard] current item monitor: {error}"))
+                    crate::log!("[RefBoard] current item monitor: {error}")
                 }
             }
         }
@@ -1467,7 +1466,7 @@ impl Driver {
                     .borrow_mut()
                     .refresh_windows(&windows, &monitors, notify, &self.service)
             }
-            Err(error) => crate::logger::log(format!("[RefBoard] survey windows: {error}")),
+            Err(error) => crate::log!("[RefBoard] survey windows: {error}"),
         }
     }
 
@@ -1494,7 +1493,7 @@ impl Driver {
         }
     }
     fn capture_failure(&self, id: RequestId, error: String) {
-        crate::logger::log(format!("[RefBoard] capture: {error}"));
+        crate::log!("[RefBoard] capture: {error}");
         self.effect_results
             .borrow_mut()
             .push_back(Event::CaptureFailed { request: id, error });
@@ -1588,7 +1587,7 @@ impl Driver {
                 ));
             }
             Ok(MenuSelection::OpenMain(_) | MenuSelection::None) => {}
-            Err(error) => crate::logger::log(format!("[RefBoard] menu: {error}")),
+            Err(error) => crate::log!("[RefBoard] menu: {error}"),
         }
         self.finish_menu(menu.request);
     }

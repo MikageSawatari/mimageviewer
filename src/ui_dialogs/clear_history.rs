@@ -25,7 +25,7 @@ impl App {
         }
         let count = self.clear_search_input_history();
         if !self.settings.save_checked() {
-            crate::logger::log("[search_input_history] clear could not be saved");
+            crate::log!("[search_input_history] clear could not be saved");
             self.show_feedback_warning("検索欄の入力履歴の消去を保存できませんでした".into());
             return;
         }
@@ -42,14 +42,14 @@ impl App {
             Some(db) => db
                 .clear_all()
                 .map(|deleted| {
-                    crate::logger::log(format!("[reading_history] cleared {deleted} entries"));
+                    crate::log!("[reading_history] cleared {deleted} entries");
                     (deleted, db.count())
                 })
                 .map_err(|error| error.to_string()),
             None => Err("閲覧履歴 DB を開けませんでした".into()),
         };
         if let Err(error) = &result {
-            crate::logger::log(format!("[reading_history] clear failed: {error}"));
+            crate::log!("[reading_history] clear failed: {error}");
         }
         if self.items_are_reading_history_view {
             self.enter_reading_history();
@@ -64,9 +64,7 @@ impl App {
                 false
             }
             Some(Err(error)) => {
-                crate::logger::log(format!(
-                    "[reading_history] count before clear failed: {error}"
-                ));
+                crate::log!("[reading_history] count before clear failed: {error}");
                 self.show_feedback_warning("閲覧履歴の件数を確認できませんでした".into());
                 false
             }

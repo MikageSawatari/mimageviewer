@@ -86,22 +86,15 @@ pub(crate) fn spawn(
             let started = std::time::Instant::now();
             let result = prepare(source, &snapshot, long_edge, work_size, raw, &worker_cancel);
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "loop_anim",
                     "open",
-                    None,
-                    input_seq,
-                    &[
-                        (
-                            "ms",
-                            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        ("ok", serde_json::json!(result.is_ok())),
-                        (
-                            "cancelled",
-                            serde_json::json!(worker_cancel.load(Ordering::Relaxed)),
-                        ),
-                    ],
+                    seq = input_seq,
+                    {
+                        "ms": started.elapsed().as_secs_f64() * 1000.0,
+                        "ok": result.is_ok(),
+                        "cancelled": worker_cancel.load(Ordering::Relaxed),
+                    },
                 );
             }
             // Always publish a terminal, including cancellation. The tail must

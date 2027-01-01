@@ -412,7 +412,7 @@ impl App {
             if let Some(result) = result {
                 self.vlm_setup.folder_result = None;
                 if let Err(error) = result {
-                    crate::logger::log(format!("[VLM] open folder: {error}"));
+                    crate::log!("[VLM] open folder: {error}");
                     self.show_feedback_result(
                         format!("フォルダを開けませんでした: {error}"),
                         crate::feedback::FeedbackKind::Error,
@@ -445,7 +445,7 @@ impl App {
                 }
                 AddonEvent::Cancelled => self.vlm_setup.dialog = Some(Dialog::Cancelled),
                 AddonEvent::Error { message } => {
-                    crate::logger::log(format!("[VLM] {message}"));
+                    crate::log!("[VLM] {message}");
                     self.show_feedback_result(
                         "AI 説明文モデルの処理に失敗しました".into(),
                         crate::feedback::FeedbackKind::Error,
@@ -468,7 +468,7 @@ impl App {
                 unreachable!()
             };
             if let GpuProbe::Ready(Err(error)) = &self.vlm_setup.gpu {
-                crate::logger::log(format!("[VLM] GPU probe: {error}"));
+                crate::log!("[VLM] GPU probe: {error}");
                 self.vlm_setup.dialog = Some(Dialog::GpuError(error.clone()));
             } else if matches!(
                 self.vlm_setup.gpu,
@@ -532,7 +532,7 @@ impl App {
                 }) {
                 Ok(_) => self.vlm_setup.folder_result = Some(rx),
                 Err(error) => {
-                    crate::logger::log(format!("[VLM] open folder: {error}"));
+                    crate::log!("[VLM] open folder: {error}");
                     self.show_feedback_result(
                         format!("フォルダを開けませんでした: {error}"),
                         crate::feedback::FeedbackKind::Error,

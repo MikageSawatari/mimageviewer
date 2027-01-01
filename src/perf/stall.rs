@@ -1,8 +1,8 @@
 //! Slow-only stall witnesses. Producers never acquire either logger mutex here.
 //! A bounded queue is drained by the existing perf writer, without recursive event calls.
+#[cfg(test)]
 use serde_json::Value;
 use std::cell::RefCell;
-use std::io::Write;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -206,15 +206,6 @@ struct SlowIo {
     auxiliary_ms: f64,
 }
 
-fn site_tag(site: &Location<'_>) -> String {
-    let file = site
-        .file()
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(site.file());
-    format!("{file}:{}", site.line())
-}
-
 pub(crate) fn seconds(at: Instant) -> f64 {
     super::START
         .get()
@@ -223,25 +214,27 @@ pub(crate) fn seconds(at: Instant) -> f64 {
 }
 
 impl SlowIo {
-    fn json(&self) -> Value {
+    fn json(&self) -> mimageviewer_safe_log::SafeFields {
         let p = &self.probe;
-        serde_json::json!({
+        crate::perf_fields!(
             "cat": "log", "kind": "slow_io",
             "io_owner": "writer", "t": seconds(self.ended), "tid": p.tid,
-            "logger": p.logger, "operation": p.operation, "call_site": site_tag(p.site),
+            "logger": p.logger, "operation": p.operation, "call_site": mimageviewer_safe_log::source_location(p.site, false),
             "start_t": seconds(p.started), "acquired_t": seconds(p.acquired), "end_t": seconds(self.ended),
             "wait_ms": self.wait_ms, "hold_ms": self.hold_ms,
             "write_ms": self.write_ms, "flush_ms": self.flush_ms,
             "auxiliary_ms": self.auxiliary_ms,
-            "holder_tid": p.holder.map(|h| h.0), "holder_site": p.holder.map(|h| site_tag(h.1)),
+            "holder_tid": p.holder.map(|h| h.0), "holder_site": p.holder.map(|h| mimageviewer_safe_log::source_location(h.1, false)),
             "holder_snapshot": "at_wait_start_best_effort"
-        })
+        )
     }
 }
 
 /// Already under the perf file guard. Bounded work, raw write path, no event()/flush()
 /// recursion. Its time is included in the caller's hold and auxiliary_ms witness.
-pub(crate) fn drain(writer: &mut impl Write) -> std::io::Result<()> {
+pub(crate) fn drain(
+    writer: impl FnMut(mimageviewer_safe_log::SafeText) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let Some(queue) = DIAGNOSTICS.get() else {
         return Ok(());
     };
@@ -260,22 +253,19 @@ pub(crate) fn dropped_total() -> u64 {
         .map_or(0, |q| q.dropped_total.load(Ordering::Relaxed))
 }
 
-fn drain_queue(writer: &mut impl Write, queue: &DiagnosticQueue) -> std::io::Result<()> {
+fn drain_queue(
+    mut writer: impl FnMut(mimageviewer_safe_log::SafeText) -> std::io::Result<()>,
+    queue: &DiagnosticQueue,
+) -> std::io::Result<()> {
     // take() releases the queue guard before serialization or any file write.
     if let Some(batch) = queue.take() {
         for record in batch.records.into_iter().take(batch.len).flatten() {
-            writeln!(writer, "{}", record.json())?;
+            writer(record.json().json_line())?;
         }
     }
     let dropped = queue.dropped.swap(0, Ordering::Relaxed);
     if dropped != 0 {
-        writeln!(
-            writer,
-            "{}",
-            serde_json::json!({
-                "t": seconds(Instant::now()), "cat": "log", "kind": "diagnostic_dropped", "count": dropped
-            })
-        )?;
+        writer(crate::perf_fields!("t": seconds(Instant::now()), "cat": "log", "kind": "diagnostic_dropped", "count": dropped).json_line())?;
     }
     Ok(())
 }
@@ -349,14 +339,14 @@ pub(crate) enum PollPart {
     TagPrewarm,
     VideoPinFetch,
 }
-const PARTS: [&str; 7] = [
-    "other",
-    "details_meta",
-    "search_debounce",
-    "global_search_events",
-    "prepared_adoption",
-    "tag_prewarm",
-    "video_pin_fetch",
+const PARTS: [(&str, &str); 7] = [
+    ("other_ms", "other_cycles"),
+    ("details_meta_ms", "details_meta_cycles"),
+    ("search_debounce_ms", "search_debounce_cycles"),
+    ("global_search_events_ms", "global_search_events_cycles"),
+    ("prepared_adoption_ms", "prepared_adoption_cycles"),
+    ("tag_prewarm_ms", "tag_prewarm_cycles"),
+    ("video_pin_fetch_ms", "video_pin_fetch_cycles"),
 ];
 
 struct PollTimings {
@@ -443,25 +433,18 @@ impl OtherWorkerScope {
         if total_ms < SLOW_MS {
             return;
         }
-        let mut extras = vec![
-            ("n".to_owned(), Value::from(self.n)),
-            ("total_ms".to_owned(), Value::from(total_ms)),
-            (
-                "total_cycles".to_owned(),
-                Value::from(timings.last_cycles.saturating_sub(timings.started_cycles)),
-            ),
-            ("start_t".to_owned(), Value::from(seconds(timings.started))),
-            ("end_t".to_owned(), Value::from(seconds(timings.last))),
-        ];
-        for (name, timing) in PARTS.iter().zip(timings.parts) {
-            extras.push((format!("{name}_ms"), Value::from(timing.ms)));
-            extras.push((format!("{name}_cycles"), Value::from(timing.cycles)));
+        let mut fields = crate::perf_fields!(
+            "n": self.n,
+            "total_ms": total_ms,
+            "total_cycles": timings.last_cycles.saturating_sub(timings.started_cycles),
+            "start_t": seconds(timings.started),
+            "end_t": seconds(timings.last),
+        );
+        for ((ms, cycles), timing) in PARTS.iter().zip(timings.parts) {
+            fields.insert(ms, crate::perf_value!(timing.ms));
+            fields.insert(cycles, crate::perf_value!(timing.cycles));
         }
-        let refs = extras
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect::<Vec<_>>();
-        super::event("ui", "other_worker_polls_breakdown", None, 0, &refs);
+        crate::perf_event!("ui", "other_worker_polls_breakdown", seq = 0, fields);
     }
 }
 impl Drop for OtherWorkerScope {
@@ -550,7 +533,7 @@ mod tests {
             .unwrap();
         assert_eq!(record.wait_ms, 800.0);
         assert_eq!(record.hold_ms, 2.0);
-        let json = record.json();
+        let json = record.json().into_value();
         assert_eq!(json["logger"], "perf");
         assert_eq!(json["operation"], "flush");
         assert_eq!(json["auxiliary_ms"], 0.5);
@@ -586,7 +569,7 @@ mod tests {
         assert_eq!(queue.dropped.load(Ordering::Relaxed), 1);
         let batch = queue.take().unwrap();
         assert_eq!(batch.len, QUEUE_CAPACITY);
-        let json = batch.records[0].as_ref().unwrap().json();
+        let json = batch.records[0].as_ref().unwrap().json().into_value();
         assert_eq!(json["tid"], 7);
         assert_eq!(json["holder_tid"], 9);
         assert_eq!(json["wait_ms"], 800.0);
@@ -603,7 +586,14 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let mut out = Vec::new();
-            drain_queue(&mut out, &other).unwrap();
+            drain_queue(
+                |line| {
+                    out.push(line);
+                    Ok(())
+                },
+                &other,
+            )
+            .unwrap();
             assert!(
                 out.is_empty(),
                 "drain contention must preserve the queued record"
@@ -622,8 +612,9 @@ mod tests {
     }
     #[test]
     fn drain_releases_queue_guard_before_writing() {
+        use std::io::Write as _;
         struct Writer<'a>(&'a DiagnosticQueue);
-        impl Write for Writer<'_> {
+        impl std::io::Write for Writer<'_> {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
                 assert!(self.0.records.try_lock().is_ok());
                 Ok(bytes.len())
@@ -634,7 +625,11 @@ mod tests {
         }
         let queue = DiagnosticQueue::new();
         queue.enqueue(test_record());
-        drain_queue(&mut Writer(&queue), &queue).unwrap();
+        drain_queue(
+            |line| Writer(&queue).write_all(line.as_str().as_bytes()),
+            &queue,
+        )
+        .unwrap();
         assert!(queue.take().is_none());
     }
     #[test]

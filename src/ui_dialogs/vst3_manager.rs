@@ -419,7 +419,7 @@ impl App {
                     let key = slot_key_label(slot_idx);
                     let slot = self.settings.vst3_chain_slots.slots[slot_idx].as_ref();
                     let response = ui
-                        .add_enabled(slot.is_some(), egui::Button::new(key.clone()).small())
+                        .add_enabled(slot.is_some(), egui::Button::new(key.as_str()).small())
                         .on_hover_text(match slot {
                             Some(slot) => format!(
                                 "{}\n{} 件 / GUI: {} / 動画: {}",
@@ -440,7 +440,7 @@ impl App {
                 for slot_idx in 0..10 {
                     let key = slot_key_label(slot_idx);
                     let slot = self.settings.vst3_chain_slots.slots[slot_idx].as_ref();
-                    let response = ui.add(egui::Button::new(key.clone()).small()).on_hover_text(
+                    let response = ui.add(egui::Button::new(key.as_str()).small()).on_hover_text(
                         match slot {
                             Some(slot) => format!(
                                 "現在のVST3チェーンで上書き\n{} / {} 件",

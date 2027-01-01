@@ -222,9 +222,15 @@ fn operation_script_records_once_and_logs_neither_source_nor_diagnostics() {
         read_result(&document(sentinel, false), &snapshot(), None, None).unwrap(),
     );
     assert!(
-        !request_log_line("operation_script", Instant::now(), &Ok(read_payload)).contains(sentinel)
+        !request_log_line("operation_script", Instant::now(), &Ok(read_payload))
+            .as_str()
+            .contains(sentinel)
     );
-    assert!(!request_log_line("operation_script", Instant::now(), &Err(error)).contains(sentinel));
+    assert!(
+        !request_log_line("operation_script", Instant::now(), &Err(error))
+            .as_str()
+            .contains(sentinel)
+    );
 }
 
 #[test]

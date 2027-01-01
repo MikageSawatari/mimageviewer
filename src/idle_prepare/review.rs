@@ -1489,7 +1489,7 @@ pub(super) fn prepare_source(
                     }
                 }
             } else {
-                crate::logger::log(format!("idle_prepare: image metadata {path:?}: {error}"));
+                crate::log!("idle_prepare: image metadata {path:?}: {error}");
             }
             return Err(Creation::Outcome(CreateOutcome::Cancelled));
         }
@@ -1539,7 +1539,7 @@ pub(super) fn source_root_missing(root: &Path) -> bool {
         Ok(exists) => !exists,
         Err(error) if missing_path(&error) => true,
         Err(error) => {
-            crate::logger::log(format!("idle_prepare: source root {root:?}: {error}"));
+            crate::log!("idle_prepare: source root {root:?}: {error}");
             false
         }
     }

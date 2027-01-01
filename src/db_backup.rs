@@ -33,7 +33,7 @@ pub fn rotate_generation_backups(
     data_dir: &Path,
     db_file_name: &str,
     generations: usize,
-    log: &dyn Fn(&str),
+    log: &dyn Fn(&mimageviewer_safe_log::SafeText),
     snapshot_to: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     rotate_generation_backups_with_snapshot(data_dir, db_file_name, generations, log, snapshot_to)
@@ -43,7 +43,7 @@ fn rotate_generation_backups_with_snapshot(
     data_dir: &Path,
     db_file_name: &str,
     generations: usize,
-    log: &dyn Fn(&str),
+    log: &dyn Fn(&mimageviewer_safe_log::SafeText),
     snapshot_to: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let bak = |n: usize| data_dir.join(format!("{db_file_name}.bak{n}"));
@@ -62,8 +62,9 @@ fn rotate_generation_backups_with_snapshot(
         if src.exists()
             && let Err(e) = std::fs::rename(&src, &dst)
         {
-            log(&format!(
-                "rotate_backups rename {} -> {} failed: {e}",
+            log(&crate::safe_format!(
+                "rotate_backups rename bak{n} -> bak{} {} -> {} failed: {e}",
+                n + 1,
                 src.display(),
                 dst.display()
             ));
@@ -76,18 +77,23 @@ fn rotate_generation_backups_with_snapshot(
     if bak1.exists()
         && let Err(e) = std::fs::remove_file(&bak1)
     {
-        log(&format!("rotate_backups: residual bak1 remove failed: {e}"));
+        log(&crate::safe_format!(
+            "rotate_backups: residual bak1 remove failed: {e}"
+        ));
         return Err(format!("bak1 residual cannot be removed: {e}"));
     }
     if let Err(e) = std::fs::rename(&snapshot_tmp, &bak1) {
-        log(&format!(
+        log(&crate::safe_format!(
             "rotate_backups: rename {} -> {} failed: {e}",
             snapshot_tmp.display(),
             bak1.display()
         ));
         return Err(format!("snapshot tmp rename to bak1 failed: {e}"));
     }
-    log(&format!("rotate_backups: snapshot -> {}", bak1.display()));
+    log(&crate::safe_format!(
+        "rotate_backups: snapshot -> {}",
+        bak1.display()
+    ));
     // 4. 新しい bak1 ができて、保持する世代がそろってから余りを削除する。
     // 途中の失敗で穴が空いている時は、余りが唯一の古い控えなので残す。
     if (1..=generations).all(|n| bak(n).is_file()) {
@@ -96,8 +102,8 @@ fn rotate_generation_backups_with_snapshot(
             if let Err(error) = std::fs::remove_file(&path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
-                log(&format!(
-                    "rotate_backups: remove {} failed: {error}",
+                log(&crate::safe_format!(
+                    "rotate_backups: remove bak{n} {} failed: {error}",
                     path.display()
                 ));
             }
@@ -127,8 +133,8 @@ pub(crate) fn spawn_snapshot_backup(
             lower_backup_thread_priority();
             let started = std::time::Instant::now();
             let key = path.to_string_lossy();
-            crate::logger::log(format!("db_backup: start path={key}"));
-            crate::perf::event("db_backup", "start", Some(&key), 0, &[]);
+            crate::log!("db_backup: start path={key}");
+            crate::perf_event!("db_backup", "start", optional_key = Some(&key), seq = 0);
             #[cfg(test)]
             if let Some(before_copy) = hooks.before_copy {
                 before_copy();
@@ -138,7 +144,7 @@ pub(crate) fn spawn_snapshot_backup(
                 path.parent().expect("backup path has a parent"),
                 db_file_name,
                 generations,
-                &|msg| crate::logger::log(format!("db_backup: {msg}")),
+                &|msg| crate::log!("db_backup: {msg}"),
                 |tmp| {
                     // 前回の中断で残った journal も、新しい接続を開く前に取り除く。
                     remove_snapshot_sidecars(tmp);
@@ -163,20 +169,21 @@ pub(crate) fn spawn_snapshot_backup(
             );
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let outcome = if result.is_ok() { "ok" } else { "failed" };
-            crate::logger::log(format!(
-                "db_backup: end path={key} ms={ms:.3} bytes={bytes} result={result:?}"
-            ));
+            crate::log!(
+                "db_backup: end path={key} ms={ms:.3} bytes={} result={result:?}",
+                mimageviewer_safe_log::RoundedBytes::new(bytes)
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "db_backup",
                     "end",
-                    Some(&key),
-                    0,
-                    &[
-                        ("ms", ms.into()),
-                        ("bytes", bytes.into()),
-                        ("outcome", outcome.into()),
-                    ],
+                    optional_key = Some(&key),
+                    seq = 0,
+                    {
+                        "ms": ms,
+                        "bytes": mimageviewer_safe_log::RoundedBytes::new(bytes),
+                        "outcome": outcome,
+                    },
                 );
             }
         })
@@ -200,7 +207,7 @@ fn lower_backup_thread_priority() {
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
         };
         if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL).is_err() {
-            crate::logger::log("db_backup: SetThreadPriority(BelowNormal) failed");
+            crate::log!("db_backup: SetThreadPriority(BelowNormal) failed");
         }
     }
 }
@@ -307,13 +314,13 @@ pub struct BackupGroup {
 /// `data_dir` 直下から、`group_of` が同じキーを返すファイルを世代ごとに集める。
 pub fn collect_backup_groups(
     data_dir: &Path,
-    log: &dyn Fn(&str),
+    log: &dyn Fn(&mimageviewer_safe_log::SafeText),
     group_of: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<BackupGroup> {
     let entries = match std::fs::read_dir(data_dir) {
         Ok(entries) => entries,
         Err(e) => {
-            log(&format!(
+            log(&crate::safe_format!(
                 "backup prune: cannot read {}: {e}",
                 data_dir.display()
             ));
@@ -365,17 +372,20 @@ pub fn backup_groups_to_drop(groups: &[BackupGroup], keep: usize) -> Vec<String>
 pub fn remove_backup_groups(
     groups: &[BackupGroup],
     drop_keys: &[String],
-    log: &dyn Fn(&str),
+    log: &dyn Fn(&mimageviewer_safe_log::SafeText),
 ) -> usize {
     let mut removed = 0usize;
     for group in groups.iter().filter(|group| drop_keys.contains(&group.key)) {
         for path in &group.files {
             match std::fs::remove_file(path) {
                 Ok(()) => {
-                    log(&format!("backup prune: removed {}", path.display()));
+                    log(&crate::safe_format!(
+                        "backup prune: removed {}",
+                        path.display()
+                    ));
                     removed += 1;
                 }
-                Err(e) => log(&format!(
+                Err(e) => log(&crate::safe_format!(
                     "backup prune: cannot remove {}: {e}",
                     path.display()
                 )),
@@ -392,7 +402,7 @@ pub fn remove_backup_groups(
 pub fn prune_backup_groups(
     data_dir: &Path,
     keep: usize,
-    log: &dyn Fn(&str),
+    log: &dyn Fn(&mimageviewer_safe_log::SafeText),
     group_of: &dyn Fn(&str) -> Option<String>,
 ) -> usize {
     let groups = collect_backup_groups(data_dir, log, group_of);

@@ -792,10 +792,10 @@ fn report_catalog_error(
             .errors
             .push(format!("{}: {error}", scope.display()));
     } else {
-        crate::logger::log(format!(
+        crate::log!(
             "cover rotation cache: retired catalog skipped {}: {error}",
             scope.display()
-        ));
+        );
     }
 }
 
@@ -870,12 +870,12 @@ fn source_hint_for_existing_page_key(key: &str) -> Option<SourceHint> {
 pub(crate) fn run_invalidation(mut request: InvalidationRequest) -> InvalidationCompletion {
     let started = std::time::Instant::now();
     let mut completion = InvalidationCompletion::default();
-    crate::logger::log(format!(
+    crate::log!(
         "cover rotation cache: begin keys={} sources={} scopes={}",
         request.changed_keys.len(),
         request.source_hints.len(),
         request.scopes.len()
-    ));
+    );
     for key in &request.changed_keys {
         // A mounted ZipDir is not the whole book. Existing typed alias facts can
         // establish its outer owner without reinterpreting any entry delimiter.
@@ -944,9 +944,7 @@ pub(crate) fn run_invalidation(mut request: InvalidationRequest) -> Invalidation
             .iter()
             .any(|hint| hint.contains_page_key(key))
         {
-            crate::logger::log(format!(
-                "cover rotation cache: could not resolve changed page {key}"
-            ));
+            crate::log!("cover rotation cache: could not resolve changed page {key}");
         }
     }
     let mut merged: Vec<SourceHint> = Vec::new();
@@ -1099,10 +1097,10 @@ pub(crate) fn run_invalidation(mut request: InvalidationRequest) -> Invalidation
                 pending.insert(slot);
             }
         } else if hint.selection.is_some() {
-            crate::logger::log(format!(
+            crate::log!(
                 "cover rotation cache: no automatic current representative for {} (unreadable or ineligible)",
                 hint.book.path().display()
-            ));
+            );
         }
     }
     for scope in &request.scopes {
@@ -1196,7 +1194,7 @@ pub(crate) fn run_invalidation(mut request: InvalidationRequest) -> Invalidation
             .access()
             .record_cache_error(format!("cover rotation cache: {error}"));
     }
-    crate::logger::log(format!(
+    crate::log!(
         "cover rotation cache: complete slots={} catalogs={} errors={}; last writer races require manual cache rebuild",
         completion.affected_slots.len(),
         completion
@@ -1206,30 +1204,21 @@ pub(crate) fn run_invalidation(mut request: InvalidationRequest) -> Invalidation
             .collect::<HashSet<_>>()
             .len(),
         completion.errors.len()
-    ));
-    crate::perf::event(
-        "thumb",
-        "cover_rotation_invalidation",
-        None,
-        0,
-        &[
-            ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-            ("changed_keys", request.changed_keys.len().into()),
-            ("targeted_slots", completion.affected_slots.len().into()),
-            ("deleted_keys", completion.deleted_rows.len().into()),
-            (
-                "catalogs",
-                completion
+    );
+    {
+        let fields = crate::perf_fields!(    "ms": (started.elapsed().as_secs_f64() * 1000.0),
+    "changed_keys": request.changed_keys.len(),
+    "targeted_slots": completion.affected_slots.len(),
+    "deleted_keys": completion.deleted_rows.len(),
+    "catalogs": completion
                     .deleted_rows
                     .iter()
                     .map(|row| &row.catalog)
                     .collect::<HashSet<_>>()
-                    .len()
-                    .into(),
-            ),
-            ("errors", completion.errors.len().into()),
-        ],
-    );
+                    .len(),
+    "errors": completion.errors.len());
+        crate::perf_event!("thumb", "cover_rotation_invalidation", seq = 0, fields)
+    };
     completion
 }
 

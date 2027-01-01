@@ -606,7 +606,7 @@ mod content_identity_detection;
 pub(crate) mod content_identity_restore;
 mod converted_archive_rename;
 #[cfg(windows)]
-mod detached_activation;
+pub(crate) mod detached_activation;
 #[cfg(windows)]
 pub(crate) mod detached_activation_gesture;
 #[cfg(windows)]
@@ -700,7 +700,7 @@ pub(crate) mod folder_manual_filter_tests;
 mod folder_manual_order;
 mod folder_order_drag;
 pub(crate) use folder_manual_order::FolderSortChoice;
-mod folder_pane_reclick;
+pub(crate) mod folder_pane_reclick;
 pub(crate) mod folder_scan;
 #[cfg(test)]
 mod media_resume_meter_tests;
@@ -2321,6 +2321,13 @@ pub(crate) enum PersistScope {
 }
 
 impl PersistScope {
+    fn log_kind(self) -> &'static str {
+        match self {
+            Self::ProcessKeepsRunning => "ProcessKeepsRunning",
+            Self::ProcessIsStopping => "ProcessIsStopping",
+        }
+    }
+
     /// サイドカー writer が捌き終わるのを待つか。
     fn waits_for_sidecar_writer(self) -> bool {
         matches!(self, Self::ProcessIsStopping)
@@ -3456,7 +3463,7 @@ impl App {
         reason: &'static str,
     ) {
         if !Self::detached_window_runtime_placement_is_usable(placement) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "runtime_placement_rejected window_id={window_id} reason={reason} \
                  placement={placement:?}"
             ));
@@ -3467,7 +3474,7 @@ impl App {
             self.detached_window_manager
                 .set_placement(window_id, placement, default_linked);
         if previous != Some(placement) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[presentation-placement] t_us={} event=write window_id={} caller={} old_maximized={:?} \
                  new_maximized={} old={previous:?} new={placement:?}",
                 crate::logger::elapsed_micros(),
@@ -3475,9 +3482,9 @@ impl App {
                 reason,
                 previous.map(|value| value.maximized),
                 placement.maximized,
-            ));
+            );
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "runtime_placement window_id={window_id} reason={reason} \
              from={previous:?} to={placement:?}"
         ));
@@ -3528,7 +3535,7 @@ impl App {
         let default_linked = self.detached_window_runtime_default_linked();
         self.detached_window_manager
             .set_trim_bbox(window_id, idx, item_key, bbox, default_linked);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "detached_trim_bbox_bake window_id={window_id} idx={idx} bbox={bbox_label} \
              reason={reason}"
         ));
@@ -3592,7 +3599,7 @@ impl App {
             self.log_detached_viewport_placement_event(
                 reason,
                 "builder_placement_latch",
-                format!(
+                crate::safe_format!(
                     "window_id={window_id} refresh={refresh_latch} refreshed={refreshed} \
                      previous={previous:?} live={live:?} latched={placement:?}"
                 ),
@@ -3617,7 +3624,7 @@ impl App {
             self.log_detached_viewport_placement_event(
                 reason,
                 "builder_placement_latch_active_entry",
-                format!("window_id={window_id} previous={previous:?} live={live:?}"),
+                crate::safe_format!("window_id={window_id} previous={previous:?} live={live:?}"),
             );
         }
         live
@@ -3704,7 +3711,7 @@ impl App {
             .detached_window_manager
             .reusable_session_lease(window_id)
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "hwnd_registration_dropped window_id={window_id} hwnd=0x{hwnd:x} \
                  reason={reason} runtime_state={:?}",
                 self.detached_window_state(window_id)
@@ -3834,13 +3841,13 @@ impl App {
                     | DetachedWindowState::Closing
             )
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[detached-media-invariant] passive media owner entered non-live state: \
                  window_id={window_id} from={previous_state:?} to={new_state:?} reason={reason} \
                  bundle_fullscreen_idx={bundle_fullscreen_idx:?} \
                  video_cache_entries={video_cache_entries} hwnd=0x{:x}",
                 transition.hwnd
-            ));
+            );
         }
         let entering_active = (transition.from != DetachedWindowState::Active
             && transition.to == DetachedWindowState::Active)
@@ -3848,7 +3855,7 @@ impl App {
                 transition.from,
                 DetachedWindowState::Parked | DetachedWindowState::ParkedLive
             ) && transition.to == DetachedWindowState::Resuming);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "state_transition window_id={} from={:?} to={:?} \
              reason={reason} hwnd=0x{:x} linked={}",
             transition.window_id,
@@ -3948,7 +3955,7 @@ impl App {
             .detached_window_manager
             .set_linked(window_id, linked, default_linked);
         if old_linked != linked {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "runtime_flags window_id={window_id} linked={old_linked}->{linked} reason={reason}"
             ));
         }
@@ -3965,7 +3972,7 @@ impl App {
         let (was_pending, state) = self
             .detached_window_manager
             .queue_deferred_activation(window_id, default_linked);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "deferred_activate_queued frame={frame} id={window_id} reason={reason} \
              duplicate={was_pending} state={:?}",
             state
@@ -4039,14 +4046,14 @@ impl App {
         reason: &'static str,
     ) -> bool {
         if self.remote_session_blocks_local_control() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=recognized \
                  reason=remote_session_blocks_local_control"
             ));
             return false;
         }
         let Some(viewer_identity) = self.right_drag_viewer_identity_for_window_id(window_id) else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=recognized \
                  reason=viewer_identity_unavailable"
             ));
@@ -4061,7 +4068,7 @@ impl App {
             },
             default_linked,
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "right_drag_command_recognized id={window_id} reason={reason} \
              accepted={accepted} state={state:?}"
         ));
@@ -4080,7 +4087,7 @@ impl App {
         else {
             return false;
         };
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "right_drag_command_dropped id={window_id} phase={pending:?} reason={reason}"
         ));
         true
@@ -4096,7 +4103,7 @@ impl App {
         let gesture_cancelled = self.cancel_right_drag_for_owner(owner);
         let command_discarded = self.discard_detached_right_drag_command(window_id, reason);
         if gesture_cancelled {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_cancelled id={window_id} reason={reason}"
             ));
         }
@@ -4124,7 +4131,7 @@ impl App {
                 DetachedWindowState::Opening,
                 "parked_hwnd_liveness",
             );
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_hwnd_liveness_clear window_id={window_id} hwnd=0x{hwnd:x} \
                  cleared={} frame={}",
                 cleared.is_some(),
@@ -4188,7 +4195,7 @@ impl App {
             }
         }
         let frame = self.frame_counter;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "deferred_activate_commit frame={frame} id={id} before_active_dispatch=true \
              passive_windows={} active_context={}",
             self.detached_image_windows.len(),
@@ -4212,7 +4219,7 @@ impl App {
                 self.detached_window_manager
                     .complete_activating_detached_command(id, command_activation);
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "deferred_activate_commit_succeeded frame={frame} id={id} \
                  passive_windows={} active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -4228,7 +4235,7 @@ impl App {
                 self.detached_window_manager
                     .discard_activating_detached_command(id, command_activation);
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "deferred_activate_commit_failed frame={frame} id={id} \
                  passive_windows={} active_context={}",
                 self.detached_image_windows.len(),
@@ -4305,11 +4312,12 @@ impl App {
                 }),
         };
         if !identity_matches {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=pending_execution \
                  reason=viewer_identity_changed expected={:?} \
                  mounted_items_generation={} fs_idx={fs_idx}",
-                identified_command.viewer_identity, self.items_generation
+                identified_command.viewer_identity,
+                self.items_generation
             ));
             return (false, ViewerCloseResults::default());
         }
@@ -4317,14 +4325,14 @@ impl App {
         let expected_context = command.context();
         let mounted_context = self.current_right_drag_context();
         if mounted_context != expected_context {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "right_drag_command_dropped id={window_id} phase=pending_execution \
                  reason=viewer_context_changed expected={expected_context:?} \
                  mounted={mounted_context:?} fs_idx={fs_idx}"
             ));
             return (false, ViewerCloseResults::default());
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "right_drag_command_execute id={window_id} fs_idx={fs_idx} \
              mounted_window_id={:?}",
             self.detached_viewer_window_id()
@@ -4376,14 +4384,14 @@ impl App {
                 })
             {
                 self.settings.detached_viewer_window_physical_placement = Some(placement);
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "runtime_placement_persisted window_id={} reason={reason} \
                      placement={placement:?}",
                     runtime.window_id
                 ));
             }
             if runtime.state != DetachedWindowState::Closing {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "state_transition_unexpected window_id={} \
                      from={:?} to=Removed reason={reason} hwnd=0x{:x} linked={} \
                      placement={:?}",
@@ -4394,7 +4402,7 @@ impl App {
                     runtime.placement
                 ));
             } else {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "state_transition window_id={} from=Closing to=Removed \
                      reason={reason} hwnd=0x{:x} linked={} placement={:?}",
                     runtime.window_id,
@@ -5767,7 +5775,10 @@ fn retire_pending_startup_result(pending: StartupInitPending) {
             }
         }
         Err(error) => {
-            miv_startup::record_detail("indexer.disposal.unavailable", &error.to_string());
+            miv_startup::record_detail(
+                "indexer.disposal.unavailable",
+                crate::safe_format!("{}", error),
+            );
             std::mem::forget(pending);
         }
     }
@@ -5880,12 +5891,15 @@ impl NativeVideoPrimaryPressUse {
             Self::CanceledMenu(ticks) => {
                 let time = press.receipt.mouse_button_message_time;
                 let spent = time.is_some_and(|time| ticks.contains(time));
-                crate::logger::log(format!(
+                crate::log!(
                     "[native-video] menu dismiss press: time={} opened={} closed={} spent={spent}",
-                    time.map_or_else(|| "none".to_owned(), |time| time.to_string()),
+                    time.map_or_else(
+                        || crate::safe_format!("none"),
+                        |time| crate::safe_format!("{time}")
+                    ),
                     ticks.opened,
                     ticks.closed,
-                ));
+                );
                 // An older queued press is ordinary input, but must not erase
                 // the interval needed by the later menu-closing press. Signed
                 // wrapping differences order nearby OS ticks across u32 wrap.
@@ -6132,7 +6146,7 @@ impl CurrentFolderWatch {
             let event = match event {
                 Ok(event) => Some(event),
                 Err(error) => {
-                    crate::logger::log(format!("current_folder_watch: notify error: {error}"));
+                    crate::log!("current_folder_watch: notify error: {error}");
                     None
                 }
             };
@@ -6862,19 +6876,15 @@ fn emit_edit_materialize_ms(
     if !crate::perf::is_enabled() {
         return;
     }
-    crate::perf::event(
-        "edit_materialize",
-        kind,
-        key,
-        seq,
-        &[
-            ("stage", serde_json::Value::from(stage)),
-            (
-                "ms",
-                serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-            ),
-        ],
+    let fields = crate::perf_fields!(
+        "stage": stage,
+        "ms": t0.elapsed().as_secs_f64() * 1000.0,
     );
+    if let Some(key) = key {
+        crate::perf_event!("edit_materialize", kind, key = key, seq = seq, fields);
+    } else {
+        crate::perf_event!("edit_materialize", kind, seq = seq, fields);
+    }
 }
 
 fn run_local_materialize(
@@ -6944,9 +6954,7 @@ fn run_local_materialize(
             match parsed {
                 Ok(layers) => local_adjust_core::LocalAdjustmentLayers::new(layers),
                 Err(err) => {
-                    crate::logger::log(format!(
-                        "local_adjust: invalid layers_json key={page_key} error={err}"
-                    ));
+                    crate::log!("local_adjust: invalid layers_json key={page_key} error={err}");
                     return EditMaterializeResult::Ready {
                         request,
                         payload: EditMaterializePayload::LocalUnreadable {
@@ -7520,13 +7528,11 @@ fn run_vst3_startup_load(
     }
     // T21 (Codex R-VST-001): 後続の chain rebuild が来たら諦める。
     if bridge.is_chain_rebuild_stale(my_gen) {
-        crate::logger::log(format!(
-            "[VST3 startup] gen={my_gen} stale before enable, skipping"
-        ));
+        crate::log!("[VST3 startup] gen={my_gen} stale before enable, skipping");
         return;
     }
     if let Err(e) = bridge.enable() {
-        crate::logger::log(format!("vst3 startup enable failed: {e}"));
+        crate::log!("vst3 startup enable failed: {e}");
         return;
     }
     if plugins.is_empty() {
@@ -7535,22 +7541,22 @@ fn run_vst3_startup_load(
     let total = plugins.len();
     for (idx, entry) in plugins.into_iter().enumerate() {
         if bridge.is_chain_rebuild_stale(my_gen) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3 startup] gen={my_gen} stale at plugin {}/{}, dropping remaining",
                 idx + 1,
                 total
-            ));
+            );
             return;
         }
         if let Ok(mut p) = progress.lock() {
             *p = format!("VST3 プラグインを初期化中… ({}/{})", idx + 1, total);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[VST3 startup] loading {}/{}: {}",
             idx + 1,
             total,
             entry.path
-        ));
+        );
         let result = crate::video::audio_device::load_running_plugin_if_current(
             crate::video::audio_device::PluginLoadEntry::Startup,
             &*bridge,
@@ -7568,23 +7574,22 @@ fn run_vst3_startup_load(
         if !crate::video::audio_device::finish_startup_load(
             result,
             || {
-                crate::logger::log(format!(
+                crate::log!(
                     "[VST3 startup] loaded {}/{}: {}",
                     idx + 1,
                     total,
                     entry.path
-                ));
+                );
             },
             |e| {
-                crate::logger::log(format!(
+                crate::log!(
                     "vst3 startup add_plugin {} failed: {e} (このプラグインのみスキップ)",
                     entry.path
-                ));
-                if !bridge.is_enabled() {
-                    crate::logger::log(
-                    "[VST3 startup] stopped because the bridge was disabled after a plugin timeout"
-                        .to_string(),
                 );
+                if !bridge.is_enabled() {
+                    crate::log!(
+                        "[VST3 startup] stopped because the bridge was disabled after a plugin timeout"
+                    );
                     return false;
                 }
 
@@ -8965,16 +8970,16 @@ fn prepare_favsearch_results(
             !cancel.load(Ordering::Relaxed)
         })?;
     if sidecars.skipped_parents > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "favsearch sidecar scan capped: skipped parents={}",
             sidecars.skipped_parents
-        ));
+        );
     }
     for (parent, error) in sidecars.scan_errors {
-        crate::logger::log(format!(
+        crate::log!(
             "favsearch sidecar scan failed: {}: {error}",
             parent.display()
-        ));
+        );
     }
     if cancel.load(Ordering::Relaxed) {
         return None;
@@ -10917,85 +10922,124 @@ struct UpdatePerfBreakdown {
 }
 
 impl UpdatePerfBreakdown {
-    const EVENT_FIELDS: [(&'static str, UpdatePerfStage); UPDATE_PERF_STAGE_COUNT] = [
-        ("frame_start_ms", UpdatePerfStage::FrameStart),
-        ("startup_and_setup_ms", UpdatePerfStage::StartupAndSetup),
+    const EVENT_FIELDS: [(&'static str, &'static str, UpdatePerfStage); UPDATE_PERF_STAGE_COUNT] = [
+        (
+            "frame_start_ms",
+            "frame_start_cycles",
+            UpdatePerfStage::FrameStart,
+        ),
+        (
+            "startup_and_setup_ms",
+            "startup_and_setup_cycles",
+            UpdatePerfStage::StartupAndSetup,
+        ),
         (
             "initial_worker_polls_ms",
+            "initial_worker_polls_cycles",
             UpdatePerfStage::InitialWorkerPolls,
         ),
-        ("thumbnail_polls_ms", UpdatePerfStage::ThumbnailPolls),
+        (
+            "thumbnail_polls_ms",
+            "thumbnail_polls_cycles",
+            UpdatePerfStage::ThumbnailPolls,
+        ),
         (
             "keep_range_and_requests_ms",
+            "keep_range_and_requests_cycles",
             UpdatePerfStage::KeepRangeAndRequests,
         ),
-        ("prefetch_poll_ms", UpdatePerfStage::PrefetchPoll),
+        (
+            "prefetch_poll_ms",
+            "prefetch_poll_cycles",
+            UpdatePerfStage::PrefetchPoll,
+        ),
         (
             "media_and_edit_polls_ms",
+            "media_and_edit_polls_cycles",
             UpdatePerfStage::MediaAndEditPolls,
         ),
         (
             "search_and_metadata_polls_ms",
+            "search_and_metadata_polls_cycles",
             UpdatePerfStage::SearchAndMetadataPolls,
         ),
-        ("other_worker_polls_ms", UpdatePerfStage::OtherWorkerPolls),
-        ("fullscreen_work_ms", UpdatePerfStage::FullscreenWork),
-        ("title_and_modifiers_ms", UpdatePerfStage::TitleAndModifiers),
-        ("input_ms", UpdatePerfStage::Input),
+        (
+            "other_worker_polls_ms",
+            "other_worker_polls_cycles",
+            UpdatePerfStage::OtherWorkerPolls,
+        ),
+        (
+            "fullscreen_work_ms",
+            "fullscreen_work_cycles",
+            UpdatePerfStage::FullscreenWork,
+        ),
+        (
+            "title_and_modifiers_ms",
+            "title_and_modifiers_cycles",
+            UpdatePerfStage::TitleAndModifiers,
+        ),
+        ("input_ms", "input_cycles", UpdatePerfStage::Input),
         (
             "detached_viewport_management_ms",
+            "detached_viewport_management_cycles",
             UpdatePerfStage::DetachedViewportManagement,
         ),
         (
             "fullscreen_viewport_ms",
+            "fullscreen_viewport_cycles",
             UpdatePerfStage::FullscreenViewport,
         ),
         (
             "viewport_navigation_ms",
+            "viewport_navigation_cycles",
             UpdatePerfStage::ViewportNavigation,
         ),
-        ("native_video_ms", UpdatePerfStage::NativeVideo),
-        ("menus_and_dialogs_ms", UpdatePerfStage::MenusAndDialogs),
-        ("toolbar_and_input_ms", UpdatePerfStage::ToolbarAndInput),
-        ("pre_grid_ms", UpdatePerfStage::PreGrid),
-        ("grid_ms", UpdatePerfStage::Grid),
-        ("post_grid_ms", UpdatePerfStage::PostGrid),
-        ("navigation_ms", UpdatePerfStage::Navigation),
-        ("tail_ms", UpdatePerfStage::Tail),
+        (
+            "native_video_ms",
+            "native_video_cycles",
+            UpdatePerfStage::NativeVideo,
+        ),
+        (
+            "menus_and_dialogs_ms",
+            "menus_and_dialogs_cycles",
+            UpdatePerfStage::MenusAndDialogs,
+        ),
+        (
+            "toolbar_and_input_ms",
+            "toolbar_and_input_cycles",
+            UpdatePerfStage::ToolbarAndInput,
+        ),
+        ("pre_grid_ms", "pre_grid_cycles", UpdatePerfStage::PreGrid),
+        ("grid_ms", "grid_cycles", UpdatePerfStage::Grid),
+        (
+            "post_grid_ms",
+            "post_grid_cycles",
+            UpdatePerfStage::PostGrid,
+        ),
+        (
+            "navigation_ms",
+            "navigation_cycles",
+            UpdatePerfStage::Navigation,
+        ),
+        ("tail_ms", "tail_cycles", UpdatePerfStage::Tail),
     ];
 
     fn emit(&self, frame_number: u64) {
-        let cycle_field_names = Self::EVENT_FIELDS.map(|(field, _)| {
-            format!(
-                "{}_cycles",
-                field
-                    .strip_suffix("_ms")
-                    .expect("update perf stage field must end in _ms")
-            )
-        });
         let mut extras = Vec::with_capacity(UPDATE_PERF_STAGE_COUNT * 2 + 13);
-        extras.push(("n", serde_json::Value::from(frame_number)));
-        extras.push(("total_ms", serde_json::Value::from(self.total_ms)));
-        extras.push(("total_cycles", serde_json::Value::from(self.total_cycles)));
-        for ((field, stage), cycle_field) in
-            Self::EVENT_FIELDS.into_iter().zip(cycle_field_names.iter())
-        {
+        extras.push(("n", crate::perf_value!(frame_number)));
+        extras.push(("total_ms", crate::perf_value!(self.total_ms)));
+        extras.push(("total_cycles", crate::perf_value!(self.total_cycles)));
+        for (field, cycle_field, stage) in Self::EVENT_FIELDS {
+            extras.push((field, crate::perf_value!(self.stage_ms[stage as usize])));
             extras.push((
-                field,
-                serde_json::Value::from(self.stage_ms[stage as usize]),
-            ));
-            extras.push((
-                cycle_field.as_str(),
-                serde_json::Value::from(self.stage_cycles[stage as usize]),
+                cycle_field,
+                crate::perf_value!(self.stage_cycles[stage as usize]),
             ));
         }
-        extras.push((
-            "unaccounted_ms",
-            serde_json::Value::from(self.unaccounted_ms),
-        ));
+        extras.push(("unaccounted_ms", crate::perf_value!(self.unaccounted_ms)));
         extras.push((
             "unaccounted_cycles",
-            serde_json::Value::from(self.unaccounted_cycles),
+            crate::perf_value!(self.unaccounted_cycles),
         ));
         for (field, value) in [
             ("fs_keep_alive_ms", self.fullscreen_split_ms[0]),
@@ -11003,27 +11047,32 @@ impl UpdatePerfBreakdown {
             ("fs_detached_windows_ms", self.fullscreen_split_ms[2]),
             ("fs_detached_backstop_ms", self.fullscreen_split_ms[3]),
         ] {
-            extras.push((field, serde_json::Value::from(value)));
+            extras.push((field, crate::perf_value!(value)));
         }
         extras.extend([
             (
                 "still_image_display_indices_calls",
-                serde_json::Value::from(self.nav_helper_metrics.still_image_display_indices_calls),
+                crate::perf_value!(self.nav_helper_metrics.still_image_display_indices_calls),
             ),
             (
                 "still_image_display_indices_ms",
-                serde_json::Value::from(self.nav_helper_metrics.still_image_display_indices_ms),
+                crate::perf_value!(self.nav_helper_metrics.still_image_display_indices_ms),
             ),
             (
                 "get_nav_indices_calls",
-                serde_json::Value::from(self.nav_helper_metrics.get_nav_indices_calls),
+                crate::perf_value!(self.nav_helper_metrics.get_nav_indices_calls),
             ),
             (
                 "get_nav_indices_ms",
-                serde_json::Value::from(self.nav_helper_metrics.get_nav_indices_ms),
+                crate::perf_value!(self.nav_helper_metrics.get_nav_indices_ms),
             ),
         ]);
-        crate::perf::event("ui", "update_breakdown", None, 0, &extras);
+        crate::perf_event!(
+            "ui",
+            "update_breakdown",
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(extras)
+        );
     }
 }
 
@@ -11190,20 +11239,19 @@ impl PollPrefetchPerfBreakdown {
 
     fn emit(&self, frame_number: u64, input_seq: u64) {
         let mut extras = Vec::with_capacity(POLL_PREFETCH_PERF_STAGE_COUNT + 4);
-        extras.push(("n", serde_json::Value::from(frame_number)));
-        extras.push(("caller", serde_json::Value::from(self.origin.as_str())));
-        extras.push(("total_ms", serde_json::Value::from(self.total_ms)));
+        extras.push(("n", crate::perf_value!(frame_number)));
+        extras.push(("caller", crate::perf_value!(self.origin.as_str())));
+        extras.push(("total_ms", crate::perf_value!(self.total_ms)));
         for (field, stage) in Self::EVENT_FIELDS {
-            extras.push((
-                field,
-                serde_json::Value::from(self.stage_ms[stage as usize]),
-            ));
+            extras.push((field, crate::perf_value!(self.stage_ms[stage as usize])));
         }
-        extras.push((
-            "unaccounted_ms",
-            serde_json::Value::from(self.unaccounted_ms),
-        ));
-        crate::perf::event("ui", "poll_prefetch_breakdown", None, input_seq, &extras);
+        extras.push(("unaccounted_ms", crate::perf_value!(self.unaccounted_ms)));
+        crate::perf_event!(
+            "ui",
+            "poll_prefetch_breakdown",
+            seq = input_seq,
+            mimageviewer_safe_log::SafeFields::from_pairs(extras)
+        );
     }
 }
 
@@ -11374,31 +11422,33 @@ impl PreGridPerfBreakdown {
 
     fn emit(&self, frame_number: u64) {
         let mut extras = Vec::with_capacity(PRE_GRID_PERF_STAGE_COUNT + 6);
-        extras.push(("n", serde_json::Value::from(frame_number)));
-        extras.push(("total_ms", serde_json::Value::from(self.total_ms)));
+        extras.push(("n", crate::perf_value!(frame_number)));
+        extras.push(("total_ms", crate::perf_value!(self.total_ms)));
         for (field, stage) in Self::EVENT_FIELDS {
-            extras.push((
-                field,
-                serde_json::Value::from(self.stage_ms[stage as usize]),
-            ));
+            extras.push((field, crate::perf_value!(self.stage_ms[stage as usize])));
         }
         extras.push((
             "details_column_menu_open",
-            serde_json::Value::from(self.details_column_menu_open),
+            crate::perf_value!(self.details_column_menu_open),
         ));
         extras.push((
             "popup_wheel_suppression_ran",
-            serde_json::Value::from(self.popup_wheel_suppression_ran),
+            crate::perf_value!(self.popup_wheel_suppression_ran),
         ));
         extras.push((
             "folder_pane_blocks_grid_scroll",
-            serde_json::Value::from(self.folder_pane_blocks_grid_scroll),
+            crate::perf_value!(self.folder_pane_blocks_grid_scroll),
         ));
         extras.push((
             "process_scroll_ran",
-            serde_json::Value::from(self.process_scroll_ran),
+            crate::perf_value!(self.process_scroll_ran),
         ));
-        crate::perf::event("ui", "pre_grid_breakdown", None, 0, &extras);
+        crate::perf_event!(
+            "ui",
+            "pre_grid_breakdown",
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(extras)
+        );
     }
 
     fn dominant_summary(&self) -> String {
@@ -11888,7 +11938,7 @@ impl EditPreviewCloseObservation {
             .outcome
             .edit_result_generation_observed()
             .map_or_else(|| "n/a".to_string(), |observed| observed.to_string());
-        crate::logger::log(format!(
+        crate::log!(
             "edit_preview_close: outcome={} item_key={:?} has_source_edits={} \
              has_annotations={} has_crop={} edit_result_generation_observed={}",
             self.outcome.as_str(),
@@ -11897,31 +11947,21 @@ impl EditPreviewCloseObservation {
             self.page.has_annotations,
             self.page.has_crop,
             generation_observed,
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "edit_preview",
                 "close_outcome",
-                Some(&self.item_key),
-                input_seq,
-                &[
-                    ("outcome", serde_json::Value::from(self.outcome.as_str())),
-                    (
-                        "has_source_edits",
-                        serde_json::Value::from(self.page.has_source_edits),
-                    ),
-                    (
-                        "has_annotations",
-                        serde_json::Value::from(self.page.has_annotations),
-                    ),
-                    ("has_crop", serde_json::Value::from(self.page.has_crop)),
-                    (
-                        "edit_result_generation_observed",
-                        self.outcome
-                            .edit_result_generation_observed()
-                            .map_or(serde_json::Value::Null, serde_json::Value::from),
-                    ),
-                ],
+                optional_key = Some(&self.item_key),
+                seq = input_seq,
+                {
+                    "outcome": self.outcome.as_str(),
+                    "has_source_edits": self.page.has_source_edits,
+                    "has_annotations": self.page.has_annotations,
+                    "has_crop": self.page.has_crop,
+                    "edit_result_generation_observed": self.outcome
+                            .edit_result_generation_observed(),
+                },
             );
         }
     }
@@ -12584,7 +12624,7 @@ impl AiJobQueue {
             .name("final-ai-worker".to_string())
             .spawn(move || run_ai_worker(worker_inner, tx))
         {
-            crate::logger::log(format!("final_ai: worker spawn failed: {err}"));
+            crate::log!("final_ai: worker spawn failed: {err}");
         }
         (Self { inner }, rx)
     }
@@ -12731,6 +12771,31 @@ pub(crate) struct PassthroughRenditionPerfCall {
 }
 
 impl PassthroughRenditionPerfCall {
+    pub(crate) fn perf_value(&self) -> mimageviewer_safe_log::SafeValue {
+        let mode = self.colorize_mode.map(|mode| match mode {
+            crate::colorize::ColorizeMode::Disabled => "disabled",
+            crate::colorize::ColorizeMode::MonochromeOnly => "monochrome_only",
+            crate::colorize::ColorizeMode::AllImages => "all_images",
+        });
+        crate::perf_fields!(
+            "idx": self.idx,
+            "source_width": self.source_width,
+            "source_height": self.source_height,
+            "from_edit_preview": self.from_edit_preview,
+            "cache_hit": self.cache_hit,
+            "color_adjustment_applied": self.color_adjustment_applied,
+            "colorize_mode": mode,
+            "colorize_applicable_override": self.colorize_applicable_override,
+            "colorize_applied": self.colorize_applied,
+            "creative_lut_applied": self.creative_lut_applied,
+            "pixel_buffer_generated_this_call": self.pixel_buffer_generated_this_call,
+            "catalog_texture_reused": self.catalog_texture_reused,
+            "texture_uploaded_this_call": self.texture_uploaded_this_call,
+            "outcome": self.outcome,
+        )
+        .into_safe_value()
+    }
+
     fn new(idx: usize) -> Self {
         Self {
             idx,
@@ -13983,24 +14048,26 @@ impl SimilarMoveTrace {
         }
     }
 
-    pub(crate) fn emit(&self, kind: &'static str, extras: &[(&str, serde_json::Value)]) {
+    pub(crate) fn emit(
+        &self,
+        kind: &'static str,
+        extras: &[(&str, mimageviewer_safe_log::SafeValue)],
+    ) {
         if !crate::perf::is_enabled() {
             return;
         }
-        let digest = self
-            .target_digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        let mut fields = Vec::with_capacity(extras.len() + 2);
-        fields.push(("source", serde_json::Value::from(self.source.as_str())));
-        fields.push(("target_token", serde_json::Value::from(digest)));
-        fields.extend_from_slice(extras);
-        crate::perf::event("similar_move", kind, None, self.id, &fields);
+        let mut fields = crate::perf_fields!(
+            "source": self.source.as_str(),
+            "target_token": mimageviewer_safe_log::StableId::new(u64::from_le_bytes(self.target_digest[..8].try_into().expect("eight digest bytes"))),
+        );
+        for (name, value) in extras {
+            fields.insert(name, value.clone());
+        }
+        crate::perf_event!("similar_move", kind, seq = self.id, fields);
     }
 
     pub(crate) fn terminal(self, reason: &'static str) {
-        self.emit("terminal", &[("reason", serde_json::Value::from(reason))]);
+        self.emit("terminal", &[("reason", crate::perf_value!(reason))]);
         #[cfg(test)]
         SIMILAR_MOVE_TERMINALS_FOR_TEST
             .get_or_init(|| std::sync::Mutex::new(Vec::new()))
@@ -14179,6 +14246,40 @@ impl FsNavigationSequence {
                     target.anchor_idx,
                     target.pages(),
                     target.accept_rendition,
+                )
+            }
+        }
+    }
+
+    pub(crate) fn describe_block_for_log(&self) -> mimageviewer_safe_log::SafeText {
+        match &self.target {
+            FsNavigationSequenceTarget::FolderItems {
+                accepted_generation,
+            } => crate::safe_format!("FolderItems accepted_generation={accepted_generation}"),
+            FsNavigationSequenceTarget::AwaitingPassword {
+                accepted_generation,
+            } => crate::safe_format!("AwaitingPassword accepted_generation={accepted_generation}"),
+            FsNavigationSequenceTarget::Display(target) => {
+                let phase = match &target.phase {
+                    FsNavigationTargetPhase::Awaiting { .. } => crate::safe_format!("Awaiting"),
+                    FsNavigationTargetPhase::Ready { presentation, .. } => {
+                        crate::safe_format!("Ready({presentation:?})")
+                    }
+                    FsNavigationTargetPhase::Presenting { presentation, .. } => {
+                        crate::safe_format!("Presenting({presentation:?})")
+                    }
+                    FsNavigationTargetPhase::RenditionFailed { .. } => {
+                        crate::safe_format!("RenditionFailed")
+                    }
+                };
+                crate::safe_format!(
+                    "Display items_generation={} anchor_idx={} pages={} accept_rendition={} phase={phase}",
+                    target.items_generation,
+                    target.anchor_idx,
+                    mimageviewer_safe_log::SafeValue::array(
+                        target.pages().iter().map(|page| crate::perf_value!(page))
+                    ),
+                    target.accept_rendition
                 )
             }
         }
@@ -14837,19 +14938,15 @@ impl crate::undo_ops::AdjustCaptureResult for AlignAllResult {
     }
 
     fn record_capture_perf(&self, started: std::time::Instant) {
-        crate::perf::event(
+        crate::perf_event!(
             "adjust",
             "align_all",
-            None,
-            0,
-            &[
-                ("operation", serde_json::json!(self.operation)),
-                ("outcome", serde_json::json!(format!("{:?}", self.outcome))),
-                (
-                    "total_ms",
-                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                ),
-            ],
+            seq = 0,
+            {
+                "operation": self.operation,
+                "outcome": self.outcome,
+                "total_ms": started.elapsed().as_secs_f64() * 1000.0,
+            },
         );
     }
 }
@@ -15967,28 +16064,16 @@ impl MediaNavigationResolver {
                         std::path::Path::exists,
                     );
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "media_nav",
                             "candidate_worker_done",
-                            None,
-                            request.input_seq,
-                            &[
-                                ("source", serde_json::Value::from(request.source)),
-                                (
-                                    "request_id",
-                                    serde_json::Value::from(request.request_id as i64),
-                                ),
-                                (
-                                    "candidate_count",
-                                    serde_json::Value::from(candidate_count as i64),
-                                ),
-                                (
-                                    "elapsed_ms",
-                                    serde_json::Value::from(
-                                        started.elapsed().as_secs_f64() * 1000.0,
-                                    ),
-                                ),
-                            ],
+                            seq = request.input_seq,
+                            {
+                                "source": request.source,
+                                "request_id": request.request_id as i64,
+                                "candidate_count": candidate_count as i64,
+                                "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
+                            },
                         );
                     }
                     if result_tx
@@ -16759,26 +16844,13 @@ struct MusicAnalysisPerf<'a> {
 impl Drop for MusicAnalysisPerf<'_> {
     fn drop(&mut self) {
         if let Some(started) = self.started {
-            crate::perf::event(
-                "music_analysis",
-                "end",
-                None,
-                self.run_id,
-                &[
-                    ("run_id", self.run_id.into()),
-                    (
-                        "total_ms",
-                        (started.elapsed().as_secs_f64() * 1000.0).into(),
-                    ),
-                    ("stage", self.stage.into()),
-                    (
-                        "cancelled",
-                        self.cancel
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                            .into(),
-                    ),
-                ],
-            );
+            crate::perf_event!("music_analysis", "end", seq = self.run_id, {
+            "run_id": self.run_id,
+            "total_ms": (started.elapsed().as_secs_f64() * 1000.0),
+            "stage": self.stage,
+            "cancelled": self.cancel
+                                        .load(std::sync::atomic::Ordering::Relaxed),
+            });
         }
     }
 }
@@ -16829,21 +16901,12 @@ fn run_music_analysis(
     let probe_started = perf_enabled.then(std::time::Instant::now);
     let probe_result = crate::audio_decode::probe_audio_file(path, stream_index);
     if let Some(started) = probe_started {
-        crate::perf::event(
-            "music_analysis",
-            "probe",
-            None,
-            run_id,
-            &[
-                ("run_id", run_id.into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                (
-                    "duration_secs",
-                    probe_result.as_ref().ok().map(|p| p.duration_secs).into(),
-                ),
-                ("ok", probe_result.is_ok().into()),
-            ],
-        );
+        crate::perf_event!("music_analysis", "probe", seq = run_id, {
+        "run_id": run_id,
+        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+        "duration_secs": probe_result.as_ref().ok().map(|p| p.duration_secs),
+        "ok": probe_result.is_ok(),
+        });
     }
     if let Ok(probe) = probe_result {
         total_dur = probe.duration_secs;
@@ -16940,21 +17003,15 @@ fn run_music_analysis(
         },
     );
     if let Some(started) = decode_started {
-        crate::perf::event(
-            "music_analysis",
-            "decode_done",
-            None,
-            run_id,
-            &[
-                ("run_id", run_id.into()),
-                ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                ("frames", pcm.decoded_frames().into()),
-                ("ok", decode_result.is_ok().into()),
-                ("cancelled", cancel.load(Ordering::Relaxed).into()),
-                ("partial_count", partial_count.into()),
-                ("partial_ms", partial_ms.into()),
-            ],
-        );
+        crate::perf_event!("music_analysis", "decode_done", seq = run_id, {
+        "run_id": run_id,
+        "ms": (started.elapsed().as_secs_f64() * 1000.0),
+        "frames": pcm.decoded_frames(),
+        "ok": decode_result.is_ok(),
+        "cancelled": cancel.load(Ordering::Relaxed),
+        "partial_count": partial_count,
+        "partial_ms": partial_ms,
+        });
     }
     // これ以上 append しないことを表明する (UI 下段の「解析中」表示を止める)。cancel / error 時も
     // 立てるが、その場合 UI は既にこの Arc を手放している (music_pcm=None) ので実害はない。
@@ -16988,17 +17045,11 @@ fn run_music_analysis(
             })
         });
         if let Some(started) = timeline_started {
-            crate::perf::event(
-                "music_analysis",
-                "timeline_final",
-                None,
-                run_id,
-                &[
-                    ("run_id", run_id.into()),
-                    ("ms", (started.elapsed().as_secs_f64() * 1000.0).into()),
-                    ("bins", ta.as_ref().map_or(0, |ta| ta.bins.len()).into()),
-                ],
-            );
+            crate::perf_event!("music_analysis", "timeline_final", seq = run_id, {
+            "run_id": run_id,
+            "ms": (started.elapsed().as_secs_f64() * 1000.0),
+            "bins": ta.as_ref().map_or(0, |ta| ta.bins.len()),
+            });
         }
         if let Some(ta) = ta {
             let _ = tx.send(MusicAnalysisMsg::TimelineComplete {
@@ -17007,16 +17058,10 @@ fn run_music_analysis(
             });
         }
     } else if perf_enabled {
-        crate::perf::event(
-            "music_analysis",
-            "skip_analyze",
-            None,
-            run_id,
-            &[
-                ("run_id", run_id.into()),
-                ("hit_meta_matched", (hit_meta == fresh_meta).into()),
-            ],
-        );
+        crate::perf_event!("music_analysis", "skip_analyze", seq = run_id, {
+        "run_id": run_id,
+        "hit_meta_matched": (hit_meta == fresh_meta),
+        });
     }
     // Pcm は既にデコード開始前に送信済み (共有 Arc に append してきた)。ここでは再送しない。
     // §1.1162: decode remains necessary for spectrum even with cached bass.
@@ -17028,19 +17073,10 @@ fn run_music_analysis(
         perf.stage = "bass_finished";
     } else {
         if perf_enabled {
-            crate::perf::event(
-                "music_analysis",
-                "skip_bass",
-                None,
-                run_id,
-                &[
-                    ("run_id", run_id.into()),
-                    (
-                        "reason",
-                        if bass_threads == 0 { "off" } else { "cached" }.into(),
-                    ),
-                ],
-            );
+            crate::perf_event!("music_analysis", "skip_bass", seq = run_id, {
+            "run_id": run_id,
+            "reason": if bass_threads == 0 { "off" } else { "cached" },
+            });
         }
         perf.stage = if bass_threads == 0 {
             "bass_off"
@@ -22382,7 +22418,7 @@ impl App {
         repaint: impl Fn() + Send + Sync + 'static,
     ) {
         if let Err(error) = self.cut_clipboard.install_production(repaint) {
-            crate::logger::log(format!("cut_clipboard: observer startup failed: {error}"));
+            crate::log!("cut_clipboard: observer startup failed: {error}");
         }
     }
 
@@ -22456,7 +22492,7 @@ impl App {
                 hwnd,
                 slot,
                 ctx,
-                "clipboard capture",
+                "clipboard_capture",
             );
             if state == crate::window_activation::ActivationState::TrayHidden {
                 self.sync_after_restore(ctx);
@@ -22537,7 +22573,7 @@ impl App {
             if let Err(error) =
                 self.close_all_viewer_sessions_with_cause(ctx, ViewerCloseCause::Replaced)
             {
-                crate::logger::log(format!("ui_scale_viewer_close_failed: {error:?}"));
+                crate::log!("ui_scale_viewer_close_failed: {error:?}");
             }
         }
         #[cfg(not(windows))]
@@ -22664,10 +22700,10 @@ impl App {
         if let Some(ver) = whatsnew_from_override.as_deref()
             && !crate::version_highlights::is_valid_version(ver)
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "--whatsnew-from の値 '{ver}' を解釈できません (例: 1.9.0)。\
                  重要な変更点ダイアログは表示されません"
-            ));
+            );
         }
         let whats_new_prev = whatsnew_from_override
             .as_deref()
@@ -22705,7 +22741,7 @@ impl App {
             crate::startup_result(miv_startup::Stage::AppDbOpen, "archive_cache", || {
                 crate::archive_cache::ArchiveCacheDb::open()
             })
-            .map_err(|e| crate::logger::log(format!("archive_cache_db open failed: {e}")))
+            .map_err(|e| crate::log!("archive_cache_db open failed: {e}"))
             .ok()
             .map(Arc::new);
         crate::perf::emit_ms("startup", "db_open_archive_cache", 0, t);
@@ -22715,7 +22751,7 @@ impl App {
             crate::startup_result(miv_startup::Stage::AppDbOpen, "edit_preview_cache", || {
                 crate::edit_preview_cache::EditPreviewCacheService::open()
             })
-            .map_err(|e| crate::logger::log(format!("edit_preview_cache open failed: {e}")))
+            .map_err(|e| crate::log!("edit_preview_cache open failed: {e}"))
             .ok();
         if let Some(service) = &edit_preview_cache {
             if settings.edit_preview_cache_enabled {
@@ -22731,7 +22767,7 @@ impl App {
             crate::startup_result(miv_startup::Stage::AppDbOpen, "search_index_db", || {
                 crate::search_index_db::SearchIndexDb::open()
             })
-            .map_err(|e| crate::logger::log(format!("search_index_db open failed: {e}")))
+            .map_err(|e| crate::log!("search_index_db open failed: {e}"))
             .ok()
             .map(Arc::new);
         crate::perf::emit_ms("startup", "db_open_search_index", 0, t);
@@ -22747,7 +22783,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_rotation_keys");
+                .detail(crate::safe_format!("db_load_rotation_keys"));
         let rotation_page_keys = rotation_db
             .as_ref()
             .map(crate::rotation_db::RotationDb::load_rotated_keys)
@@ -22777,7 +22813,7 @@ impl App {
             crate::startup_result(miv_startup::Stage::AppDbOpen, "folder_thumb_pins", || {
                 crate::folder_thumb_pins::FolderThumbPinDb::open_with_migration_info()
             })
-            .map_err(|e| crate::logger::log(format!("folder_thumb_pin_db open failed: {e}")))
+            .map_err(|e| crate::log!("folder_thumb_pin_db open failed: {e}"))
             .ok();
         let migration_ran = opened_folder_thumb_pins
             .as_ref()
@@ -22786,24 +22822,20 @@ impl App {
         miv_startup::record_detail(
             "app.db_migration.folder_thumb",
             if migration_ran == Some(true) {
-                "migration completed"
+                crate::safe_format!("migration completed")
             } else {
-                "migration not required or unavailable"
+                crate::safe_format!("migration not required or unavailable")
             },
         );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "startup",
                 "db_open_folder_thumb_pins",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(t.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("migration_ran", serde_json::Value::from(migration_ran)),
-                ],
+                seq = 0,
+                {
+                    "ms": t.elapsed().as_secs_f64() * 1000.0,
+                    "migration_ran": migration_ran,
+                },
             );
         }
 
@@ -22853,7 +22885,7 @@ impl App {
         })
         .map_err(|error| {
             let message = format!("spread.db open failed: {error}");
-            crate::logger::log(message.clone());
+            crate::log!("spread.db open failed: {error}");
             message
         });
         crate::perf::emit_ms("startup", "db_open_spread", 0, t);
@@ -22863,7 +22895,7 @@ impl App {
             crate::startup_result(miv_startup::Stage::AppDbOpen, "view_trim_db", || {
                 crate::view_trim_db::ViewTrimDb::open()
             })
-            .map_err(|error| crate::logger::log(format!("view_trim.db open failed: {error}")))
+            .map_err(|error| crate::log!("view_trim.db open failed: {error}"))
             .ok();
         crate::perf::emit_ms("startup", "db_open_view_trim", 0, t);
         let content_identity_fallback_io_sem =
@@ -22886,7 +22918,7 @@ impl App {
                     ),
                     Err(error) => {
                         let detail = format!("index loader thread spawn failed: {error}");
-                        crate::logger::log(format!("content_identity: {detail}"));
+                        crate::log!("content_identity: index loader thread spawn failed: {error}");
                         (
                             None,
                             crate::content_identity::ContentIdentityLedgerState::Unusable(detail),
@@ -22934,22 +22966,20 @@ impl App {
             crate::startup_result(miv_startup::Stage::AppDbOpen, "auto_aspect_cache", || {
                 crate::auto_aspect_cache::AutoAspectCacheDb::open()
             })
-            .map_err(|e| crate::logger::log(format!("auto_aspect_cache_db open failed: {e}")))
+            .map_err(|e| crate::log!("auto_aspect_cache_db open failed: {e}"))
             .ok();
         let collection_auto_aspect_cache =
             crate::auto_aspect_cache::CollectionAutoAspectCache::spawn_at(
                 crate::auto_aspect_cache::AutoAspectCacheDb::db_path(),
             )
-            .map_err(|e| {
-                crate::logger::log(format!("collection auto-aspect cache spawn failed: {e}"))
-            })
+            .map_err(|e| crate::log!("collection auto-aspect cache spawn failed: {e}"))
             .ok();
         crate::perf::emit_ms("startup", "db_open_auto_aspect_cache", 0, t);
 
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("pdf_passwords_load");
+                .detail(crate::safe_format!("pdf_passwords_load"));
         let pdf_passwords = crate::pdf_passwords::PdfPasswordStore::load();
         db_read_trace.finish(miv_startup::Outcome::Ok);
         crate::perf::emit_ms("startup", "pdf_passwords_load", 0, t);
@@ -22965,7 +22995,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_adjusted_page_keys");
+                .detail(crate::safe_format!("db_load_adjusted_page_keys"));
         let adjusted_page_keys = adjustment_db
             .as_ref()
             .map(crate::adjustment_db::AdjustmentDb::load_page_param_keys)
@@ -22984,7 +23014,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_local_adjust_keys");
+                .detail(crate::safe_format!("db_load_local_adjust_keys"));
         let local_adjust_page_keys = local_adjust_db
             .as_ref()
             .map(crate::local_adjust_db::LocalAdjustDb::load_all_layer_keys)
@@ -23002,7 +23032,7 @@ impl App {
                     let started = std::time::Instant::now();
                     let report = crate::local_adjust_db::repack_legacy_masks(&path);
                     if report.did_work() {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "local_adjust: repacked {} of {} rows in {:.1}s (JSON {:.1}MB -> {:.1}MB, file {:.1}MB -> {:.1}MB, {} skipped as changed)",
                             report.rewritten,
                             report.scanned,
@@ -23012,7 +23042,7 @@ impl App {
                             report.file_bytes_before as f64 / 1e6,
                             report.file_bytes_after as f64 / 1e6,
                             report.skipped_changed,
-                        ));
+                        );
                     }
                 })
                 .ok();
@@ -23029,7 +23059,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_export_crop_keys");
+                .detail(crate::safe_format!("db_load_export_crop_keys"));
         let export_crop_page_keys = export_crop_db
             .as_ref()
             .map(crate::export_crop::CropDb::load_all_keys)
@@ -23047,7 +23077,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_mask_keys");
+                .detail(crate::safe_format!("db_load_mask_keys"));
         let mask_page_keys = mask_db
             .as_ref()
             .map(crate::mask_db::MaskDb::load_all_mask_keys)
@@ -23065,7 +23095,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_conceal_keys");
+                .detail(crate::safe_format!("db_load_conceal_keys"));
         let conceal_page_keys = conceal_db
             .as_ref()
             .map(crate::conceal_db::ConcealDb::load_all_conceal_keys)
@@ -23083,7 +23113,7 @@ impl App {
         let t = std::time::Instant::now();
         let db_read_trace =
             miv_startup::span(miv_startup::Lane::Core, miv_startup::Stage::AppDbRead)
-                .detail("db_load_comic_keys");
+                .detail(crate::safe_format!("db_load_comic_keys"));
         let comic_page_keys = comic_db
             .as_ref()
             .map(crate::comic_db::ComicDb::load_all_comic_keys)
@@ -23109,11 +23139,11 @@ impl App {
                 &video_upscale_queue_path,
             );
         if let Some((backup_path, error)) = broken_video_upscale_queue {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VideoUpscale] queue load failed, backed up to {}: {}",
                 backup_path.display(),
                 error
-            ));
+            );
         }
         crate::ui_dialogs::video_upscale::recover_video_upscale_queue_for_startup(
             &mut video_upscale_queue,
@@ -23150,15 +23180,15 @@ impl App {
         } else {
             let default_path = crate::data_dir::get().join("keymap.ini.default");
             if let Err(err) = crate::keymap::Keymap::write_default_reference_ini(&default_path) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[keymap] failed to update keymap.ini.default ({}): {}",
                     default_path.display(),
                     err
-                ));
+                );
             }
             let keymap = crate::keymap::Keymap::from_settings(&settings.keymap);
             for warning in keymap.warnings() {
-                crate::logger::log(format!("[keymap] {warning}"));
+                crate::log!("[keymap] {warning}");
             }
             keymap
         };
@@ -24591,7 +24621,7 @@ impl App {
                 #[cfg(not(test))]
                 {
                     crate::clipboard_capture::fetch::CaptureFetchService::new(crate::data_dir::get())
-                    .map_err(|error| crate::logger::log(format!("clipboard_capture: {error}"))).ok()
+                    .map_err(|error| crate::log!("clipboard_capture: {error}")).ok()
                 }
                 #[cfg(test)]
                 {
@@ -25178,14 +25208,8 @@ impl App {
             }
             *slot = Some(detail.clone());
         }
-        crate::logger::log(format!("[display-identity] {detail}"));
-        crate::perf::event(
-            "fs",
-            "display_identity_mismatch",
-            None,
-            self.input_seq,
-            &[("detail", serde_json::Value::from(detail.as_str()))],
-        );
+        crate::log!("[display-identity] {detail}");
+        crate::perf_event!("fs", "display_identity_mismatch", seq = self.input_seq, {"detail": detail.as_str()});
         debug_assert!(
             crate::item_identity::mismatch_is_expected(),
             "stale display cache entry: {detail}"
@@ -25309,12 +25333,12 @@ impl App {
         self.last_cell_h = (self.last_cell_size * entry.aspect.height_ratio())
             .round()
             .max(1.0);
-        crate::logger::log(format!(
+        crate::log!(
             "  auto_aspect cache: restored {} (samples={}, eligible={})",
             entry.aspect.label(),
             entry.sample_count,
             entry.eligible_total
-        ));
+        );
     }
 
     fn save_auto_aspect_cache(
@@ -25328,19 +25352,17 @@ impl App {
                 if let Some(db) = self.auto_aspect_cache_db.as_ref()
                     && let Err(e) = db.upsert(&path, aspect, sample_count, eligible_total)
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  auto_aspect cache: save failed for {}: {e}",
                         path.display()
-                    ));
+                    );
                 }
             }
             Some(AutoAspectCacheTarget::CollectionRoot(id)) => {
                 if let Some(cache) = self.collection_auto_aspect_cache.as_mut()
                     && let Err(error) = cache.record(id, aspect, sample_count, eligible_total)
                 {
-                    crate::logger::log(format!(
-                        "  collection auto-aspect cache: save failed: {error}"
-                    ));
+                    crate::log!("  collection auto-aspect cache: save failed: {error}");
                 }
             }
             None => {}
@@ -25396,10 +25418,10 @@ impl App {
             }
         }
         if !self.auto_aspect.samples.is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "  auto_aspect: rebuilt {} samples from existing Loaded thumbs",
                 self.auto_aspect.samples.len()
-            ));
+            );
         }
     }
 
@@ -25670,12 +25692,12 @@ impl App {
         } // ← read guard が落ちる
 
         if !staged.is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "  auto_aspect seed: {} samples staged (eligible_total={}, min={})",
                 staged.len(),
                 eligible_total,
                 min_samples
-            ));
+            );
         }
         for (idx, ratio) in staged {
             self.auto_aspect.samples.insert(idx, ratio);
@@ -25804,11 +25826,11 @@ impl App {
             {
                 self.auto_aspect.current = Some(current);
                 self.save_auto_aspect_cache(current, samples.len(), eligible_total);
-                crate::logger::log(format!(
+                crate::log!(
                     "  auto_aspect: confirmed (no visible change) {} (samples={})",
                     current.label(),
                     samples.len()
-                ));
+                );
             }
             return;
         };
@@ -25867,14 +25889,14 @@ impl App {
         self.auto_aspect.last_switch_at = Some(now);
         self.auto_aspect.streak = None;
         self.save_auto_aspect_cache(new_aspect, cur_samples, eligible_total);
-        crate::logger::log(format!(
+        crate::log!(
             "  auto_aspect: switched {} -> {} (samples={}, switches_done={}, rule={})",
             old.label(),
             new_aspect.label(),
             cur_samples,
             self.auto_aspect.switches_done,
             rule
-        ));
+        );
     }
 
     /// Context owning the projected grid, including a temporarily mounted viewer.
@@ -26118,9 +26140,7 @@ impl App {
                 }
             });
         if let Err(e) = spawn_result {
-            crate::logger::log(format!(
-                "video marker thumb decode worker spawn failed: {e}"
-            ));
+            crate::log!("video marker thumb decode worker spawn failed: {e}");
             return;
         }
         self.fullscreen_video_marker_thumb_decode_pending =
@@ -26193,7 +26213,7 @@ impl App {
         }
         self.last_input_at = Some(std::time::Instant::now());
         if crate::perf::is_enabled() {
-            crate::perf::event("input", kind, key, self.input_seq, &[]);
+            crate::perf_event!("input", kind, optional_key = key, seq = self.input_seq);
         }
         self.input_seq
     }
@@ -26498,7 +26518,7 @@ impl App {
                     runtime.unload_model(crate::ai::model_catalog::UpscaleModelRef::User(id))
                 })
             {
-                crate::logger::log(format!("[AI] user upscale session release worker: {error}"));
+                crate::log!("[AI] user upscale session release worker: {error}");
             }
         }
     }
@@ -26821,13 +26841,11 @@ impl App {
             return;
         }
         match reason {
-            Some(name) => crate::logger::log(format!(
-                "[input] all keyboard input is now held by a dialog: {name}"
-            )),
-            None => crate::logger::log(format!(
+            Some(name) => crate::log!("[input] all keyboard input is now held by a dialog: {name}"),
+            None => crate::log!(
                 "[input] keyboard input released by {}",
                 self.modal_block_reason_logged.unwrap_or("?")
-            )),
+            ),
         }
         self.modal_block_reason_logged = reason;
     }
@@ -27026,9 +27044,7 @@ impl App {
             app.with_detached_viewer_main_history_suppressed(f)
         })
         .map_err(|error| {
-            crate::logger::log(format!(
-                "active_viewer_context_mount_failed error={error:?}"
-            ));
+            crate::log!("active_viewer_context_mount_failed error={error:?}");
         })
         .ok()
     }
@@ -27653,9 +27669,7 @@ impl App {
                     outcome,
                     FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_)
                 ) {
-                    crate::logger::log(format!(
-                        "fullscreen close navigation rejected: {outcome:?}"
-                    ));
+                    crate::log!("fullscreen close navigation rejected: {outcome:?}");
                 }
             }
             crate::ui_main::AddressBarNav::GridFolder(intent) => {
@@ -27682,9 +27696,7 @@ impl App {
                     outcome,
                     FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_)
                 ) {
-                    crate::logger::log(format!(
-                        "fullscreen collection navigation rejected: {outcome:?}"
-                    ));
+                    crate::log!("fullscreen collection navigation rejected: {outcome:?}");
                 }
             }
             crate::ui_main::AddressBarNav::DriveList(origin) => {
@@ -29179,7 +29191,7 @@ impl App {
         }
         self.sync_quick_folder_settings();
         if !self.settings.save_checked() {
-            crate::logger::log("[recent_folders] entry deletion could not be saved");
+            crate::log!("[recent_folders] entry deletion could not be saved");
             self.show_feedback_warning("最近開いたフォルダ履歴の削除を保存できませんでした".into());
         }
     }
@@ -30469,7 +30481,7 @@ impl App {
                         watch.registration = None;
                     }
                     Ok(Err(error)) => {
-                        crate::logger::log(format!("current_folder_watch: {error}"));
+                        crate::log!("current_folder_watch: {error}");
                         failed = true;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -31073,10 +31085,10 @@ impl App {
                     cause: book_append_refresh::FolderRefreshCause::BookAppendExternal,
                 });
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "external_rescan: dropped ({reason}) owner={owner_context_id:?} folder={}                  restart={restart_requested}",
                 folder.display()
-            ));
+            );
             if reason == "scan_failed" {
                 self.show_feedback_warning(
                     "フォルダーの変更を確認できませんでした。最新の情報に更新してください".into(),
@@ -31343,10 +31355,10 @@ impl App {
             // その間は削除済みファイル等が背後の一覧へ残るが、閲覧を閉じないための
             // 意図した取引である。mtime / signature も「適用済み」に進めず、Resumed の
             // 安いふるいが pending より先にこの変更を見失わないようにする。
-            crate::logger::log(format!(
+            crate::log!(
                 "auto-refresh: folder content changed while main viewer is open; deferring reload ({})",
                 folder.display()
-            ));
+            );
             self.retain_folder_refresh(book_append_refresh::FolderRefreshRequest { folder, cause });
             self.retire_smart_folder_payloads([
                 Box::new(scan) as smart_folder::RetiredSmartFolderPayload
@@ -31383,15 +31395,15 @@ impl App {
             .as_ref()
             .is_some_and(|pending| pending.end.is_none())
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "external_rescan: reloading current folder while Ctrl+E export continues ({})",
                 folder.display()
-            ));
+            );
         }
-        crate::logger::log(format!(
+        crate::log!(
             "auto-refresh: folder content changed ({}), reloading",
             folder.display()
-        ));
+        );
         // A menu owns the visible item generation. Retire only the menu of this mounted context;
         // an identical-content scan returned above and a sibling viewer keep their owners.
         if self
@@ -31781,7 +31793,7 @@ impl App {
             );
             if let Some(result) = &result {
                 for error in &result.errors {
-                    crate::logger::log(error);
+                    crate::log!("metadata import failed: {error}");
                 }
             }
             if tx.send((result, sources)).is_ok()
@@ -32420,15 +32432,6 @@ impl App {
         key: &std::path::Path,
         fallback: Option<&std::path::Path>,
     ) {
-        self.apply_view_trim_for_key_with_pending(key, fallback, false);
-    }
-
-    fn apply_view_trim_for_key_with_pending(
-        &mut self,
-        key: &Path,
-        fallback: Option<&Path>,
-        include_pending: bool,
-    ) {
         let loaded = self.view_trim_db.as_ref().map_or_else(
             || {
                 crate::view_trim_db::ViewTrimBookLoad::Error(rusqlite::Error::SqliteFailure(
@@ -32438,13 +32441,9 @@ impl App {
             },
             |db| {
                 db.load_book_preference_with_pending(key, fallback, |path| {
-                    if include_pending {
-                        self.book_composition_service
-                            .as_ref()
-                            .and_then(|service| service.pending_view_trim_book_state(path))
-                    } else {
-                        None
-                    }
+                    self.book_composition_service
+                        .as_ref()
+                        .and_then(|service| service.pending_view_trim_book_state(path))
                 })
             },
         );
@@ -32486,9 +32485,9 @@ impl App {
                     });
                 } else if let Some(db) = &self.view_trim_db {
                     if let Err(err) = db.set_book_state(key, fallback, migrated) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "view_trim: failed to migrate legacy margin fit for book: {err}"
-                        ));
+                        );
                     }
                 }
                 self.publish_saved_view_trim(
@@ -32509,9 +32508,7 @@ impl App {
             crate::view_trim_db::ViewTrimBookLoad::Error(error) => error.to_string(),
             _ => return,
         };
-        crate::logger::log(format!(
-            "view_trim: failed to load book preference: {error}"
-        ));
+        crate::log!("view_trim: failed to load book preference: {error}");
         self.show_feedback_toast(
             "表示トリムの設定を読み込めないため、トリムなしで表示しています".to_string(),
         );
@@ -32598,35 +32595,31 @@ impl App {
         if !self.admit_book_append_followup_mutation() {
             return;
         }
-        let book = self.pending_view_trim_book().or_else(|| {
-            if self.view_trim_save_pending.is_pending() || self.view_trim_uses_source_books() {
-                return None;
-            }
-            Some((
-                self.spread_container_key_with_fallback()?,
-                self.view_trim_current_book_state(),
-            ))
-        });
-        let Some((key, state)) = book else {
+        let Some((key, state)) = self.pending_view_trim_book() else {
             return;
         };
         let Some(db) = &self.view_trim_db else {
             return;
         };
-        let source_book = matches!(
-            &self.view_trim_save_pending,
-            view_trim_books::PendingViewTrimSave::SourceBook { .. }
-        );
         let identity_path = key.fallback.as_ref().unwrap_or(&key.exact).clone();
+        let same_container = !self.view_trim_uses_source_books()
+            && self
+                .spread_container_key_with_fallback()
+                .is_some_and(|current| {
+                    crate::path_key::eq_keep_drive(
+                        current.fallback.as_ref().unwrap_or(&current.exact),
+                        &identity_path,
+                    )
+                });
         if let Some(service) = &self.book_composition_service {
             let receipt = service.save_view_trim(crate::view_trim_db::ViewTrimWriteBatch {
                 book: Some((key.exact, key.fallback, state)),
                 pages: vec![],
             });
             if let Ok(Err(error)) = receipt.try_recv() {
-                crate::logger::log(format!("view_trim: failed to enqueue book state: {error}"));
+                crate::log!("view_trim: failed to enqueue book state: {error}");
             } else {
-                if source_book {
+                if !same_container {
                     self.record_view_trim_source_book_identity(&identity_path);
                 } else {
                     self.record_current_container_content_identity(
@@ -32637,9 +32630,9 @@ impl App {
             return;
         }
         if let Err(err) = db.set_book_state(&key.exact, key.fallback.as_deref(), state) {
-            crate::logger::log(format!("view_trim: failed to save book state: {err}"));
+            crate::log!("view_trim: failed to save book state: {err}");
         } else {
-            if source_book {
+            if !same_container {
                 self.record_view_trim_source_book_identity(&identity_path);
             } else {
                 self.record_current_container_content_identity(
@@ -32669,9 +32662,7 @@ impl App {
                 pages: vec![(key, page_override)],
             });
             if let Ok(Err(error)) = receipt.try_recv() {
-                crate::logger::log(format!(
-                    "view_trim: failed to enqueue page override idx={idx}: {error}"
-                ));
+                crate::log!("view_trim: failed to enqueue page override idx={idx}: {error}");
             } else {
                 self.record_content_identity_for_idx(
                     idx,
@@ -32682,9 +32673,7 @@ impl App {
             return;
         }
         if let Err(err) = db.set_page_override(&key, page_override) {
-            crate::logger::log(format!(
-                "view_trim: failed to save page override idx={idx}: {err}"
-            ));
+            crate::log!("view_trim: failed to save page override idx={idx}: {err}");
         } else {
             self.record_content_identity_for_idx(
                 idx,
@@ -32707,9 +32696,9 @@ impl App {
         if let Some(service) = &self.book_composition_service {
             let receipt = service.remove_view_trim_page(key);
             if let Ok(Err(error)) = receipt.try_recv() {
-                crate::logger::log(format!(
+                crate::log!(
                     "view_trim: failed to enqueue page override removal idx={idx}: {error}"
-                ));
+                );
             } else {
                 self.record_content_identity_for_idx(
                     idx,
@@ -32720,9 +32709,7 @@ impl App {
             return;
         }
         if let Err(err) = db.remove_page_override(&key) {
-            crate::logger::log(format!(
-                "view_trim: failed to remove page override idx={idx}: {err}"
-            ));
+            crate::log!("view_trim: failed to remove page override idx={idx}: {err}");
         } else {
             self.record_content_identity_for_idx(
                 idx,
@@ -32844,7 +32831,7 @@ impl App {
         self.retire_rating_navigation_owner();
         self.save_departing_session_grid_positions();
 
-        crate::logger::log("=== enter_drive_list ===");
+        crate::log!("=== enter_drive_list ===");
         // ドライブ一覧へ移るので in-flight のフォルダペイン open scan は破棄する。
         self.cancel_folder_pane_open(PaneOpenRestoreExit::Adopted);
         self.gamepad_location_picker = None;
@@ -33627,10 +33614,10 @@ impl App {
             .as_ref()
             .and_then(|proof| proof.rejection_message())
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "snapshot_open: reject_subsequent_rar src={} message={message}",
                 candidate.path.display()
-            ));
+            );
             self.finish_rejected_open_path_classification(&candidate);
             self.show_feedback_warning(message);
             return;
@@ -33730,7 +33717,7 @@ impl App {
                         auto_fullscreen,
                         Some(kind),
                     ) {
-                        crate::logger::log("classified detached grid open: no applicable plan");
+                        crate::log!("classified detached grid open: no applicable plan");
                     }
                 }
             }
@@ -33752,7 +33739,7 @@ impl App {
                     candidate.navigation.take(),
                     MainListRequestStage::Continuation,
                 ) {
-                    crate::logger::log("classified smart grid open: request not adopted");
+                    crate::log!("classified smart grid open: request not adopted");
                 }
             }
             ClassifiedOpenContinuation::Direct {
@@ -33875,7 +33862,7 @@ impl App {
                     if owns_fs_navigation_lock {
                         self.finish_rejected_classified_folder_navigation();
                     }
-                    crate::logger::log("classified physical history: request not adopted");
+                    crate::log!("classified physical history: request not adopted");
                 }
             }
             ClassifiedOpenContinuation::Collection {
@@ -33896,7 +33883,7 @@ impl App {
                         .expect("collection classification owns navigation"),
                     MainListRequestStage::Continuation,
                 ) {
-                    crate::logger::log("classified collection history: request not adopted");
+                    crate::log!("classified collection history: request not adopted");
                 }
             }
         }
@@ -35608,18 +35595,18 @@ impl App {
                 if let OpenRequestOwner::CollectionGridPhysical(collection) = owner
                     && !self.collection_grid_physical_load_owner_is_current(collection, path)
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "collection physical load rejected after its owner became stale path={}",
                         path.display()
-                    ));
+                    );
                     self.pending_auto_fs_open = false;
                     return false;
                 }
                 if !self.main_grid_archive_transition_is_current(owner) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "collection archive open rejected after its source owner became stale path={}",
                         path.display()
-                    ));
+                    );
                     self.pending_auto_fs_open = false;
                     return false;
                 }
@@ -35640,12 +35627,12 @@ impl App {
                         self.cancel_archive_convert_for_navigation_to(path, cancel_reason)
                     };
                     if cancelled && let Some(owner) = detached_owner {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[detached-grid-archive] request stale id={} reason=normal_navigation source={} destination={}",
                             owner.request_id,
                             owner.source_path.display(),
                             path.display()
-                        ));
+                        );
                     }
                     {
                         let _span = CloseNavSpan::new(CloseNavStage::CancelStartup);
@@ -35662,11 +35649,11 @@ impl App {
             }
             OpenRequestOwner::Bookmark(bookmark_owner) => {
                 if !self.bookmark_open_owner_is_current(bookmark_owner) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[bookmark-open] reject stale visible load id={} path={}",
                         bookmark_owner.request_id.0,
                         path.display()
-                    ));
+                    );
                     self.pending_auto_fs_open = false;
                     return false;
                 }
@@ -35674,11 +35661,11 @@ impl App {
             }
             OpenRequestOwner::DetachedGridArchive(detached_owner) => {
                 if !self.detached_grid_archive_open_owner_is_current(detached_owner) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[detached-grid-archive] reject stale visible load id={} path={}",
                         detached_owner.request_id,
                         path.display()
-                    ));
+                    );
                     self.pending_auto_fs_open = false;
                     return false;
                 }
@@ -35701,11 +35688,11 @@ impl App {
                 } else if self.archive_convert.is_some()
                     && current_detached_request_id != Some(detached_owner.request_id)
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[detached-grid-archive] reject request id={} reason=archive_transition_busy source={}",
                         detached_owner.request_id,
                         detached_owner.source_path.display()
-                    ));
+                    );
                     return false;
                 }
                 true
@@ -35910,10 +35897,10 @@ impl App {
         history_origin: Option<&FolderNavHistoryTarget>,
     ) -> bool {
         if self.sidecar_restore_active() {
-            crate::logger::log(format!(
+            crate::log!(
                 "physical load adoption deferred by active sidecar restore path={}",
                 path.display()
-            ));
+            );
             return false;
         }
         if self.navigation_scope.is_detached_physical() {
@@ -36451,10 +36438,10 @@ impl App {
                 None => match scan_directory_with_settings(&path, &self.settings) {
                     Ok(scan) => scan,
                     Err(error) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "load_folder scan failed path={} error={error}",
                             path.display()
-                        ));
+                        );
                         self.pending_auto_fs_open = false;
                         self.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
                         self.release_fs_nav_lock();
@@ -36747,38 +36734,19 @@ impl App {
             }
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "lf_scan",
-                None,
-                lf_seq,
-                &[
-                    ("ms", serde_json::Value::from(scan_ms)),
-                    (
-                        "folders",
-                        serde_json::Value::from(materialized.folder_count),
-                    ),
-                    ("media", serde_json::Value::from(materialized.media_count)),
-                    ("pre_scanned", serde_json::Value::from(pre_scanned)),
-                ],
+                seq = lf_seq,
+                {
+                    "ms": scan_ms,
+                    "folders": materialized.folder_count,
+                    "media": materialized.media_count,
+                    "pre_scanned": pre_scanned,
+                },
             );
-            crate::perf::event(
-                "nav",
-                "lf_sort",
-                None,
-                lf_seq,
-                &[("ms", serde_json::Value::from(materialized.sort_ms))],
-            );
-            crate::perf::event(
-                "nav",
-                "lf_dup_filter",
-                None,
-                lf_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(materialized.duplicate_filter_ms),
-                )],
-            );
+            crate::perf_event!("nav", "lf_sort", seq = lf_seq, {"ms": materialized.sort_ms});
+            crate::perf_event!("nav", "lf_dup_filter", seq = lf_seq, {"ms": materialized.duplicate_filter_ms});
         }
 
         // 除外件数は走査と重複フィルタの両方から出るので、両方を持つ
@@ -36796,7 +36764,7 @@ impl App {
         if omitted_entries.counts != folder_scan::OmittedFolderEntryCounts::default() {
             // チップが出ない / 数が合わないという報告を、推測でなくログで切り分けるための 1 行。
             // 走査済みの値を書くだけで追加の I/O は無い。
-            crate::logger::log(format!(
+            crate::log!(
                 "omitted entries: same_name={} hidden={} ignored_archive={} ignored_epub={} unsupported={} \
                  system={} chip={} \
                  published={} surface={:?}",
@@ -36809,7 +36777,7 @@ impl App {
                 omitted_entries.counts.primary_count(),
                 !detached_physical,
                 self.top_level_grid_view.surface(),
-            ));
+            );
         }
 
         let folder_sort = materialized.folder_sort;
@@ -36822,16 +36790,15 @@ impl App {
                 read_ms,
             } => {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "nav",
                         "lf_rating_sort",
-                        None,
-                        lf_seq,
-                        &[
-                            ("count", serde_json::Value::from(requested_count)),
-                            ("read_ms", serde_json::Value::from(read_ms)),
-                            ("rating_sort", serde_json::Value::from(true)),
-                        ],
+                        seq = lf_seq,
+                        {
+                            "count": requested_count,
+                            "read_ms": read_ms,
+                            "rating_sort": true,
+                        },
                     );
                 }
                 (Some((cache, write_generation, read_ms)), false)
@@ -37180,20 +37147,16 @@ impl App {
         }
 
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "load_folder_end",
-                None,
-                lf_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(lf_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("kind", serde_json::Value::from("folder")),
-                    ("path", serde_json::Value::from(lf_path_disp)),
-                    ("items", serde_json::Value::from(items_len)),
-                ],
+                seq = lf_seq,
+                {
+                    "ms": lf_t0.elapsed().as_secs_f64() * 1000.0,
+                    "kind": "folder",
+                    "path": lf_path_disp,
+                    "items": items_len,
+                },
             );
         }
         if !detached_physical {
@@ -37224,7 +37187,7 @@ impl App {
             ) {
                 Ok(manager) => self.name_index_manager = Some(manager),
                 Err(error) => {
-                    crate::logger::log(format!("name-index-manager: start failed: {error}"));
+                    crate::log!("name-index-manager: start failed: {error}");
                     return;
                 }
             }
@@ -37419,9 +37382,9 @@ impl App {
         }
         if let Some(result) = self.audio_plugin_migration.poll() {
             match result {
-                Ok(outcome) => crate::logger::log(format!("[mIV Sound migration] {outcome:?}")),
+                Ok(outcome) => crate::log!("[mIV Sound migration] {outcome:?}"),
                 Err(reason) => {
-                    crate::logger::log(format!("[mIV Sound migration] FAILED: {reason}"));
+                    crate::log!("[mIV Sound migration] FAILED: {reason}");
                     self.effetune
                         .fail(crate::effetune::EffetuneFailure::LoadFailed(
                             reason.to_string(),
@@ -37487,18 +37450,14 @@ impl App {
                     skip_offline_change_scan,
                 );
                 let ended = std::time::Instant::now();
-                crate::perf::event(
+                crate::perf_event!(
                     "startup",
                     "indexer_manager_new",
-                    None,
-                    0,
-                    &[
-                        (
-                            "ms",
-                            (ended.duration_since(t).as_secs_f64() * 1000.0).into(),
-                        ),
-                        ("end_t", crate::perf::stall::seconds(ended).into()),
-                    ],
+                    seq = 0,
+                    {
+                        "ms": (ended.duration_since(t).as_secs_f64() * 1000.0),
+                        "end_t": crate::perf::stall::seconds(ended),
+                    },
                 );
                 trace.finish(
                     if matches!(
@@ -37520,13 +37479,7 @@ impl App {
                 );
                 let accepted = tx.send(outcome).is_ok();
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
-                        "startup",
-                        "indexer_init_result_send",
-                        None,
-                        0,
-                        &[("accepted", accepted.into()), ("ready", ready.into())],
-                    );
+                    crate::perf_event!("startup", "indexer_init_result_send", seq = 0, {"accepted": accepted, "ready": ready});
                 }
                 sent.finish(if accepted {
                     miv_startup::Outcome::Ok
@@ -37539,7 +37492,7 @@ impl App {
             }
         });
         if let Err(error) = spawn_result {
-            crate::logger::log(format!("startup-init spawn failed: {error}"));
+            crate::log!("startup-init spawn failed: {error}");
             self.adopt_startup_init(
                 crate::indexer_manager::StartupInitOutcome::Failed {
                     user_message: "検索の準備を開始できませんでした。次回起動時に再試行します"
@@ -37570,7 +37523,7 @@ impl App {
         self.vst3_init_kicked = true;
         let plugins = self.settings.vst3_plugins.clone();
         if plugins.is_empty() {
-            crate::logger::log("[VST3 startup] skipped: no configured plugins");
+            crate::log!("[VST3 startup] skipped: no configured plugins");
             return;
         }
 
@@ -37590,7 +37543,7 @@ impl App {
             });
         match spawn_result {
             Ok(_) => {
-                crate::logger::log("[VST3 startup] background load started");
+                crate::log!("[VST3 startup] background load started");
                 self.vst3_startup_load = Some(Vst3StartupLoadPending {
                     rx,
                     progress,
@@ -37598,7 +37551,7 @@ impl App {
                 });
             }
             Err(e) => {
-                crate::logger::log(format!("[VST3 startup] background load spawn failed: {e}"));
+                crate::log!("[VST3 startup] background load spawn failed: {e}");
             }
         }
     }
@@ -37702,9 +37655,7 @@ impl App {
         // seam で mount し、各 context 自身の pending を消費する。
         // (review-v2.3.0 追補 BA-7: vst3 deferred)
         self.consume_deferred_vst3_media_open_in_all_contexts(|app, idx, open_intent| {
-            crate::logger::log(format!(
-                "[VST3 startup] deferred media open resumes idx={idx}"
-            ));
+            crate::log!("[VST3 startup] deferred media open resumes idx={idx}");
             if app.native_video_parked_live_input_window_id.is_some() {
                 app.load_parked_live_media_target(
                     idx,
@@ -37730,10 +37681,10 @@ impl App {
         };
         match pending.try_recv() {
             Ok(()) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[VST3 startup] background load completed in {:.0} ms",
                     pending.elapsed_ms()
-                ));
+                );
                 self.vst3_startup_load = None;
                 if !self.media_startup_load_pending() {
                     self.resume_deferred_vst3_media_open(ctx);
@@ -37743,7 +37694,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                crate::logger::log("[VST3 startup] background load worker disconnected");
+                crate::log!("[VST3 startup] background load worker disconnected");
                 self.vst3_startup_load = None;
                 if !self.media_startup_load_pending() {
                     self.resume_deferred_vst3_media_open(ctx);
@@ -38315,18 +38266,18 @@ impl App {
     }
 
     pub fn configure_play_test(&mut self, config: PlayTestConfig) {
-        crate::logger::log(format!(
+        crate::log!(
             "[play-test] configured path={} duration_ms={} mute={} start_secs={:?} skip_vst3={}",
             config.path.display(),
             config.duration.as_millis(),
             config.mute,
             config.start_secs,
             config.skip_vst3
-        ));
+        );
         if config.skip_vst3 {
             self.settings.vst3_enabled = false;
             self.vst3_init_kicked = true;
-            crate::logger::log("[play-test] VST3 startup skipped for playback benchmark");
+            crate::log!("[play-test] VST3 startup skipped for playback benchmark");
         }
         self.play_test = Some(PlayTestState::new(config));
     }
@@ -38356,11 +38307,11 @@ impl App {
             };
             if let Some(parent) = config.path.parent().map(PathBuf::from) {
                 if self.current_folder.as_deref() != Some(parent.as_path()) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[play-test] loading parent folder before launch path={} parent={}",
                         config.path.display(),
                         parent.display()
-                    ));
+                    );
                     self.load_folder_with_scan_route(
                         parent,
                         DirectoryScanRoute::UiThread(UiThreadScanReason::PlayTest),
@@ -38401,25 +38352,22 @@ impl App {
             if let Some(state) = self.play_test.as_mut() {
                 state.launched_idx = Some(idx);
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "[play-test] launched idx={} path={}",
                 idx,
                 config.path.display()
-            ));
+            );
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "play_test",
                     "launched",
-                    Some(&config.path.display().to_string()),
-                    0,
-                    &[
-                        ("idx", serde_json::Value::from(idx as i64)),
-                        (
-                            "duration_ms",
-                            serde_json::Value::from(config.duration.as_secs_f64() * 1000.0),
-                        ),
-                        ("mute", serde_json::Value::from(config.mute)),
-                    ],
+                    optional_key = Some(&config.path.display().to_string()),
+                    seq = 0,
+                    {
+                        "idx": idx as i64,
+                        "duration_ms": config.duration.as_secs_f64() * 1000.0,
+                        "mute": config.mute,
+                    },
                 );
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -38452,25 +38400,21 @@ impl App {
                 if let Some(state) = self.play_test.as_mut() {
                     state.playback_started_at = Some(now);
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[play-test] playback started idx={idx} state={state_code} pending={pending_frames} pos={pos:.3}"
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "play_test",
                         "playback_started",
-                        None,
-                        0,
-                        &[
-                            ("idx", serde_json::Value::from(idx as i64)),
-                            ("state", serde_json::Value::from(state_code as i64)),
-                            (
-                                "pending_frames",
-                                serde_json::Value::from(pending_frames as i64),
-                            ),
-                            ("pos", serde_json::Value::from(pos)),
-                            ("duration", serde_json::Value::from(dur)),
-                        ],
+                        seq = 0,
+                        {
+                            "idx": idx as i64,
+                            "state": state_code as i64,
+                            "pending_frames": pending_frames as i64,
+                            "pos": pos,
+                            "duration": dur,
+                        },
                     );
                 }
             }
@@ -38496,22 +38440,21 @@ impl App {
                 _ => None,
             };
             if let Some((pos, dur, pending, state_code)) = final_snapshot {
-                crate::logger::log(format!(
+                crate::log!(
                     "[play-test] completed idx={idx} pos={pos:.3} duration={dur:.3} pending={pending} state={state_code}"
-                ));
+                );
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "play_test",
                         "completed",
-                        None,
-                        0,
-                        &[
-                            ("idx", serde_json::Value::from(idx as i64)),
-                            ("pos", serde_json::Value::from(pos)),
-                            ("duration", serde_json::Value::from(dur)),
-                            ("pending_frames", serde_json::Value::from(pending as i64)),
-                            ("state", serde_json::Value::from(state_code as i64)),
-                        ],
+                        seq = 0,
+                        {
+                            "idx": idx as i64,
+                            "pos": pos,
+                            "duration": dur,
+                            "pending_frames": pending as i64,
+                            "state": state_code as i64,
+                        },
                     );
                 }
             }
@@ -38608,7 +38551,7 @@ impl App {
             fts_all_idle.unwrap_or(true),
             name_all_done,
         ) {
-            crate::perf::event("index", "initial_scan_settled", None, 0, &[]);
+            crate::perf_event!("index", "initial_scan_settled", seq = 0);
         }
 
         if Self::take_housekeeping_spawn(&mut self.housekeeping_armed, fts_all_idle)
@@ -38650,12 +38593,12 @@ impl App {
                     self.modal_dialog_block_reason()
                 };
                 if let Some(reason) = reason {
-                    crate::logger::log(format!("[tray-start] shown reason={reason}"));
+                    crate::log!("[tray-start] shown reason={reason}");
                 } else {
                     frame.settle_initial_native_visibility_hidden();
                     self.enter_tray_residency(ctx, false);
                     self.suspend_initial_dispatch_watch();
-                    crate::logger::log("[tray-start] hidden");
+                    crate::log!("[tray-start] hidden");
                 }
             }
             return;
@@ -38686,7 +38629,7 @@ impl App {
         {
             if let Some(slot) = &self.placement_slot {
                 *slot.lock().unwrap() = Some(crate::tray::TrayPlacement::MaximizeOnShow);
-                crate::logger::log("[tray-start] first show will be maximized");
+                crate::log!("[tray-start] first show will be maximized");
             }
         }
     }
@@ -38700,21 +38643,24 @@ impl App {
         // Consume using this exact sample before ordinary restore synchronization.
         self.poll_ref_board_main_request_with_visibility(ctx, is_visible_now);
         if is_visible_now && !self.window_visible {
-            crate::logger::log("tray: detected external ShowWindow — running sync_after_restore");
+            crate::log!("tray: detected external ShowWindow — running sync_after_restore");
             self.sync_after_restore(ctx);
         } else if !is_visible_now && self.window_visible {
             self.window_visible = false;
             self.sync_idle_prepare_reasons();
             let keep_heartbeat_alive = self.ui_heartbeat_should_stay_active_while_hidden();
             crate::set_ui_heartbeat_suspended(
-                        !keep_heartbeat_alive,
-                        if keep_heartbeat_alive {
-                            "App::update heartbeat kept alive for active viewer session after external window hide"
-                        } else {
-                            "App::update heartbeat suspended after external window hide"
-                        }
-                        .to_string(),
-                    );
+                !keep_heartbeat_alive,
+                if keep_heartbeat_alive {
+                    crate::safe_format!(
+                        "App::update heartbeat kept alive for active viewer session after external window hide"
+                    )
+                } else {
+                    crate::safe_format!(
+                        "App::update heartbeat suspended after external window hide"
+                    )
+                },
+            );
         }
     }
 
@@ -38769,13 +38715,7 @@ impl App {
         });
         if overlay_was_visible && !overlay_now {
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "startup",
-                    "indexer_overlay_cleared",
-                    None,
-                    0,
-                    &[("ready", self.indexer_init.is_some().into())],
-                );
+                crate::perf_event!("startup", "indexer_overlay_cleared", seq = 0, {"ready": self.indexer_init.is_some()});
             }
             self.consume_input_during_startup(ctx);
         }
@@ -38793,7 +38733,7 @@ impl App {
             Ok(outcome) => outcome,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                crate::logger::log("startup: init thread disconnected unexpectedly");
+                crate::log!("startup: init thread disconnected unexpectedly");
                 crate::indexer_manager::StartupInitOutcome::Failed {
                     user_message: "検索の準備が中断されました。次回起動時に再試行します"
                         .to_string(),
@@ -38822,7 +38762,7 @@ impl App {
                 manager.notify_derived_text_changed();
                 manager.set_io_throttled(!self.window_visible);
                 if crate::perf::is_enabled() {
-                    crate::perf::event("startup", "metadata_search_ready", None, 0, &[]);
+                    crate::perf_event!("startup", "metadata_search_ready", seq = 0);
                 }
                 IndexerInit::Ready(manager)
             }
@@ -38885,7 +38825,7 @@ impl App {
             Err(e) => {
                 // スレッド起動自体の失敗。auto なら silent fail (ログのみ)、
                 // manual ならユーザーが押した結果なのでエラーダイアログを出す。
-                crate::logger::log(format!("update_check: spawn failed: {e}"));
+                crate::log!("update_check: spawn failed: {e}");
                 if manual {
                     self.update_check_error = Some(e);
                     self.show_update_dialog = true;
@@ -38926,9 +38866,7 @@ impl App {
                 // worker が送信前に panic した等の異常終了。manual ならユーザー操作が
                 // 黙って終わらないようエラーダイアログを出す (auto は silent + log)。
                 let was_manual = pending.manual;
-                crate::logger::log(
-                    "update_check: worker channel disconnected before sending result",
-                );
+                crate::log!("update_check: worker channel disconnected before sending result");
                 self.update_check_pending = None;
                 if was_manual {
                     self.update_check_error =
@@ -38942,14 +38880,18 @@ impl App {
         match result.unwrap() {
             Ok(info) => {
                 let is_newer = info.is_newer;
-                let tag = info.latest_tag.clone();
+                let (major, minor, patch) = (
+                    info.latest_version.major,
+                    info.latest_version.minor,
+                    info.latest_version.patch,
+                );
                 // auto かつ更新確認 OFF の場合: spawn と結果到着の間で OFF に切り替わった
                 // ケース。バッジを出さない契約を守るため、結果は破棄する (manual は常に
                 // 結果を保持してダイアログで見せる)。
                 if !pending.manual && !self.settings.update_check_enabled {
-                    crate::logger::log(format!(
-                        "update_check: dropping auto result ({tag}); user disabled checks"
-                    ));
+                    crate::log!(
+                        "update_check: dropping auto result (v{major}.{minor}.{patch}); user disabled checks"
+                    );
                     return;
                 }
                 self.update_info = Some(info);
@@ -38957,11 +38899,11 @@ impl App {
                 if pending.manual {
                     self.show_update_dialog = true;
                 } else if is_newer {
-                    crate::logger::log(format!("update_check: newer version found ({tag})"));
+                    crate::log!("update_check: newer version found (v{major}.{minor}.{patch})");
                 }
             }
             Err(e) => {
-                crate::logger::log(format!("update_check: failed: {e}"));
+                crate::log!("update_check: failed: {e}");
                 if pending.manual {
                     // 既知の update_info はクリアしない (バッジを消さない)。
                     // 失敗ダイアログでは update_check_error を見て分岐する。
@@ -39657,7 +39599,7 @@ impl App {
 
     fn reject_tag_view_service_failure(&mut self, error: &str) {
         self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
-        crate::logger::log(format!("tag view search service failed: {error}"));
+        crate::log!("tag view search service failed: {error}");
         self.tag_view.reject_message =
             Some("タグ検索を実行できません。mIV を再起動してください。".to_string());
     }
@@ -39756,15 +39698,13 @@ impl App {
                         && self.tag_view.execution_status
                             == crate::tag_view::TagViewExecutionStatus::Adopted
                     {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "tag_view",
                             "search_adopted",
-                            None,
-                            0,
-                            &[(
-                                "ms",
-                                serde_json::json!(submitted_at.elapsed().as_secs_f64() * 1000.0),
-                            )],
+                            seq = 0,
+                            {
+                                "ms": submitted_at.elapsed().as_secs_f64() * 1000.0,
+                            },
                         );
                     }
                 } else {
@@ -39797,7 +39737,7 @@ impl App {
     fn apply_prepared_tag_view_result(&mut self, result: crate::tag_view::PreparedTagViewResult) {
         if !result.rows.conditions.matches(&self.settings) {
             self.tag_view.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
-            crate::logger::log("tag search result discarded: row conditions changed");
+            crate::log!("tag search result discarded: row conditions changed");
             return;
         }
         if !self.items_are_tag_view {
@@ -40363,7 +40303,7 @@ impl App {
                 self.apply_prepared_favsearch_results(results);
             }
             Ok(Err(e)) => {
-                crate::logger::log(format!("favsearch query failed: {e}"));
+                crate::log!("favsearch query failed: {e}");
                 self.favsearch_pending = None;
                 self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
             }
@@ -40388,7 +40328,7 @@ impl App {
     fn apply_prepared_favsearch_results(&mut self, prepared: FavSearchPreparedResults) {
         if !prepared.rows.conditions.matches(&self.settings) {
             self.favsearch.execution_status = crate::tag_view::TagViewExecutionStatus::Retired;
-            crate::logger::log("favorite search result discarded: row conditions changed");
+            crate::log!("favorite search result discarded: row conditions changed");
             return;
         }
         let FavSearchPreparedResults {
@@ -40634,7 +40574,7 @@ impl App {
         {
             Some(Ok(entries)) => entries,
             Some(Err(e)) => {
-                crate::logger::log(format!("reading-history: list failed: {e}"));
+                crate::log!("reading-history: list failed: {e}");
                 self.show_feedback_warning("[閲覧履歴を読み込めませんでした]".to_string());
                 Vec::new()
             }
@@ -40657,7 +40597,7 @@ impl App {
         self.capture_main_list_restore_cursor();
         self.save_departing_session_grid_positions();
         self.retire_rating_navigation_owner();
-        crate::logger::log("=== enter_reading_history ===");
+        crate::log!("=== enter_reading_history ===");
         // いま閲覧履歴ビューにいるので、戻り先予約は消費済み扱いにする。
         self.reading_history_return_from = None;
         self.clear_bookmark_view_return_state();
@@ -40713,7 +40653,7 @@ impl App {
                 self.address = "閲覧履歴を読み込み中…".to_owned();
             }
             Err(error) => {
-                crate::logger::log(format!("reading history preparation: {error}"));
+                crate::log!("reading history preparation: {error}");
                 self.show_feedback_warning("閲覧履歴を準備できませんでした".to_owned());
             }
         }
@@ -41016,7 +40956,7 @@ impl App {
         } else {
             AutoAspectResetCause::Navigation
         };
-        crate::logger::log(format!("=== enter_rating_view stars={stars} ==="));
+        crate::log!("=== enter_rating_view stars={stars} ===");
         let origin = self.capture_top_level_origin();
         let return_to = if self.items_are_rating_view {
             self.rating_view_return_to.clone()
@@ -42473,7 +42413,7 @@ impl App {
                         ctx.request_repaint();
                     }
                     collection_grid::CollectionHistoryPreparePoll::Failed(error) => {
-                        crate::logger::log(format!("collection history prepare failed: {error}"));
+                        crate::log!("collection history prepare failed: {error}");
                         self.show_feedback_warning("[コレクションを読み込めませんでした]".into());
                     }
                     collection_grid::CollectionHistoryPreparePoll::Ready(prepared) => {
@@ -42565,7 +42505,7 @@ impl App {
                         ctx.request_repaint();
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
-                        crate::logger::log(format!("collection child preflight failed: {error}"));
+                        crate::log!("collection child preflight failed: {error}");
                         if self.collection_history_source_is_current(&request) {
                             self.foreground_consumed_external_view_terminal(
                                 request.navigation.viewer_adoption(),
@@ -42735,9 +42675,7 @@ impl App {
                         ctx.request_repaint();
                     }
                     collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
-                        crate::logger::log(format!(
-                            "collection archive backing preflight failed: {error}"
-                        ));
+                        crate::log!("collection archive backing preflight failed: {error}");
                         if self.collection_history_source_is_current(&request) {
                             self.foreground_consumed_external_view_terminal(
                                 request.navigation.viewer_adoption(),
@@ -42873,9 +42811,7 @@ impl App {
                 }
                 collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
                     self.foreground_consumed_external_view_terminal(viewer_adoption);
-                    crate::logger::log(format!(
-                        "converted history backing preflight failed: {error}"
-                    ));
+                    crate::log!("converted history backing preflight failed: {error}");
                     self.cancel_origin_page_landing_for_intent(&request.restore_intent);
                     self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                     self.release_failed_physical_navigation_lock(
@@ -42915,7 +42851,7 @@ impl App {
             }
             collection_navigation::PhysicalHistoryPreflightPoll::Failed(error) => {
                 self.foreground_consumed_external_view_terminal(viewer_adoption);
-                crate::logger::log(format!("physical history preflight failed: {error}"));
+                crate::log!("physical history preflight failed: {error}");
                 self.show_feedback_warning("[フォルダを読み込めませんでした]".into());
                 self.release_failed_physical_navigation_lock(request.fs_navigation_lock_owner());
             }
@@ -43235,9 +43171,7 @@ impl App {
         let preflight = match preflight {
             Ok(preflight) => preflight,
             Err(error) => {
-                crate::logger::log(format!(
-                    "converted history backing preflight could not start: {error}"
-                ));
+                crate::log!("converted history backing preflight could not start: {error}");
                 self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                 if let HistoryNavigationTransition::Physical(request) = &transition {
                     self.cancel_origin_page_landing_for_intent(&request.restore_intent);
@@ -44480,7 +44414,7 @@ impl App {
                         Some(transition),
                     );
                 } else if msg != "cancelled" {
-                    crate::logger::log(format!("rating-view: staged build failed: {msg}"));
+                    crate::log!("rating-view: staged build failed: {msg}");
                     self.show_feedback_warning(
                         "[レーティング一覧を読み込めませんでした]".to_string(),
                     );
@@ -44690,12 +44624,16 @@ impl App {
                         if !crate::page_edit_write_epoch::PAGE_EDIT_WRITES
                             .accepts(result.prepared.as_ref().unwrap().page_edits.stamp)
                         {
-                            crate::logger::log(format!(
-                                "[RATING] stale prepare after editor finish context={:?} prepared_edits={:?} current_edits={:?}",
-                                self.projected_viewer_context_id(),
-                                result.prepared.as_ref().unwrap().page_edits.stamp,
-                                crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample(),
-                            ));
+                            {
+                                let __log_arg_1 =
+                                    &(result.prepared.as_ref().unwrap().page_edits.stamp);
+                                crate::log!(
+                                    "[RATING] stale prepare after editor finish context={:?} prepared_edits={:?} current_edits={:?}",
+                                    self.projected_viewer_context_id(),
+                                    __log_arg_1,
+                                    crate::page_edit_write_epoch::PAGE_EDIT_WRITES.sample(),
+                                )
+                            };
                             self.request_rating_view_build();
                             if let Some(pending) = self.rating_view_pending.as_mut() {
                                 pending.rating_adoption = adoption_intent;
@@ -44727,7 +44665,7 @@ impl App {
                     self.rebuild_visible_indices_for_rating_adoption();
                     self.adopt_rating_membership(membership, adoption_intent);
                 } else {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[RATING] stale prepare context={:?} facts={:?} current_facts={:?} prepared_session={} current_session={} preview_current={}",
                         self.projected_viewer_context_id(),
                         result
@@ -44738,7 +44676,7 @@ impl App {
                         read_generation,
                         self.rating_session_write_generation,
                         preview_recipe == self.rating_preview_recipe(),
-                    ));
+                    );
                     self.request_rating_view_build();
                     if let Some(pending) = self.rating_view_pending.as_mut() {
                         pending.rating_adoption = adoption_intent;
@@ -44764,7 +44702,7 @@ impl App {
                 } else {
                     self.rating_view_accepted_write_generation =
                         crate::rating_db::RATING_WRITES.sample().completed_writes;
-                    crate::logger::log(format!("rating-view: build failed: {msg}"));
+                    crate::log!("rating-view: build failed: {msg}");
                     self.show_feedback_warning(
                         "[レーティング一覧を読み込めませんでした]".to_string(),
                     );
@@ -45285,7 +45223,7 @@ impl App {
                 self.enter_reading_history();
             }
             Err(err) => {
-                crate::logger::log(format!("reading-history: remove failed: {err}"));
+                crate::log!("reading-history: remove failed: {err}");
                 self.show_feedback_error("[閲覧履歴の削除に失敗しました]".to_string());
             }
         }
@@ -45479,10 +45417,7 @@ impl App {
             self.capture_main_list_restore_cursor();
         }
 
-        crate::logger::log(format!(
-            "=== load_zip_as_folder: {} ===",
-            zip_path.display()
-        ));
+        crate::log!("=== load_zip_as_folder: {} ===", zip_path.display());
         if !self.smart_folder_session_owns_load(&zip_path) {
             self.transition_favorite_view_for_path(Some(logical_source.unwrap_or(&zip_path)));
         }
@@ -45516,10 +45451,7 @@ impl App {
             && let Some(cached) = self.try_archive_cache_lookup(&zip_path)
             && !crate::folder_tree::path_eq(&cached, &zip_path)
         {
-            crate::logger::log(format!(
-                "  zip: converted-archive cache hit -> {}",
-                cached.display()
-            ));
+            crate::log!("  zip: converted-archive cache hit -> {}", cached.display());
             if self.open_archive_via_cache_with_root_grid_authority(
                 zip_path.clone(),
                 cached,
@@ -45548,12 +45480,14 @@ impl App {
         {
             if crate::perf::is_enabled() {
                 let archive_key = crate::path_key::normalize_keep_drive(&zip_path);
-                crate::perf::event(
+                crate::perf_event!(
                     "archive",
                     "auto_fullscreen_request",
-                    Some(&archive_key),
-                    input_seq,
-                    &[("stage", serde_json::Value::from("zip_enumeration"))],
+                    optional_key = Some(&archive_key),
+                    seq = input_seq,
+                    {
+                        "stage": "zip_enumeration",
+                    },
                 );
                 self.archive_auto_fs_paint_trace = Some(
                     crate::grid_input_diagnostics::ArchiveAutoFullscreenPaintTrace {
@@ -45714,16 +45648,14 @@ impl App {
 
         if let Err(e) = spawn_result {
             if matches!(presentation, ZipEnumerationPresentation::ArchiveBook(_)) {
-                crate::logger::log(format!("archive book enumeration worker spawn failed: {e}"));
+                crate::log!("archive book enumeration worker spawn failed: {e}");
                 self.finalize_archive_book_open_outcome(ArchiveBookOpenOutcome::Failed);
                 return;
             }
             // リソース枯渇等でスレッド spawn に失敗した場合は panic せず、UI スレッドで
             // 同期的に enumerate してそのまま start_loading_items に流す
             // (PDF 側と揃えた fallback)。UI は多少詰まるが「アプリが落ちる」よりは遥かにマシ。
-            crate::logger::log(format!(
-                "zip-enumerate: spawn failed ({e}), falling back to synchronous enumerate"
-            ));
+            crate::log!("zip-enumerate: spawn failed ({e}), falling back to synchronous enumerate");
             drop(rx);
             let result = if crate::rar_loader::is_rar_path(&zip_path) {
                 crate::rar_loader::enumerate_image_entries_detailed_traced(&zip_path, input_seq)
@@ -45890,10 +45822,10 @@ impl App {
     ) -> PreparedZipGrid {
         let crate::zip_loader::PreparedZipEnumeration { raw, tree, .. } = enumeration;
         let has_foreign_archives = raw.has_foreign_archives;
-        crate::logger::log(format!(
+        crate::log!(
             "  zip: {} recognized image entries (foreign archives: {has_foreign_archives})",
             raw.entries.len()
-        ));
+        );
         // existing_keys は **全階層** のキー (全 leaf entry_name + 全 dir の zipdir:) を
         // 集める。ルート階層しか materialize しないので、これがないと深い階層の
         // サムネが delete_missing で stale 削除されて再生成ループになる (Codex P2)。
@@ -46165,7 +46097,7 @@ impl App {
             Ok(e) => e,
             Err(e) => {
                 if matches!(presentation, ZipEnumerationPresentation::ArchiveBook(_)) {
-                    crate::logger::log(format!("archive book enumeration failed: {e}"));
+                    crate::log!("archive book enumeration failed: {e}");
                     self.finalize_archive_book_open_outcome(ArchiveBookOpenOutcome::Failed);
                     return;
                 }
@@ -46266,7 +46198,7 @@ impl App {
             Ok(token) => token,
             Err(reason) => {
                 if matches!(presentation, ZipEnumerationPresentation::ArchiveBook(_)) {
-                    crate::logger::log(format!("archive book install refused: {reason:?}"));
+                    crate::log!("archive book install refused: {reason:?}");
                     self.finalize_archive_book_open_outcome(ArchiveBookOpenOutcome::Failed);
                 } else {
                     self.show_open_admission_refusal(reason);
@@ -46337,18 +46269,15 @@ impl App {
             trace.items_generation = self.items_generation;
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "archive",
                 "items_installed",
-                Some(&archive_key),
-                input_seq,
-                &[
-                    ("item_count", serde_json::Value::from(installed_items)),
-                    (
-                        "items_generation",
-                        serde_json::Value::from(self.items_generation),
-                    ),
-                ],
+                optional_key = Some(&archive_key),
+                seq = input_seq,
+                {
+                    "item_count": installed_items,
+                    "items_generation": self.items_generation,
+                },
             );
         }
         // The prepared nav was installed and its rating scope checked before the
@@ -46365,7 +46294,7 @@ impl App {
             if let Err(error) =
                 self.apply_spread_for_key_with_fallback(&key, fb.as_deref(), defaults)
             {
-                crate::logger::log(format!("spread: failed to load endpoint settings: {error}"));
+                crate::log!("spread: failed to load endpoint settings: {error}");
             }
             self.apply_view_trim_for_key_with_fallback(&key, fb.as_deref());
         }
@@ -46521,9 +46450,9 @@ impl App {
                         Err(error) => {
                             if restore_intent.origin_page().is_some() {
                                 self.cancel_origin_page_landing_for_intent(&restore_intent);
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "converted origin backing preflight could not start: {error}"
-                                ));
+                                );
                                 self.show_feedback_warning("[書庫を読み込めませんでした]".into());
                             }
                             return;
@@ -46855,7 +46784,7 @@ impl App {
             if let Err(error) =
                 self.apply_spread_for_key_with_fallback(&key, fb.as_deref(), defaults)
             {
-                crate::logger::log(format!("spread: failed to load endpoint settings: {error}"));
+                crate::log!("spread: failed to load endpoint settings: {error}");
             }
             self.apply_view_trim_for_key_with_fallback(&key, fb.as_deref());
         }
@@ -46948,11 +46877,11 @@ impl App {
             .as_ref()
             .is_some_and(|source| crate::folder_tree::path_eq(source, &pending.source_path));
         if !source_matches_loaded && !source_matches_override {
-            crate::logger::log(format!(
+            crate::log!(
                 "rating-view zipdir open dropped: pending={} loaded={}",
                 pending.source_path.display(),
                 loaded_zip_path.display()
-            ));
+            );
             return false;
         }
         let Some(_nav) = self.zip_nav.as_ref() else {
@@ -47146,12 +47075,12 @@ impl App {
                     preserve_after_password_prompt: false,
                 };
                 if !self.attach_archive_book_index_continuation(deferred) {
-                    crate::logger::log("archive DFS: missing index continuation");
+                    crate::log!("archive DFS: missing index continuation");
                     self.finish_visible_container_fs_nav_failed();
                 }
             }
             Err(reason) => {
-                crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
+                crate::log!("archive DFS: unsupported book scope: {reason}");
                 if landing == FolderNavLanding::Last {
                     let deferred = DeferredFsReopen {
                         viewer_adoption: ViewerOpenAdoption::ContextContinuation,
@@ -47163,7 +47092,7 @@ impl App {
                         preserve_after_password_prompt: false,
                     };
                     if !self.attach_archive_book_index_continuation(deferred) {
-                        crate::logger::log("archive DFS: missing index continuation");
+                        crate::log!("archive DFS: missing index continuation");
                         self.finish_visible_container_fs_nav_failed();
                     }
                 } else if let Some(FullscreenNavTarget::Page(idx)) =
@@ -47946,10 +47875,7 @@ impl App {
                     }),
                 })
         });
-        crate::logger::log(format!(
-            "=== load_pdf_as_folder: {} ===",
-            pdf_path.display()
-        ));
+        crate::log!("=== load_pdf_as_folder: {} ===", pdf_path.display());
         // Opening the same PDF again while a typed password is still being checked keeps that
         // input and its save choice. A cancelled request or another PDF never lends its value.
         let password_override = password_override.or_else(|| {
@@ -48005,7 +47931,12 @@ impl App {
             && crate::perf::is_enabled()
         {
             let key = crate::grid_item::pdf_file_perf_key(&pdf_path);
-            crate::perf::event("epub_open", "begin", Some(&key), self.input_seq, &[]);
+            crate::perf_event!(
+                "epub_open",
+                "begin",
+                optional_key = Some(&key),
+                seq = self.input_seq
+            );
         }
         // 自動 1 ページ目フルスクリーン (環境設定 ON で grid から PDF を開いた) の予約を、
         // enumerate 完了で先頭ページを開く既存 deferred 機構へ載せ替える。folder-nav は
@@ -48116,12 +48047,14 @@ impl App {
             self.pdf_placeholder_count = Some(page_count);
             if is_epub && crate::perf::is_enabled() {
                 let key = crate::grid_item::pdf_file_perf_key(&pdf_path);
-                crate::perf::event(
+                crate::perf_event!(
                     "epub_open",
                     "first_display",
-                    Some(&key),
-                    self.input_seq,
-                    &[("placeholder", serde_json::Value::from(true))],
+                    optional_key = Some(&key),
+                    seq = self.input_seq,
+                    {
+                        "placeholder": true,
+                    },
                 );
             }
             open_restore = None;
@@ -48286,7 +48219,7 @@ impl App {
                     return if self.attach_archive_book_index_continuation(deferred) {
                         DeferredFsOpenOutcome::WaitingComposition
                     } else {
-                        crate::logger::log("archive branch DFS: missing index continuation");
+                        crate::log!("archive branch DFS: missing index continuation");
                         DeferredFsOpenOutcome::NoPlayableItem
                     };
                 }
@@ -48330,7 +48263,7 @@ impl App {
                     if self.composition_hides_snapshot_target(target) {
                         return DeferredFsOpenOutcome::RequiredTargetHidden;
                     }
-                    crate::logger::log(format!("detached deferred target missing: {target:?}"));
+                    crate::log!("detached deferred target missing: {target:?}");
                     return DeferredFsOpenOutcome::RequiredTargetMissing;
                 }
                 resolved
@@ -48656,7 +48589,7 @@ impl App {
                 self.continue_book_zip_dfs_after_hidden(&ctx, continuation);
             }
             DeferredFsOpenOutcome::StaleArchiveBook => {
-                crate::logger::log("archive book open dropped: stale scope");
+                crate::log!("archive book open dropped: stale scope");
             }
             DeferredFsOpenOutcome::NoPlayableItem => {
                 self.finish_visible_container_fs_nav_failed();
@@ -48772,9 +48705,9 @@ impl App {
         // のときも先にここで弾く。先に page_count==0 を見ると negative cache が miss
         // 扱いになって `maybe_spawn_pdf_meta_catchup` が永久に re-enqueue してしまう。
         if password_required && !has_saved_password {
-            crate::logger::log(format!(
+            crate::log!(
                 "  pdf meta cache: skip placeholder for password-protected {filename} (no saved password)"
-            ));
+            );
             return None;
         }
 
@@ -48844,21 +48777,21 @@ impl App {
         let actual_count = pages.pages.len() as u32;
         self.prepare_origin_page_row_replacement();
         let origin_landing_generation = self.items_generation;
-        crate::logger::log(format!("  pdf: {actual_count} pages"));
+        crate::log!("  pdf: {actual_count} pages");
         let placeholder_count = self.pdf_placeholder_count.take();
         let need_rebuild = !rows_already_installed
             && match placeholder_count {
                 Some(n) if n == actual_count => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  pdf meta cache verified: count={actual_count} (no grid rebuild)"
-                    ));
+                    );
                     false
                 }
                 Some(n) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  pdf meta cache mismatch: cached={n} actual={actual_count} for {} (rebuilding grid)",
                         pdf_path.display()
-                    ));
+                    );
                     true
                 }
                 None => true, // cache miss / placeholder 未作成
@@ -48977,11 +48910,11 @@ impl App {
                             saved_pw_now,
                             session_only,
                         ) {
-                            crate::logger::log(format!("epub pdf meta: {error}"));
+                            crate::log!("epub pdf meta: {error}");
                         }
                     });
                 if let Err(error) = spawn {
-                    crate::logger::log(format!("epub pdf meta worker: {error}"));
+                    crate::log!("epub pdf meta worker: {error}");
                 }
             } else if let Some(cat) = self.get_or_open_catalog(&parent) {
                 // 通常 PDF は既存の LRU と書き込み経路を維持する。
@@ -48997,7 +48930,7 @@ impl App {
                     )
                 };
                 if let Err(e) = result {
-                    crate::logger::log(format!("  pdf meta cache: set failed for {filename}: {e}"));
+                    crate::log!("  pdf meta cache: set failed for {filename}: {e}");
                 }
             }
         }
@@ -49035,12 +48968,14 @@ impl App {
                 && crate::perf::is_enabled()
             {
                 let key = crate::grid_item::pdf_file_perf_key(&pdf_path);
-                crate::perf::event(
+                crate::perf_event!(
                     "epub_open",
                     "first_display",
-                    Some(&key),
-                    self.input_seq,
-                    &[("placeholder", serde_json::Value::from(false))],
+                    optional_key = Some(&key),
+                    seq = self.input_seq,
+                    {
+                        "placeholder": false,
+                    },
                 );
             }
         }
@@ -49053,9 +48988,7 @@ impl App {
                     defaults,
                     pages.direction,
                 ) {
-                    crate::logger::log(format!(
-                        "spread: failed to apply document direction: {error}"
-                    ));
+                    crate::log!("spread: failed to apply document direction: {error}");
                 }
             }
         }
@@ -49205,10 +49138,10 @@ impl App {
         // (pool dispatcher が cancel を見て IPC 前に Err で返してくるパス)
         if let Err(ref e) = result {
             if e.kind() == std::io::ErrorKind::Interrupted {
-                crate::logger::log(format!(
+                crate::log!(
                     "  pdf enumerate: cancelled result dropped for {}",
                     pdf_path.display()
-                ));
+                );
                 // cancel 経路でもフルスクリーン復帰はもう起きないので defer フラグを破棄する。
                 // 残すと grid 抑止 / holdover 維持が永続化して UI フリーズに見える。
                 self.fs_nav_after_pdf_enumerate = None;
@@ -49319,7 +49252,6 @@ impl App {
                     return;
                 }
                 let preserve_source = open_restore.is_some();
-                let err_msg = format!("{e}");
                 if matches!(e, crate::pdf_loader::PdfReadError::PasswordRequired)
                     && pdf_path
                         .extension()
@@ -49407,9 +49339,11 @@ impl App {
                         None,
                     );
                     self.set_empty_items_reason(
-                        crate::empty_items_reason::EmptyItemsReason::PdfEnumerateFailed {
-                            detail: err_msg,
-                        },
+                        crate::empty_items_reason::EmptyItemsReason::pdf_failure(&e),
+                    );
+                } else {
+                    crate::logger::write(
+                        crate::empty_items_reason::EmptyItemsReason::pdf_failure(&e).log_line(),
                     );
                 }
                 self.resume_retained_pdf_source(phase);
@@ -49850,7 +49784,7 @@ impl App {
             target_db
                 .contains_filename(&target_key)
                 .unwrap_or_else(|error| {
-                    crate::logger::log(format!("virtual seed lookup failed: {error}"));
+                    crate::log!("virtual seed lookup failed: {error}");
                     target_db.record_cache_error(format!("virtual seed lookup: {error}"));
                     false
                 })
@@ -49881,9 +49815,9 @@ impl App {
             ) {
                 Ok(b) => b,
                 Err(e) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "seed virtual folder: save_thumb_bytes failed for {target_key}: {e}"
-                    ));
+                    );
                     false
                 }
             };
@@ -49891,25 +49825,36 @@ impl App {
                 if let Ok(mut m) = cache_map.write() {
                     m.insert(target_key.clone(), entry);
                 }
-                crate::perf::event("nav", "virtual_seed_hit", Some(&parent_key), 0, &[]);
+                crate::perf_event!(
+                    "nav",
+                    "virtual_seed_hit",
+                    optional_key = Some(&parent_key),
+                    seq = 0
+                );
             } else {
-                crate::perf::event("nav", "virtual_seed_undecodable", Some(&parent_key), 0, &[]);
+                crate::perf_event!(
+                    "nav",
+                    "virtual_seed_undecodable",
+                    optional_key = Some(&parent_key),
+                    seq = 0
+                );
             }
         } else if seed_enabled && !already_in_virtual {
-            crate::perf::event("nav", "virtual_seed_miss", Some(&parent_key), 0, &[]);
+            crate::perf_event!(
+                "nav",
+                "virtual_seed_miss",
+                optional_key = Some(&parent_key),
+                seq = 0
+            );
         }
-        crate::perf::event(
+        crate::perf_event!(
             "nav",
             "sli_virtual_seed",
-            None,
-            self.input_seq,
-            &[
-                (
-                    "ms",
-                    serde_json::json!(seed_started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("reads", serde_json::json!(seed_reads)),
-            ],
+            seq = self.input_seq,
+            {
+                "ms": seed_started.elapsed().as_secs_f64() * 1000.0,
+                "reads": seed_reads,
+            },
         );
 
         // ── writeback ターゲット設定 ──────────────────────────────
@@ -49988,7 +49933,7 @@ impl App {
         let catalog = match crate::catalog::CatalogDb::open(&cache_dir, folder_path) {
             Ok(c) => Arc::new(c),
             Err(e) => {
-                crate::logger::log(format!("  catalog open failed: {e}"));
+                crate::log!("  catalog open failed: {e}");
                 return None;
             }
         };
@@ -50722,13 +50667,7 @@ impl App {
         let sli_seq = self.input_seq;
         let items_len = items.len();
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "nav",
-                "sli_begin",
-                None,
-                sli_seq,
-                &[("items", serde_json::Value::from(items_len))],
-            );
+            crate::perf_event!("nav", "sli_begin", seq = sli_seq, {"items": items_len});
         }
 
         // ── サイドカーをフラッシュしてメモリから降ろす ──
@@ -50745,15 +50684,13 @@ impl App {
             self.retain_rename_sidecars();
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_sidecar_flush",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(sidecar_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": sidecar_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -50795,13 +50732,13 @@ impl App {
             if prior_grid_mode != self.settings.grid_view_mode {
                 self.grid_scroll.renew_session();
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "[grid-scroll] source=rating-presentation-adopt gen={} cols={} auto={} mode={:?}",
                 self.items_generation,
                 self.settings.grid_cols,
                 self.settings.thumb_aspect_auto,
                 self.settings.grid_view_mode,
-            ));
+            );
         }
 
         // close_fullscreen_end から sli_prewarm_rating までの区間を 3 つに分割して
@@ -50817,7 +50754,7 @@ impl App {
         self.clear_pending_folder_nav_steps();
 
         self.bump_full_context_for_load();
-        crate::logger::log("  cancel_token -> true (old tasks will stop)");
+        crate::log!("  cancel_token -> true (old tasks will stop)");
         let cancel = Arc::clone(&self.cancel_token);
 
         let (tx, rx) = mpsc::channel();
@@ -51024,18 +50961,14 @@ impl App {
             self.items_are_subfolder_expansion_view = true;
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_items_assign",
-                None,
-                sli_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(assign_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("items", serde_json::Value::from(self.items.len())),
-                ],
+                seq = sli_seq,
+                {
+                    "ms": assign_t0.elapsed().as_secs_f64() * 1000.0,
+                    "items": self.items.len(),
+                },
             );
         }
 
@@ -51059,25 +50992,15 @@ impl App {
         self.clear_rotation_cache_for_reload();
         self.rating_cache.clear();
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_cache_clear",
-                None,
-                sli_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(clear_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "texture_backlog",
-                        serde_json::Value::from(texture_backlog_len),
-                    ),
-                    (
-                        "fs_upload_backlog",
-                        serde_json::Value::from(fs_upload_backlog_len),
-                    ),
-                ],
+                seq = sli_seq,
+                {
+                    "ms": clear_t0.elapsed().as_secs_f64() * 1000.0,
+                    "texture_backlog": texture_backlog_len,
+                    "fs_upload_backlog": fs_upload_backlog_len,
+                },
             );
         }
         // 1 回のクエリで全アイテムのレーティングを引いてキャッシュに載せる。
@@ -51099,30 +51022,17 @@ impl App {
         // 特に明示クリア (DB 行なし) は DB だけでは区別できないため、global 台帳が正本になる。
         self.sync_current_context_rating_session_writes();
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "nav",
-                "sli_prewarm_rating",
-                None,
-                sli_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(
-                            prepared_rating_read_ms.unwrap_or_else(|| {
-                                prewarm_rating_t0.elapsed().as_secs_f64() * 1000.0
-                            }),
-                        ),
-                    ),
-                    ("count", serde_json::Value::from(self.items.len())),
-                    (
-                        "rating_sort",
-                        serde_json::Value::from(matches!(
-                            crate::rating_sort::ListingOrderRequest::from_settings(&self.settings),
-                            crate::rating_sort::ListingOrderRequest::Rating(_)
-                        )),
-                    ),
-                ],
-            );
+            {
+                let fields = crate::perf_fields!(    "ms": prepared_rating_read_ms.unwrap_or_else(|| {
+                                            prewarm_rating_t0.elapsed().as_secs_f64() * 1000.0
+                                        }),
+                "count": self.items.len(),
+                "rating_sort": matches!(
+                                        crate::rating_sort::ListingOrderRequest::from_settings(&self.settings),
+                                        crate::rating_sort::ListingOrderRequest::Rating(_)
+                                    ));
+                crate::perf_event!("nav", "sli_prewarm_rating", seq = sli_seq, fields)
+            };
         }
         // タグバッジ用も同様に tags.db から一括 prewarm。
         // rating と合算すると tags.db 側の退行が見えないので区間を分けて計測する
@@ -51150,15 +51060,13 @@ impl App {
             self.prewarm_grid_tags();
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_prewarm_tags",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(prewarm_tags_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": prewarm_tags_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         // Retire membership owned by the departing list before deriving visibility.
@@ -51179,21 +51087,14 @@ impl App {
         }
         self.rebuild_visible_indices();
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_rebuild_visible_indices",
-                None,
-                sli_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(rebuild_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "visible",
-                        serde_json::Value::from(self.visible_indices.len()),
-                    ),
-                ],
+                seq = sli_seq,
+                {
+                    "ms": rebuild_t0.elapsed().as_secs_f64() * 1000.0,
+                    "visible": self.visible_indices.len(),
+                },
             );
         }
         // 保存値を優先し、未保存なら採用済み分類と通常フォルダ設定から既定を解決する。
@@ -51201,7 +51102,7 @@ impl App {
         // ZIP の場合はここで一旦 zip_path キーで読むが、finalize_zip_enumerate が zip_nav
         // 設定後に「ルート本のキー (zip_path + 実効 prefix)」で読み直す (本ごと独立記憶)。
         if let Err(error) = self.apply_spread_for_key(&source_path, spread_restore_defaults) {
-            crate::logger::log(format!("spread: failed to load endpoint settings: {error}"));
+            crate::log!("spread: failed to load endpoint settings: {error}");
         }
         self.apply_view_trim_for_key(&source_path);
         self.spread_popup_open = false;
@@ -51458,15 +51359,13 @@ impl App {
             }
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_adjustment_db",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(adj_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": adj_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -51483,15 +51382,13 @@ impl App {
             self.hydrate_local_adjust_layer_keys_for_current_items();
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_local_adjust_db",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(local_adjust_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": local_adjust_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -51522,15 +51419,13 @@ impl App {
             }
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_export_crop_db",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(crop_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": crop_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -51545,15 +51440,13 @@ impl App {
             self.hydrate_view_trim_page_overrides_for_current_items();
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_view_trim_db",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(view_trim_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": view_trim_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -51622,16 +51515,7 @@ impl App {
             }
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "nav",
-                "sli_mask_db",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(mask_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
-            );
+            crate::perf_event!("nav", "sli_mask_db", seq = sli_seq, {"ms": mask_t0.elapsed().as_secs_f64() * 1000.0});
         }
         // visible_indices はアイテム設定後 (下の行) に再計算される
 
@@ -51655,15 +51539,13 @@ impl App {
             self.get_or_open_catalog(&source_path)
         };
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_catalog_open",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(catalog_open_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": catalog_open_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -51687,7 +51569,7 @@ impl App {
             }))
         });
         let catalog_entries = cache_map.read().unwrap().len();
-        crate::logger::log(format!("  catalog: {catalog_entries} entries in memory"));
+        crate::log!("  catalog: {catalog_entries} entries in memory");
         self.current_color_cache_map = Some(Arc::clone(&cache_map));
         self.current_color_catalog = catalog_arc.clone();
         self.thumbnail_pool_catalog = if is_synthetic_view_path(&source_path) {
@@ -51695,18 +51577,14 @@ impl App {
         } else {
             ThumbnailPoolCatalog::Folder(source_path.clone())
         };
-        crate::perf::event(
+        crate::perf_event!(
             "nav",
             "sli_catalog_prepare",
-            None,
-            sli_seq,
-            &[
-                (
-                    "ms",
-                    serde_json::json!(catalog_load_t0.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("entries", serde_json::json!(catalog_entries)),
-            ],
+            seq = sli_seq,
+            {
+                "ms": catalog_load_t0.elapsed().as_secs_f64() * 1000.0,
+                "entries": catalog_entries,
+            },
         );
 
         // PDF / ZIP を仮想フォルダとして開いた場合、親フォルダ catalog の
@@ -51737,20 +51615,18 @@ impl App {
         {
             if let Some(ref cat) = catalog_arc {
                 if let Err(e) = cat.delete_missing(&catalog_existing_keys) {
-                    crate::logger::log(format!("  catalog delete_missing failed: {e}"));
+                    crate::log!("  catalog delete_missing failed: {e}");
                 }
             }
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_catalog_delete_missing",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(catalog_del_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": catalog_del_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -51779,10 +51655,10 @@ impl App {
         );
         self.display_px_shared
             .store(initial_display_px, Ordering::Relaxed);
-        crate::logger::log(format!(
+        crate::log!(
             "  display_px = {initial_display_px}  cache_policy = {}",
             self.settings.cache_policy.label()
-        ));
+        );
 
         // ── 永続ワーカー + (必要なら) 動画スレッドを起動 ──
         let spawn_t0 = std::time::Instant::now();
@@ -51832,15 +51708,13 @@ impl App {
             );
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_spawn_workers",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(spawn_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": spawn_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -51977,28 +51851,22 @@ impl App {
             self.settings.save();
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_settings_save",
-                None,
-                sli_seq,
-                &[(
-                    "ms",
-                    serde_json::Value::from(save_t0.elapsed().as_secs_f64() * 1000.0),
-                )],
+                seq = sli_seq,
+                {
+                    "ms": save_t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "sli_end",
-                None,
-                sli_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(sli_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("items", serde_json::Value::from(items_len)),
-                ],
+                seq = sli_seq,
+                {
+                    "ms": sli_t0.elapsed().as_secs_f64() * 1000.0,
+                    "items": items_len,
+                },
             );
         }
         if !detached_physical {
@@ -52291,7 +52159,7 @@ impl App {
         &mut self,
         reason: crate::empty_items_reason::EmptyItemsReason,
     ) {
-        crate::logger::log(reason.log_line());
+        crate::logger::write(reason.log_line());
         self.empty_items_reason = Some((self.items_generation, reason));
     }
 
@@ -52855,7 +52723,7 @@ impl App {
                         };
                     }
                 }
-                crate::logger::log(format!("archive_cache_peek spawn failed: {e}"));
+                crate::log!("archive_cache_peek spawn failed: {e}");
                 self.reconcile_thumbnail_standins();
             }
         }
@@ -52973,17 +52841,17 @@ impl App {
                     input_seq,
                 } => {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "nav",
                             "archive_cache_candidate",
-                            Some(&archive_key),
-                            input_seq,
-                            &[
-                                ("idx", serde_json::Value::from(idx)),
-                                ("ordinal", serde_json::Value::from(ordinal)),
-                                ("ms", serde_json::Value::from(elapsed_ms)),
-                                ("state", serde_json::Value::from(state.perf_label())),
-                            ],
+                            optional_key = Some(&archive_key),
+                            seq = input_seq,
+                            {
+                                "idx": idx,
+                                "ordinal": ordinal,
+                                "ms": elapsed_ms,
+                                "state": state.perf_label(),
+                            },
                         );
                     }
                     let changed =
@@ -53020,17 +52888,16 @@ impl App {
                     input_seq,
                 } => {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "nav",
                             "archive_cache_peek",
-                            None,
-                            input_seq,
-                            &[
-                                ("ms", serde_json::Value::from(elapsed_ms)),
-                                ("peeked", serde_json::Value::from(peeked)),
-                                ("hits", serde_json::Value::from(hits)),
-                                ("async", serde_json::Value::from(true)),
-                            ],
+                            seq = input_seq,
+                            {
+                                "ms": elapsed_ms,
+                                "peeked": peeked,
+                                "hits": hits,
+                                "async": true,
+                            },
                         );
                     }
                     self.converted_archive_cache_paths_pending = None;
@@ -53176,7 +53043,7 @@ impl App {
             let purge_stale = |pinned_key: &str| -> bool {
                 reads.set(reads.get() + 1);
                 let stale_exists = cat.contains_filename(pinned_key).unwrap_or_else(|error| {
-                    crate::logger::log(format!("video seed existence lookup failed: {error}"));
+                    crate::log!("video seed existence lookup failed: {error}");
                     cat.record_cache_error(format!("video seed existence lookup: {error}"));
                     false
                 });
@@ -53191,9 +53058,7 @@ impl App {
                         true
                     }
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "folder_thumb_pin video seed purge failed: {e} ({pinned_key})"
-                        ));
+                        crate::log!("folder_thumb_pin video seed purge failed: {e} ({pinned_key})");
                         false
                     }
                 }
@@ -53221,7 +53086,7 @@ impl App {
                     &cover,
                 )
                 .unwrap_or_else(|error| {
-                    crate::logger::log(format!("video seed lookup failed: {error}"));
+                    crate::log!("video seed lookup failed: {error}");
                     cat.record_cache_error(format!("video seed lookup: {error}"));
                     false
                 });
@@ -53239,20 +53104,20 @@ impl App {
             ) {
                 Ok(true) => {}
                 Ok(false) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "folder_thumb_pin video seed: invalid WebP for {} (purge stale)",
                         resolved.abs_path.display()
-                    ));
+                    );
                     if purge_stale(&pinned_key) {
                         purged += 1;
                     }
                     continue;
                 }
                 Err(e) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "folder_thumb_pin video seed save failed: {e} ({}) (purge stale)",
                         resolved.abs_path.display()
-                    ));
+                    );
                     if purge_stale(&pinned_key) {
                         purged += 1;
                     }
@@ -53278,24 +53143,18 @@ impl App {
             seeded += 1;
         }
         if seeded > 0 || purged > 0 {
-            crate::logger::log(format!(
-                "folder_thumb_pin: video seed = {seeded}, purged stale = {purged}"
-            ));
+            crate::log!("folder_thumb_pin: video seed = {seeded}, purged stale = {purged}");
         }
-        crate::perf::event(
+        crate::perf_event!(
             "nav",
             "sli_video_pin_seed",
-            None,
-            self.input_seq,
-            &[
-                (
-                    "ms",
-                    serde_json::json!(seed_started.elapsed().as_secs_f64() * 1000.0),
-                ),
-                ("reads", serde_json::json!(reads.get())),
-                ("seeded", serde_json::json!(seeded)),
-                ("purged", serde_json::json!(purged)),
-            ],
+            seq = self.input_seq,
+            {
+                "ms": seed_started.elapsed().as_secs_f64() * 1000.0,
+                "reads": reads.get(),
+                "seeded": seeded,
+                "purged": purged,
+            },
         );
     }
 
@@ -53576,17 +53435,15 @@ impl App {
                     seeded += 1;
                 }
                 Ok(false) => {
-                    crate::logger::log(format!(
-                        "drive-list pin seed: cached bytes are not decodable ({prefix})"
-                    ));
+                    crate::log!("drive-list pin seed: cached bytes are not decodable ({prefix})");
                 }
                 Err(e) => {
-                    crate::logger::log(format!("drive-list pin seed failed: {e} ({prefix})"));
+                    crate::log!("drive-list pin seed failed: {e} ({prefix})");
                 }
             }
         }
         if seeded > 0 {
-            crate::logger::log(format!("drive-list pin seed = {seeded}"));
+            crate::log!("drive-list pin seed = {seeded}");
         }
     }
 
@@ -53732,7 +53589,7 @@ impl App {
         source: crate::folder_thumb_pins::FolderPinSource,
     ) -> bool {
         if self.folder_thumb_pin_db.is_none() {
-            crate::logger::log("folder_thumb_pin: DB not open".to_string());
+            crate::log!("folder_thumb_pin: DB not open");
             return false;
         }
         let Some(db) = self.user_folder_thumb_pin_db() else {
@@ -53744,7 +53601,7 @@ impl App {
                 true
             }
             Err(e) => {
-                crate::logger::log(format!("folder_thumb_pin set failed: {e}"));
+                crate::log!("folder_thumb_pin set failed: {e}");
                 false
             }
         }
@@ -53768,7 +53625,7 @@ impl App {
                 true
             }
             Err(error) => {
-                crate::logger::log(format!("folder_thumb_pin crop set failed: {error}"));
+                crate::log!("folder_thumb_pin crop set failed: {error}");
                 false
             }
         }
@@ -53786,7 +53643,7 @@ impl App {
         self.folder_pin_map.insert(key, pin);
         self.invalidate_smart_folder_resort_metadata();
         self.folder_thumb_pin_dirty.insert(container.to_path_buf());
-        crate::logger::log(format!("folder_thumb_pin set: {}", container.display()));
+        crate::log!("folder_thumb_pin set: {}", container.display());
         if self.zip_nav.is_some() {
             self.record_current_container_content_identity(
                 crate::content_identity::ContentIdentityTrigger::Edit,
@@ -53813,7 +53670,7 @@ impl App {
                 self.folder_pin_map.remove(&key);
                 self.invalidate_smart_folder_resort_metadata();
                 self.folder_thumb_pin_dirty.insert(container.to_path_buf());
-                crate::logger::log(format!("folder_thumb_pin removed: {}", container.display()));
+                crate::log!("folder_thumb_pin removed: {}", container.display());
                 if self.zip_nav.is_some() {
                     self.record_current_container_content_identity(
                         crate::content_identity::ContentIdentityTrigger::Edit,
@@ -53827,7 +53684,7 @@ impl App {
                 true
             }
             Err(e) => {
-                crate::logger::log(format!("folder_thumb_pin remove failed: {e}"));
+                crate::log!("folder_thumb_pin remove failed: {e}");
                 false
             }
         }
@@ -54125,10 +53982,10 @@ impl App {
                     .to_string(),
                     5.0,
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "folder_thumb_pin: video pin rejected (no WebP) for {}",
                     abs.display()
-                ));
+                );
                 return false;
             }
         }
@@ -54166,10 +54023,10 @@ impl App {
                         .to_string(),
                     5.0,
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "folder_thumb_pin: archive pin rejected (no valid converted source) for {}",
                     abs.display()
-                ));
+                );
                 return false;
             }
         }
@@ -54448,10 +54305,10 @@ impl App {
                 );
                 return;
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "folder-refresh: reloading current folder after deferred change ({})",
                 cur.display()
-            ));
+            );
             self.reload_current_folder_preserving_override();
         }
     }
@@ -54765,7 +54622,7 @@ impl App {
             while build.builder.len() < until {
                 let index = build.builder.len();
                 if let Err(error) = build.builder.push(&self.items[index]) {
-                    crate::logger::log(format!("virtual page-edit key order failed: {error}"));
+                    crate::log!("virtual page-edit key order failed: {error}");
                     self.show_feedback_error("ページ編集の読込に失敗しました".to_owned());
                     return;
                 }
@@ -54933,9 +54790,7 @@ impl App {
                         return;
                     }
                     if current {
-                        crate::logger::log(format!(
-                            "virtual page-edit reconciliation failed: {error}"
-                        ));
+                        crate::log!("virtual page-edit reconciliation failed: {error}");
                         if retry_attempt == 1 {
                             self.show_feedback_toast("ページ編集の読込を再試行します".to_owned());
                         }
@@ -55438,7 +55293,7 @@ impl App {
                 return false;
             }
             Err(error) => {
-                crate::logger::log(format!("local_adjust: unreadable key={key}: {error}"));
+                crate::log!("local_adjust: unreadable key={key}: {error}");
                 self.local_adjust_pages.remove(&idx);
                 self.local_adjust_load_states
                     .insert(key, LocalAdjustLoadState::Unreadable);
@@ -55620,7 +55475,7 @@ impl App {
         let composition_remap = match self.prepare_book_composition_item_removal(&sorted_asc) {
             Ok(prepared) => prepared,
             Err(error) => {
-                crate::logger::log(format!("book_composition: item removal refused: {error}"));
+                crate::log!("book_composition: item removal refused: {error}");
                 self.show_feedback_warning(
                     "ページの削除に合わせて本の構成を更新できませんでした".into(),
                 );
@@ -56167,10 +56022,10 @@ impl App {
             #[cfg(not(windows))]
             let deferred_media_matches = false;
             if player_matches || deferred_media_matches {
-                crate::logger::log(format!(
+                crate::log!(
                     "[removed-path] close main fullscreen (playing/deferred media target) \
                      reason={reason} player={player_matches} deferred={deferred_media_matches}"
-                ));
+                );
                 if matches!(boundary, FsMetadataBoundary::BookAppend(_)) {
                     self.close_fullscreen_now_with_metadata_boundary(boundary);
                 } else {
@@ -56189,9 +56044,7 @@ impl App {
                 .unwrap_or(false)
             });
             if active_matches {
-                crate::logger::log(format!(
-                    "[removed-path] close active detached reason={reason}"
-                ));
+                crate::log!("[removed-path] close active detached reason={reason}");
                 if matches!(boundary, FsMetadataBoundary::BookAppend(_)) {
                     self.take_and_close_active_context_with_cause(
                         ctx,
@@ -56231,7 +56084,7 @@ impl App {
                 .map(|w| w.id)
                 .collect();
             if !ids.is_empty() {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "close_for_removed_path ids={ids:?} reason={reason}"
                 ));
                 for id in &ids {
@@ -56270,9 +56123,7 @@ impl App {
             .is_some_and(|st| matches_key(&crate::adjustment_db::normalize_path(&st.file_path)))
         {
             if let Some(st) = self.normalize_state.take() {
-                crate::logger::log(format!(
-                    "[removed-path] cancel normalize scan reason={reason}"
-                ));
+                crate::log!("[removed-path] cancel normalize scan reason={reason}");
                 st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
@@ -56288,9 +56139,7 @@ impl App {
             .map(|source| source.path.as_path())
             .is_some_and(|p| matches_key(&crate::adjustment_db::normalize_path(p)));
         if current_analysis_matches {
-            crate::logger::log(format!(
-                "[removed-path] clear music view state reason={reason}"
-            ));
+            crate::log!("[removed-path] clear music view state reason={reason}");
             self.clear_music_view_state();
         } else if self
             .music_analysis_pending
@@ -56299,9 +56148,7 @@ impl App {
         {
             // 現在ビューは別ファイルだが、走行中ワーカーが削除対象を開いているケース
             // (連続切替直後など)。ビュー状態には触れず解析だけ止める。
-            crate::logger::log(format!(
-                "[removed-path] cancel stale music analysis reason={reason}"
-            ));
+            crate::log!("[removed-path] cancel stale music analysis reason={reason}");
             self.cancel_music_analysis();
         }
     }
@@ -56663,9 +56510,9 @@ impl App {
                 if let Err(error) = self.with_window_viewer_context(window_id, |app| {
                     app.metadata_import_refresh_index = None;
                 }) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "metadata_import_index_clear_mount_failed window_id={window_id} error={error:?}"
-                    ));
+                    );
                 }
             }
         }
@@ -56889,9 +56736,9 @@ impl App {
                             }
                         }
                         Err(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "metadata_import_index_mount_failed window_id={window_id} error={error:?}"
-                            ));
+                            );
                             complete = false;
                             break;
                         }
@@ -57130,9 +56977,9 @@ impl App {
                         requests.push(request);
                     }
                 }) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "metadata_import_request_mount_failed context_id={context_id:?} error={error:?}"
-                    ));
+                    );
                 }
             }
         }
@@ -57232,9 +57079,9 @@ impl App {
                 }) {
                     Ok(context_busy) => busy |= context_busy,
                     Err(error) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "metadata_transfer_quiesce_mount_failed window_id={window_id} error={error:?}"
-                        ));
+                        );
                         busy = true;
                     }
                 }
@@ -57328,9 +57175,7 @@ impl App {
                 if let Err(error) = self.with_viewer_context_state(id, |app| {
                     app.ensure_mounted_tag_prewarm_started();
                 }) {
-                    crate::logger::log(format!(
-                        "tag_prewarm_resume_skipped id={id:?} error={error:?}"
-                    ));
+                    crate::log!("tag_prewarm_resume_skipped id={id:?} error={error:?}");
                 }
             }
         }
@@ -57339,19 +57184,22 @@ impl App {
     #[cfg(windows)]
     fn log_metadata_import_context_drop(context_id: ViewerContextId, residence: ContextResidence) {
         let reason = match residence {
-            ContextResidence::Retired => "context_retired",
-            ContextResidence::Unknown => "unknown_identity severity=unexpected",
+            ContextResidence::Retired => crate::safe_format!("context_retired"),
+            ContextResidence::Unknown => {
+                crate::safe_format!("unknown_identity severity=unexpected")
+            }
             ContextResidence::Building | ContextResidence::Retiring => {
-                "ui_thread_transition_observed severity=unexpected"
+                crate::safe_format!("ui_thread_transition_observed severity=unexpected")
             }
             ContextResidence::Mounted | ContextResidence::AtRest => return,
         };
-        let message = format!(
-            "metadata_import_refresh_result_dropped context_id={context_id:?} residence={residence:?} reason={reason}"
+        let message = crate::safe_format!(
+            "metadata_import_refresh_result_dropped context_id={} residence={residence:?} reason={reason}",
+            context_id.serial()
         );
         #[cfg(all(test, windows))]
-        tests::record_metadata_import_drop_log_for_test(&message);
-        crate::logger::log(message);
+        tests::record_metadata_import_drop_log_for_test(message.as_str());
+        crate::log!("{}", message);
     }
 
     /// DB writers publish only committed derived text changes. Startup also drains
@@ -57430,9 +57278,9 @@ impl App {
                         }) {
                             Ok(applied) => stale_context |= !applied,
                             Err(error) => {
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "metadata_import_apply_mount_failed context_id={context_id:?} error={error:?}"
-                                ));
+                                );
                                 stale_context = true;
                             }
                         }
@@ -57451,10 +57299,10 @@ impl App {
                     stale_context |=
                         !self.apply_current_metadata_import_terminal_result(context, changed);
                 } else {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "metadata_import_refresh_result_dropped context_id={:?} reason=unknown_identity severity=unexpected",
                         context.context_id
-                    ));
+                    );
                 }
             }
         }
@@ -57701,8 +57549,7 @@ impl App {
             self.page_alone_preferences = container.page_alone_preferences;
             self.notify_view_trim_load_failure(&container.view_trim);
             let trim = container.view_trim.state_or_default();
-            self.view_trim_book_preference = trim.preference;
-            self.view_trim_book_settings = trim.book_settings;
+            self.update_ordinary_view_trim_book_state(trim);
             self.view_trim_page_apply_root_idx = None;
             self.view_trim_page_spread_separate = self.view_trim_book_settings.spread_separate;
         }
@@ -57952,9 +57799,9 @@ impl App {
                 *retry_after,
             );
             if !reported {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-MIG] migration held because journal is not durable revision={revision:?}: {message}"
-                ));
+                );
                 self.show_feedback_warning(
                     "名前変更に伴う設定の引き継ぎを保存できませんでした。移行は開始していません"
                         .into(),
@@ -57989,8 +57836,8 @@ impl App {
         // Startup recovery is lazy, but exit is also a journal writer. Merge the prior durable
         // snapshot before publishing the current one so an immediate close cannot erase it.
         if !self.ensure_rename_migration_journal_loaded() {
-            crate::logger::log(
-                "[RENAME-MIG] final recovery remained blocked; original journal kept unchanged",
+            crate::log!(
+                "[RENAME-MIG] final recovery remained blocked; original journal kept unchanged"
             );
             return;
         }
@@ -58002,33 +57849,32 @@ impl App {
                 // A permanent failure is logged as unsaved; it is never reported as durable.
                 self.persist_rename_migration_journal_attempt(0);
                 if let Err(error) = self.flush_rename_migration_journal() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[RENAME-MIG] final journal persistence failed; pending migration remains unsaved: {error}"
-                    ));
+                    );
                 }
                 return;
             }
         };
         match rx.recv() {
             Ok(Ok(outcome)) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-MIG] collection exit drain merged={} kept={}",
-                    outcome.merged_entries, outcome.kept_entries
-                ));
+                    outcome.merged_entries,
+                    outcome.kept_entries
+                );
             }
             Ok(Err(error)) => {
-                crate::logger::log(format!(
-                    "[RENAME-MIG] collection exit drain failed (boot retry): {error}"
-                ));
+                crate::log!("[RENAME-MIG] collection exit drain failed (boot retry): {error}");
                 self.rename_migration_boot_retry.push(job);
             }
             Err(_) => self.rename_migration_boot_retry.push(job),
         }
         self.persist_rename_migration_journal();
         if let Err(error) = self.flush_rename_migration_journal() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[RENAME-MIG] final journal persistence failed; pending migration remains unsaved: {error}"
-            ));
+            );
         }
     }
 
@@ -58044,7 +57890,7 @@ impl App {
             match crate::rename_key_migration::journal_load(&self.rename_migration_data_dir()) {
                 Ok(entries) => self.adopt_rename_migration_recovery(entries, false),
                 Err(error) => {
-                    crate::logger::log(format!("[RENAME-MIG] recovery read failed: {error}"));
+                    crate::log!("[RENAME-MIG] recovery read failed: {error}");
                     let prompt = Self::rename_migration_recovery_prompt_for(&error);
                     self.rename_migration_journal_admission =
                         RenameMigrationJournalAdmission::RecoveryFailed {
@@ -58101,10 +57947,10 @@ impl App {
         publish_local_snapshot: bool,
     ) {
         if !entries.is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[RENAME-MIG] recovering {} unfinished migration(s) from journal",
                 entries.len()
-            ));
+            );
         }
         let mut restored = std::collections::VecDeque::from(entries);
         restored.append(&mut self.rename_migration_queue);
@@ -58145,7 +57991,7 @@ impl App {
                 );
             }
             Ok(Err(error)) => {
-                crate::logger::log(format!("[RENAME-MIG] recovery retry failed: {error}"));
+                crate::log!("[RENAME-MIG] recovery retry failed: {error}");
                 let deferred_removed = match &mut self.rename_migration_journal_admission {
                     RenameMigrationJournalAdmission::RecoveryRetrying {
                         deferred_removed, ..
@@ -58219,9 +58065,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             Err(spawn_error) => {
-                crate::logger::log(format!(
-                    "[RENAME-MIG] recovery retry spawn failed: {spawn_error}"
-                ));
+                crate::log!("[RENAME-MIG] recovery retry spawn failed: {spawn_error}");
                 self.rename_migration_journal_admission =
                     RenameMigrationJournalAdmission::RecoveryFailed {
                         error,
@@ -58271,9 +58115,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             Err(spawn_error) => {
-                crate::logger::log(format!(
-                    "[RENAME-MIG] quarantine worker spawn failed: {spawn_error}"
-                ));
+                crate::log!("[RENAME-MIG] quarantine worker spawn failed: {spawn_error}");
                 self.rename_migration_journal_admission =
                     RenameMigrationJournalAdmission::RecoveryFailed {
                         error,
@@ -58340,10 +58182,10 @@ impl App {
     ) {
         match outcome {
             crate::rename_key_migration::JournalQuarantineOutcome::Quarantined { path } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-MIG] invalid recovery journal quarantined: {}",
                     path.display()
-                ));
+                );
                 // The unreadable prior is now an empty prior. Merge every locally owned source of
                 // work and publish that complete snapshot; Waiting holds admission until save ACK.
                 self.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
@@ -58357,9 +58199,9 @@ impl App {
                 );
             }
             crate::rename_key_migration::JournalQuarantineOutcome::Changed(change) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-MIG] quarantine refused because recovery source changed: {change:?}"
-                ));
+                );
                 self.rename_migration_journal_admission =
                     RenameMigrationJournalAdmission::RecoveryFailed {
                         error: failure,
@@ -58380,7 +58222,7 @@ impl App {
                     };
             }
             crate::rename_key_migration::JournalQuarantineOutcome::Failed(error) => {
-                crate::logger::log(format!("[RENAME-MIG] quarantine failed: {error}"));
+                crate::log!("[RENAME-MIG] quarantine failed: {error}");
                 self.rename_migration_journal_admission =
                     RenameMigrationJournalAdmission::RecoveryFailed {
                         error: failure,
@@ -58507,9 +58349,9 @@ impl App {
             }
         }
         if changed != 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[RENAME-MIG] skipped generic stage for {changed} migration(s) targeting deleted path(s); collection stage retained"
-            ));
+            );
             self.persist_rename_migration_journal();
         }
     }
@@ -58675,7 +58517,7 @@ impl App {
                     .rename_migration_queue
                     .pop_front()
                     .expect("front exists");
-                crate::logger::log("[RENAME-MIG] invalid generic migration batch (boot retry)");
+                crate::log!("[RENAME-MIG] invalid generic migration batch (boot retry)");
                 self.rename_migration_boot_retry.push(job);
                 self.persist_rename_migration_journal();
                 return;
@@ -58729,7 +58571,7 @@ impl App {
                         Some(RenameMigrationInFlight::Generic { job, rx });
                 }
                 Err(e) => {
-                    crate::logger::log(format!("[RENAME-MIG] spawn failed (requeue): {e}"));
+                    crate::log!("[RENAME-MIG] spawn failed (requeue): {e}");
                     job.origin_destination_was_absent = worker_origin_destination_was_absent;
                     self.rename_migration_queue.push_front(job);
                 }
@@ -58766,9 +58608,7 @@ impl App {
                         .rename_migration_queue
                         .pop_front()
                         .expect("front exists");
-                    crate::logger::log(format!(
-                        "[RENAME-MIG] collection mapping invalid (boot retry): {error}"
-                    ));
+                    crate::log!("[RENAME-MIG] collection mapping invalid (boot retry): {error}");
                     self.rename_migration_boot_retry.push(job);
                     self.persist_rename_migration_journal();
                     return;
@@ -58791,9 +58631,7 @@ impl App {
                     .rename_migration_queue
                     .pop_front()
                     .expect("front exists");
-                crate::logger::log(format!(
-                    "[RENAME-MIG] collection store unavailable (boot retry): {error}"
-                ));
+                crate::log!("[RENAME-MIG] collection store unavailable (boot retry): {error}");
                 self.rename_migration_boot_retry.push(job);
                 self.persist_rename_migration_journal();
                 return;
@@ -58813,9 +58651,9 @@ impl App {
                 self.rename_migration_queue.push_front(job);
             }
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "[RENAME-MIG] collection migration enqueue failed (boot retry): {error}"
-                ));
+                );
                 self.rename_migration_boot_retry.push(job);
                 self.persist_rename_migration_journal();
             }
@@ -58848,9 +58686,7 @@ impl App {
                             // エラー (全ストア試行済み) と違って消し込まず、ジャーナルに残して
                             // 次回起動で冪等に再実行する (Sol 角度⑤検収)。セッション内での
                             // 再試行はしない (決定的 panic の無限ループ回避)。
-                            crate::logger::log(
-                                "[RENAME-MIG] worker panicked (boot retry)".to_string(),
-                            );
+                            crate::log!("[RENAME-MIG] worker panicked (boot retry)");
                             self.show_feedback_warning(
                             "名前変更に伴う設定の引き継ぎが中断されました (次回起動時に再実行します)"
                                 .to_string(),
@@ -58862,13 +58698,13 @@ impl App {
                             return;
                         }
                         let mapping = job.mappings[0].clone();
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[RENAME-MIG] done rows={} errors={}",
                             report.rows,
                             report.errors.len()
-                        ));
+                        );
                         for e in report.errors.iter().take(3) {
-                            crate::logger::log(format!("[RENAME-MIG] error: {e}"));
+                            crate::log!("[RENAME-MIG] error: {e}");
                         }
                         if !report.errors.is_empty() {
                             self.show_feedback_warning(format!(
@@ -58950,7 +58786,7 @@ impl App {
                         // report が届かないままプロセス内で消息不明 (通常は起きない: panic は
                         // catch して report 化している)。セッション内では再試行せず、ジャーナルに
                         // 残して次回起動で回復させる。
-                        crate::logger::log("[RENAME-MIG] worker disconnected".to_string());
+                        crate::log!("[RENAME-MIG] worker disconnected");
                         self.apply_content_identity_store_mutations(
                         crate::rename_key_migration::StoreMutationEffects::
                             for_content_identity_index_stale(),
@@ -58965,13 +58801,13 @@ impl App {
                 },
                 RenameMigrationInFlight::Collection { job, rx } => match rx.try_recv() {
                     Ok(Ok(outcome)) => {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[RENAME-MIG] collection done updated={} affected={} merged={} kept={}",
                             outcome.updated_entries,
                             outcome.affected.len(),
                             outcome.merged_entries,
                             outcome.kept_entries
-                        ));
+                        );
                         if outcome.merged_entries > 0 {
                             self.show_feedback_toast(format!(
                                 "名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました ({} 件)",
@@ -58991,9 +58827,7 @@ impl App {
                         self.persist_rename_migration_journal();
                     }
                     Ok(Err(error)) => {
-                        crate::logger::log(format!(
-                            "[RENAME-MIG] collection failed (boot retry): {error}"
-                        ));
+                        crate::log!("[RENAME-MIG] collection failed (boot retry): {error}");
                         self.show_feedback_error(
                             "名前変更後のコレクション参照更新に失敗しました (次回起動時に再実行します)"
                                 .to_string(),
@@ -59006,9 +58840,7 @@ impl App {
                             Some(RenameMigrationInFlight::Collection { job, rx });
                     }
                     Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                        crate::logger::log(
-                            "[RENAME-MIG] collection response disconnected (boot retry)",
-                        );
+                        crate::log!("[RENAME-MIG] collection response disconnected (boot retry)");
                         self.rename_migration_boot_retry.push(job);
                         self.persist_rename_migration_journal();
                     }
@@ -59323,16 +59155,16 @@ impl App {
                     }
                     self.reload_book_resume_meters();
                     self.apply_content_identity_store_mutations(report.store_mutations);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[delete-purge] retry done attempted={} purged={} rows={} remaining={} errors={}",
                         report.attempted,
                         report.purged,
                         report.rows,
                         report.remaining,
                         report.errors.len()
-                    ));
+                    );
                     for error in report.errors.iter().take(3) {
-                        crate::logger::log(format!("[delete-purge] retry error: {error}"));
+                        crate::log!("[delete-purge] retry error: {error}");
                     }
                     self.delete_purge_retry_needed = report.remaining > 0;
                     self.delete_purge_retry_after = self
@@ -59428,7 +59260,7 @@ impl App {
             crate::grid_item::structural_file_operation_path_refusal(target.path())
         }) {
             let message = reason.message("削除");
-            crate::logger::log(format!("delete: rejected: {message}"));
+            crate::log!("delete: rejected: {message}");
             self.show_feedback_error(message);
             return;
         }
@@ -59563,20 +59395,17 @@ impl App {
             self.delete_purge_retry_after = None;
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "[delete] done: canceled={canceled} succeeded={} failed={failed_count}",
             succeeded.len(),
-        ));
+        );
 
         if failed_count > 0 {
             let first = pending
                 .failed
                 .first()
                 .map(|(p, m)| format!("{}: {m}", p.display()));
-            crate::logger::log(format!(
-                "[delete] first failed = {}",
-                first.unwrap_or_default()
-            ));
+            crate::log!("[delete] first failed = {}", first.unwrap_or_default());
             self.show_delete_failure_warning(failed_count);
         }
 
@@ -59701,7 +59530,7 @@ impl App {
     /// 完了時のフォルダ再読み込みは `poll_file_drop_pending` が `pending_reload` を立てて行う。
     pub(crate) fn handle_external_file_drop(&mut self, paths: Vec<PathBuf>) {
         if self.viewer_mutation_modal_active() {
-            crate::logger::log("viewer mutation modal: rejected external file drop");
+            crate::log!("viewer mutation modal: rejected external file drop");
             self.show_feedback_warning(if self.image_folder_zip_operation.is_some() {
                 "ZIP を作成中のため、ファイルを操作できません".into()
             } else {
@@ -59759,7 +59588,7 @@ impl App {
                 let _ = tx.send(outcome);
             });
         if let Err(e) = spawn_result {
-            crate::logger::log(format!("file_drop: failed to spawn validate worker: {e}"));
+            crate::log!("file_drop: failed to spawn validate worker: {e}");
             self.show_feedback_error("コピー処理の起動に失敗しました".to_string());
             return;
         }
@@ -59786,11 +59615,11 @@ impl App {
                     let attempted = outcome.attempted;
                     let failed = outcome.failed;
                     let succeeded = attempted.saturating_sub(failed);
-                    crate::logger::log(format!(
+                    crate::log!(
                         "file_drop: copy outcome attempted={attempted} succeeded={succeeded} failed={failed}"
-                    ));
+                    );
                     for err in &outcome.first_errors {
-                        crate::logger::log(format!("file_drop: copy error: {err}"));
+                        crate::log!("file_drop: copy error: {err}");
                     }
                     let summary = outcome.first_errors.first().cloned().unwrap_or_default();
                     let toast = if summary.is_empty() {
@@ -59801,7 +59630,7 @@ impl App {
                     self.show_feedback_warning(toast);
                 } else if let Some(notice) = outcome.notice {
                     // 中断など、失敗の件数とは別に通知が必要な結果。
-                    crate::logger::log(format!("file_drop: notice: {notice}"));
+                    crate::log!("file_drop: notice: {notice}");
                     self.show_feedback_warning(notice);
                 }
             }
@@ -59825,11 +59654,11 @@ impl App {
         self.capture_pending = None;
         match result {
             Ok(path) => {
-                crate::logger::log(format!("capture saved: {}", path.display()));
+                crate::log!("capture saved: {}", path.display());
                 self.show_capture_saved_toast(path);
             }
             Err(err) => {
-                crate::logger::log(format!("capture save failed: {err}"));
+                crate::log!("capture save failed: {err}");
                 self.show_feedback_warning(format!("保存できません: {err}"));
             }
         }
@@ -59894,7 +59723,7 @@ impl App {
                 ctx.request_repaint();
             }
             Err(err) => {
-                crate::logger::log(format!("compare pin failed: {err}"));
+                crate::log!("compare pin failed: {err}");
                 self.show_feedback_warning(format!("比較画像を設定できません: {err}"));
             }
         }
@@ -59988,8 +59817,8 @@ impl App {
         let scope = pending.scope;
 
         if draining {
-            crate::logger::log(
-                "[compare-memory] stage=worker-result-drained reason=source-invalidated old_pair_release=before_next_worker",
+            crate::log!(
+                "[compare-memory] stage=worker-result-drained reason=source-invalidated old_pair_release=before_next_worker"
             );
             ctx.request_repaint();
             return;
@@ -60027,7 +59856,7 @@ impl App {
                     })
                 }
                 Err(err) => {
-                    crate::logger::log(format!("compare original prepare failed: {err}"));
+                    crate::log!("compare original prepare failed: {err}");
                     self.show_feedback_warning(format!("比較元画像を準備できません: {err}"));
                     CompareOriginalVariant::Failed
                 }
@@ -60043,13 +59872,13 @@ impl App {
         );
         if self.fullscreen_idx != Some(request.current_idx) || active_output != Some(request.output)
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[compare-memory] stage=worker-result-discarded current_idx={} target_output={} active_idx={:?} active_output={} old_pair_release=before_worker",
                 request.current_idx,
                 request.output.label(),
                 self.fullscreen_idx,
                 active_output.map_or("off", ComparePrepareOutput::label),
-            ));
+            );
             ctx.request_repaint();
             return;
         }
@@ -60086,7 +59915,7 @@ impl App {
                     || result.pixels.output() != request.output
                     || !result.pixels.valid_for_size(result_size)
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "compare prepare result withheld: current_idx={} pinned_idx={} expected={}x{} actual={}x{} expected_output={} actual_output={} cpu_bytes={}",
                         request.current_idx,
                         request.pinned_source_idx,
@@ -60097,13 +59926,13 @@ impl App {
                         request.output.label(),
                         result.pixels.output().label(),
                         result.pixels.allocated_bytes(),
-                    ));
+                    );
                     *self.compare_preparation = ComparePreparationState::WaitingForSource(request);
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
                 }
 
-                crate::logger::log(format!(
+                crate::log!(
                     "[compare-memory] stage=cpu-ready target={}x{} current_input={}x{} pinned_input={}x{} scope={} output={} prepare_ms={:.3} cpu_total_bytes={} cpu_buffers={} gpu_total_bytes=0 gpu_mips=not-allocated old_pair_release=before_worker",
                     result_size[0],
                     result_size[1],
@@ -60116,7 +59945,7 @@ impl App {
                     pending.started_at.elapsed().as_secs_f64() * 1000.0,
                     result.pixels.allocated_bytes(),
                     result.pixels.buffer_count(),
-                ));
+                );
                 *self.compare_preparation = ComparePreparationState::Ready(ComparePreparedPair {
                     key: pending.key,
                     current_geometry: pending.current_geometry,
@@ -60134,7 +59963,7 @@ impl App {
                 ctx.request_repaint();
             }
             Err(err) => {
-                crate::logger::log(format!("compare prepare failed: {err}"));
+                crate::log!("compare prepare failed: {err}");
                 self.show_feedback_warning(format!("比較表示を準備できません: {err}"));
             }
         }
@@ -60546,12 +60375,13 @@ impl App {
                         let message = crate::book_bookmarks::format_abandoned_recovery_notices(
                             &retained_errors,
                         );
-                        crate::logger::log(&message);
+                        crate::log!(
+                            "book structural journal recovery failed: count={}",
+                            retained_errors.len()
+                        );
                         self.show_feedback_warning(message);
                     } else if affected_operations > 0 {
-                        crate::logger::log(format!(
-                            "book structural journal recovered: {affected_operations}"
-                        ));
+                        crate::log!("book structural journal recovered: {affected_operations}");
                         self.show_feedback_warning("前回、本の並べ替え・移動・名前変更の途中で mIV が終了しました。一部のページの補正・タグなどが正しいページに付いていない可能性があります。".into());
                     }
                 }
@@ -60638,9 +60468,7 @@ impl App {
                             }
                         }
                         Err(error) => {
-                            crate::logger::log(format!(
-                                "book bookmark path migration failed: {error}"
-                            ));
+                            crate::log!("book bookmark path migration failed: {error}");
                             self.show_feedback_error(
                                 "本ブックマークの引き継ぎに失敗しました".to_string(),
                             );
@@ -61442,9 +61270,9 @@ impl App {
                 if let Err(error) = self.with_window_viewer_context(window_id, |app| {
                     app.rebuild_visible_indices_preserving_facet_scope();
                 }) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "visible_index_rebuild_mount_failed window_id={window_id} error={error:?}"
-                    ));
+                    );
                 }
             }
         }
@@ -62001,12 +61829,12 @@ impl App {
             } => {
                 let target = crate::bookmark_browser::BookmarkViewReturnTarget::Media(path.clone());
 
-                crate::logger::log(format!(
+                crate::log!(
                     "[bookmark-open] request media path={} pts={:.3} presentation={:?}",
                     path.display(),
                     pts_secs,
                     self.viewer_presentation
-                ));
+                );
                 let pending = crate::bookmark_browser::PendingBookmarkOpen::Media(
                     crate::bookmark_browser::PendingMediaOpen {
                         request_id,
@@ -62109,12 +61937,12 @@ impl App {
             bookmark.container_path.clone(),
         );
 
-        crate::logger::log(format!(
+        crate::log!(
             "[bookmark-open] request book container={} page={} presentation={:?}",
             bookmark.container_path.display(),
             bookmark.page_identity.display_name(),
             self.viewer_presentation
-        ));
+        );
         let pending = crate::bookmark_browser::PendingBookmarkOpen::Book(pending);
         #[cfg(windows)]
         if self.settings.detached_viewer_open_images_in_window {
@@ -62217,8 +62045,8 @@ impl App {
                         ) {
                             self.bookmark_view_state = None;
                         }
-                        crate::logger::log(
-                            "[bookmark-open] bookmark grid refresh unchanged; keep mounted grid",
+                        crate::log!(
+                            "[bookmark-open] bookmark grid refresh unchanged; keep mounted grid"
                         );
                     } else if self.install_bookmark_view_rows_with_sources(
                         rows,
@@ -62337,7 +62165,7 @@ impl App {
                 _ => None,
             })
             .unwrap_or_else(|| "<none>".to_string());
-        crate::logger::log(format!(
+        crate::log!(
             "[bookmark-open] wait={} elapsed_ms={} target={} pts={:.3} presentation={:?} fullscreen_idx={:?} current_item={} player={}",
             wait.label(),
             pending.started_at.elapsed().as_millis(),
@@ -62347,7 +62175,7 @@ impl App {
             fullscreen_idx,
             current_item,
             player_diag
-        ));
+        );
         if let Some(pending) = self
             .bookmark_open_pending
             .as_deref_mut()
@@ -62389,7 +62217,7 @@ impl App {
                 .and_then(|idx| self.items.get(idx))
                 .map(GridItem::display_path)
                 .unwrap_or_else(|| "<none>".to_string());
-            crate::logger::log(format!(
+            crate::log!(
                 "[bookmark-open] timeout media target={} pts={:.3} last_wait={:?} presentation={:?} fullscreen_idx={:?} current_item={}",
                 pending.path.display(),
                 pending.pts_secs,
@@ -62397,7 +62225,7 @@ impl App {
                 self.viewer_presentation,
                 self.fullscreen_idx,
                 current_item
-            ));
+            );
             let cancelled = self.cancel_bookmark_open_request(pending.request_id, "media_timeout");
             #[cfg(windows)]
             if cancelled {
@@ -62451,22 +62279,22 @@ impl App {
         let before_serial = player.current_seek_serial();
         let state = player.engine_state_name();
         let duration = player.duration();
-        crate::logger::log(format!(
+        crate::log!(
             "[bookmark-open] seek media path={} target={target:.3} before={before:.3} duration={duration:.3} state={state} serial_before={before_serial} presentation={:?}",
             player.path().display(),
             self.viewer_presentation
-        ));
+        );
         player.seek(
             target,
             crate::video::SeekPlayback::StartPlayback,
             crate::video::SeekOrigin::User,
         );
-        crate::logger::log(format!(
+        crate::log!(
             "[bookmark-open] seek issued path={} after={:.3} serial_after={}",
             player.path().display(),
             player.position(),
             player.current_seek_serial()
-        ));
+        );
         if self
             .bookmark_open_pending
             .as_deref()
@@ -62973,7 +62801,7 @@ impl App {
                 fence
                     .and_then(|fence| fence.recv().map_err(|error| error.to_string()))
                     .map_err(|error| {
-                        crate::logger::log(format!("book append source fence: {error}"));
+                        crate::log!("book append source fence: {error}");
                         error
                     })?;
             }
@@ -63100,9 +62928,7 @@ impl App {
                 service.migrate_book_page_paths(moves)
             };
             if let Err(error) = admission {
-                crate::logger::log(format!(
-                    "spread_shift: page mapping admission failed: {error}"
-                ));
+                crate::log!("spread_shift: page mapping admission failed: {error}");
                 self.show_feedback_warning(format!(
                     "見開き調整のページ移動を反映できませんでした: {error}"
                 ));
@@ -63124,9 +62950,7 @@ impl App {
                 )
             };
             if let Err(error) = admission {
-                crate::logger::log(format!(
-                    "book_composition: page mapping admission failed: {error}"
-                ));
+                crate::log!("book_composition: page mapping admission failed: {error}");
                 self.show_feedback_warning(format!(
                     "本の構成のページ移動を反映できませんでした: {error}"
                 ));
@@ -63216,10 +63040,10 @@ impl App {
             .cloned()
             .collect::<Vec<_>>()
             .join(" / ");
-        crate::logger::log(format!(
+        crate::log!(
             "book page edit metadata {op} partially failed ({}): {preview}",
             errors.len()
-        ));
+        );
         self.show_feedback_warning(format!(
             "本ページの編集情報の引き継ぎに一部失敗しました ({} 件)",
             errors.len()
@@ -63529,7 +63353,7 @@ impl App {
                         return true;
                     }
                     Err(error) => {
-                        crate::logger::log(format!("book append metadata read: {error}"));
+                        crate::log!("book append metadata read: {error}");
                         self.show_feedback_warning(
                             "本ページの編集情報を再読込できませんでした".into(),
                         );
@@ -63621,7 +63445,7 @@ impl App {
                     }
                 }
                 self.show_feedback_toast(format!("本を作成しました: {name}"));
-                crate::logger::log(format!("book created: {}", path.display()));
+                crate::log!("book created: {}", path.display());
             }
             Ok(crate::books::BookOpResult::RenamePreparationFailed {
                 destination,
@@ -63725,11 +63549,11 @@ impl App {
                 if let crate::books::BookOpIntent::Delete { path: requested } = &intent
                     && !crate::folder_tree::path_eq(requested, &path)
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[RENAME-MIG] book delete target changed between request and result: requested={} removed={}",
                         requested.display(),
                         path.display()
-                    ));
+                    );
                 }
                 self.invalidate_rename_migrations_for_removed_paths(std::slice::from_ref(&path));
                 if shelf_current {
@@ -63799,7 +63623,7 @@ impl App {
                 if matches!(intent, crate::books::BookOpIntent::List { .. }) {
                     self.fail_book_shelf_read();
                 }
-                crate::logger::log(format!("book op failed: {err}"));
+                crate::log!("book op failed: {err}");
                 self.show_feedback_error(format!("製本処理に失敗しました: {err}"));
             }
         }
@@ -64293,20 +64117,25 @@ impl App {
                     tickets: Arc::clone(&raw_tickets),
                 },
             );
-            let tag = format!("{prefix}{worker_idx}");
+            let tag = match prefix {
+                "w" => crate::safe_format!("w{worker_idx}"),
+                "io" => crate::safe_format!("io{worker_idx}"),
+                _ => crate::safe_format!("worker{worker_idx}"),
+            };
 
             std::thread::spawn(move || {
                 let (ref mtx, ref cvar) = *queue;
                 // 固定代表が指すページの個別色調補正は UI thread で同期 DB 参照せず、
                 // worker ごとの接続から解決する。
                 let adjustment_db_w = crate::adjustment_db::AdjustmentDb::open().ok();
-                if tag == "w0" {
-                    crate::logger::log(format!(
+                if tag.as_str() == "w0" {
+                    crate::log!(
                         "  spawning {} regular + {} I/O workers",
-                        regular_threads, io_threads
-                    ));
+                        regular_threads,
+                        io_threads
+                    );
                 }
-                crate::logger::log(format!("  {tag} started"));
+                crate::log!("  {tag} started");
                 loop {
                     // priority (可視範囲) を最優先、次に scroll_hint に近い順。
                     // キューが空なら condvar で待機し、push 側の notify で起床する。
@@ -64366,22 +64195,13 @@ impl App {
                         ks,
                         ke,
                     ) {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  {tag} SKIP idx={:>4} (out of keep [{ks}..{ke}))  {}",
                             req.idx,
                             req.path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
-                                "thumb",
-                                "skip",
-                                None,
-                                req.input_seq,
-                                &[
-                                    ("idx", serde_json::Value::from(req.idx)),
-                                    ("reason", serde_json::Value::from("out_of_keep")),
-                                ],
-                            );
+                            crate::perf_event!("thumb", "skip", seq = req.input_seq, {"idx": req.idx, "reason": "out_of_keep"});
                         }
                         // canceled=true を送信: UI 側の requested を cleanup し、
                         // Evicted (retriable) に戻す。これを送らないと keep_range が
@@ -64395,24 +64215,23 @@ impl App {
                     } else {
                         req.idx - vis
                     };
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  {tag} pick idx={:>4} pri={} dist={dist:>4}  {}",
                         req.idx,
                         if req.priority { "H" } else { "L" },
                         req.path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-                    ));
+                    );
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "thumb",
                             "pick",
-                            None,
-                            req.input_seq,
-                            &[
-                                ("idx", serde_json::Value::from(req.idx)),
-                                ("priority", serde_json::Value::from(req.priority)),
-                                ("dist", serde_json::Value::from(dist)),
-                                ("worker", serde_json::Value::from(tag.clone())),
-                            ],
+                            seq = req.input_seq,
+                            {
+                                "idx": req.idx,
+                                "priority": req.priority,
+                                "dist": dist,
+                                "worker": tag.clone(),
+                            },
                         );
                     }
                     let display_px = display_px_w.load(Ordering::Relaxed);
@@ -64458,7 +64277,7 @@ impl App {
                         Some(&raw_handoff),
                     );
                 }
-                crate::logger::log(format!("  {tag} stopped"));
+                crate::log!("  {tag} stopped");
             });
         };
 
@@ -64551,14 +64370,14 @@ impl App {
                         || thumb_overrides.contains_key(&stem_lower(p))
                 })
                 .count();
-            crate::logger::log(format!(
+            crate::log!(
                 "[video thread] start: {} videos (override={}, shell={}), thumb_size={}, display_px={}",
                 video_items.len(),
                 override_count,
                 video_items.len() - override_count,
                 thumb_size,
                 display_px,
-            ));
+            );
 
             let now0 = Instant::now();
             let mut remaining: Vec<PendingVideo> = video_items
@@ -64639,10 +64458,10 @@ impl App {
                 //   3. Windows Shell の動画自身のデフォルトサムネ
                 let (ci, source_tag) = if let Some(ci) = pin_ci {
                     if retries == 0 {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  video thumb pin: idx={idx} {}",
                             path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                        ));
+                        );
                     }
                     (Some(ci), "pin")
                 } else if let Some(img_path) = thumb_overrides
@@ -64650,10 +64469,10 @@ impl App {
                     .or_else(|| thumb_overrides.get(&stem))
                 {
                     if retries == 0 {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  video thumb override: idx={idx} stem={stem} img={}",
                             img_path.display()
-                        ));
+                        );
                     }
                     let ci = match crate::thumb_loader::decode_image_for_thumb(
                         img_path,
@@ -64675,10 +64494,10 @@ impl App {
                             break;
                         }
                         Err(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "video thumb override RAW decode failed {}: {error}",
                                 img_path.display()
-                            ));
+                            );
                             None
                         }
                     };
@@ -64689,13 +64508,13 @@ impl App {
                     // フォルダで mimageviewer.log が肥大するため)。成功時は下の
                     // 最終 OK 行に dims を載せる。
                     if img.is_none() {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  video shell FAIL: idx={idx} retry={retries} req_sz={thumb_size} \
-                             stage={} hr={} get_ms={}  {fname}",
+                             stage={} hr=0x{:08X} get_ms={}  {fname}",
                             diag.stage_label(),
-                            diag.hresult_hex(),
+                            diag.hresult as u32,
                             diag.get_image_ms,
-                        ));
+                        );
                     } else if let (Some((w, h)), Some(avg), Some(span)) =
                         (diag.dims, diag.avg_rgb, diag.span_rgb)
                     {
@@ -64703,11 +64522,16 @@ impl App {
                         let avg_max = avg.0.max(avg.1).max(avg.2);
                         let span_max = span.0.max(span.1).max(span.2);
                         if avg_max < 16 || span_max < 10 {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "  video shell suspicious: idx={idx} dims={w}x{h} \
                                  avg_rgb=[{},{},{}] span_rgb=[{},{},{}]  {fname}",
-                                avg.0, avg.1, avg.2, span.0, span.1, span.2,
-                            ));
+                                avg.0,
+                                avg.1,
+                                avg.2,
+                                span.0,
+                                span.1,
+                                span.2,
+                            );
                         }
                     }
                     (img, "shell")
@@ -64719,14 +64543,14 @@ impl App {
                     // 200ms → 400ms → 800ms → 1.6s → 3.2s → 6.4s → 6.4s (頭打ち)
                     let backoff = Duration::from_millis(200u64 << retries.min(5));
                     let next = Instant::now() + backoff;
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  video thumb retry: idx={idx} src={source_tag} \
                          retries={}/{} backoff={}ms call_ms={call_ms} remaining={}  {fname}",
                         retries + 1,
                         MAX_CONSEC_RETRIES,
                         backoff.as_millis(),
                         remaining.len(),
-                    ));
+                    );
                     remaining.push(PendingVideo {
                         idx,
                         request_id,
@@ -64743,9 +64567,9 @@ impl App {
                     // Shell が反応している証拠 = 他のアイテムも抽出が進んでいる可能性が高い。
                     let reset_count = remaining.iter().filter(|v| v.retries > 0).count();
                     if reset_count > 0 {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  video thumb progress: reset {reset_count} retry counters  (trigger idx={idx})"
-                        ));
+                        );
                         for v in remaining.iter_mut() {
                             v.retries = 0;
                             v.next_attempt = now;
@@ -64753,12 +64577,12 @@ impl App {
                     }
                 }
 
-                crate::logger::log(format!(
+                crate::log!(
                     "  video thumb {}: idx={idx} src={source_tag} vis={vis} ve={ve} \
                      retries={retries} call_ms={call_ms} remaining={}  {fname}",
                     if ci.is_some() { "OK" } else { "FAIL-final" },
                     remaining.len(),
-                ));
+                );
                 if ci.is_some() {
                     success_count += 1;
                     if let Ok(mut s) = stats.lock() {
@@ -64808,10 +64632,10 @@ impl App {
                     .with_request_id(video.request_id),
                 );
             }
-            crate::logger::log(format!(
+            crate::log!(
                 "[video thread] end: success={success_count} fail={fail_count} canceled={}",
                 cancel.load(Ordering::Relaxed),
-            ));
+            );
         });
     }
 
@@ -65139,18 +64963,18 @@ impl App {
                 // ready が別操作に紐づくのを防ぐ。
                 if crate::perf::is_enabled() && !prev_state_was_loaded {
                     let perf_key = self.perf_item_key(i);
-                    crate::perf::event(
+                    crate::perf_event!(
                         "thumb",
                         "ready",
-                        perf_key.as_deref(),
-                        req_input_seq,
-                        &[
-                            ("idx", serde_json::Value::from(i)),
-                            ("w", serde_json::Value::from(w)),
-                            ("h", serde_json::Value::from(h)),
-                            ("from_cache", serde_json::Value::from(from_cache)),
-                            ("upload_ms", serde_json::Value::from(upload_ms)),
-                        ],
+                        optional_key = perf_key.as_deref(),
+                        seq = req_input_seq,
+                        {
+                            "idx": i,
+                            "w": w,
+                            "h": h,
+                            "from_cache": from_cache,
+                            "upload_ms": upload_ms,
+                        },
                     );
                 }
                 // ── スクロール体感: vis 内の Pending → Loaded 遷移を計測 ──
@@ -65161,9 +64985,7 @@ impl App {
                 {
                     let elapsed_ms = settle_t.elapsed().as_secs_f64() * 1000.0;
                     if !self.vis_first_logged {
-                        crate::logger::log(format!(
-                            "[vis] first_visible idx={i} +{elapsed_ms:.1}ms after settle",
-                        ));
+                        crate::log!("[vis] first_visible idx={i} +{elapsed_ms:.1}ms after settle",);
                         self.vis_first_logged = true;
                     }
                     if !self.vis_all_logged {
@@ -65171,10 +64993,11 @@ impl App {
                             matches!(self.thumbnails.get(j), Some(ThumbnailState::Loaded { .. }))
                         });
                         if all_loaded {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[vis] all_loaded vis=[{}..{}) +{elapsed_ms:.1}ms after settle",
-                                self.last_vis_range.0, self.last_vis_range.1,
-                            ));
+                                self.last_vis_range.0,
+                                self.last_vis_range.1,
+                            );
                             self.vis_all_logged = true;
                         }
                     }
@@ -65190,10 +65013,10 @@ impl App {
             received += 1;
         }
         if received > 0 || self.requested.images_len() > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "  [main] poll_thumbnails: received {received} ({textures_created} textures, {} backlog)",
                 self.requested.images_len()
-            ));
+            );
             ctx.request_repaint();
         }
         // auto_aspect: グリッド消費者では新規 Loaded で samples が増えた可能性があるので
@@ -65386,7 +65209,7 @@ impl App {
                     }
                     vis_keep_start_capped = chosen.0;
                     vis_keep_end = chosen.1;
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  VRAM thumbnail band reduced: mode={} desired={} kept={} \
                          loaded={} MiB cap={} MiB",
                         self.vram_budget_mode().as_str(),
@@ -65394,7 +65217,7 @@ impl App {
                         vis_keep_end.saturating_sub(vis_keep_start_capped),
                         crate::vram_budget::rgba8_texels_to_bytes(desired_texels) / (1024 * 1024),
                         cap_bytes / (1024 * 1024),
-                    ));
+                    );
                 }
             }
         }
@@ -65498,12 +65321,12 @@ impl App {
             self.requested.discard_images_outside(&self.keep_set);
             for (idx, request_id) in locally_canceled {
                 if self.page_overview.session().is_some() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[page-overview-demand] stage=Prune context={} items_generation={} idx={idx} request_id={request_id:?} reason={:?}",
                         self.projected_viewer_context_id().serial(),
                         self.items_generation,
                         PriorityThumbnailAdmission::PrunedOutsideKeep
-                    ));
+                    );
                 }
                 self.requested.cancel_queued(idx, request_id);
             }
@@ -66148,12 +65971,12 @@ impl App {
             self.vis_all_logged = false;
         } else if self.vis_settle_at.is_none() && cur_vis_range.0 < cur_vis_range.1 {
             self.vis_settle_at = Some(std::time::Instant::now());
-            crate::logger::log(format!(
+            crate::log!(
                 "[vis] settle vis=[{}..{}) ({} cells)",
                 visible_raw_start,
                 visible_raw_end,
                 visible_raw_end - visible_raw_start,
-            ));
+            );
             // 安定した瞬間に既に全 Loaded ならその場で all_loaded ログ。
             // 可視セルは visible_indices[vis_visible_start..vis_visible_end] なので
             // そちらを直接走査する (raw range で走ると疎な visible_indices では
@@ -66168,9 +65991,7 @@ impl App {
                 })
                 .unwrap_or(false);
             if all_loaded_now {
-                crate::logger::log(
-                    "[vis] all_loaded 0ms after settle (already cached)".to_string(),
-                );
+                crate::log!("[vis] all_loaded 0ms after settle (already cached)");
                 self.vis_first_logged = true;
                 self.vis_all_logged = true;
             }
@@ -66377,20 +66198,17 @@ impl App {
             self.attach_edit_preview_to_request(&mut req);
             if crate::perf::is_enabled() {
                 let perf_key = self.perf_item_key(i);
-                crate::perf::event(
+                crate::perf_event!(
                     "thumb",
                     "enqueue",
-                    perf_key.as_deref(),
-                    self.input_seq,
-                    &[
-                        ("idx", serde_json::Value::from(i)),
-                        ("priority", serde_json::Value::from(req.priority)),
-                        (
-                            "queue",
-                            serde_json::Value::from(if is_heavy { "heavy" } else { "regular" }),
-                        ),
-                        ("items_gen", serde_json::Value::from(self.items_generation)),
-                    ],
+                    optional_key = perf_key.as_deref(),
+                    seq = self.input_seq,
+                    {
+                        "idx": i,
+                        "priority": req.priority,
+                        "queue": if is_heavy { "heavy" } else { "regular" },
+                        "items_gen": self.items_generation,
+                    },
                 );
             }
             if is_heavy {
@@ -66524,10 +66342,10 @@ impl App {
             }
         }
         if new_hi > 0 || new_lo > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "  [queue] push +{new_hi}H +{new_lo}L  keep=[{keep_start}..{keep_end})  vis=[{visible_raw_start}..{visible_raw_end})  requested={}",
                 self.requested.legacy_len(),
-            ));
+            );
             // Normal frames also request repaint in the tail via `requested_nonempty`。
             // update には fullscreen/navigation の早期 return があるため、enqueue owner からも
             // UI を起こして結果の回収を保証する。
@@ -66563,25 +66381,25 @@ impl App {
             if !stuck.is_empty() {
                 stuck.sort_by_key(|(i, _)| *i);
                 let bl = self.requested.images_len();
-                crate::logger::log(format!(
+                crate::log!(
                     "  [stuck] {} entries in requested but not Loaded (keep=[{}..{}) backlog={}): {:?}",
                     stuck.len(),
                     keep_start,
                     keep_end,
                     bl,
                     stuck.iter().take(20).collect::<Vec<_>>(),
-                ));
+                );
             }
         }
 
         if (t5 - t1).as_millis() > 5 {
-            crate::logger::log(format!(
+            crate::log!(
                 "    [keep detail] evict={:.1}ms scan={:.1}ms lock+push={:.1}ms idle={:.1}ms",
                 (t2 - t1).as_secs_f64() * 1000.0,
                 (t3 - t2).as_secs_f64() * 1000.0,
                 (t4 - t3).as_secs_f64() * 1000.0,
                 (t5 - t4).as_secs_f64() * 1000.0,
-            ));
+            );
         }
 
         // grace 中に prefetch を defer したなら、grace 終了時刻に repaint を要求して
@@ -66678,38 +66496,23 @@ impl App {
                         reason: AllowReason::Backstop3s
                     }
                 );
-                crate::perf::event(
+                crate::perf_event!(
                     "ui",
                     "prefetch_suppressed",
-                    None,
-                    0,
-                    &[
-                        ("transition", serde_json::Value::from(trans)),
-                        ("scroll_idle", serde_json::Value::from(scroll_idle)),
-                        ("visible_ready", serde_json::Value::from(visible_ready)),
-                        (
-                            "scroll_idle_ms_remaining",
-                            serde_json::Value::from(scroll_idle_ms_remaining),
-                        ),
-                        ("visible_pending", serde_json::Value::from(visible_pending)),
-                        (
-                            "suppressed_regular",
-                            serde_json::Value::from(suppressed_regular),
-                        ),
-                        (
-                            "suppressed_heavy",
-                            serde_json::Value::from(suppressed_heavy),
-                        ),
-                        ("pruned_regular", serde_json::Value::from(pruned_regular)),
-                        ("pruned_heavy", serde_json::Value::from(pruned_heavy)),
-                        (
-                            "allow_reason",
-                            allow_reason
-                                .map(serde_json::Value::from)
-                                .unwrap_or(serde_json::Value::Null),
-                        ),
-                        ("backstop_hit", serde_json::Value::from(backstop_hit)),
-                    ],
+                    seq = 0,
+                    {
+                        "transition": trans,
+                        "scroll_idle": scroll_idle,
+                        "visible_ready": visible_ready,
+                        "scroll_idle_ms_remaining": scroll_idle_ms_remaining,
+                        "visible_pending": visible_pending,
+                        "suppressed_regular": suppressed_regular,
+                        "suppressed_heavy": suppressed_heavy,
+                        "pruned_regular": pruned_regular,
+                        "pruned_heavy": pruned_heavy,
+                        "allow_reason": allow_reason,
+                        "backstop_hit": backstop_hit,
+                    },
                 );
                 self.last_prefetch_suppressed_emit_at = Some(now_pf);
             }
@@ -66738,16 +66541,15 @@ impl App {
         {
             let stats = self.promote_viewer_pdf_keys(visible_keys);
             if crate::perf::is_enabled() && (stats.promoted > 0 || stats.not_found_keys > 0) {
-                crate::perf::event(
+                crate::perf_event!(
                     "pdf",
                     "pool_promote_visible",
-                    None,
-                    0, // input correlation 不要
-                    &[
-                        ("promoted", serde_json::Value::from(stats.promoted)),
-                        ("already_high", serde_json::Value::from(stats.already_high)),
-                        ("not_found", serde_json::Value::from(stats.not_found_keys)),
-                    ],
+                    seq = 0,
+                    {
+                        "promoted": stats.promoted,
+                        "already_high": stats.already_high,
+                        "not_found": stats.not_found_keys,
+                    },
                 );
             }
         } else if visible_keys.is_empty() {
@@ -67029,23 +66831,20 @@ impl App {
             // 件数集計が不安定になるため、最終 cache bypass 判定を構造化イベントで残す。
             if crate::perf::is_enabled() {
                 let perf_key = self.perf_item_key(i);
-                crate::perf::event(
+                crate::perf_event!(
                     "thumb",
                     if req.source_policy.bypasses_cache() {
                         "idle_upgrade_enqueue"
                     } else {
                         "idle_upgrade_ineligible"
                     },
-                    perf_key.as_deref(),
-                    self.input_seq,
-                    &[
-                        ("idx", serde_json::Value::from(i)),
-                        ("items_gen", serde_json::Value::from(self.items_generation)),
-                        (
-                            "skip_cache",
-                            serde_json::Value::from(req.source_policy.bypasses_cache()),
-                        ),
-                    ],
+                    optional_key = perf_key.as_deref(),
+                    seq = self.input_seq,
+                    {
+                        "idx": i,
+                        "items_gen": self.items_generation,
+                        "skip_cache": req.source_policy.bypasses_cache(),
+                    },
                 );
             }
             // `make_load_request` は、catalog を迂回しても改善できない完成済み派生物へ
@@ -67067,11 +66866,11 @@ impl App {
             return;
         }
 
-        crate::logger::log(format!(
+        crate::log!(
             "  idle upgrade: queued {} items (display_px={})",
             upgrade_reqs.len(),
             current_display_px,
-        ));
+        );
         let mut heavy_reqs: Vec<LoadRequest> = Vec::new();
         let mut regular_reqs: Vec<LoadRequest> = Vec::new();
         for r in upgrade_reqs {
@@ -67405,9 +67204,9 @@ impl App {
                         .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
                 });
                 if has_key_event {
-                    self.log_detached_image_window_debug(
-                        "main_keyboard_suppressed_active_detached_foreground".to_string(),
-                    );
+                    self.log_detached_image_window_debug(crate::safe_format!(
+                        "main_keyboard_suppressed_active_detached_foreground"
+                    ));
                 }
             }
             return None;
@@ -67661,9 +67460,8 @@ impl App {
         // 自分で持っている修飾子は古いままなので、ここだけ Ctrl が立ち続けることがある。
         // 押しっぱなし報告 (2026-08-26) の裏取り用。**まだ挙動は変えていない。**
         if ctrl_from_events_only {
-            crate::logger::log(
+            crate::log!(
                 "[modifiers] ctrl came only from event modifiers this frame (i.modifiers.ctrl is false)"
-                    .to_string(),
             );
         }
         let alt_held = ctx.input(|i| {
@@ -67745,7 +67543,7 @@ impl App {
             .keymap
             .consume_action(ctx, KeyAction::GridTreeFolderNext);
         if ctrl_up || ctrl_down {
-            crate::logger::log(format!(
+            crate::log!(
                 "[input-nav] source=grid action={} ctrl_held={ctrl_held} up={up} down={down} \
                  mouse_back={mouse_back} mouse_forward={mouse_forward} browser_back={} \
                  browser_forward={}",
@@ -67756,7 +67554,7 @@ impl App {
                 },
                 browser_back_count.count,
                 browser_forward_count.count
-            ));
+            );
         }
         let ctrl_page_up = self
             .keymap
@@ -68320,8 +68118,8 @@ impl App {
                     || self.main_list_folder_navigation_adoption_pending()
             })
         {
-            crate::logger::log(
-                "[grid-nav] refused list-order request while folder navigation awaits adoption",
+            crate::log!(
+                "[grid-nav] refused list-order request while folder navigation awaits adoption"
             );
             return;
         }
@@ -68497,16 +68295,15 @@ impl App {
             let memo = Some(&decisions);
             let t0 = std::time::Instant::now();
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "nav",
                     "dfs_begin",
-                    None,
-                    perf_seq,
-                    &[
-                        ("forward", serde_json::Value::from(forward)),
-                        ("mode", serde_json::Value::from(perf_mode)),
-                        ("start", serde_json::Value::from(start_path_disp.clone())),
-                    ],
+                    seq = perf_seq,
+                    {
+                        "forward": forward,
+                        "mode": perf_mode,
+                        "start": start_path_disp.clone(),
+                    },
                 );
             }
             let outcome = if let Some((snapshot, from_index)) = list_order.as_ref() {
@@ -68672,22 +68469,16 @@ impl App {
                             Ok(scan) => (scan.folders.len(), scan.all_media.len(), false),
                             Err(_) => (0, 0, true),
                         };
-                        crate::perf::event(
+                        crate::perf_event!(
                             "nav",
                             "dfs_scan",
-                            None,
-                            perf_seq,
-                            &[
-                                (
-                                    "ms",
-                                    serde_json::Value::from(
-                                        scan_t0.elapsed().as_secs_f64() * 1000.0,
-                                    ),
-                                ),
-                                ("folders", serde_json::Value::from(folders)),
-                                ("media", serde_json::Value::from(media)),
-                                ("failed", serde_json::Value::from(failed)),
-                            ],
+                            seq = perf_seq,
+                            {
+                                "ms": scan_t0.elapsed().as_secs_f64() * 1000.0,
+                                "folders": folders,
+                                "media": media,
+                                "failed": failed,
+                            },
                         );
                     }
                     match scan {
@@ -68725,35 +68516,21 @@ impl App {
                     .as_ref()
                     .map(|o| o.hit_image_folder)
                     .unwrap_or(false);
-                crate::perf::event(
-                    "nav",
-                    "dfs_end",
-                    None,
-                    perf_seq,
-                    &[
-                        ("ms", serde_json::Value::from(dfs_ms)),
-                        (
-                            "total_ms",
-                            serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                        ("forward", serde_json::Value::from(forward)),
-                        ("mode", serde_json::Value::from(perf_mode)),
-                        ("cancelled", serde_json::Value::from(cancelled)),
-                        ("found", serde_json::Value::from(outcome.is_some())),
-                        (
-                            "hit_image_folder",
-                            serde_json::Value::from(hit_image_folder),
-                        ),
-                        ("hit_path", serde_json::Value::from(hit)),
-                        (
-                            "pre_scanned",
-                            serde_json::Value::from(matches!(
-                                &scanned,
-                                FolderNavScanResult::Ready(_)
-                            )),
-                        ),
-                    ],
-                );
+                {
+                    let fields = crate::perf_fields!(    "ms": dfs_ms,
+                    "total_ms": t0.elapsed().as_secs_f64() * 1000.0,
+                    "forward": forward,
+                    "mode": perf_mode,
+                    "cancelled": cancelled,
+                    "found": outcome.is_some(),
+                    "hit_image_folder": hit_image_folder,
+                    "hit_path": hit,
+                    "pre_scanned": matches!(
+                                                &scanned,
+                                                FolderNavScanResult::Ready(_)
+                                            ));
+                    crate::perf_event!("nav", "dfs_end", seq = perf_seq, fields)
+                };
             }
             if !cancelled {
                 let smart_kind = smart_state.as_ref().and_then(|state| {
@@ -69412,7 +69189,7 @@ impl App {
         {
             trace.emit(
                 "route_admitted",
-                &[("route", serde_json::Value::from("physical_scan"))],
+                &[("route", crate::perf_value!("physical_scan"))],
             );
         }
         FolderOpenScanAdmission::Accepted
@@ -69649,34 +69426,39 @@ impl App {
                 let mut extras = vec![
                     (
                         "ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                        crate::perf_value!(started.elapsed().as_secs_f64() * 1000.0),
                     ),
-                    ("purpose", serde_json::Value::from(perf_purpose)),
-                    ("folders", serde_json::Value::from(folders)),
-                    ("media", serde_json::Value::from(media)),
-                    ("failed", serde_json::Value::from(failed)),
+                    ("purpose", crate::perf_value!(perf_purpose)),
+                    ("folders", crate::perf_value!(folders)),
+                    ("media", crate::perf_value!(media)),
+                    ("failed", crate::perf_value!(failed)),
                     (
                         "cancelled",
-                        serde_json::Value::from(cancel.load(Ordering::Relaxed)),
+                        crate::perf_value!(cancel.load(Ordering::Relaxed)),
                     ),
                 ];
                 if let Some((owner, intent, auto_fs, rescan)) = direct_extras {
                     extras.extend([
-                        ("owner", serde_json::Value::from(owner)),
-                        ("intent", serde_json::Value::from(intent)),
-                        ("auto_fs", serde_json::Value::from(auto_fs)),
-                        ("rescan", serde_json::Value::from(rescan)),
+                        ("owner", crate::perf_value!(owner)),
+                        ("intent", crate::perf_value!(intent)),
+                        ("auto_fs", crate::perf_value!(auto_fs)),
+                        ("rescan", crate::perf_value!(rescan)),
                     ]);
                 }
                 if let Some((origin, after, slideshow, rescan)) = snapshot_extras {
                     extras.extend([
-                        ("origin", serde_json::Value::from(origin)),
-                        ("after", serde_json::Value::from(after)),
-                        ("slideshow", serde_json::Value::from(slideshow)),
-                        ("rescan", serde_json::Value::from(rescan)),
+                        ("origin", crate::perf_value!(origin)),
+                        ("after", crate::perf_value!(after)),
+                        ("slideshow", crate::perf_value!(slideshow)),
+                        ("rescan", crate::perf_value!(rescan)),
                     ]);
                 }
-                crate::perf::event("nav", "folder_open_scan", None, seq, &extras);
+                crate::perf_event!(
+                    "nav",
+                    "folder_open_scan",
+                    seq = seq,
+                    mimageviewer_safe_log::SafeFields::from_pairs(extras)
+                );
             }
             if !cancel.load(Ordering::Relaxed) {
                 if tx
@@ -69894,11 +69676,11 @@ impl App {
                     FolderOpenScanPurpose::DirectNavigation(_)
                         | FolderOpenScanPurpose::SnapshotEntryOpen(_)
                 ) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "folder scan disconnected path={} purpose={}",
                         pending.path.display(),
                         pending.purpose.perf_tag()
-                    ));
+                    );
                     self.show_feedback_warning(
                         pending
                             .purpose
@@ -70001,11 +69783,11 @@ impl App {
                     ready.epub_restore.take(),
                     PaneOpenRestoreExit::Abandoned,
                 );
-                crate::logger::log(format!(
+                crate::log!(
                     "folder open scan failed path={} purpose={} error={error}",
                     ready.path.display(),
                     ready.purpose.perf_tag()
-                ));
+                );
                 self.show_feedback_warning(ready.purpose.scan_error_message(&error).to_string());
                 if matches!(&ready.purpose, FolderOpenScanPurpose::SnapshotEntryOpen(call) if !call.move_kind.is_grid())
                 {
@@ -70055,10 +69837,10 @@ impl App {
                 if let Some(owner) = collection_owner.as_ref()
                     && !self.collection_grid_physical_load_owner_is_current(owner, &ready.path)
                 {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "grid folder candidate discarded after collection owner became stale path={}",
                         ready.path.display()
-                    ));
+                    );
                     self.cancel_detached_loading_shell_from_main(
                         detached_lease,
                         "grid_folder_candidate_collection_owner_stale",
@@ -70171,10 +69953,10 @@ impl App {
                 None
             }
             FolderOpenScanPurpose::DetachedFolder | FolderOpenScanPurpose::DetachedImage { .. } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "main folder scan rejected detached-owned result path={}",
                     ready.path.display()
-                ));
+                );
                 None
             }
             FolderOpenScanPurpose::JumpToPhysicalFolder { selection, origin } => {
@@ -70339,10 +70121,10 @@ impl App {
         let scan = match ready.scan {
             Ok(scan) => scan,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "detached folder scan failed path={} error={error}",
                     ready.path.display()
-                ));
+                );
                 if matches!(
                     ready.purpose,
                     FolderOpenScanPurpose::RequiredFullscreenTarget { .. }
@@ -70371,7 +70153,7 @@ impl App {
                             if crate::path_key::eq_keep_drive(candidate, &image_path)
                     )
                 }) else {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "detached_image_open_target_missing path={} folder={}",
                         image_path.display(),
                         self.current_folder.as_deref().map_or_else(
@@ -70412,10 +70194,10 @@ impl App {
             }
             FolderOpenScanPurpose::DirectNavigation(_)
             | FolderOpenScanPurpose::SnapshotEntryOpen(_) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "detached folder scan rejected main-owned direct navigation path={}",
                     ready.path.display()
-                ));
+                );
                 DetachedPhysicalFolderOpenPoll::Failed
             }
             FolderOpenScanPurpose::PaneNavigation
@@ -70426,17 +70208,17 @@ impl App {
                 DetachedPhysicalFolderOpenPoll::Applied
             }
             FolderOpenScanPurpose::GridFolderCandidate { .. } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "detached folder scan rejected main-owned grid candidate path={}",
                     ready.path.display()
-                ));
+                );
                 DetachedPhysicalFolderOpenPoll::Failed
             }
             FolderOpenScanPurpose::JumpToPhysicalFolder { .. } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "detached folder scan rejected main-owned context jump path={}",
                     ready.path.display()
-                ));
+                );
                 DetachedPhysicalFolderOpenPoll::Failed
             }
             FolderOpenScanPurpose::RequiredFullscreenTarget {
@@ -70521,9 +70303,9 @@ impl App {
         source: &'static str,
     ) -> Option<crate::ui_main::AddressBarNav> {
         if let Some(reason) = self.explicit_grid_container_open_disabled_reason(mode) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[input-nav] source={source} ignored explicit container open mode={mode:?} in multi-window mode"
-            ));
+            );
             self.show_feedback_warning_on(reason.to_string(), ActionSurface::MainWindow);
             return None;
         }
@@ -70911,7 +70693,7 @@ impl App {
                     if self.attach_archive_book_index_continuation(deferred) {
                         return "enumerate_defer";
                     }
-                    crate::logger::log("archive branch DFS: missing index continuation");
+                    crate::log!("archive branch DFS: missing index continuation");
                     self.finish_visible_container_fs_nav_failed();
                     return "archive_index_unavailable";
                 }
@@ -71127,39 +70909,31 @@ impl App {
         let queued_steps = result.queued_steps;
         let mut continue_burst = true;
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "apply_begin",
-                None,
-                apply_seq,
-                &[
-                    ("forward", serde_json::Value::from(result.forward)),
-                    ("mode", serde_json::Value::from(apply_mode_tag)),
-                    ("found", serde_json::Value::from(result.target.is_some())),
-                    (
-                        "hit_image_folder",
-                        serde_json::Value::from(result.hit_image_folder),
-                    ),
-                ],
+                seq = apply_seq,
+                {
+                    "forward": result.forward,
+                    "mode": apply_mode_tag,
+                    "found": result.target.is_some(),
+                    "hit_image_folder": result.hit_image_folder,
+                },
             );
         }
         // 内部関数として展開して、全 early-return 前に emit_end を呼ぶ。
         let emit_end =
             |t0: std::time::Instant, seq: u64, mode: &'static str, reason: &'static str| {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "nav",
                         "apply_end",
-                        None,
-                        seq,
-                        &[
-                            (
-                                "ms",
-                                serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("mode", serde_json::Value::from(mode)),
-                            ("reason", serde_json::Value::from(reason)),
-                        ],
+                        seq = seq,
+                        {
+                            "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                            "mode": mode,
+                            "reason": reason,
+                        },
                     );
                 }
             };
@@ -71407,10 +71181,10 @@ impl App {
             FolderNavScanResult::NotNeeded => None,
             FolderNavScanResult::Ready(scan) => Some(scan),
             FolderNavScanResult::Failed(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "folder navigation scan failed path={} error={error}",
                     path.display()
-                ));
+                );
                 self.clear_pending_folder_nav_steps();
                 self.release_fs_nav_lock();
                 self.show_feedback_warning("フォルダを読み取れませんでした".to_string());
@@ -71916,7 +71690,7 @@ impl App {
                 Err(reason) => {
                     // Match zip_nav_dfs_fullscreen: keep the selected level and
                     // read its first visible page without a persistence scope.
-                    crate::logger::log(format!("archive DFS: unsupported book scope: {reason}"));
+                    crate::log!("archive DFS: unsupported book scope: {reason}");
                     self.normal_fullscreen_entry_candidate(include_video)
                         .map(FullscreenNavTarget::FirstPage)
                 }
@@ -72106,7 +71880,7 @@ impl App {
                 egui::vec2(cell_w, cell_h),
             )
         });
-        crate::logger::log(format!(
+        crate::log!(
             "[grid-scroll] source={source} gen={} stars={:?} before={before:.1} applied={after:.1} \
              selected={:?} position={position:?} row_rect={row_rect:?} \
              cell_w={cell_w:.1} cell_h={cell_h:.1} cols={cols} settings_cols={} viewport_h={viewport_h:.1} \
@@ -72117,7 +71891,7 @@ impl App {
             self.settings.grid_cols,
             self.items.len(),
             self.grid_scroll.aspect_layout(),
-        ));
+        );
     }
     /// カーソルキー移動後、選択行がビューポートに収まるようオフセットを調整する
     #[cfg(test)]
@@ -72193,14 +71967,14 @@ impl App {
                         (placement.position.to_vec2() / zoom).to_pos2(),
                     ));
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[viewport] startup work area fit: native_ppp={} work={:?} normal={}x{} pos={:?}",
                     bounds.native_pixels_per_point,
                     bounds.work_area,
                     size[0],
                     size[1],
                     placement.position,
-                ));
+                );
             }
         }
         #[cfg(not(windows))]
@@ -72210,15 +71984,13 @@ impl App {
             crate::settings::window_geometry_to_viewport_points(w, self.settings.ui_scale_factor),
             crate::settings::window_geometry_to_viewport_points(h, self.settings.ui_scale_factor),
         );
-        crate::logger::log(format!(
-            "[viewport] deferred normal InnerSize apply: {w:.0}x{h:.0}",
-        ));
+        crate::log!("[viewport] deferred normal InnerSize apply: {w:.0}x{h:.0}",);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(viewport_size));
         #[cfg(windows)]
         crate::startup_windows_diag::mark(
             "app.deferred_initial_size.command",
             self.main_hwnd.unwrap_or(0) as usize,
-            || serde_json::json!({"viewport_size": [viewport_size.x, viewport_size.y], "command": "InnerSize"}),
+            || crate::perf_fields!("viewport_size": [viewport_size.x, viewport_size.y], "command": "InnerSize"),
         );
     }
 
@@ -72365,7 +72137,7 @@ impl App {
             crate::startup_windows_diag::mark(
                 "app.startup_maximize.command",
                 self.main_hwnd.unwrap_or(0) as usize,
-                || serde_json::json!({"command": "Maximized(true)", "visible_commit_completed": true}),
+                || crate::perf_fields!("command": "Maximized(true)", "visible_commit_completed": true),
             );
         }
     }
@@ -72439,16 +72211,16 @@ impl App {
             });
 
         if outer_rect.is_none() && self.last_outer_rect.is_none() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[viewport] outer_rect=None  inner_rect={:?}  pixels_per_point={pixels_per_point:.2}",
-                inner_rect.map(|r| format!(
+                inner_rect.map(|r| crate::safe_format!(
                     "pos=({:.0},{:.0}) size={:.0}x{:.0}",
                     r.min.x,
                     r.min.y,
                     r.width(),
                     r.height()
                 ))
-            ));
+            );
         }
 
         let best_rect = outer_rect.or(inner_rect);
@@ -72476,10 +72248,12 @@ impl App {
         };
         if self.last_window_maximized != window_state.maximized {
             let (_, native_zoomed, _) = self.native_window_state_for_log();
-            crate::logger::log(format!(
-                "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?}",
-                self.last_window_maximized, window_state.maximized,
-            ));
+            crate::log!(
+                "[viewport] maximized: {} -> {} reported={reported_maximized:?} minimized={minimized} inner={inner_rect:?} native_zoomed={native_zoomed:?} geometry={}",
+                self.last_window_maximized,
+                window_state.maximized,
+                self.startup_window_geometry.log_kind(),
+            );
         }
         self.last_window_maximized = window_state.maximized;
 
@@ -72492,7 +72266,7 @@ impl App {
                     })
                     .unwrap_or(true);
                 if changed {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[viewport] rect updated: pos=({:.0},{:.0}) size={:.0}x{:.0}  \
                          outer={:?}  inner={:?}  ppp={pixels_per_point:.2}",
                         rect.min.x,
@@ -72501,7 +72275,7 @@ impl App {
                         rect.height(),
                         outer_rect.map(|_| "Some"),
                         inner_rect.map(|_| "Some"),
-                    ));
+                    );
                     self.last_outer_rect = Some(rect);
                 }
             }
@@ -72652,9 +72426,7 @@ impl App {
             return;
         }
         let Some(hwnd) = self.main_hwnd else {
-            crate::logger::log(format!(
-                "shell_clipboard: {verb:?} skipped; main HWND unavailable"
-            ));
+            crate::log!("shell_clipboard: {verb:?} skipped; main HWND unavailable");
             self.show_feedback_warning("OSクリップボード操作を開始できませんでした".to_string());
             return;
         };
@@ -72687,7 +72459,7 @@ impl App {
                 ctx.request_repaint();
             }
             Err(err) => {
-                crate::logger::log(format!("shell_clipboard: {verb:?} failed: {err}"));
+                crate::log!("shell_clipboard: {verb:?} failed: {err}");
                 self.show_feedback_error("OSクリップボード操作に失敗しました".to_string());
             }
         }
@@ -72725,12 +72497,14 @@ impl App {
             return;
         }
         if mask == 0 {
-            crate::logger::log("[modifiers] egui caught up with the OS".to_string());
+            crate::log!("[modifiers] egui caught up with the OS");
         } else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[modifiers] egui still holds ctrl={} shift={} alt={} after the OS released them",
-                stale.ctrl, stale.shift, stale.alt
-            ));
+                stale.ctrl,
+                stale.shift,
+                stale.alt
+            );
         }
     }
 
@@ -73344,17 +73118,14 @@ impl App {
         };
         match resolution {
             file_type_resume::PositionResolution::HiddenIdentity => {
-                crate::logger::log(format!(
-                    "book resume skipped: reason=HiddenIdentity path={}",
-                    label
-                ));
+                crate::log!("book resume skipped: reason=HiddenIdentity path={}", label);
                 self.show_feedback_warning("保存した読書位置のページは非表示になっています".into());
             }
             file_type_resume::PositionResolution::LegacyWithExclusions => {
-                crate::logger::log(format!(
+                crate::log!(
                     "book resume skipped: reason=LegacyWithExclusions path={}",
                     label
-                ));
+                );
                 self.show_feedback_warning(
                     "以前の読書位置はファイル種類の絞り込み中に復元できません".into(),
                 );
@@ -73531,11 +73302,11 @@ impl App {
                 || self.fs_close_return_navigation_wait_active(),
             fullscreen_root_key_handled,
         ) {
-            crate::logger::log(format!(
+            crate::log!(
                 "fullscreen: main focus guard closing session presentation={:?} detached_lifecycle={}",
                 self.viewer_presentation,
                 self.current_viewer_session_is_detached_or_switching()
-            ));
+            );
             self.close_fullscreen();
         } else if should_restore_fullscreen_focus_from_main_focus(
             self.fs_focus_grace_elapsed,
@@ -73616,13 +73387,13 @@ impl App {
     #[cfg(windows)]
     pub(crate) fn request_main_font_update(&mut self) {
         if !self.main_font_update_pending {
-            crate::logger::log("[ui-fonts] schedule main font update: ui_font_change");
+            crate::log!("[ui-fonts] schedule main font update: ui_font_change");
         } else {
             // 一時 probe の検索キーは再測定が終わるまで維持する。現在 re-arm できるのは
             // teardown ではなく、未適用の UI フォント設定へ次の変更が合流した場合だけ。
-            crate::logger::log(
+            crate::log!(
                 "[ui-fonts] re-arm main font atlas resync: ui_font_change \
-                 (pending operation=ui_font_change; repeat window removed)",
+                 (pending operation=ui_font_change; repeat window removed)"
             );
         }
         self.main_font_update_pending = true;
@@ -73634,7 +73405,7 @@ impl App {
             return;
         }
         crate::ui_fonts::configure_fonts_with_settings(ctx, &self.settings.ui_font);
-        crate::logger::log("[ui-fonts] apply main font update: ui_font_change");
+        crate::log!("[ui-fonts] apply main font update: ui_font_change");
         ctx.request_repaint();
     }
 
@@ -73848,7 +73619,7 @@ impl App {
             window_id: named.map(|session| session.window_id),
             source: named.map(|session| session.source),
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[active-detached-session] t_us={} kind=session seq={} action={} reason={} owner={} caller={}:{} previous={:?} next={:?} window_id={:?} source={:?} binding={} transition={}",
             crate::logger::elapsed_micros(),
             sequence,
@@ -73863,7 +73634,7 @@ impl App {
             named.map(|session| session.source),
             binding.as_deref().unwrap_or("none"),
             crate::presentation_observer::active_transition_id().unwrap_or(0),
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -73884,7 +73655,7 @@ impl App {
             return;
         }
         let last = self.active_detached_session_probe;
-        crate::logger::log(format!(
+        crate::log!(
             "[active-detached-session] t_us={} kind=backstop stage={} value={:?} source={:?} binding={} last_seq={} last_action={} last_reason={} last_owner={} last_caller={}:{} last_window_id={:?} last_source={:?} transition={}",
             crate::logger::elapsed_micros(),
             stage,
@@ -73900,7 +73671,7 @@ impl App {
             last.window_id,
             last.source,
             crate::presentation_observer::active_transition_id().unwrap_or(0),
-        ));
+        );
     }
 
     /// アクティブ detached セッションを開始 / 更新する (set)。
@@ -73912,7 +73683,7 @@ impl App {
     #[track_caller]
     pub(crate) fn begin_active_detached_session(&mut self, window_id: u64, source: DetachedSource) {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log("remote_ipc: rejected detached session open outside Local phase");
+            crate::log!("remote_ipc: rejected detached session open outside Local phase");
             return;
         }
         #[cfg(not(test))]
@@ -73973,7 +73744,7 @@ impl App {
             self.ensure_detached_window_runtime_placement(window_id, "session_begin_seed");
         }
         if changed {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_begin window_id={window_id} source={source:?}"
             ));
         }
@@ -73987,7 +73758,7 @@ impl App {
             && self.detached_window_state(window_id) != Some(DetachedWindowState::Closing)
         {
             self.transition_detached_window_state(window_id, DetachedWindowState::Closing, reason);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_closing window_id={window_id} reason={reason}"
             ));
         }
@@ -74024,7 +73795,7 @@ impl App {
             self.begin_active_detached_session_close(reason);
         } else {
             self.transition_detached_window_state(window_id, DetachedWindowState::Closing, reason);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "open_terminal_before_session window_id={window_id} reason={reason}"
             ));
         }
@@ -74181,7 +73952,7 @@ impl App {
         // Retire output while the session and binding still identify its owner. The
         // mounted context may be a sibling of the active at-rest context being closed.
         let action = if let Some(session) = previous {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_finish window_id={} reason={reason}",
                 session.window_id
             ));
@@ -74281,7 +74052,7 @@ impl App {
             std::panic::Location::caller(),
         );
         if let Some(session) = taken {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "session_handoff window_id={} reason={reason}",
                 session.window_id
             ));
@@ -74377,7 +74148,7 @@ impl App {
                 session.content_phase = DetachedSessionContentPhase::Ready;
                 self.active_detached_session = Some(session);
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "active_detached_immediate_rendered frame={} window_id={} viewport={:?}",
                 self.frame_counter,
                 session.window_id,
@@ -74490,9 +74261,9 @@ impl App {
             Some((snapshot, before, after))
         });
         let Ok(Some((snapshot, before, after))) = result else {
-            self.log_detached_image_window_debug(
-                "pause_active_context_snapshot_or_mount_failed keep_active=true".to_string(),
-            );
+            self.log_detached_image_window_debug(crate::safe_format!(
+                "pause_active_context_snapshot_or_mount_failed keep_active=true"
+            ));
             return false;
         };
         let snapshot_id = snapshot.id;
@@ -74510,7 +74281,7 @@ impl App {
             DetachedWindowState::Parked,
             "pause_active_context",
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "pause_active_context_snapshot_pushed id={snapshot_id} \
              title={snapshot_title:?} descriptor={snapshot_descriptor} stamp={} \
              frozen_pages={snapshot_frozen_pages} image_dims={snapshot_image_dims:?} \
@@ -74607,7 +74378,7 @@ impl App {
         }
         self.detached_viewer_recreate_on_next_render = false;
         self.detached_active_viewport_rendered_frame = u64::MAX;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_viewport_handoff_to_passive reason={reason} session_before={session_before:?} \
              shown_before={shown_before} presentation_before={presentation_before:?} \
              host_before={host_before} passive_windows={} cursor_show_pending={:?}",
@@ -74782,17 +74553,15 @@ impl App {
             self.finish_active_detached_session_close_owned(Some(owner), reason);
         }
         if terminal_failed {
-            crate::logger::log(format!(
-                "active_viewer_context_terminal_close_failed id={id:?} reason={reason}"
-            ));
+            crate::log!("active_viewer_context_terminal_close_failed id={id:?} reason={reason}");
             return None;
         }
         let summary = match result {
             Ok(summary) => summary,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "active_viewer_context_retire_failed id={id:?} reason={reason} error={error:?}"
-                ));
+                );
                 return None;
             }
         };
@@ -74878,7 +74647,7 @@ impl App {
             }
         }
 
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "mode_change_close_all begin active_context={} session={:?} fs_idx={:?} \
              presentation={:?} shown={} passive_windows={} runtimes={} pending_host_switch={}",
             self.active_detached_context_debug_state(),
@@ -74983,10 +74752,10 @@ impl App {
                 |context| ClosedBookmarkSummary::read(context.as_ref()),
             );
             if terminal_failed || result.is_err() {
-                crate::logger::log(format!(
+                crate::log!(
                     "mode_change_remaining_context_close_failed id={id:?} error={:?}",
                     result.err()
-                ));
+                );
                 close_failure.get_or_insert(LocalViewerCloseFailure::ActiveContextRetire);
             }
         }
@@ -75058,7 +74827,7 @@ impl App {
             self.focus_main_after_detached_close_if_idle(ctx, *owner, "mode_change_close_all");
         }
         ctx.request_repaint();
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "mode_change_close_all end active_context={} session={:?} fs_idx={:?} \
              presentation={:?} shown={} passive_windows={} runtimes={}",
             self.active_detached_context_debug_state(),
@@ -75082,9 +74851,9 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn log_detached_image_window_debug(&self, message: impl AsRef<str>) {
+    pub(crate) fn log_detached_image_window_debug(&self, message: mimageviewer_safe_log::SafeText) {
         if Self::detached_image_window_debug_enabled() {
-            crate::logger::log(format!("[detached-window-debug] {}", message.as_ref()));
+            crate::log!("[detached-window-debug] {message}");
         }
     }
 
@@ -75093,12 +74862,12 @@ impl App {
         &self,
         source: &'static str,
         event: &'static str,
-        detail: impl AsRef<str>,
+        detail: mimageviewer_safe_log::SafeText,
     ) {
         if !Self::detached_image_window_debug_enabled() {
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "placement_trace source={source} event={event} frame={} fs_idx={:?} \
              presentation={:?} fs_presentation={:?} session={:?} host=\"{}\" {}",
             self.frame_counter,
@@ -75107,7 +74876,7 @@ impl App {
             self.fs_viewport_output.map(|output| output.presentation()),
             self.active_detached_session,
             self.detached_viewer_host_debug_state(),
-            detail.as_ref()
+            detail
         ));
     }
 
@@ -75127,7 +74896,7 @@ impl App {
         if !self.main_flash_probe_interesting() {
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "main_flash_probe stage={stage} frame={} fs_idx={:?} presentation={:?} \
              fs_shown={} fs_viewport_presentation={:?} session={:?} active_context={} \
              passive_windows={} native_backdrop={} main_cloaked={} window_visible={} \
@@ -75321,7 +75090,19 @@ impl App {
             role,
             hwnd,
             source,
-            format!("viewport={viewport_id:?} {detail}"),
+            crate::safe_format!(
+                "viewport={} {}",
+                crate::log_words::viewport_id(viewport_id),
+                match detail {
+                    "viewport_command=Focus" => crate::safe_format!("viewport_command=Focus"),
+                    "value=true" => crate::safe_format!("value=true"),
+                    "value=false" => crate::safe_format!("value=false"),
+                    "maximized=true value=true" => crate::safe_format!("maximized=true value=true"),
+                    "maximized=false value=true" =>
+                        crate::safe_format!("maximized=false value=true"),
+                    _ => crate::safe_format!("{detail}"),
+                }
+            ),
         );
     }
 
@@ -75382,11 +75163,12 @@ impl App {
         self.transition_detached_window_state(window_id, state, "backend_native_allocation");
         self.detached_viewer_host_generation =
             self.detached_viewer_host_generation.saturating_add(1);
-        crate::logger::log(format!(
+        crate::log!(
             "[detached-viewer] backend host hwnd=0x{hwnd:x} window_id={window_id} \
              viewport={viewport_id:?} native_window={:?} old={previous:?}",
             allocation.window_id,
-        ));
+            viewport_id = mimageviewer_safe_log::StableId::new(viewport_id.0.value()),
+        );
         let wake_video_resync = self.pending_detached_video_host_resync;
         self.try_resync_detached_video_host_after_registration(window_id);
         if wake_video_resync {
@@ -75843,7 +75625,7 @@ impl App {
                 }
                 Err(error) => {
                     retire_failed = true;
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "media_teardown_skipped id={id:?} reason={reason} error={error:?}"
                     ));
                 }
@@ -76057,9 +75839,9 @@ impl App {
                     app.pause_mounted_animations_for_remote_session()
                 }) {
                     Ok(count) => animations_paused += count,
-                    Err(error) => crate::logger::log(format!(
-                        "remote_animation_pause_skipped id={id:?} error={error:?}"
-                    )),
+                    Err(error) => {
+                        crate::log!("remote_animation_pause_skipped id={id:?} error={error:?}")
+                    }
                 }
             }
 
@@ -76262,9 +76044,10 @@ impl App {
             let mut close_results = ViewerCloseResults::default();
             self.with_window_viewer_context(id, |app| {
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 600 == 0 {
-                    app.log_detached_image_window_debug(format!(
+                    app.log_detached_image_window_debug(crate::safe_format!(
                         "parked_live_poll_begin frame={} id={id} bundle_fs_idx={:?}",
-                        app.frame_counter, app.fullscreen_idx
+                        app.frame_counter,
+                        app.fullscreen_idx
                     ));
                 }
                 let saved_input_window_id = app.native_video_parked_live_input_window_id;
@@ -76364,17 +76147,17 @@ impl App {
         if !mismatches.is_empty() {
             let live_decoders = crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
                 .load(std::sync::atomic::Ordering::Acquire);
-            crate::logger::log(format!(
+            crate::log!(
                 "[detached-media-invariant] new media open found unclassified passive media: \
                  reason={reason} live_video_decode_threads={live_decoders} windows=[{}]",
                 mismatches.join("; ")
-            ));
+            );
         }
         let ids = self.parked_live_media_window_ids();
         if ids.is_empty() {
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_close_for_new_media ids={ids:?} reason={reason}"
         ));
         for id in &ids {
@@ -76414,7 +76197,7 @@ impl App {
         } else {
             #[cfg(windows)]
             if Self::detached_image_window_debug_enabled() && self.frame_counter % 60 == 0 {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "main_poll_video_deferred_to_active_context frame={}",
                     self.frame_counter
                 ));
@@ -76530,7 +76313,7 @@ impl App {
     #[cfg(windows)]
     fn activate_parked_live_media_window_snapshot(&mut self, ctx: &egui::Context, id: u64) -> bool {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log("remote_ipc: rejected parked media activation outside Local phase");
+            crate::log!("remote_ipc: rejected parked media activation outside Local phase");
             return false;
         }
         if self.document_open_modal_admission_blocked() {
@@ -76548,7 +76331,7 @@ impl App {
             return false;
         }
         if !self.window_viewer_context_contains_video(id) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=no_video_bundle"
             ));
             return false;
@@ -76557,7 +76340,7 @@ impl App {
             return false;
         }
         self.ensure_detached_window_runtime_placement(id, "parked_live_activate_begin");
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_activate_begin id={id} pos={pos} active_context={} session={:?}",
             self.active_detached_context_debug_state(),
             self.active_detached_session
@@ -76568,13 +76351,13 @@ impl App {
         let Some((pos, snapshot)) =
             self.take_detached_snapshot_for_activation(ctx, source, id, true)
         else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=park_current_failed"
             ));
             return false;
         };
         let Some((context_id, residence)) = self.locate_window_context(id) else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=context_missing_after_remove"
             ));
             self.transition_detached_window_state(
@@ -76586,7 +76369,7 @@ impl App {
             return false;
         };
         if residence != ContextResidence::AtRest {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "parked_live_activate_aborted id={id} reason=context_not_at_rest residence={residence:?}"
             ));
             self.transition_detached_window_state(
@@ -76624,7 +76407,7 @@ impl App {
         self.begin_active_detached_session(id, source);
         self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id: id });
         self.retire_main_depth_for_independent_activation(context_id);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_activate_committed id={id} passive_remaining={} active_context=true \
              session={:?}",
             self.detached_image_windows.len(),
@@ -76654,7 +76437,7 @@ impl App {
 
     #[cfg(windows)]
     fn reset_active_detached_viewport_runtime_for_new_window(&mut self, reason: &'static str) {
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_viewport_runtime_reset_new reason={reason} standalone_generation={} \
              old_shown={} old_presentation={:?} old_host={}",
             self.fs_viewport_generation,
@@ -76695,7 +76478,7 @@ impl App {
         let seed_placement = self
             .active_detached_hwnd_window_id()
             .map(|window_id| self.ensure_detached_window_runtime_placement(window_id, reason));
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_viewport_runtime_adopt_passive reason={reason} old_shown={} \
              old_presentation={:?} old_host={} seed_placement={:?}",
             self.fs_viewport_output.is_some(),
@@ -76735,21 +76518,21 @@ impl App {
         reason: &'static str,
     ) {
         if !self.detached_image_windows.is_empty() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "main_focus_after_close_skipped reason={reason} passive_windows={}",
                 self.detached_image_windows.len()
             ));
             return;
         }
         if self.active_detached_context_is_at_rest() || self.fullscreen_idx.is_some() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "main_focus_after_close_skipped reason={reason} active_context={} fs_idx={:?}",
                 self.active_detached_context_debug_state(),
                 self.fullscreen_idx
             ));
             return;
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "main_focus_after_close reason={reason} passive_windows={}",
             self.detached_image_windows.len()
         ));
@@ -76770,7 +76553,7 @@ impl App {
         viewport_id: egui::ViewportId,
         owner: DetachedCloseOwner,
     ) {
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_close_finalize begin viewport={viewport_id:?} fs_idx={:?} shown={} \
              presentation={:?} passive_windows={} host={}",
             self.fullscreen_idx,
@@ -76792,7 +76575,7 @@ impl App {
         } else {
             self.retire_terminal_detached_viewport_identity_owned(owner, "active_close_finalize");
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "active_close_finalize end viewport={viewport_id:?} shown={} presentation={:?} \
              recreate_after_hide={} host={}",
             self.fs_viewport_output.is_some(),
@@ -76850,7 +76633,7 @@ impl App {
                 .unwrap_or(false)
             && self.park_detached_context_as_live_media(ctx, id, "park_active_context_live_media")
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=parked_live_active_context passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -76863,7 +76646,7 @@ impl App {
             && self.current_viewer_context_contains_video()
             && self.park_current_viewer_context_as_live_media(ctx, "park_legacy_live_media")
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=parked_live_legacy passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -76873,7 +76656,7 @@ impl App {
             return true;
         }
         if source.is_some_and(|id| self.pause_viewer_context_for_handoff(ctx, id)) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=paused passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -76882,9 +76665,9 @@ impl App {
             ));
             return true;
         } else if let Some(id) = source_at_rest {
-            self.log_detached_image_window_debug(
-                "park_current_active_detached result=close_active_context".to_string(),
-            );
+            self.log_detached_image_window_debug(crate::safe_format!(
+                "park_current_active_detached result=close_active_context"
+            ));
             return self
                 .take_and_close_context_with_cause(
                     ctx,
@@ -76920,7 +76703,7 @@ impl App {
                 self.publish_effetune_auto_fullscreen();
                 self.detached_viewer_independent_active = false;
                 self.last_viewer_sync_stamp = None;
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "park_current_active_detached result=parked_legacy_detached fs_idx={:?} \
                      independent={} passive_windows={} session={:?}",
                     self.fullscreen_idx,
@@ -76930,7 +76713,7 @@ impl App {
                 ));
                 return true;
             }
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_current_active_detached result=close_legacy_detached fs_idx={:?} \
                  independent={} passive_windows={}",
                 self.fullscreen_idx,
@@ -76974,7 +76757,7 @@ impl App {
             .detached_image_windows
             .iter()
             .position(|window| window.id == destination)?;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "snapshot_activation_handoff source={source:?} destination={destination} pos={pos} preserve_linked_still={preserve_fullfeature_linked_still}"
         ));
         Some((pos, self.detached_image_windows.remove(pos)))
@@ -77140,7 +76923,7 @@ impl App {
         resume_window_id: Option<u64>,
     ) -> bool {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log("remote_ipc: rejected detached collection open outside Local phase");
+            crate::log!("remote_ipc: rejected detached collection open outside Local phase");
             return false;
         }
         let mut start_idx = None;
@@ -77441,7 +77224,7 @@ impl App {
                 if self.start_detached_image_folder_open(path.clone()) {
                     FolderOpenOutcome::Loaded
                 } else {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "image_reopen_no_parent_for_async_folder_scan path={}",
                         path.display()
                     ));
@@ -77523,7 +77306,7 @@ impl App {
         collection_restore: Option<top_level_grid_view::CollectionGridRestore>,
     ) -> bool {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log("remote_ipc: rejected detached book open outside Local phase");
+            crate::log!("remote_ipc: rejected detached book open outside Local phase");
             return false;
         }
         let descriptor = match &start {
@@ -77536,9 +77319,9 @@ impl App {
             &descriptor,
             ViewerContextDescriptor::Image { path } if path.parent().is_none()
         ) {
-            self.log_detached_image_window_debug(
-                "image_reopen_no_parent_before_detached_build".to_string(),
-            );
+            self.log_detached_image_window_debug(crate::safe_format!(
+                "image_reopen_no_parent_before_detached_build"
+            ));
             return false;
         }
         let target = Self::detached_book_context_target(&descriptor);
@@ -77594,7 +77377,7 @@ impl App {
                     !independent,
                     "detached_book_binding",
                 );
-                app.log_detached_image_window_debug(format!(
+                app.log_detached_image_window_debug(crate::safe_format!(
                     "allocate_window_id reason=start_active_detached_book_context id={window_id} \
              resumed={} context_serial={context_serial} folder_nav_reuse_once={}",
                     resume_window_id.is_some(),
@@ -77861,11 +77644,11 @@ impl App {
         {
             self.begin_active_detached_session_close(reason);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[detached-grid-archive] request cancelled id={} reason={reason} source={}",
             owner.request_id,
             owner.source_path.display()
-        ));
+        );
     }
 
     pub(crate) fn fail_detached_grid_archive_open(
@@ -77938,7 +77721,7 @@ impl App {
         auto_fullscreen: bool,
     ) -> ActionRouteResult {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log("remote_ipc: rejected detached viewer open outside Local phase");
+            crate::log!("remote_ipc: rejected detached viewer open outside Local phase");
             return ActionRouteResult::new(false, ActionAdmission::Rejected);
         }
         if !self.settings.detached_viewer_open_images_in_window {
@@ -78070,7 +77853,7 @@ impl App {
         if self.remote_session_blocks_local_control()
             || self.document_open_modal_admission_blocked()
         {
-            crate::logger::log("detached grid plan refused before park: admission blocked");
+            crate::log!("detached grid plan refused before park: admission blocked");
             return ActionRouteResult::new(false, ActionAdmission::Rejected);
         }
         // An alias/direct-RAR scope must re-resolve its readable backing on the
@@ -78525,9 +78308,7 @@ impl App {
         command_activation: Option<u64>,
     ) -> DetachedResumeOutcome {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log(
-                "remote_ipc: rejected detached window activation outside Local phase",
-            );
+            crate::log!("remote_ipc: rejected detached window activation outside Local phase");
             return DetachedResumeOutcome::Rejected;
         }
         if self.document_open_modal_admission_blocked() {
@@ -78574,7 +78355,7 @@ impl App {
                 Resume::Still(idx)
             } else {
                 let Some(descriptor) = snapshot.reopen_descriptor.clone() else {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "passive_activate_aborted id={id} reason=no_reopen_route"
                     ));
                     return DetachedResumeOutcome::Rejected;
@@ -78589,7 +78370,7 @@ impl App {
                 if let ViewerContextDescriptor::Image { path } = &descriptor
                     && !path.parent().is_some_and(|parent| parent.is_dir())
                 {
-                    self.log_detached_image_window_debug(format!(
+                    self.log_detached_image_window_debug(crate::safe_format!(
                         "passive_activate_aborted id={id} reason=image_parent_missing"
                     ));
                     return DetachedResumeOutcome::Rejected;
@@ -78645,7 +78426,7 @@ impl App {
             DetachedWindowState::Resuming,
             "passive_activate_begin",
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "passive_activate_begin id={id} source={source:?} pos={pos} passive_remaining={}",
             self.detached_image_windows.len()
         ));
@@ -78705,7 +78486,7 @@ impl App {
             );
             self.detached_image_windows.insert(pos, snapshot);
         } else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "passive_activate_committed id={id} active_context={} session={:?}",
                 self.active_detached_context_debug_state(),
                 self.active_detached_session
@@ -78780,7 +78561,7 @@ impl App {
                     gamepad_outcome = Some(outcome);
                 }
                 if Self::detached_image_window_debug_enabled() && app.frame_counter % 60 == 0 {
-                    app.log_detached_image_window_debug(format!(
+                    app.log_detached_image_window_debug(crate::safe_format!(
                         "active_context_state frame={} window_id={:?} fs_idx={:?} \
                          independent={} session={:?} fs_shown={} presentation={:?} \
                          current_pending={} pending={} cache={} pdf_enum={} zip_enum={} \
@@ -78961,9 +78742,9 @@ impl App {
                     }) {
                         Ok(summary) => Some(summary),
                         Err(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "active_viewer_context_retire_failed id={id:?} reason=active_viewport_finalized error={error:?}"
-                            ));
+                            );
                             None
                         }
                     }
@@ -79157,7 +78938,7 @@ impl App {
         ctx: Option<&egui::Context>,
     ) -> Option<DetachedImageWindowSnapshot> {
         let Some(idx) = self.fullscreen_idx else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "build_active_snapshot_failed reason=no_fullscreen_idx \
                  window_id={:?} pending={} cache={}",
                 self.detached_viewer_window_id(),
@@ -79167,7 +78948,7 @@ impl App {
             return None;
         };
         if !self.viewer_session_is_detached() || !self.viewer_item_supports_detached_still(idx) {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "build_active_snapshot_failed reason=unsupported_or_not_detached idx={idx} \
                  session_detached={} supported={} window_id={:?} \
                  presentation={:?} pending={} cache={}",
@@ -79299,7 +79080,7 @@ impl App {
                 DetachedBuild::NotApplicable => "none",
                 DetachedBuild::Refused(_) => "refused",
             };
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "build_active_snapshot_failed reason=no_display_texture idx={idx} \
                  window_id={:?} current_pending={} pending={} \
                  cache={} thumb_loaded={} descriptor={} stamp={}",
@@ -79444,7 +79225,7 @@ impl App {
             }
         };
         let reopen_sync_stamp = self.viewer_sync_stamp_for_idx(idx);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "build_active_snapshot_ok id={id} idx={idx} \
              tex=({:.0}x{:.0}) descriptor={} stamp={} frozen_pages={} \
              current_pending={} pending={} cache={} placement={placement:?}",
@@ -79505,7 +79286,7 @@ impl App {
         );
         let title = self.detached_image_snapshot_title_for_idx(idx);
         let location = self.top_bar_location_text(idx);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "build_parked_live_media_snapshot_ok id={id} idx={idx} title={title:?} \
              placement={placement:?}"
         ));
@@ -79617,7 +79398,7 @@ impl App {
         self.publish_effetune_auto_fullscreen();
         self.detached_viewer_independent_active = false;
         self.last_viewer_sync_stamp = None;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_media_committed id={snapshot_id} reason={reason} passive_windows={}",
             self.detached_image_windows.len()
         ));
@@ -79690,7 +79471,7 @@ impl App {
             idx,
             DetachedWindowSeed::for_adoption(viewer_adoption),
         );
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "materialized_physical_context_promoted idx={idx} main_items={} active_context=true",
             self.items.len()
         ));
@@ -79790,7 +79571,7 @@ impl App {
         self.publish_effetune_auto_fullscreen();
         self.detached_viewer_independent_active = false;
         self.last_viewer_sync_stamp = None;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "parked_live_media_committed id={snapshot_id} reason={reason} passive_windows={}",
             self.detached_image_windows.len()
         ));
@@ -79889,7 +79670,7 @@ impl App {
                 .active_detached_session
                 .map(|session| format!("{:?}", session.source))
                 .unwrap_or_else(|| "None".to_string());
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "preserve_active_detached_for_main_change skipped fs_idx={:?} \
                  session_detached={} independent={} active_context={} \
                  window_id={:?} actual_session_window={actual_session_window:?} \
@@ -79909,7 +79690,7 @@ impl App {
         let parked_as_fullfeature_linked_still =
             preserve_fullfeature_linked_still && self.fullfeature_linked_still_media_window_mode();
         let parked = self.park_active_detached_image_window();
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "preserve_active_detached_for_main_change result={parked} \
              fs_idx={:?} window_id={:?} passive_windows={} active_context={} \
              session_before_handoff={:?}",
@@ -80143,7 +79924,7 @@ impl App {
         self.detached_viewer_open_next_still_detached_once = false;
         self.detached_viewer_focus_requested = false;
         self.last_viewer_sync_stamp = None;
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "promote_detached_video_for_main_context_change window_id={window_id} idx={idx}"
         ));
         true
@@ -80222,7 +80003,7 @@ impl App {
                 true,
                 "always_new_window_binding",
             );
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "allocate_window_id reason=prepare_detached_image_windows_for_open id={window_id} \
                  idx={idx} current_idx={current_idx:?} always_new={always_new} \
                  grid_intent={} folder_nav_reuse_once={} \
@@ -80561,9 +80342,7 @@ impl App {
             return;
         };
         if let Some(hwnd) = self.detached_window_hwnd_clear(window_id) {
-            crate::logger::log(format!(
-                "[detached-viewer] clear host window_id={window_id} hwnd=0x{hwnd:x}",
-            ));
+            crate::log!("[detached-viewer] clear host window_id={window_id} hwnd=0x{hwnd:x}",);
         }
     }
 
@@ -80629,9 +80408,9 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn win32_hwnd_debug_state(hwnd_raw: u64) -> String {
+    pub(crate) fn win32_hwnd_debug_state(hwnd_raw: u64) -> mimageviewer_safe_log::SafeText {
         if hwnd_raw == 0 {
-            return "hwnd=0".to_string();
+            return crate::safe_format!("hwnd=0");
         }
 
         use windows::Win32::Foundation::{HWND, RECT};
@@ -80647,7 +80426,7 @@ impl App {
             let mut rect = RECT::default();
             let rect_ok = alive && GetWindowRect(hwnd, &mut rect).is_ok();
             if rect_ok {
-                format!(
+                crate::safe_format!(
                     "hwnd=0x{hwnd_raw:x} alive={alive} visible={visible} iconic={iconic} \
                      rect=({},{} {}x{})",
                     rect.left,
@@ -80656,7 +80435,7 @@ impl App {
                     rect.bottom - rect.top
                 )
             } else {
-                format!(
+                crate::safe_format!(
                     "hwnd=0x{hwnd_raw:x} alive={alive} visible={visible} iconic={iconic} rect=<none>"
                 )
             }
@@ -80711,7 +80490,7 @@ impl App {
         *last = Some((computed.to_string(), os_title.clone(), frame));
         drop(last);
         let matches = os_title == computed;
-        crate::logger::log(format!(
+        crate::log!(
             "[detached-title] source={source} frame={frame} fs_idx={fs_idx} items_gen={} items_len={} main_fs_idx={:?} mounted={} session={:?} hwnd=0x{hwnd_raw:x} matches={matches} computed={computed:?} os={os_title:?}",
             self.items_generation,
             self.items.len(),
@@ -80721,11 +80500,11 @@ impl App {
             !self.active_detached_context_debug_state(),
             self.active_detached_session
                 .map(|session| session.window_id),
-        ));
+        );
     }
 
     #[cfg(windows)]
-    pub(crate) fn detached_viewer_host_debug_state(&self) -> String {
+    pub(crate) fn detached_viewer_host_debug_state(&self) -> mimageviewer_safe_log::SafeText {
         let hwnd = self
             .active_detached_hwnd_window_id()
             .map(|window_id| self.detached_window_hwnd_raw_for_window_id(window_id))
@@ -80773,7 +80552,7 @@ impl App {
             .map(|hwnd| format!("0x{:x}", hwnd as usize))
             .unwrap_or_else(|| "none".to_string());
 
-        crate::logger::log(format!(
+        crate::log!(
             "[detached-viewer] host_lost_diag reason={reason} frame={} \
              last_render_frame={} frames_since_render={} since_render_ms={} \
              prev_lost_frame={} frames_since_prev_lost={} since_prev_lost_ms={} \
@@ -80800,7 +80579,7 @@ impl App {
             main_hwnd_text,
             last_outer_text,
             self.detached_viewer_last_pixels_per_point,
-        ));
+        );
     }
 
     #[cfg(windows)]
@@ -80867,13 +80646,9 @@ impl App {
         }
         let owner = HWND(main_hwnd as *mut _);
         if let Err(err) = crate::dwm_transitions::move_window_to_desktop_of(owner, hwnd) {
-            crate::logger::log(format!(
-                "[fullscreen] virtual desktop sync failed hwnd=0x{hwnd_raw:x}: {err:?}"
-            ));
+            crate::log!("[fullscreen] virtual desktop sync failed hwnd=0x{hwnd_raw:x}: {err:?}");
         } else {
-            crate::logger::log(format!(
-                "[fullscreen] virtual desktop synced hwnd=0x{hwnd_raw:x}"
-            ));
+            crate::log!("[fullscreen] virtual desktop synced hwnd=0x{hwnd_raw:x}");
         }
         self.fs_viewport_virtual_desktop_synced_hwnd = hwnd_raw;
         crate::presentation_observer::register(
@@ -80943,19 +80718,19 @@ impl App {
         let old_borderless = self.detached_viewer_borderless_fullscreen;
         let old_restore = self.detached_viewer_restore_placement;
         let callsite = std::panic::Location::caller();
-        let message = format!(
+        let message = crate::__log_format!(crate::safe_format!(
             "[presentation-borderless] t_us={} event=write caller={} reason={} callsite={}:{} \
              old_borderless={} new_borderless={} old_restore={old_restore:?} \
              new_restore={restore_placement:?}",
             crate::logger::elapsed_micros(),
             caller,
             reason,
-            callsite.file(),
+            mimageviewer_safe_log::source_file(callsite),
             callsite.line(),
             old_borderless,
             borderless,
-        );
-        crate::logger::log(&message);
+        ));
+        crate::logger::write(message);
         self.detached_viewer_borderless_fullscreen = borderless;
         self.publish_effetune_auto_fullscreen();
         self.detached_viewer_restore_placement = restore_placement;
@@ -81462,7 +81237,7 @@ impl App {
         list_change: GridOpenListChange,
     ) -> std::ops::ControlFlow<ActionAdmission> {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log("remote_ipc: rejected detached context open outside Local phase");
+            crate::log!("remote_ipc: rejected detached context open outside Local phase");
             return std::ops::ControlFlow::Break(ActionAdmission::Rejected);
         }
         let route = self.activate_existing_detached_viewer_for_grid_open_with_admission(ctx, idx);
@@ -81539,7 +81314,7 @@ impl App {
         opening_idx: usize,
         list_change: GridOpenListChange,
     ) -> bool {
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "park_active_context_for_grid_open begin active_context={} session={:?} \
              fs_idx={:?} presentation={:?} window_id={:?} independent={} \
              passive_windows={}",
@@ -81553,7 +81328,7 @@ impl App {
         ));
         if self.active_detached_context_is_at_rest() {
             let ok = self.park_and_close_current_active_detached_viewer(ctx);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_active_context_for_grid_open result={ok} passive_windows={} \
                  active_context={} session={:?}",
                 self.detached_image_windows.len(),
@@ -81590,7 +81365,7 @@ impl App {
                 return true;
             }
             let ok = self.park_and_close_current_active_detached_viewer(ctx);
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "park_active_context_for_grid_open result={ok} reason=unbundled_media \
                  passive_windows={} session={:?}",
                 self.detached_image_windows.len(),
@@ -81652,9 +81427,7 @@ impl App {
 
         if restored {
             self.fs_focus_regained_at = Some(now);
-            crate::logger::log(format!(
-                "[fs-focus] restore fullscreen from main focus target={target} idx={idx}"
-            ));
+            crate::log!("[fs-focus] restore fullscreen from main focus target={target} idx={idx}");
         }
         ctx.request_repaint();
     }
@@ -81736,7 +81509,7 @@ impl App {
             .collect::<Vec<_>>();
         let [(pos, window_id)] = candidates.as_slice() else {
             if candidates.len() > 1 {
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "fullfeature_linked_still_reuse_skipped reason=ambiguous candidates={candidates:?}"
                 ));
             }
@@ -81761,7 +81534,7 @@ impl App {
         );
         self.finish_detached_output_activation();
         self.claim_shown_viewport_output(ShownViewportOutput::Detached { window_id });
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "fullfeature_linked_still_reuse id={window_id} idx={idx} title={:?} passive_remaining={}",
             snapshot.title,
             self.detached_image_windows.len()
@@ -81777,7 +81550,7 @@ impl App {
         viewer_adoption: ViewerOpenAdoption,
     ) {
         if let Some(request) = viewer_adoption.request() {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "presentation_open request_id={} intent={:?} idx={idx}",
                 request.id(),
                 request.intent
@@ -81813,7 +81586,7 @@ impl App {
             self.detached_viewer_no_activate_once = false;
             self.clear_pending_main_foreground_reclaim();
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "prepare_viewer_presentation_open_begin idx={idx} entering_video={entering_native_video} \
              item_kind={} resolved={presentation:?} detached_still={detached_still} \
              independent_still={independent_detached_still} fs_idx_before={:?} \
@@ -81855,7 +81628,7 @@ impl App {
             {
                 // I8 keeps the reserved binding private until commit. The build transaction owner
                 // begins this session immediately after publishing that binding.
-                self.log_detached_image_window_debug(format!(
+                self.log_detached_image_window_debug(crate::safe_format!(
                     "defer_session_begin_until_build_commit window_id={id}"
                 ));
             } else {
@@ -81924,7 +81697,7 @@ impl App {
         // source-swap / terminal event が世代付きで完結させるため、ここでは破棄しない。
         self.video_presentation_transition
             .sync_stable(self.viewer_presentation);
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "prepare_viewer_presentation_open_state idx={idx} presentation={:?} \
              fs_idx={:?} session={:?} window_id={:?} independent={} \
              focus_requested={} last_stamp={} passive_windows={}",
@@ -81997,11 +81770,11 @@ impl App {
         if self.independent_media_window_requires_still_exchange(target)
             && !owner.is_some_and(|id| active == Some(id))
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[media-nav] discard Manual result reason=inactive_media_still_exchange \
                  source={source} owner={owner:?} active={active:?} context={:?}",
                 self.projected_viewer_context_id(),
-            ));
+            );
             return false;
         }
         true
@@ -82131,14 +81904,14 @@ impl App {
         self.detached_viewer_folder_nav_reuse_window_once = false;
         if reuse {
             self.fs_open_intent_from_grid = false.into();
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "folder_nav_reuse_window_open idx={idx} window_id={:?} \
                  generation={} presentation={presentation:?}",
                 self.detached_viewer_window_id(),
                 self.fs_viewport_generation
             ));
         } else {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "folder_nav_reuse_window_skip idx={idx} window_id={:?} \
                  presentation={presentation:?} supports_still={} grid_intent={}",
                 self.detached_viewer_window_id(),
@@ -82456,10 +82229,13 @@ impl App {
                     .unwrap_or(self.projected_viewer_context_id()),
             );
             if previous != next {
-                crate::logger::log(format!(
+                crate::log!(
                     "[viewer-adoption] source={viewer_adoption:?} previous_window={:?} previous_context={:?} next_window={:?} next_context={:?}",
-                    previous.0, previous.1, next.0, next.1,
-                ));
+                    previous.0,
+                    previous.1,
+                    next.0,
+                    next.1,
+                );
             }
         }
         admission
@@ -82478,7 +82254,7 @@ impl App {
         landing: Option<crate::ui_fullscreen::FsPageLanding>,
     ) -> ActionAdmission {
         if self.remote_session_blocks_local_control() {
-            crate::logger::log("remote_ipc: rejected fullscreen open outside Local phase");
+            crate::log!("remote_ipc: rejected fullscreen open outside Local phase");
             return ActionAdmission::Rejected;
         }
         if self.grid_item_input_block().is_some_and(|block| {
@@ -82720,7 +82496,7 @@ impl App {
             FsOpenPerfSpan::ResetFileRuntime,
             reset_side_panel_perf_t0,
         );
-        crate::logger::log(format!("=== open_fullscreen: idx={idx} ==="));
+        crate::log!("=== open_fullscreen: idx={idx} ===");
         // 別アイテムへナビ / 新規オープンする時点で、前アイテムの「動画→音声モード」(Inc 7) は
         // 終わる。stale index (同 idx が別 item を指す) 事故を避けるため必ずクリアする
         // (Codex 7c 設計)。前アイテムの動画プレイヤーはこの後 evict されるので再 attach は不要。
@@ -83045,7 +82821,7 @@ impl App {
                     let load_state =
                         self.ensure_fs_display_page_load_with_contract(idx, load_contract);
                     if load_state.is_display_ready() {
-                        crate::logger::log(format!("  cache hit idx={idx} → instant display"));
+                        crate::log!("  cache hit idx={idx} → instant display");
                     }
                     if materialization.admits_non_target_full_resolution_work()
                         && self.reading_flow.is_paged()
@@ -83126,19 +82902,19 @@ impl App {
                             }
                         }
                     }
-                    crate::logger::log(format!("  video cache hit idx={idx} → resume playback"));
+                    crate::log!("  video cache hit idx={idx} → resume playback");
                 } else {
                     #[cfg(windows)]
                     if self.media_startup_load_pending() {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[VST3 startup] defer video open idx={idx} until background load completes"
-                        ));
+                        );
                         self.vst3_deferred_media_open =
                             Some(DeferredMediaOpen::new(idx, grid_open_intent));
                         finish_fs_open_perf_span(&mut perf, FsOpenPerfSpan::Total, total_perf_t0);
                         return ActionAdmission::Accepted;
                     }
-                    crate::logger::log(format!("  video idx={idx} → start inline playback"));
+                    crate::log!("  video idx={idx} → start inline playback");
                     let start_fs_load_perf_t0 = start_fs_open_perf_span(&perf);
                     self.start_media_load_with_origin(
                         idx,
@@ -83175,7 +82951,7 @@ impl App {
                     // ヒットなら gain 再適用 + OnApplied、ミスなら OnUnmeasured、OFF なら Off。
                     #[cfg(windows)]
                     self.init_normalize_state_for_opened_video(idx);
-                    crate::logger::log(format!("  audio cache hit idx={idx} → resume playback"));
+                    crate::log!("  audio cache hit idx={idx} → resume playback");
                 } else {
                     // 起動時 VST3 チェーンロード中に音声を再生開始すると、まだ不安定な
                     // (add_plugin のリセットで in/out ring drain 中の) チェーンに pump が小ブロックを
@@ -83184,15 +82960,15 @@ impl App {
                     // 同じくロード完了まで遅延する (Inc 6 ① で音声が VST を通るようになって顕在化)。
                     #[cfg(windows)]
                     if self.media_startup_load_pending() {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[VST3 startup] defer audio open idx={idx} until background load completes"
-                        ));
+                        );
                         self.vst3_deferred_media_open =
                             Some(DeferredMediaOpen::new(idx, grid_open_intent));
                         finish_fs_open_perf_span(&mut perf, FsOpenPerfSpan::Total, total_perf_t0);
                         return ActionAdmission::Accepted;
                     }
-                    crate::logger::log(format!("  audio idx={idx} → start music view playback"));
+                    crate::log!("  audio idx={idx} → start music view playback");
                     // Pass the admitted open's origin directly; it is not a new App intent.
                     let start_fs_load_perf_t0 = start_fs_open_perf_span(&perf);
                     self.start_media_load_with_origin(
@@ -83814,12 +83590,13 @@ impl App {
                     }
                 }
                 if !stale_page_priority && crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "details_meta",
                         "priority_update",
-                        None,
-                        self.items_generation,
-                        &[("targets", serde_json::Value::from(priority_count))],
+                        seq = self.items_generation,
+                        {
+                            "targets": priority_count,
+                        },
                     );
                 }
                 ctx.request_repaint();
@@ -84851,22 +84628,18 @@ impl App {
         let slice_items = plan.order.scanned().saturating_sub(slice_start);
         let scan_complete = plan.order.is_complete();
         if let Some(t0) = slice_t0 {
-            crate::perf::event(
+            crate::perf_event!(
                 "details_meta",
                 "target_scan_slice",
-                None,
-                plan.generation,
-                &[
-                    ("items", serde_json::Value::from(slice_items)),
-                    ("scanned", serde_json::Value::from(plan.order.scanned())),
-                    ("order_items", serde_json::Value::from(plan.order.len())),
-                    ("slices", serde_json::Value::from(plan.scan_slices)),
-                    ("complete", serde_json::Value::from(scan_complete)),
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = plan.generation,
+                {
+                    "items": slice_items,
+                    "scanned": plan.order.scanned(),
+                    "order_items": plan.order.len(),
+                    "slices": plan.scan_slices,
+                    "complete": scan_complete,
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
 
@@ -85019,63 +84792,41 @@ impl App {
             });
 
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "details_meta",
                 "target_scan_done",
-                None,
-                plan.generation,
-                &[
-                    ("items", serde_json::Value::from(plan.order.scanned())),
-                    ("slices", serde_json::Value::from(plan.scan_slices)),
-                    (
-                        "ms",
-                        serde_json::Value::from(
-                            plan.scan_started_at
+                seq = plan.generation,
+                {
+                    "items": plan.order.scanned(),
+                    "slices": plan.scan_slices,
+                    "ms": plan.scan_started_at
                                 .map(|t0| t0.elapsed().as_secs_f64() * 1000.0)
                                 .unwrap_or(0.0),
-                        ),
-                    ),
-                ],
+                },
             );
-            crate::perf::event(
+            crate::perf_event!(
                 "details_meta",
                 "load_start",
-                None,
-                plan.generation,
-                &[
-                    ("targets", serde_json::Value::from(target_count)),
-                    ("total", serde_json::Value::from(plan.total)),
-                    ("cached_done", serde_json::Value::from(plan.cached_done)),
-                    ("cached_failed", serde_json::Value::from(plan.cached_failed)),
-                    ("normal_targets", serde_json::Value::from(normal_targets)),
-                    ("low_targets", serde_json::Value::from(low_targets)),
-                    ("ai_targets", serde_json::Value::from(ai_targets)),
-                    ("created_targets", serde_json::Value::from(created_targets)),
-                    (
-                        "page_count_targets",
-                        serde_json::Value::from(page_count_targets),
-                    ),
-                    (
-                        "image_dim_targets",
-                        serde_json::Value::from(image_dim_targets),
-                    ),
-                    (
-                        "video_meta_targets",
-                        serde_json::Value::from(video_meta_targets),
-                    ),
-                    ("ai_facet_load", serde_json::Value::from(plan.ai_facet_load)),
-                    (
-                        "listing_meta_scan",
-                        serde_json::Value::from(listing_meta_scan.is_some()),
-                    ),
-                    (
-                        "grid_mode",
-                        serde_json::Value::from(match self.settings.grid_view_mode {
-                            crate::settings::GridViewMode::Thumbnail => "thumbnail",
-                            crate::settings::GridViewMode::Details => "details",
-                        }),
-                    ),
-                ],
+                seq = plan.generation,
+                {
+                    "targets": target_count,
+                    "total": plan.total,
+                    "cached_done": plan.cached_done,
+                    "cached_failed": plan.cached_failed,
+                    "normal_targets": normal_targets,
+                    "low_targets": low_targets,
+                    "ai_targets": ai_targets,
+                    "created_targets": created_targets,
+                    "page_count_targets": page_count_targets,
+                    "image_dim_targets": image_dim_targets,
+                    "video_meta_targets": video_meta_targets,
+                    "ai_facet_load": plan.ai_facet_load,
+                    "listing_meta_scan": listing_meta_scan.is_some(),
+                    "grid_mode": match self.settings.grid_view_mode {
+                crate::settings::GridViewMode::Thumbnail => "thumbnail",
+                crate::settings::GridViewMode::Details => "details",
+            },
+                },
             );
         }
 
@@ -85946,51 +85697,29 @@ impl App {
             return;
         }
         if let Some(t0) = facet_name_filter_t0 {
-            crate::perf::event(
+            crate::perf_event!(
                 "facet_name",
                 "filter_apply",
-                None,
-                0,
-                &[
-                    ("items", serde_json::Value::from(n)),
-                    (
-                        "visible",
-                        serde_json::Value::from(self.visible_indices.len()),
-                    ),
-                    (
-                        "tokens",
-                        serde_json::Value::from(self.facet_name_tokens.len()),
-                    ),
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "items": n,
+                    "visible": self.visible_indices.len(),
+                    "tokens": self.facet_name_tokens.len(),
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         if let (Some(t0), Some(scope_signature)) = (color_filter_t0, color_scope_signature) {
-            crate::perf::event(
+            crate::perf_event!(
                 "color",
                 "filter_apply",
-                None,
-                0,
-                &[
-                    ("items", serde_json::Value::from(n)),
-                    (
-                        "visible",
-                        serde_json::Value::from(self.visible_indices.len()),
-                    ),
-                    (
-                        "applied",
-                        serde_json::Value::from(
-                            self.color_filter.applied_scope_signature == Some(scope_signature),
-                        ),
-                    ),
-                    (
-                        "ms",
-                        serde_json::Value::from(t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "items": n,
+                    "visible": self.visible_indices.len(),
+                    "applied": self.color_filter.applied_scope_signature == Some(scope_signature),
+                    "ms": t0.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         self.details_thumb_suppression_applied = false;
@@ -87593,11 +87322,11 @@ impl App {
             return None;
         };
         let plan = pos::plan_selection(&indices)?;
-        crate::logger::log(format!(
+        crate::log!(
             "post_operation_selection: {} item(s) added, operation_cursor={}",
             indices.len(),
             plan.cursor
-        ));
+        );
         self.checked.clear();
         self.checked.extend(plan.checked.iter().copied());
         request.record_applied(&visible, &indices, now);
@@ -87637,9 +87366,7 @@ impl App {
     /// (R-08)。成功後の適用記録は `apply_post_operation_checks` が持つ。
     pub(crate) fn cancel_post_operation_selection(&mut self, reason: &str) {
         if self.post_operation_selection.take().is_some() {
-            crate::logger::log(format!(
-                "post_operation_selection: cancelled before any result arrived ({reason})"
-            ));
+            crate::log!("post_operation_selection: cancelled before any result arrived ({reason})");
         }
     }
 
@@ -88765,13 +88492,13 @@ impl App {
             EditStoreOutcome::Unavailable => "保存先を開けませんでした".to_string(),
             EditStoreOutcome::Failed(error) => error,
         };
-        crate::logger::log(format!("[edit-store] {what}: write failed: {reason}"));
+        crate::log!("[edit-store] {what}: write failed: {reason}");
         self.show_feedback_warning(format!("{what}を保存できませんでした: {reason}"));
         false
     }
 
     pub(crate) fn report_rating_write_error(&mut self, error: &str) {
-        crate::logger::log(format!("[RATING] user write failed: {error}"));
+        crate::log!("[RATING] user write failed: {error}");
         self.show_feedback_warning(format!("レーティングを保存できませんでした: {error}"));
     }
 
@@ -88930,10 +88657,10 @@ impl App {
         let ratings = match ratings {
             Ok(ratings) => ratings,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "rating refresh read failed: count={} error={error}",
                     keys.len()
-                ));
+                );
                 for (idx, key) in indices.into_iter().zip(keys) {
                     if let Some(write) = self.rating_session_writes.get(&key) {
                         self.rating_cache.insert(idx, write.stars);
@@ -89104,16 +88831,10 @@ impl App {
             while let Some(res) = h.try_recv_result() {
                 match res.result {
                     Ok(()) => {
-                        crate::logger::log(format!(
-                            "[RATING] ✓ XMP written → {}",
-                            res.path.display()
-                        ));
+                        crate::log!("[RATING] ✓ XMP written → {}", res.path.display());
                     }
                     Err(e) => {
-                        crate::logger::log(format!(
-                            "[RATING] ✗ XMP write failed: {e} → {}",
-                            res.path.display()
-                        ));
+                        crate::log!("[RATING] ✗ XMP write failed: {e} → {}", res.path.display());
                         errors.push((res.path, e));
                     }
                 }
@@ -90179,9 +89900,7 @@ impl App {
                 generation,
                 read.ticket,
             ) {
-                crate::logger::log(format!(
-                    "[RATING] hydration submit failed key={key:?}: {error}"
-                ));
+                crate::log!("[RATING] hydration submit failed key={key:?}: {error}");
                 self.report_rating_write_error(&error);
             }
         }
@@ -90206,10 +89925,10 @@ impl App {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[RATING] hydration write failed key={:?}: {error}",
                         result.key,
-                    ));
+                    );
                     self.report_rating_write_error(error);
                 }
             }
@@ -90362,7 +90081,7 @@ impl App {
         }
 
         self.checked.clear();
-        crate::logger::log(format!("[ERASE] Bulk apply slot {slot} to {total} items"));
+        crate::log!("[ERASE] Bulk apply slot {slot} to {total} items");
         self.show_feedback_toast(format!("[消しゴムスロット{slot}を{total}枚に適用]"));
     }
 
@@ -90425,7 +90144,7 @@ impl App {
         }
 
         self.checked.clear();
-        crate::logger::log(format!("[CONCEAL] Bulk apply slot {slot} to {total} items"));
+        crate::log!("[CONCEAL] Bulk apply slot {slot} to {total} items");
         self.show_feedback_toast(format!("[隠蔽スロット{slot}を{total}枚に適用]"));
     }
 
@@ -90460,9 +90179,7 @@ impl App {
             sh,
         );
 
-        crate::logger::log(format!(
-            "conceal: apply_conceal_slot_in_viewing_mode slot={slot} idx={fs_idx}"
-        ));
+        crate::log!("conceal: apply_conceal_slot_in_viewing_mode slot={slot} idx={fs_idx}");
         self.show_feedback_toast(format!("[隠蔽スロット{slot}適用]"));
     }
 
@@ -90546,7 +90263,7 @@ impl App {
         if removed == 0 {
             self.show_feedback_warning("[消しゴムマスクなし]".to_string());
         } else {
-            crate::logger::log(format!("[ERASE] Bulk delete masks from {removed} items"));
+            crate::log!("[ERASE] Bulk delete masks from {removed} items");
             self.show_feedback_toast(format!("[消しゴムマスクを{removed}枚から削除]"));
         }
     }
@@ -90573,7 +90290,7 @@ impl App {
         if removed == 0 {
             self.show_feedback_warning("[隠蔽マスクなし]".to_string());
         } else {
-            crate::logger::log(format!("[CONCEAL] Bulk delete masks from {removed} items"));
+            crate::log!("[CONCEAL] Bulk delete masks from {removed} items");
             self.show_feedback_toast(format!("[隠蔽マスクを{removed}枚から削除]"));
         }
     }
@@ -90659,15 +90376,12 @@ impl App {
         self.capture_rating_undo(undo_records, summary.clone());
         let bulk = successful_targets.len() > 1;
         if bulk {
-            crate::logger::log(format!(
+            crate::log!(
                 "[RATING] Bulk {summary} to {} items",
                 successful_targets.len(),
-            ));
+            );
         } else {
-            crate::logger::log(format!(
-                "[RATING] {summary} on idx {}",
-                successful_targets[0].0
-            ));
+            crate::log!("[RATING] {summary} on idx {}", successful_targets[0].0);
         }
         // A checked step can change just one item when the others are already at the bound.
         // Keep direct-set's existing bulk-only clear rule; the no-change return above leaves
@@ -90753,26 +90467,19 @@ impl App {
             .load(std::sync::atomic::Ordering::Acquire);
         let regular_open_pressure_threshold = crate::video::decoder::MAX_LIVE_VIDEO_DECODE_THREADS;
         if live_before >= regular_open_pressure_threshold {
-            crate::logger::log(format!(
+            crate::log!(
                 "[native-video] regular open with live_video_decode_threads={live_before} >= {regular_open_pressure_threshold}: pending gate should normally defer this open"
-            ));
+            );
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "native_video",
                 "regular_open_begin",
-                None,
-                0,
-                &[
-                    (
-                        "live_video_decode_threads",
-                        serde_json::Value::from(live_before as i64),
-                    ),
-                    (
-                        "pressure_suspected",
-                        serde_json::Value::from(live_before >= regular_open_pressure_threshold),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "live_video_decode_threads": live_before as i64,
+                    "pressure_suspected": live_before >= regular_open_pressure_threshold,
+                },
             );
         }
 
@@ -90981,20 +90688,14 @@ impl App {
                 );
             });
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "music_analysis",
-                "ensure",
-                None,
-                run_id,
-                &[
-                    ("run_id", run_id.into()),
-                    ("lru_hit", (!want_analysis).into()),
-                    ("bass_cached", bass_from_cache.into()),
-                    ("bass_mode", bass_mode.as_str().into()),
-                    ("stream_index", worker_stream_index.into()),
-                    ("spawned", spawned.is_ok().into()),
-                ],
-            );
+            crate::perf_event!("music_analysis", "ensure", seq = run_id, {
+            "run_id": run_id,
+            "lru_hit": (!want_analysis),
+            "bass_cached": bass_from_cache,
+            "bass_mode": bass_mode.as_str(),
+            "stream_index": worker_stream_index,
+            "spawned": spawned.is_ok(),
+            });
         }
         if spawned.is_ok() {
             self.music_analysis_pending = Some(MusicAnalysisPending {
@@ -91515,10 +91216,10 @@ impl App {
         // A PDF without viewport/canonical dimensions has not been admitted yet.
         // Re-evaluating that demand must not emit a caller record every frame.
         if self.fs_pending.contains_key(&idx) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[fs] original material requested idx={idx} entry={entry:?} caller={}",
-                std::panic::Location::caller()
-            ));
+                mimageviewer_safe_log::source_location(std::panic::Location::caller(), false)
+            );
         }
         false
     }
@@ -92182,9 +91883,9 @@ impl App {
             self.fs_pdf_rerender_demand.forget_absolute_page(idx);
             self.adopt_retained_pdf_page_metadata(idx);
             if self.has_retained_pdf_final_ai_for_current_params(idx) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[PDF] Retained page final-ai available idx={idx} reason=start_fs_load_skip_pdf_render"
-                ));
+                );
                 return;
             }
             let (viewport, swap_page_axes) = pdf_display_request.unwrap();
@@ -92264,20 +91965,17 @@ impl App {
                 None
             };
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "load_begin",
-                perf_key.as_deref(),
-                perf_seq,
-                &[
-                    ("idx", serde_json::Value::from(idx)),
-                    ("is_pdf", serde_json::Value::from(pdf_page.is_some())),
-                    ("is_zip", serde_json::Value::from(zip_entry.is_some())),
-                    (
-                        "priority",
-                        serde_json::Value::from(format!("{pdf_priority:?}")),
-                    ),
-                ],
+                optional_key = perf_key.as_deref(),
+                seq = perf_seq,
+                {
+                    "idx": idx,
+                    "is_pdf": pdf_page.is_some(),
+                    "is_zip": zip_entry.is_some(),
+                    "priority": pdf_priority,
+                },
             );
         }
         let perf_key_worker = perf_key.clone();
@@ -92299,12 +91997,14 @@ impl App {
             // スレッド出口で reason を記録する小ヘルパー (全 return 直前に呼ぶ)
             let emit_exit = |reason: &'static str| {
                 if crate::perf::is_enabled() {
-                    crate::perf::event(
+                    crate::perf_event!(
                         "fs",
                         "thread_exit",
-                        perf_key_worker.as_deref(),
-                        perf_seq,
-                        &[("reason", serde_json::Value::from(reason))],
+                        optional_key = perf_key_worker.as_deref(),
+                        seq = perf_seq,
+                        {
+                            "reason": reason,
+                        },
                     );
                 }
             };
@@ -92326,9 +92026,7 @@ impl App {
                 {
                     Ok(file) => file.map(|file| file.into_opened()),
                     Err(error) => {
-                        crate::logger::log(format!(
-                            "  fs relative bookmark page rejected: {error}"
-                        ));
+                        crate::log!("  fs relative bookmark page rejected: {error}");
                         let _ = tx.send(FsLoadResult::Failed);
                         emit_exit("relative_page_rejected");
                         return;
@@ -92347,10 +92045,10 @@ impl App {
                     }) {
                         Ok(bytes) => Some(bytes),
                         Err(error) => {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "  fs relative bookmark page rejected: {error}  {}",
                                 path.display()
-                            ));
+                            );
                             let _ = tx.send(FsLoadResult::Failed);
                             emit_exit("relative_page_rejected");
                             return;
@@ -92367,12 +92065,11 @@ impl App {
             }
             let t = std::time::Instant::now();
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "fs",
                     "decode_begin",
-                    perf_key_worker.as_deref(),
-                    perf_seq,
-                    &[],
+                    optional_key = perf_key_worker.as_deref(),
+                    seq = perf_seq
                 );
             }
 
@@ -92479,12 +92176,12 @@ impl App {
                             return;
                         }
                         let elapsed = t.elapsed().as_secs_f64() * 1000.0;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  fs load pdf: {elapsed:.0}ms  idx={idx}  {name}  {}x{}  {:?}",
                             img.width(),
                             img.height(),
                             content_type
-                        ));
+                        );
                         // GPU テクスチャ上限に収まらない巨大レンダ結果をここで縮小しておく。
                         // (request_pdf_rerender は 8192 に clamp 済なので通常は no-op)
                         let source_dims = [img.width() as usize, img.height() as usize];
@@ -92492,17 +92189,17 @@ impl App {
                         let (w, h) = (img.width(), img.height());
                         let ci = dynamic_image_to_color_image(&img);
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "fs",
                                 "decode_end",
-                                perf_key_worker.as_deref(),
-                                perf_seq,
-                                &[
-                                    ("ms", serde_json::Value::from(elapsed)),
-                                    ("format", serde_json::Value::from("pdf")),
-                                    ("w", serde_json::Value::from(w)),
-                                    ("h", serde_json::Value::from(h)),
-                                ],
+                                optional_key = perf_key_worker.as_deref(),
+                                seq = perf_seq,
+                                {
+                                    "ms": elapsed,
+                                    "format": "pdf",
+                                    "w": w,
+                                    "h": h,
+                                },
                             );
                         }
                         let _ = tx.send(FsLoadResult::StaticPdf {
@@ -92518,28 +92215,27 @@ impl App {
                             &e,
                         );
                         if cancel_like {
-                            crate::logger::log(format!(
-                                "  fs pdf render cancelled/interrupted  {name}"
-                            ));
+                            crate::log!("  fs pdf render cancelled/interrupted  {name}");
                             if crate::perf::is_enabled() {
-                                crate::perf::event(
+                                crate::perf_event!(
                                     "fs",
                                     "decode_cancel",
-                                    perf_key_worker.as_deref(),
-                                    perf_seq,
-                                    &[],
+                                    optional_key = perf_key_worker.as_deref(),
+                                    seq = perf_seq
                                 );
                             }
                             pdf_exit = "pdf_cancel";
                         } else {
-                            crate::logger::log(format!("  fs pdf render FAIL: {e}  {name}"));
+                            crate::log!("  fs pdf render FAIL: {e}  {name}");
                             if crate::perf::is_enabled() {
-                                crate::perf::event(
+                                crate::perf_event!(
                                     "fs",
                                     "decode_fail",
-                                    perf_key_worker.as_deref(),
-                                    perf_seq,
-                                    &[("format", serde_json::Value::from("pdf"))],
+                                    optional_key = perf_key_worker.as_deref(),
+                                    seq = perf_seq,
+                                    {
+                                        "format": "pdf",
+                                    },
                                 );
                             }
                             let _ = tx.send(FsLoadResult::Failed);
@@ -92593,19 +92289,16 @@ impl App {
             }
             let send_animation_head = |head| tx.send(head).is_ok();
             let record_animation_start = |n: usize| {
-                crate::perf::event(
+                crate::perf_event!(
                     "fs",
                     "anim_start",
-                    perf_key_worker.as_deref(),
-                    perf_seq,
-                    &[
-                        ("idx", serde_json::Value::from(idx)),
-                        ("n", serde_json::Value::from(n)),
-                        (
-                            "elapsed_ms",
-                            serde_json::Value::from(t.elapsed().as_secs_f64() * 1000.0),
-                        ),
-                    ],
+                    optional_key = perf_key_worker.as_deref(),
+                    seq = perf_seq,
+                    {
+                        "idx": idx,
+                        "n": n,
+                        "elapsed_ms": t.elapsed().as_secs_f64() * 1000.0,
+                    },
                 );
             };
             let canonical_decode = match resolve_canonical_source(canonical_source, Some(&cancel)) {
@@ -92634,58 +92327,54 @@ impl App {
                 |format: CanonicalAnimatedFormat,
                  stats: &crate::fs_animation::AnimationDecodeStats| {
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  fs load {}: {elapsed:.0}ms  idx={idx}  {name}  {} frames",
                         format.log_label(),
                         stats.frames
-                    ));
+                    );
                     if crate::perf::is_enabled() {
                         let mut fields = vec![
-                            ("ms", serde_json::Value::from(elapsed)),
-                            ("format", serde_json::Value::from(format.perf_name())),
-                            ("frames", serde_json::Value::from(stats.frames)),
+                            ("ms", crate::perf_value!(elapsed)),
+                            ("format", crate::perf_value!(format.perf_name())),
+                            ("frames", crate::perf_value!(stats.frames)),
                             (
                                 "decode_iter_ms",
-                                serde_json::Value::from(stats.decode_iter.as_secs_f64() * 1000.0),
+                                crate::perf_value!(stats.decode_iter.as_secs_f64() * 1000.0),
                             ),
                             (
                                 "convert_ms",
-                                serde_json::Value::from(stats.convert.as_secs_f64() * 1000.0),
+                                crate::perf_value!(stats.convert.as_secs_f64() * 1000.0),
                             ),
                         ];
                         if let Some(at) = stats.first_frame_at {
                             fields.push((
                                 "first_frame_ms",
-                                serde_json::Value::from(
-                                    at.duration_since(t).as_secs_f64() * 1000.0,
-                                ),
+                                crate::perf_value!(at.duration_since(t).as_secs_f64() * 1000.0),
                             ));
                         }
                         if let Some(at) = stats.second_frame_at {
                             fields.push((
                                 "second_frame_ms",
-                                serde_json::Value::from(
-                                    at.duration_since(t).as_secs_f64() * 1000.0,
-                                ),
+                                crate::perf_value!(at.duration_since(t).as_secs_f64() * 1000.0),
                             ));
                         }
                         if let Some([w, h]) = stats.frame_dims {
-                            fields.push(("w", serde_json::Value::from(w)));
-                            fields.push(("h", serde_json::Value::from(h)));
+                            fields.push(("w", crate::perf_value!(w)));
+                            fields.push(("h", crate::perf_value!(h)));
                         }
                         if let Some([w, h]) = stats.source_dims {
-                            fields.push(("source_w", serde_json::Value::from(w)));
-                            fields.push(("source_h", serde_json::Value::from(h)));
+                            fields.push(("source_w", crate::perf_value!(w)));
+                            fields.push(("source_h", crate::perf_value!(h)));
                         }
                         if format == CanonicalAnimatedFormat::WebP {
-                            fields.push(("is_zip", serde_json::Value::from(zip_entry.is_some())));
+                            fields.push(("is_zip", crate::perf_value!(zip_entry.is_some())));
                         }
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "decode_end",
-                            perf_key_worker.as_deref(),
-                            perf_seq,
-                            &fields,
+                            optional_key = perf_key_worker.as_deref(),
+                            seq = perf_seq,
+                            mimageviewer_safe_log::SafeFields::from_pairs(fields)
                         );
                     }
                 };
@@ -92796,24 +92485,24 @@ impl App {
                             h: full_h,
                         };
                         let elapsed = t.elapsed().as_secs_f64() * 1000.0;
-                        crate::logger::log(format!(
+                        crate::log!(
                             "  fs load pano tee: {elapsed:.0}ms  idx={idx}  {name}  full={full_w}x{full_h} ci={ci_w}x{ci_h}"
-                        ));
+                        );
                         if crate::perf::is_enabled() {
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "fs",
                                 "decode_end",
-                                perf_key_worker.as_deref(),
-                                perf_seq,
-                                &[
-                                    ("ms", serde_json::Value::from(elapsed)),
-                                    ("format", serde_json::Value::from(ext.clone())),
-                                    ("w", serde_json::Value::from(ci_w)),
-                                    ("h", serde_json::Value::from(ci_h)),
-                                    ("pano_tee", serde_json::Value::from(true)),
-                                    ("full_w", serde_json::Value::from(full_w)),
-                                    ("full_h", serde_json::Value::from(full_h)),
-                                ],
+                                optional_key = perf_key_worker.as_deref(),
+                                seq = perf_seq,
+                                {
+                                    "ms": elapsed,
+                                    "format": ext.clone(),
+                                    "w": ci_w,
+                                    "h": ci_h,
+                                    "pano_tee": true,
+                                    "full_w": full_w,
+                                    "full_h": full_h,
+                                },
                             );
                         }
                         let _ = tx.send(FsLoadResult::StaticPanorama {
@@ -92839,21 +92528,19 @@ impl App {
                     let ci = raster.pixels;
                     let source_dims = raster.source_dims;
                     let elapsed = t.elapsed().as_secs_f64() * 1000.0;
-                    crate::logger::log(format!(
-                        "  fs load: {elapsed:.0}ms  idx={idx}  {name}  {w}x{h}"
-                    ));
+                    crate::log!("  fs load: {elapsed:.0}ms  idx={idx}  {name}  {w}x{h}");
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "decode_end",
-                            perf_key_worker.as_deref(),
-                            perf_seq,
-                            &[
-                                ("ms", serde_json::Value::from(elapsed)),
-                                ("format", serde_json::Value::from(ext.clone())),
-                                ("w", serde_json::Value::from(w)),
-                                ("h", serde_json::Value::from(h)),
-                            ],
+                            optional_key = perf_key_worker.as_deref(),
+                            seq = perf_seq,
+                            {
+                                "ms": elapsed,
+                                "format": ext.clone(),
+                                "w": w,
+                                "h": h,
+                            },
                         );
                     }
                     let animation = match animation {
@@ -92871,14 +92558,16 @@ impl App {
                     emit_exit("static_ok");
                 }
                 Err(CanonicalDecodeError::SourceRead(e)) => {
-                    crate::logger::log(format!("  fs zip read FAIL: {e}  {name}"));
+                    crate::log!("  fs zip read FAIL: {e}  {name}");
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "decode_fail",
-                            perf_key_worker.as_deref(),
-                            perf_seq,
-                            &[("format", serde_json::Value::from("zip_read"))],
+                            optional_key = perf_key_worker.as_deref(),
+                            seq = perf_seq,
+                            {
+                                "format": "zip_read",
+                            },
                         );
                     }
                     // archive read 失敗も終端 Failed を通知し、is_loading の固着を防ぐ。
@@ -92886,14 +92575,16 @@ impl App {
                     emit_exit("zip_read_fail");
                 }
                 Err(CanonicalDecodeError::Decode(e)) => {
-                    crate::logger::log(format!("  fs load FAIL: {e}  {name}"));
+                    crate::log!("  fs load FAIL: {e}  {name}");
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "decode_fail",
-                            perf_key_worker.as_deref(),
-                            perf_seq,
-                            &[("format", serde_json::Value::from(ext.clone()))],
+                            optional_key = perf_key_worker.as_deref(),
+                            seq = perf_seq,
+                            {
+                                "format": ext.clone(),
+                            },
                         );
                     }
                     // UI が「読込中...」のまま固まらないよう、失敗を明示的に通知する
@@ -92901,23 +92592,25 @@ impl App {
                     emit_exit("static_fail");
                 }
                 Err(CanonicalDecodeError::Raw(e)) => {
-                    crate::logger::log(format!("  fs RAW load FAIL: {e}  {name}"));
+                    crate::log!("  fs RAW load FAIL: {e}  {name}");
                     let _ = tx.send(FsLoadResult::Failed);
                     emit_exit("raw_fail");
                 }
                 Err(CanonicalDecodeError::RawRuntimeUnavailable) => {
-                    crate::logger::log(format!("  fs RAW executor unavailable  {name}"));
+                    crate::log!("  fs RAW executor unavailable  {name}");
                     let _ = tx.send(FsLoadResult::Failed);
                     emit_exit("raw_executor_unavailable");
                 }
                 Err(CanonicalDecodeError::Cancelled(stage)) => {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "decode_cancel",
-                            perf_key_worker.as_deref(),
-                            perf_seq,
-                            &[("stage", serde_json::Value::from(format!("{stage:?}")))],
+                            optional_key = perf_key_worker.as_deref(),
+                            seq = perf_seq,
+                            {
+                                "stage": stage,
+                            },
                         );
                     }
                     emit_exit("decode_cancelled");
@@ -93337,10 +93030,10 @@ impl App {
         // Reuse the existing source-keyed metadata owner before checking integer render sizing.
         self.adopt_retained_pdf_page_metadata(idx);
         if self.has_retained_pdf_final_ai_for_current_params(idx) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page final-ai available idx={idx} target_px={target_px} \
                  reason=request_pdf_rerender_skip_pdf_render"
-            ));
+            );
             return;
         }
 
@@ -93450,18 +93143,15 @@ impl App {
                 crate::pdf_loader::JobPriority::Normal
             };
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "pdf",
                     "rerender_request",
-                    perf_key.as_deref(),
-                    perf_seq,
-                    &[
-                        ("target_px", serde_json::Value::from(target_px)),
-                        (
-                            "priority",
-                            serde_json::Value::from(format!("{job_priority:?}")),
-                        ),
-                    ],
+                    optional_key = perf_key.as_deref(),
+                    seq = perf_seq,
+                    {
+                        "target_px": target_px,
+                        "priority": job_priority,
+                    },
                 );
             }
             match crate::pdf_loader::render_page(
@@ -93486,24 +93176,24 @@ impl App {
                         return;
                     }
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "pdf",
                             "rerender_done",
-                            perf_key.as_deref(),
-                            perf_seq,
-                            &[
-                                ("target_px", serde_json::Value::from(target_px)),
-                                ("w", serde_json::Value::from(img.width())),
-                                ("h", serde_json::Value::from(img.height())),
-                            ],
+                            optional_key = perf_key.as_deref(),
+                            seq = perf_seq,
+                            {
+                                "target_px": target_px,
+                                "w": img.width(),
+                                "h": img.height(),
+                            },
                         );
                     }
-                    crate::logger::log(format!(
+                    crate::log!(
                         "  pdf rerender done: page={} target_px={target_px} {}x{}",
                         page_num + 1,
                         img.width(),
                         img.height()
-                    ));
+                    );
                     // PDF 再レンダ結果は request_pdf_rerender が 8192 に clamp してから
                     // 投げているので `clamp_dynamic_for_gpu` は実質 no-op だが、不変条件
                     // (fs_cache.pixels ≤ MAX_TEXTURE_DIM) を型レベルで保つため通す。
@@ -93518,7 +93208,7 @@ impl App {
                     });
                 }
                 Err(e) => {
-                    crate::logger::log(format!("  pdf rerender FAIL: {e}"));
+                    crate::log!("  pdf rerender FAIL: {e}");
                     if !cancel.load(Ordering::Relaxed) {
                         let _ = fs_tx.send(FsLoadResult::Failed);
                     }
@@ -93569,9 +93259,9 @@ impl App {
         let target_px = identity.target_px;
         if !already_reported {
             pdf_rerender_failures.push(identity);
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Rerender failed idx={idx} target_px={target_px}; retaining current raster"
-            ));
+            );
             self.show_feedback_warning(
                 "PDFの再描画に失敗しました。現在の画像を表示します".to_owned(),
             );
@@ -93723,7 +93413,7 @@ impl App {
         // まだキャッシュにも pending にもない先読み対象を読み込み開始
         for idx in prefetch_targets {
             if self.fs_display_page_load_state(idx).needs_load_request() {
-                crate::logger::log(format!("  prefetch start idx={idx}"));
+                crate::log!("  prefetch start idx={idx}");
                 self.ensure_fs_display_page_load(idx);
             }
         }
@@ -93973,10 +93663,9 @@ impl App {
         } else {
             self.clear_pending_main_foreground_reclaim();
             if native_video_was_active {
-                crate::logger::log(
+                crate::log!(
                     "[native-video] foreground_unknown_or_foreign at close_fullscreen, \
                      skip reclaim"
-                        .to_string(),
                 );
             }
         }
@@ -94037,7 +93726,7 @@ impl App {
                 self.detached_viewer_folder_nav_reuse_window_once =
                     detached_viewer_window_id.is_some();
                 self.clear_pending_main_foreground_reclaim();
-                crate::logger::log(format!(
+                crate::log!(
                     "[detached-viewer] preserve viewport for folder-nav reopen: selected={:?} \
                      generation={} window_id={:?} reuse_once={} host={}",
                     self.selected,
@@ -94045,7 +93734,7 @@ impl App {
                     self.detached_viewer_window_id(),
                     self.detached_viewer_folder_nav_reuse_window_once,
                     self.detached_viewer_host_debug_state()
-                ));
+                );
                 return;
             }
         }
@@ -94474,16 +94163,15 @@ impl App {
             self.clear_bookmark_view_return_state();
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "close_fullscreen_begin",
-                None,
-                cf_seq,
-                &[
-                    ("was_open", serde_json::Value::from(cf_was_open)),
-                    ("fs_cache", serde_json::Value::from(cf_fs_cache)),
-                    ("ai_cache", serde_json::Value::from(cf_ai_cache)),
-                ],
+                seq = cf_seq,
+                {
+                    "was_open": cf_was_open,
+                    "fs_cache": cf_fs_cache,
+                    "ai_cache": cf_ai_cache,
+                },
             );
         }
         // フルスクリーン発起点の Ctrl+↑↓ DFS が走っていたら、ユーザーが
@@ -94784,29 +94472,23 @@ impl App {
         self.fs_margin_bbox_cache.clear();
         let fc_drop_ms = fc_drop_t0.elapsed().as_secs_f64() * 1000.0;
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "close_fullscreen_fs_cache_clear",
-                None,
-                cf_seq,
-                &[
-                    ("ms", serde_json::Value::from(fc_drop_ms)),
-                    ("entries", serde_json::Value::from(fc_drop_count as i64)),
-                    (
-                        "live_decoders",
-                        serde_json::Value::from(
-                            crate::video::decoder::LIVE_VIDEO_DECODE_THREADS.load(Ordering::Acquire)
+                seq = cf_seq,
+                {
+                    "ms": fc_drop_ms,
+                    "entries": fc_drop_count as i64,
+                    "live_decoders": crate::video::decoder::LIVE_VIDEO_DECODE_THREADS.load(Ordering::Acquire)
                                 as i64,
-                        ),
-                    ),
-                ],
+                },
             );
         }
         close_stage("fs_cache", &mut close_stages);
         if fc_drop_ms > 50.0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[close-fullscreen] fs_cache.clear took {fc_drop_ms:.1}ms entries={fc_drop_count}"
-            ));
+            );
         }
         // backlog はフォルダ外の画像 ColorImage を保持しているため、閉じたら破棄する。
         // 保持していると次フォルダで同 idx に違う画像が割当たって表示が化ける。
@@ -94824,20 +94506,16 @@ impl App {
             pending.cancel.store(true, Ordering::Relaxed);
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "nav",
                 "close_fullscreen_end",
-                None,
-                cf_seq,
-                &[
-                    (
-                        "ms",
-                        serde_json::Value::from(cf_t0.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    ("was_open", serde_json::Value::from(cf_was_open)),
-                    ("fs_cache", serde_json::Value::from(cf_fs_cache)),
-                    ("ai_cache", serde_json::Value::from(cf_ai_cache)),
-                ],
+                seq = cf_seq,
+                {
+                    "ms": cf_t0.elapsed().as_secs_f64() * 1000.0,
+                    "was_open": cf_was_open,
+                    "fs_cache": cf_fs_cache,
+                    "ai_cache": cf_ai_cache,
+                },
             );
         }
         close_stage("rest", &mut close_stages);
@@ -94850,9 +94528,9 @@ impl App {
                 .map(|(name, ms)| format!("{name}={ms:.1}ms"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            crate::logger::log(format!(
+            crate::log!(
                 "[close-fullscreen] blocked the ui thread for {close_total_ms:.1}ms ({breakdown})"
-            ));
+            );
         }
         self.restore_direct_media_reader_origin();
         if let Some(history) = rating_history {
@@ -95037,7 +94715,7 @@ impl App {
         let backend = new_backend_str
             .and_then(crate::ai::AiBackend::from_str)
             .unwrap_or_default();
-        crate::logger::log(format!("[AI] AI バックエンド変更: → {backend:?}"));
+        crate::log!("[AI] AI バックエンド変更: → {backend:?}");
         self.trt_worker_notice = None;
         self.ai_runtime_init
             .trt_worker_lifecycle()
@@ -95380,18 +95058,18 @@ impl App {
             let upload_ms = upload_t0.elapsed().as_secs_f64() * 1000.0;
             if crate::perf::is_enabled() {
                 let perf_key = self.perf_item_key(idx);
-                crate::perf::event(
+                crate::perf_event!(
                     "ai",
                     "job_ready",
-                    perf_key.as_deref(),
-                    self.input_seq,
-                    &[
-                        ("idx", serde_json::Value::from(idx)),
-                        ("bg", serde_json::Value::from(bg)),
-                        ("w", serde_json::Value::from(w)),
-                        ("h", serde_json::Value::from(h)),
-                        ("upload_ms", serde_json::Value::from(upload_ms)),
-                    ],
+                    optional_key = perf_key.as_deref(),
+                    seq = self.input_seq,
+                    {
+                        "idx": idx,
+                        "bg": bg,
+                        "w": w,
+                        "h": h,
+                        "upload_ms": upload_ms,
+                    },
                 );
             }
             self.adjustment_cache.remove(&idx);
@@ -95415,7 +95093,7 @@ impl App {
             );
             // 360 度パノラマビュー: AI 完了で cache 内容が変わったので世代 bump (§3.6.2.2)。
             self.bump_ai_generation(idx);
-            crate::logger::log(format!("[AI] Upscale complete for idx={idx} bg={bg}"));
+            crate::log!("[AI] Upscale complete for idx={idx} bg={bg}");
         }
 
         if repaint {
@@ -95506,10 +95184,11 @@ impl App {
                     if let Some((cancel, _)) = self.ai_upscale_pending.get(&k) {
                         if !cancel.load(Ordering::Relaxed) {
                             cancel.store(true, Ordering::Relaxed);
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "[AI] Cancelled prefetch {:?} to prioritize current {:?}",
-                                k, cur_key
-                            ));
+                                k,
+                                cur_key
+                            );
                         }
                     }
                 }
@@ -95658,36 +95337,31 @@ impl App {
                         });
                     }
                     Err(e) => {
-                        crate::logger::log(format!("[AI] Upscale failed for idx={idx}: {e}"));
+                        crate::log!("[AI] Upscale failed for idx={idx}: {e}");
                     }
                 }
             }
         });
 
         self.ai_upscale_pending.insert(cur_key, (cancel, rx));
-        crate::logger::log(format!(
+        crate::log!(
             "[AI] AI processing started for idx={current_idx} bg={bg} denoise={:?} upscale={:?}",
-            denoise_model, upscale_model
-        ));
+            denoise_model,
+            upscale_model
+        );
         if crate::perf::is_enabled() {
             let perf_key = self.perf_item_key(current_idx);
-            crate::perf::event(
+            crate::perf_event!(
                 "ai",
                 "job_start",
-                perf_key.as_deref(),
-                self.input_seq,
-                &[
-                    ("idx", serde_json::Value::from(current_idx)),
-                    ("bg", serde_json::Value::from(bg)),
-                    (
-                        "denoise",
-                        serde_json::Value::from(format!("{:?}", denoise_model)),
-                    ),
-                    (
-                        "upscale",
-                        serde_json::Value::from(format!("{:?}", upscale_model)),
-                    ),
-                ],
+                optional_key = perf_key.as_deref(),
+                seq = self.input_seq,
+                {
+                    "idx": current_idx,
+                    "bg": bg,
+                    "denoise": denoise_model.map(|kind| kind.as_str()),
+                    "upscale": upscale_model.map(|kind| kind.as_str()),
+                },
             );
         }
     }
@@ -96193,17 +95867,16 @@ impl App {
         let Some(reason) = admission.blocked_reason() else {
             return;
         };
-        crate::perf::event(
+        crate::perf_event!(
             "fs",
             "final_effect_prefetch_blocked",
-            None,
-            self.input_seq,
-            &[
-                ("idx", (idx as u64).into()),
-                ("reason", reason.into()),
-                ("loaded_texels", (loaded_texels as u64).into()),
-                ("low_watermark", (low_watermark as u64).into()),
-            ],
+            seq = self.input_seq,
+            {
+                "idx": (idx as u64),
+                "reason": reason,
+                "loaded_texels": (loaded_texels as u64),
+                "low_watermark": (low_watermark as u64),
+            },
         );
     }
 
@@ -97130,10 +96803,10 @@ impl App {
                 if let Err(error) = self.with_viewer_context(id, |app| {
                     apply(app);
                 }) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "edit_preview_clear_mount_failed context={id:?} residence={:?} error={error:?}",
                         self.viewer_context_residence(id),
-                    ));
+                    );
                 }
             }
         }
@@ -97492,7 +97165,7 @@ impl App {
             if crate::monitor::title_bar_on_some_monitor(x, y, w) {
                 self.settings.window_pos = Some([x, y]);
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[window] skipped saving off-screen main window position: ({:.1}, {:.1}) size={:.1}x{:.1}",
                     x,
                     y,
@@ -97501,7 +97174,7 @@ impl App {
                         rect.height(),
                         self.settings.ui_scale_factor,
                     )
-                ));
+                );
             }
         }
         if let Some(raw_size) = self.last_inner_size {
@@ -97524,24 +97197,26 @@ impl App {
             {
                 self.settings.window_size = Some(size);
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[window] skipped saving invalid main window size: {:.1}x{:.1}",
-                    size[0], size[1]
-                ));
+                    size[0],
+                    size[1]
+                );
             }
         }
         self.settings.window_maximized = self
             .startup_window_geometry
             .maximized_to_save(self.last_window_maximized);
         let (native_visible, native_zoomed, native_normal) = self.native_window_state_for_log();
-        crate::logger::log(format!(
-            "[window] save state: scope={scope:?} maximized={} tracked={} geometry={:?} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
+        crate::log!(
+            "[window] save state: scope={} maximized={} tracked={} geometry={} size={:?} pos={:?} native_visible={native_visible:?} native_zoomed={native_zoomed:?} native_normal={native_normal:?}",
+            scope.log_kind(),
             self.settings.window_maximized,
             self.last_window_maximized,
-            self.startup_window_geometry,
+            self.startup_window_geometry.log_kind(),
             self.settings.window_size,
             self.settings.window_pos,
-        ));
+        );
         self.prepare_page_edit_history_boundary();
         if scope.waits_for_sidecar_writer() {
             let commits = self.take_parked_page_edit_exit_commits();
@@ -98218,22 +97893,22 @@ impl App {
             match db.adopt_source_size(&key, settings, adopted) {
                 Ok(true) => {
                     self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, adopted));
-                    crate::logger::log(format!(
+                    crate::log!(
                         "export_crop: adopted legacy source size idx={idx} size={adopted_w}x{adopted_h}"
-                    ));
+                    );
                 }
                 Ok(false) => match db.get_checked(&key) {
                     Ok(Some(stored)) if stored.valid_source_size().is_some() => {
                         self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, stored));
                     }
                     Ok(_) => {}
-                    Err(err) => crate::logger::log(format!(
+                    Err(err) => crate::log!(
                         "export_crop: failed to read stored legacy source size idx={idx} error={err}"
-                    )),
+                    ),
                 },
-                Err(err) => crate::logger::log(format!(
+                Err(err) => crate::log!(
                     "export_crop: failed to adopt legacy source size idx={idx} error={err}"
-                )),
+                ),
             }
         }
         self.export_crop_page_settings.insert(idx, adopted);
@@ -98435,17 +98110,16 @@ impl App {
             if let Some(pending) = self.final_ai_pending.remove(&key) {
                 pending.cancel.store(true, Ordering::Relaxed);
                 cancelled += 1;
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI] Final AI pending cancelled by retained cache idx={} item={} \
-                     source={}x{} hash={} bg={} job_id={} reason={reason}",
+                     source={}x{} bg={} job_id={} reason={reason}",
                     key.edit_key.idx,
                     retained_key.item_key,
                     retained_key.edit_size[0],
                     retained_key.edit_size[1],
-                    retained_key.color_ai_hash,
                     retained_key.bg,
                     pending.job_id,
-                ));
+                );
             }
         }
         cancelled
@@ -98469,19 +98143,18 @@ impl App {
             let job_id = pending.job_id;
             let retained_key = retained_key.expect("checked retained_key.is_some()");
             self.retained_final_ai_orphans.insert(key, job_id);
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Final AI retained orphan idx={} item={} source={}x{} \
-                 hash={} bg={} job_id={} reason={reason} orphans={} max_orphans={}",
+                 bg={} job_id={} reason={reason} orphans={} max_orphans={}",
                 key.edit_key.idx,
                 retained_key.item_key,
                 retained_key.edit_size[0],
                 retained_key.edit_size[1],
-                key.color_ai_hash,
                 key.bg,
                 job_id,
                 self.retained_final_ai_orphans.len(),
                 MAX_RETAINED_FINAL_AI_ORPHAN_JOBS,
-            ));
+            );
             true
         } else {
             false
@@ -98967,7 +98640,7 @@ impl App {
                 let _ = tx.send(result);
             });
         if let Err(err) = spawn_result {
-            crate::logger::log(format!("local_adjust: render worker spawn failed: {err}"));
+            crate::log!("local_adjust: render worker spawn failed: {err}");
             return;
         }
 
@@ -99025,9 +98698,7 @@ impl App {
                 let _ = tx.send(result);
             });
         if let Err(err) = spawn_result {
-            crate::logger::log(format!(
-                "local_adjust: layer bypass preview worker spawn failed: {err}"
-            ));
+            crate::log!("local_adjust: layer bypass preview worker spawn failed: {err}");
             return;
         }
 
@@ -99077,9 +98748,7 @@ impl App {
                 let _ = tx.send(result);
             });
         if let Err(err) = spawn_result {
-            crate::logger::log(format!(
-                "local_adjust: prefix preview worker spawn failed: {err}"
-            ));
+            crate::log!("local_adjust: prefix preview worker spawn failed: {err}");
             return;
         }
 
@@ -99102,7 +98771,7 @@ impl App {
         for idx in disconnected {
             if let Some(pending) = self.local_adjust_pending.remove(&idx) {
                 if !pending.cancel.load(Ordering::Relaxed) {
-                    crate::logger::log(format!("edit_materialize: worker disconnected idx={idx}"));
+                    crate::log!("edit_materialize: worker disconnected idx={idx}");
                     self.show_feedback_error("画像素材の準備に失敗しました".to_owned());
                 }
             }
@@ -99204,9 +98873,7 @@ impl App {
             _ => None,
         };
         if let Some(error) = &display_edit_error {
-            crate::logger::log(format!(
-                "conceal display edit rejected: idx={idx} error={error}"
-            ));
+            crate::log!("conceal display edit rejected: idx={idx} error={error}");
             if matches!(
                 request.kind,
                 EditMaterializeKind::Conceal {
@@ -99230,7 +98897,7 @@ impl App {
                 request,
                 payload: EditMaterializePayload::LocalUnreadable { error },
             } => {
-                crate::logger::log(format!("local_adjust: unreadable idx={idx}: {error}"));
+                crate::log!("local_adjust: unreadable idx={idx}: {error}");
                 if let Some(key) = self.page_path_key(idx) {
                     self.local_adjust_load_states
                         .insert(key, LocalAdjustLoadState::Unreadable);
@@ -99389,9 +99056,9 @@ impl App {
                         request.input_seq,
                         upload_t0,
                     );
-                    crate::logger::log(format!(
+                    crate::log!(
                         "conceal: worker ready idx={idx} source={source_kind} shapes={shape_count}"
-                    ));
+                    );
                     self.conceal_cache.insert(
                         idx,
                         ConcealCacheEntry {
@@ -99432,9 +99099,7 @@ impl App {
                             );
                         }
                     }
-                    crate::logger::log(format!(
-                        "conceal: worker found empty mask idx={idx} source={source_kind}"
-                    ));
+                    crate::log!("conceal: worker found empty mask idx={idx} source={source_kind}");
                     self.edit_result_cache.insert(
                         key,
                         EditResultEntry {
@@ -99489,9 +99154,7 @@ impl App {
                     // A switch can join an existing display worker. Retire that failed
                     // display too, while leaving the current tool and its draft untouched.
                     if !purpose.entry_mask() {
-                        crate::logger::log(format!(
-                            "conceal display unreadable: idx={idx} error={error}"
-                        ));
+                        crate::log!("conceal display unreadable: idx={idx} error={error}");
                         self.conceal_pages.remove(&idx);
                         self.edit_result_cache.insert(
                             key,
@@ -99516,9 +99179,7 @@ impl App {
                 display_applied
             }
             EditMaterializeResult::Failed { error, .. } => {
-                crate::logger::log(format!(
-                    "edit_materialize: worker failed idx={idx} error={error}"
-                ));
+                crate::log!("edit_materialize: worker failed idx={idx} error={error}");
                 self.show_feedback_error("画像素材の準備に失敗しました".to_owned());
                 false
             }
@@ -99604,10 +99265,10 @@ impl App {
             Ok(LocalAdjustRenderResult::Failed { key, error }) => {
                 self.local_adjust_layer_bypass_pending = None;
                 if key == self.current_local_adjust_key(key.idx) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "local_adjust: layer bypass preview failed idx={} error={error}",
                         key.idx
-                    ));
+                    );
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {
@@ -99686,10 +99347,10 @@ impl App {
             Ok(LocalAdjustRenderResult::Failed { key, error }) => {
                 self.local_adjust_prefix_preview_pending = None;
                 if key == self.current_local_adjust_key(key.idx) {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "local_adjust: prefix preview failed idx={} error={error}",
                         key.idx
-                    ));
+                    );
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {
@@ -100310,7 +99971,7 @@ impl App {
                 let _ = tx.send(result);
             });
         if let Err(err) = spawn_result {
-            crate::logger::log(format!("conceal: materialize worker spawn failed: {err}"));
+            crate::log!("conceal: materialize worker spawn failed: {err}");
             return;
         }
         self.local_adjust_pending.insert(
@@ -100970,7 +100631,7 @@ impl App {
             return false;
         };
         if self.retained_pdf_final_ai_matches_current(idx).is_some() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page keep final-ai idx={idx} item={} raster={}x{} \
                  source={}x{} reason=raster_store_after_matching_final_ai",
                 key.item_key,
@@ -100978,7 +100639,7 @@ impl App {
                 pixels.resolution()[1],
                 source_dims[0],
                 source_dims[1],
-            ));
+            );
             return true;
         }
         let bytes = Self::retained_pdf_page_image_bytes(&pixels);
@@ -100987,7 +100648,7 @@ impl App {
             return false;
         }
         if bytes > max_bytes {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page skip idx={idx} item={} kind=raster raster={}x{} \
                  source={}x{} bytes={bytes} max_bytes={max_bytes} reason=too_large",
                 key.item_key,
@@ -100995,7 +100656,7 @@ impl App {
                 pixels.resolution()[1],
                 source_dims[0],
                 source_dims[1],
-            ));
+            );
             return false;
         }
 
@@ -101034,7 +100695,7 @@ impl App {
             .is_some();
         self.prune_retained_cross_session_cache_to_budget(max_entries, max_bytes);
         if self.retained_pdf_page_cache.contains_key(&key_log) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page store idx={idx} item={} kind=raster long={} raster={}x{} \
                  source={}x{} bytes={bytes} entries={} total_bytes={} \
                  max_entries={max_entries} max_bytes={max_bytes} replaced={replaced} \
@@ -101047,7 +100708,7 @@ impl App {
                 source_dims[1],
                 self.retained_pdf_page_cache.len(),
                 self.retained_pdf_page_cache_bytes(),
-            ));
+            );
             true
         } else {
             false
@@ -101168,7 +100829,7 @@ impl App {
             };
             (Arc::clone(pixels), entry.bytes)
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[PDF] Retained page hit idx={idx} item={} kind=raster target_px={target_px} \
              long={} raster={}x{} source={}x{} bytes={bytes} entries={} total_bytes={} \
              reason={reason}",
@@ -101180,7 +100841,7 @@ impl App {
             source_dims[1],
             self.retained_pdf_page_cache.len(),
             self.retained_pdf_page_cache_bytes(),
-        ));
+        );
         Some((pixels, source_dims))
     }
 
@@ -101220,20 +100881,19 @@ impl App {
                 pixels.resolution(),
             )
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[PDF] Retained page hit idx={idx} item={} kind=final_ai source={}x{} \
-             output={}x{} hash={} bg={} bytes={bytes} entries={} total_bytes={} \
+             output={}x{} bg={} bytes={bytes} entries={} total_bytes={} \
              reason={reason}",
             page_key.item_key,
             edit_size[0],
             edit_size[1],
             output_size[0],
             output_size[1],
-            final_key.color_ai_hash,
             final_key.bg,
             self.retained_pdf_page_cache.len(),
             self.retained_pdf_page_cache_bytes(),
-        ));
+        );
         Some((
             final_key,
             FinalAiEntry {
@@ -101275,19 +100935,17 @@ impl App {
             RetainedPdfPageCacheKind::Raster { .. } => return None,
         };
         if entry_edit_size != edit_size || color_ai_hash != key.color_ai_hash || bg != key.bg {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page miss idx={idx} item={} kind=final_ai source={}x{} \
-                 expected={}x{} hash={} expected_hash={} bg={} expected_bg={} reason={reason}/key_mismatch",
+                 expected={}x{} bg={} expected_bg={} reason={reason}/key_mismatch",
                 page_key.item_key,
                 entry_edit_size[0],
                 entry_edit_size[1],
                 edit_size[0],
                 edit_size[1],
-                color_ai_hash,
-                key.color_ai_hash,
                 bg,
                 key.bg,
-            ));
+            );
             return None;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
@@ -101312,19 +100970,18 @@ impl App {
                 entry.bytes,
             )
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[PDF] Retained page hit idx={idx} item={} kind=final_ai source={}x{} \
-             output={}x{} hash={} bg={} bytes={bytes} entries={} total_bytes={} reason={reason}",
+             output={}x{} bg={} bytes={bytes} entries={} total_bytes={} reason={reason}",
             page_key.item_key,
             edit_size[0],
             edit_size[1],
             output_size[0],
             output_size[1],
-            key.color_ai_hash,
             key.bg,
             self.retained_pdf_page_cache.len(),
             self.retained_pdf_page_cache_bytes(),
-        ));
+        );
         Some(FinalAiEntry {
             sana_input,
             info,
@@ -101413,11 +101070,12 @@ impl App {
         if let Some(current) = self.retained_pdf_page_key_for(idx)
             && current != key
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page store landed after a move idx={idx} computed_for={} \
                  index_now_means={} - stored under computed_for",
-                key.item_key, current.item_key,
-            ));
+                key.item_key,
+                current.item_key,
+            );
         }
         let current_stamp = self.retained_source_stamp_for(idx);
         if self.metadata_cache_key(idx).as_ref() == Some(&retained_key.item_key)
@@ -101436,17 +101094,16 @@ impl App {
         };
         let bytes = Self::retained_pdf_page_image_bytes(&pixels);
         if bytes > max_bytes {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page skip idx={idx} item={} kind=final_ai source={}x{} \
-                 output={}x{} hash={} bg={} bytes={bytes} max_bytes={max_bytes} reason=too_large",
+                 output={}x{} bg={} bytes={bytes} max_bytes={max_bytes} reason=too_large",
                 key.item_key,
                 retained_key.edit_size[0],
                 retained_key.edit_size[1],
                 pixels.resolution()[0],
                 pixels.resolution()[1],
-                retained_key.color_ai_hash,
                 retained_key.bg,
-            ));
+            );
             return false;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
@@ -101499,9 +101156,9 @@ impl App {
             .is_some();
         self.prune_retained_cross_session_cache_to_budget(max_entries, max_bytes);
         if self.retained_pdf_page_cache.contains_key(&key_log) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page store idx={idx} item={} kind=final_ai source={}x{} \
-                 output={}x{} hash={} bg={} bytes={bytes} entries={} total_bytes={} \
+                 output={}x{} bg={} bytes={bytes} entries={} total_bytes={} \
                  max_entries={max_entries} max_bytes={max_bytes} replaced={replaced} \
                  replaced_kind={replaced_kind}",
                 key_log.item_key,
@@ -101509,11 +101166,10 @@ impl App {
                 retained_key.edit_size[1],
                 output_size[0],
                 output_size[1],
-                retained_key.color_ai_hash,
                 retained_key.bg,
                 self.retained_pdf_page_cache.len(),
                 self.retained_pdf_page_cache_bytes(),
-            ));
+            );
             true
         } else {
             false
@@ -101528,12 +101184,12 @@ impl App {
         reason: &str,
         miss_kind: &str,
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "[PDF] Retained page miss idx={idx} item={item_key} kind=raster target_px={target_px} \
              entries={} total_bytes={} reason={reason}/{miss_kind}",
             self.retained_pdf_page_cache.len(),
             self.retained_pdf_page_cache_bytes(),
-        ));
+        );
     }
 
     pub(crate) fn clear_retained_pdf_page_cache(&mut self, reason: &str) {
@@ -101541,10 +101197,10 @@ impl App {
         let total_bytes = self.retained_pdf_page_cache_bytes();
         self.retained_pdf_page_cache.clear();
         if entries > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page clear entries={entries} total_bytes={total_bytes} \
                  reason={reason}",
-            ));
+            );
         }
     }
 
@@ -101555,13 +101211,13 @@ impl App {
             .retain(|_, entry| !matches!(entry.kind, RetainedPdfPageCacheKind::FinalAi { .. }));
         let removed_entries = before_entries.saturating_sub(self.retained_pdf_page_cache.len());
         if removed_entries > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[PDF] Retained page clear-final-ai removed_entries={removed_entries} \
                  entries={} total_bytes={} removed_bytes={} reason={reason}",
                 self.retained_pdf_page_cache.len(),
                 self.retained_pdf_page_cache_bytes(),
                 before_bytes.saturating_sub(self.retained_pdf_page_cache_bytes()),
-            ));
+            );
         }
     }
 
@@ -101626,10 +101282,10 @@ impl App {
             None,
         );
         self.fs_early_dims.remove(&idx);
-        crate::logger::log(format!(
+        crate::log!(
             "[PDF] Retained page enqueue idx={idx} kind=raster backlog={} reason={reason}",
             self.fs_upload_backlog.len(),
-        ));
+        );
     }
 
     pub(crate) fn fs_upload_backlog_contains(&self, idx: usize) -> bool {
@@ -102112,30 +101768,17 @@ impl App {
 
     fn record_fullscreen_pdf_promotion(&self, attempt: FullscreenPdfPromotionAttempt) {
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "pdf",
                 "pool_promote_fullscreen",
-                None,
-                self.input_seq,
-                &[
-                    (
-                        "trigger",
-                        serde_json::Value::from(attempt.trigger.perf_label()),
-                    ),
-                    (
-                        "target_count",
-                        serde_json::Value::from(attempt.target_count),
-                    ),
-                    ("promoted", serde_json::Value::from(attempt.stats.promoted)),
-                    (
-                        "already_high",
-                        serde_json::Value::from(attempt.stats.already_high),
-                    ),
-                    (
-                        "not_found",
-                        serde_json::Value::from(attempt.stats.not_found_keys),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "trigger": attempt.trigger.perf_label(),
+                    "target_count": attempt.target_count,
+                    "promoted": attempt.stats.promoted,
+                    "already_high": attempt.stats.already_high,
+                    "not_found": attempt.stats.not_found_keys,
+                },
             );
         }
     }
@@ -102297,20 +101940,27 @@ impl App {
             return;
         }
         let entry_load_seq = self.fs_cache.get(&idx).map(FsCacheEntry::load_seq);
+        let key = self.perf_item_key(idx);
         let signature = format!(
             "idx={idx} state={state:?} entry_load_seq={entry_load_seq:?} \
              input_seq={} items_generation={} key={:?}",
-            self.input_seq,
-            self.items_generation,
-            self.perf_item_key(idx)
+            self.input_seq, self.items_generation, key
         );
         if self.fs_load_skip_signature.as_deref() == Some(signature.as_str()) {
             return;
         }
         self.fs_load_skip_signature = Some(signature.clone());
-        crate::logger::log(format!(
-            "[fs-load] page on screen considered already loaded, no load issued: {signature}"
-        ));
+        crate::log!(
+            "[fs-load] page on screen considered already loaded, no load issued: idx={idx} state={} entry_load_seq={entry_load_seq:?} input_seq={} items_generation={} key={:?}",
+            match state {
+                FsPageLoadState::DisplayReady(source) =>
+                    crate::safe_format!("DisplayReady({source:?})"),
+                other => crate::safe_format!("{other:?}"),
+            },
+            self.input_seq,
+            self.items_generation,
+            key
+        );
     }
 
     /// Cancel producers whose outputs cannot be admitted while a physical page-turn
@@ -102357,7 +102007,7 @@ impl App {
         // filed as a page it was never computed from. Refuse rather than guess; the sibling
         // overload, which carries its key from the request, is the one that keeps such results.
         if key.edit_key.item_id != self.item_id(idx) {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI skip idx={idx} source={}x{} output={}x{} \
                  bytes={} reason=index_no_longer_means_the_requested_page requested={} now={}",
                 edit_size[0],
@@ -102367,11 +102017,11 @@ impl App {
                 Self::retained_final_ai_image_bytes(&pixels),
                 key.edit_key.item_id,
                 self.item_id(idx),
-            ));
+            );
             return false;
         }
         let Some(retained_key) = self.retained_final_ai_key_for(idx, key, edit_size) else {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI skip idx={idx} source={}x{} output={}x{} \
                  bytes={} reason=no_item_key",
                 edit_size[0],
@@ -102379,7 +102029,7 @@ impl App {
                 pixels.resolution()[0],
                 pixels.resolution()[1],
                 Self::retained_final_ai_image_bytes(&pixels),
-            ));
+            );
             return false;
         };
         self.insert_retained_final_ai_with_key(
@@ -102465,7 +102115,7 @@ impl App {
             }
         }
         if retained_epoch != self.retained_final_ai_epoch {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI skip idx={idx} item={} source={}x{} output={}x{} \
                  bytes={} reason=stale_epoch result_epoch={} current_epoch={}",
                 retained_key.item_key,
@@ -102476,7 +102126,7 @@ impl App {
                 Self::retained_final_ai_image_bytes(&pixels),
                 retained_epoch,
                 self.retained_final_ai_epoch,
-            ));
+            );
             return false;
         }
         let current_stamp = self.retained_source_stamp_for(idx);
@@ -102515,7 +102165,7 @@ impl App {
             let cleared_bytes = self.retained_cross_session_cache_bytes();
             self.retained_final_ai_cache.clear();
             self.clear_retained_pdf_page_cache("retained_budget_disabled");
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI skip idx={idx} item={} source={}x{} \
                  output={}x{} bytes={} reason=disabled max_entries={} max_mib={} \
                  cleared_entries={cleared_entries} cleared_bytes={cleared_bytes}",
@@ -102527,12 +102177,12 @@ impl App {
                 Self::retained_final_ai_image_bytes(&pixels),
                 self.settings.retained_final_ai_cache_max_entries,
                 self.settings.retained_final_ai_cache_max_mib,
-            ));
+            );
             return false;
         };
         let bytes = Self::retained_final_ai_image_bytes(&pixels);
         if bytes > max_bytes {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI skip idx={idx} item={} source={}x{} output={}x{} \
                 bytes={bytes} max_bytes={max_bytes} reason=too_large",
                 retained_key.item_key,
@@ -102540,7 +102190,7 @@ impl App {
                 edit_size[1],
                 pixels.resolution()[0],
                 pixels.resolution()[1],
-            ));
+            );
             return false;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
@@ -102569,7 +102219,7 @@ impl App {
                 retained_source_stamp,
                 "retained_store",
             );
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI store idx={idx} item={} source={}x{} output={}x{} \
                  bytes={bytes} entries={} total_bytes={} max_entries={max_entries} \
                  max_bytes={max_bytes} replaced={replaced} cancelled_pending={cancelled_pending}",
@@ -102580,7 +102230,7 @@ impl App {
                 output_size[1],
                 self.retained_final_ai_cache.len(),
                 self.retained_final_ai_cache_bytes(),
-            ));
+            );
             true
         } else {
             false
@@ -102621,7 +102271,7 @@ impl App {
                 entry.pixels.resolution(),
             )
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[AI] Retained final AI hit idx={idx} item={} source={}x{} output={}x{} \
              bytes={bytes} entries={} total_bytes={}",
             retained_key.item_key,
@@ -102631,7 +102281,7 @@ impl App {
             output_size[1],
             self.retained_final_ai_cache.len(),
             self.retained_final_ai_cache_bytes(),
-        ));
+        );
         self.cancel_final_ai_pending_for_retained_key(
             &retained_key,
             self.retained_source_stamp_for(idx),
@@ -102656,29 +102306,27 @@ impl App {
         reason: &str,
     ) {
         let Some(retained_key) = self.retained_final_ai_key_for(idx, key, edit_size) else {
-            crate::logger::log(format!(
-                "[AI] Retained final AI miss idx={idx} source={}x{} hash={} bg={} \
+            crate::log!(
+                "[AI] Retained final AI miss idx={idx} source={}x{} bg={} \
                  entries={} total_bytes={} reason=no_item_key/{reason}",
                 edit_size[0],
                 edit_size[1],
-                key.color_ai_hash,
                 key.bg,
                 self.retained_final_ai_cache.len(),
                 self.retained_final_ai_cache_bytes(),
-            ));
+            );
             return;
         };
-        crate::logger::log(format!(
-            "[AI] Retained final AI miss idx={idx} item={} source={}x{} hash={} bg={} \
+        crate::log!(
+            "[AI] Retained final AI miss idx={idx} item={} source={}x{} bg={} \
              entries={} total_bytes={} reason={reason}",
             retained_key.item_key,
             edit_size[0],
             edit_size[1],
-            key.color_ai_hash,
             key.bg,
             self.retained_final_ai_cache.len(),
             self.retained_final_ai_cache_bytes(),
-        ));
+        );
     }
 
     fn has_retained_final_ai(&self, idx: usize, key: FinalAiKey, edit_size: [usize; 2]) -> bool {
@@ -102740,7 +102388,7 @@ impl App {
                     RetainedPdfPageCacheKind::Raster { .. } => "raster",
                     RetainedPdfPageCacheKind::FinalAi { .. } => "final_ai",
                 };
-                crate::logger::log(format!(
+                crate::log!(
                     "[PDF] Retained page evict item={} kind={} bytes={} entries={} total_bytes={} \
                      max_entries={max_entries} max_bytes={max_bytes} reason=budget",
                     oldest_key.item_key,
@@ -102748,7 +102396,7 @@ impl App {
                     removed.bytes,
                     self.retained_cross_session_cache_entries(),
                     total_bytes,
-                ));
+                );
             } else {
                 let Some((oldest_key, _)) = oldest_ai else {
                     break;
@@ -102757,7 +102405,7 @@ impl App {
                     break;
                 };
                 total_bytes = total_bytes.saturating_sub(removed.bytes);
-                crate::logger::log(format!(
+                crate::log!(
                     "[AI] Retained final AI evict item={} source={}x{} bytes={} \
                      entries={} total_bytes={} max_entries={max_entries} max_bytes={max_bytes} \
                      reason=budget",
@@ -102767,7 +102415,7 @@ impl App {
                     removed.bytes,
                     self.retained_cross_session_cache_entries(),
                     total_bytes,
-                ));
+                );
             }
         }
     }
@@ -102792,14 +102440,14 @@ impl App {
             if removed {
                 let before_bytes = self.retained_pdf_page_cache_bytes();
                 self.retained_pdf_page_cache.remove(&page_key);
-                crate::logger::log(format!(
+                crate::log!(
                     "[PDF] Retained page clear idx={idx} item={} kind=final_ai \
                      entries={} total_bytes={} removed_bytes={} reason=idx_final_pipeline_invalidation",
                     page_key.item_key,
                     self.retained_pdf_page_cache.len(),
                     self.retained_pdf_page_cache_bytes(),
                     before_bytes.saturating_sub(self.retained_pdf_page_cache_bytes()),
-                ));
+                );
             }
             return;
         }
@@ -102813,14 +102461,14 @@ impl App {
             .retain(|key, _| key.item_key != item_key);
         let removed_entries = before_entries.saturating_sub(self.retained_final_ai_cache.len());
         if removed_entries > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI clear idx={idx} item={item_key} \
                  removed_entries={removed_entries} entries={} total_bytes={} \
                  removed_bytes={} reason=idx_final_pipeline_invalidation",
                 self.retained_final_ai_cache.len(),
                 self.retained_final_ai_cache_bytes(),
                 before_bytes.saturating_sub(self.retained_final_ai_cache_bytes()),
-            ));
+            );
         }
     }
 
@@ -102831,10 +102479,10 @@ impl App {
         let total_bytes = self.retained_final_ai_cache_bytes();
         self.retained_final_ai_cache.clear();
         if entries > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[AI] Retained final AI clear entries={entries} total_bytes={total_bytes} \
                  reason={reason}",
-            ));
+            );
         }
     }
 
@@ -103137,7 +102785,7 @@ impl App {
         };
         if selection.preparing() {
             if let Err(message) = self.mangajanai_addon.request_scan() {
-                crate::logger::log(format!("[MangaJaNai addon] {message}"));
+                crate::log!("[MangaJaNai addon] {message}");
                 self.show_feedback_toast(message);
             }
             return true;
@@ -103247,10 +102895,13 @@ impl App {
                 _local_activity: self.local_ai_activity_lease(),
             });
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[AI] Final AI queued idx={idx} bg={} denoise={:?} upscale={:?} priority={:?} job_id={job_id}",
-            key.bg, denoise_model, upscale_model, priority
-        ));
+            key.bg,
+            denoise_model,
+            upscale_model,
+            priority
+        );
         true
     }
 
@@ -103378,10 +103029,10 @@ impl App {
                 self.final_composite_cache
                     .remove_with_drop_reason(&key, "worker_disconnected");
             } else {
-                crate::logger::log(format!(
+                crate::log!(
                     "[edit-prepare] worker disconnected idx={}",
                     key.edit_key.idx
-                ));
+                );
                 self.show_feedback_toast("編集画像の先読みを完了できませんでした".to_owned());
             }
         }
@@ -103682,93 +103333,54 @@ impl App {
                     self.cancel_comic_bake_for_idx(key.edit_key.idx);
                     self.invalidate_final_prepare_decision(ctx);
                     if (prepared || speculative) && crate::perf::is_enabled() {
-                        crate::perf::event(
-                            "fs",
-                            "final_prepare_registered",
-                            None,
-                            self.input_seq,
-                            &[
-                                (
-                                    "context",
-                                    self.projected_viewer_context_id().serial().into(),
-                                ),
-                                ("idx", key.edit_key.idx.into()),
-                                (
-                                    "demand_position",
-                                    demand_position
-                                        .map_or(
-                                            "unknown",
-                                            crate::ui_fullscreen::FinalUnitPosition::as_str,
-                                        )
-                                        .into(),
-                                ),
-                                (
-                                    "requested_position",
-                                    pending.gpu_diagnostics.requested_position().into(),
-                                ),
-                                ("request_id", pending.gpu_diagnostics.request_id().into()),
-                                ("params_hash", key.params_hash.into()),
-                                (
-                                    "renderer",
-                                    self.wgpu_render_state
-                                        .as_ref()
-                                        .map(|state| state.renderer.read().diag_id().into())
-                                        .unwrap_or(serde_json::Value::Null),
-                                ),
-                                ("items_generation", pending.items_generation.into()),
-                                ("source_generation", key.edit_key.source_gen.into()),
-                                ("speculative", speculative.into()),
-                                ("shared", shared_registration.into()),
-                                ("texture", format!("{:?}", texture.id()).into()),
-                                (
-                                    "options",
-                                    format!(
-                                        "{:?}",
-                                        if pending.nearest_sampler {
-                                            egui::TextureOptions::NEAREST
-                                        } else {
-                                            DISPLAY_IMAGE_TEXTURE_OPTIONS
-                                        }
-                                    )
-                                    .into(),
-                                ),
-                                (
-                                    "bytes",
-                                    crate::vram_budget::rgba8_texels_to_bytes(
-                                        crate::vram_budget::texture_size_texels(
-                                            texture.resolution(),
-                                            !pending.nearest_sampler
-                                                && DISPLAY_IMAGE_TEXTURE_OPTIONS
-                                                    .mipmap_mode
-                                                    .is_some(),
-                                        ),
-                                    )
-                                    .into(),
-                                ),
-                                (
-                                    "origin",
-                                    (if matches!(pending.origin, FinalEffectOrigin::LegacyPrefetch)
-                                    {
-                                        "legacy_prefetch"
-                                    } else if speculative {
-                                        "speculative"
-                                    } else {
-                                        "display_prepared"
-                                    })
-                                    .into(),
-                                ),
-                                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-                                (
-                                    "stage",
-                                    (if shared_registration {
-                                        "shared_handle"
-                                    } else {
-                                        "texture_delta_registered"
-                                    })
-                                    .into(),
-                                ),
-                            ],
-                        );
+                        {
+                            let fields = crate::perf_fields!(    "context": self.projected_viewer_context_id().serial(),
+                            "idx": key.edit_key.idx,
+                            "demand_position": demand_position
+                                                                .map_or(
+                                                                    "unknown",
+                                                                    crate::ui_fullscreen::FinalUnitPosition::as_str,
+                                                                ),
+                            "requested_position": pending.gpu_diagnostics.requested_position(),
+                            "request_id": pending.gpu_diagnostics.request_id(),
+                            "renderer": self.wgpu_render_state
+                                                                .as_ref().map(|state| state.renderer.read().diag_id()),
+                            "items_generation": pending.items_generation,
+                            "source_generation": key.edit_key.source_gen,
+                            "speculative": speculative,
+                            "shared": shared_registration,
+                            "texture": crate::log_words::texture_id(texture.id()),
+                            "options": if pending.nearest_sampler { "nearest" } else { "display" },
+                            "bytes": crate::vram_budget::rgba8_texels_to_bytes(
+                                                                crate::vram_budget::texture_size_texels(
+                                                                    texture.resolution(),
+                                                                    !pending.nearest_sampler
+                                                                        && DISPLAY_IMAGE_TEXTURE_OPTIONS
+                                                                            .mipmap_mode
+                                                                            .is_some(),
+                                                                ),
+                                                            ),
+                            "origin": (if matches!(pending.origin, FinalEffectOrigin::LegacyPrefetch)
+                                                            {
+                                                                "legacy_prefetch"
+                                                            } else if speculative {
+                                                                "speculative"
+                                                            } else {
+                                                                "display_prepared"
+                                                            }),
+                            "outer_frame": self.speculative_gpu_frame.frame,
+                            "stage": (if shared_registration {
+                                                                "shared_handle"
+                                                            } else {
+                                                                "texture_delta_registered"
+                                                            }));
+                            crate::perf_event!(
+                                "fs",
+                                "final_prepare_registered",
+                                seq = self.input_seq,
+                                fields
+                            )
+                        };
                     }
                     if crate::perf::is_enabled() {
                         let colorize_mode = match timing.colorize_mode {
@@ -103786,45 +103398,71 @@ impl App {
                             timing.tone_radius,
                             [width, height],
                         );
-                        let mut fields: Vec<(&'static str, serde_json::Value)> = vec![
-                            ("ms", (elapsed_ms + upload_ms).into()),
-                            ("worker_ms", elapsed_ms.into()),
-                            ("upload_ms", upload_ms.into()),
-                            ("clamp_ms", clamp_ms.into()),
-                            ("load_texture_ms", load_texture_ms.into()),
-                            ("adjust_ms", timing.adjust_ms.into()),
-                            ("sharpen_ms", timing.sharpen_ms.into()),
-                            ("colorize_check_ms", timing.colorize_check_ms.into()),
-                            ("colorize_apply_ms", timing.colorize_apply_ms.into()),
-                            ("creative_lut_ms", timing.creative_lut_ms.into()),
-                            ("post_filter_ms", timing.post_filter_ms.into()),
-                            ("colorize_applied", timing.colorize_applied.into()),
-                            ("colorize_mode", colorize_mode.into()),
-                            ("tone_method", tone_method.into()),
-                            ("tone_radius", f64::from(timing.tone_radius).into()),
+                        let mut fields: Vec<(&'static str, mimageviewer_safe_log::SafeValue)> = vec![
+                            ("ms", crate::perf_value!((elapsed_ms + upload_ms))),
+                            ("worker_ms", crate::perf_value!(elapsed_ms)),
+                            ("upload_ms", crate::perf_value!(upload_ms)),
+                            ("clamp_ms", crate::perf_value!(clamp_ms)),
+                            ("load_texture_ms", crate::perf_value!(load_texture_ms)),
+                            ("adjust_ms", crate::perf_value!(timing.adjust_ms)),
+                            ("sharpen_ms", crate::perf_value!(timing.sharpen_ms)),
+                            (
+                                "colorize_check_ms",
+                                crate::perf_value!(timing.colorize_check_ms),
+                            ),
+                            (
+                                "colorize_apply_ms",
+                                crate::perf_value!(timing.colorize_apply_ms),
+                            ),
+                            (
+                                "creative_lut_ms",
+                                crate::perf_value!(timing.creative_lut_ms),
+                            ),
+                            ("post_filter_ms", crate::perf_value!(timing.post_filter_ms)),
+                            (
+                                "colorize_applied",
+                                crate::perf_value!(timing.colorize_applied),
+                            ),
+                            ("colorize_mode", crate::perf_value!(colorize_mode)),
+                            ("tone_method", crate::perf_value!(tone_method)),
+                            (
+                                "tone_radius",
+                                crate::perf_value!(f64::from(timing.tone_radius)),
+                            ),
                             (
                                 "effective_tone_radius",
-                                f64::from(effective_tone_radius).into(),
+                                crate::perf_value!(f64::from(effective_tone_radius)),
                             ),
-                            ("prefetch", pending.origin.is_prefetch().into()),
-                            ("complete", pending.output_complete.into()),
-                            ("w", (width as u64).into()),
-                            ("h", (height as u64).into()),
-                            ("idx", (key.edit_key.idx as u64).into()),
-                            ("worker", true.into()),
+                            ("prefetch", crate::perf_value!(pending.origin.is_prefetch())),
+                            ("complete", crate::perf_value!(pending.output_complete)),
+                            ("w", crate::perf_value!((width as u64))),
+                            ("h", crate::perf_value!((height as u64))),
+                            ("idx", crate::perf_value!((key.edit_key.idx as u64))),
+                            ("worker", crate::perf_value!(true)),
                         ];
                         fields.extend([
                             (
                                 "colorize_context",
-                                format!("{:?}", self.projected_viewer_context_id()).into(),
+                                crate::perf_value!(self.projected_viewer_context_id().serial()),
                             ),
-                            ("items_generation", self.items_generation.into()),
-                            ("texture_id", format!("{:?}", texture.id()).into()),
+                            (
+                                "items_generation",
+                                crate::perf_value!(self.items_generation),
+                            ),
+                            (
+                                "texture_id",
+                                crate::perf_value!(crate::log_words::texture_id(texture.id())),
+                            ),
                         ]);
                         if let Some(stats) = timing.colorize_stats {
                             fields.extend(stats.perf_fields());
                         }
-                        crate::perf::event("fs", "final_effect_worker", None, 0, &fields);
+                        crate::perf_event!(
+                            "fs",
+                            "final_effect_worker",
+                            seq = 0,
+                            mimageviewer_safe_log::SafeFields::from_pairs(fields)
+                        );
                     }
                 }
                 FinalCompositeResult::Cancelled if pending.ai_colorize_finish.is_some() => {}
@@ -104044,18 +103682,19 @@ impl App {
                         elapsed_ms, pixels, ..
                     } = &result
                     {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "ai_colorize",
                             "finish",
-                            None,
-                            0,
-                            &sana_colorize::ai_colorize_finish_fields(
-                                worker_ai_colorize_priority.as_ref(),
-                                key.edit_key.idx,
-                                finish_display,
-                                *elapsed_ms,
-                                pixels.pixels().len(),
-                            ),
+                            seq = 0,
+                            mimageviewer_safe_log::SafeFields::from_pairs(
+                                sana_colorize::ai_colorize_finish_fields(
+                                    worker_ai_colorize_priority.as_ref(),
+                                    key.edit_key.idx,
+                                    finish_display,
+                                    *elapsed_ms,
+                                    pixels.pixels().len(),
+                                )
+                            )
                         );
                     }
                 }
@@ -104066,24 +103705,23 @@ impl App {
             Ok(_) => {
                 if let Some(recompute) = self.final_composite_cache.observe_spawn(key) {
                     if crate::perf::is_enabled() {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "final_effect_recompute",
-                            None,
-                            self.input_seq,
-                            &[
-                                ("idx", (key.edit_key.idx as u64).into()),
-                                ("age_ms", recompute.age_ms.into()),
-                                ("drop_reason", recompute.drop_reason.into()),
-                                ("window_count", (recompute.count_in_window as u64).into()),
-                                ("total_count", recompute.total_count.into()),
-                                ("prefetch", prefetch.into()),
-                            ],
+                            seq = self.input_seq,
+                            {
+                                "idx": (key.edit_key.idx as u64),
+                                "age_ms": recompute.age_ms,
+                                "drop_reason": recompute.drop_reason,
+                                "window_count": (recompute.count_in_window as u64),
+                                "total_count": recompute.total_count,
+                                "prefetch": prefetch,
+                            },
                         );
                     }
                     // 警告は perf-log 無効でも出す (通常起動での退行検知が F の主目的)。
                     if recompute.warn {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[final-effect] completed composite recomputation exceeded threshold \
                              idx={} window_count={} total_count={} age_ms={} drop_reason={}",
                             key.edit_key.idx,
@@ -104091,7 +103729,7 @@ impl App {
                             recompute.total_count,
                             recompute.age_ms,
                             recompute.drop_reason,
-                        ));
+                        );
                     }
                 }
                 self.final_effect_pending.insert(
@@ -104127,10 +103765,10 @@ impl App {
                 {
                     owner.record_page_complete("failed", Some("final_effect_worker_spawn_failed"));
                 }
-                crate::logger::log(format!(
+                crate::log!(
                     "[final-effect] worker spawn failed idx={} error={error}",
                     key.edit_key.idx
-                ));
+                );
                 self.final_composite_cache
                     .remove_with_drop_reason(&key, "worker_spawn_failed");
                 false
@@ -104254,36 +103892,32 @@ impl App {
                 ai_applied,
             },
         );
-        crate::logger::log(format!(
+        crate::log!(
             "[PDF] Retained page restored final composite idx={idx} reason={reason} \
              output={}x{} complete={complete}",
-            fc_w, fc_h,
-        ));
+            fc_w,
+            fc_h,
+        );
         if perf_on {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "final_composite_build",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        build_start
-                            .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
-                            .into(),
-                    ),
-                    ("edit_ms", 0.0.into()),
-                    ("adjust_ms", 0.0.into()),
-                    ("sharpen_ms", fc_sharpen_ms.into()),
-                    ("post_ms", fc_post_ms.into()),
-                    ("clamp_ms", fc_clamp_ms.into()),
-                    ("upload_ms", fc_upload_ms.into()),
-                    ("w", (fc_w as u64).into()),
-                    ("h", (fc_h as u64).into()),
-                    ("complete", complete.into()),
-                    ("idx", (idx as u64).into()),
-                    ("source", serde_json::Value::from("retained_pdf_final_ai")),
-                ],
+                seq = 0,
+                {
+                    "ms": build_start
+                            .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
+                    "edit_ms": 0.0,
+                    "adjust_ms": 0.0,
+                    "sharpen_ms": fc_sharpen_ms,
+                    "post_ms": fc_post_ms,
+                    "clamp_ms": fc_clamp_ms,
+                    "upload_ms": fc_upload_ms,
+                    "w": (fc_w as u64),
+                    "h": (fc_h as u64),
+                    "complete": complete,
+                    "idx": (idx as u64),
+                    "source": "retained_pdf_final_ai",
+                },
             );
         }
         Some(texture)
@@ -104611,29 +104245,24 @@ impl App {
             },
         );
         if perf_on {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "final_composite_build",
-                None,
-                0,
-                &[
-                    (
-                        "ms",
-                        fc_build_start
-                            .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
-                            .into(),
-                    ),
-                    ("edit_ms", fc_edit_ms.into()),
-                    ("adjust_ms", fc_adjust_ms.into()),
-                    ("sharpen_ms", fc_sharpen_ms.into()),
-                    ("post_ms", fc_post_ms.into()),
-                    ("clamp_ms", fc_clamp_ms.into()),
-                    ("upload_ms", fc_upload_ms.into()),
-                    ("w", (fc_w as u64).into()),
-                    ("h", (fc_h as u64).into()),
-                    ("complete", complete.into()),
-                    ("idx", (idx as u64).into()),
-                ],
+                seq = 0,
+                {
+                    "ms": fc_build_start
+                            .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
+                    "edit_ms": fc_edit_ms,
+                    "adjust_ms": fc_adjust_ms,
+                    "sharpen_ms": fc_sharpen_ms,
+                    "post_ms": fc_post_ms,
+                    "clamp_ms": fc_clamp_ms,
+                    "upload_ms": fc_upload_ms,
+                    "w": (fc_w as u64),
+                    "h": (fc_h as u64),
+                    "complete": complete,
+                    "idx": (idx as u64),
+                },
             );
         }
         Some(texture)
@@ -104988,7 +104617,7 @@ impl App {
     }
 
     pub(crate) fn warn_unreadable_saved_edit(&mut self, kind: &str, reset_kind: &str, error: &str) {
-        crate::logger::log(format!("saved edit unreadable: kind={kind} error={error}"));
+        crate::log!("saved edit unreadable: kind={kind} error={error}");
         self.show_feedback_warning(format!(
             "保存済みの{kind}を読み取れないため、編集を開始できません。作り直すときは、右クリックの「編集内容をリセット…」で{reset_kind}を消してください"
         ));
@@ -105129,7 +104758,7 @@ impl App {
         }
         self.comic_font_registry_loaded = true;
         let (assets, paths) = crate::font_assets::enumerate_comic_fonts();
-        crate::logger::log(format!("[comic] フォント列挙: {} 種", assets.len()));
+        crate::log!("[comic] フォント列挙: {} 種", assets.len());
         self.comic_available_fonts = assets;
         self.comic_font_paths = paths;
     }
@@ -105169,13 +104798,13 @@ impl App {
         self.editing_pack_about = None;
         // 各 worker は取得済みのパスと一回限りのセッションを使い切る。
         // 次の要求から更新したパスを使う。UI は推論用ロックに触れない。
-        crate::logger::log(format!(
+        crate::log!(
             "[editing pack] 被写体マットモデル: {}",
             self.subject_matte_path
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(未導入)".to_string())
-        ));
+                .map(|p| crate::safe_format!("{}", p.display()))
+                .unwrap_or_else(|| crate::safe_format!("(未導入)"))
+        );
     }
 
     /// バージョン情報ダイアログ用の追加パックライセンスサマリを遅延ロードする。
@@ -105391,9 +105020,8 @@ impl App {
             use std::sync::Once;
             static LOGGED: Once = Once::new();
             LOGGED.call_once(|| {
-                crate::logger::log(
+                crate::log!(
                     "[comic] demo overlay ENABLED (MIV_COMIC_DEMO); fullscreen bake path reached"
-                        .to_string(),
                 );
             });
         }
@@ -105761,7 +105389,7 @@ impl App {
         if disconnected {
             // ワーカースレッドが死んだ (通常は起きない)。キューをリセットして
             // 次回 enqueue 時に作り直し、stuck pending を一掃する。
-            crate::logger::log("[AI] final-ai worker disconnected; resetting queue".to_string());
+            crate::log!("[AI] final-ai worker disconnected; resetting queue");
             self.final_ai_pending.clear();
             self.retained_final_ai_orphans.clear();
             self.final_ai_result_backlog.clear();
@@ -105890,17 +105518,21 @@ impl App {
                         );
                         repaint = true;
                     } else if retained_stored {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] Final AI orphan result stored for retained cache only idx={} \
                              source={}x{} job_id={job_id}",
-                            key.edit_key.idx, source_size[0], source_size[1]
-                        ));
+                            key.edit_key.idx,
+                            source_size[0],
+                            source_size[1]
+                        );
                     } else {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] Final AI orphan result skipped for retained cache only idx={} \
                              source={}x{} job_id={job_id}",
-                            key.edit_key.idx, source_size[0], source_size[1]
-                        ));
+                            key.edit_key.idx,
+                            source_size[0],
+                            source_size[1]
+                        );
                     }
                 }
                 FinalAiResult::Cancelled { key, .. } => {
@@ -105918,16 +105550,16 @@ impl App {
                         if first_failure && let Some(request) = failure_feedback {
                             self.notify_final_ai_failure(key, job_id, request, &error);
                         }
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] Final AI failed idx={} job_id={job_id} error={error}",
                             key.edit_key.idx
-                        ));
+                        );
                         repaint = true;
                     } else {
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[AI] Final AI orphan failed idx={} job_id={job_id} error={error}",
                             key.edit_key.idx
-                        ));
+                        );
                     }
                 }
             }
@@ -106379,9 +106011,7 @@ impl App {
         if matches!(target_presentation, ViewerPresentation::DetachedWindow)
             && self.remote_session_blocks_local_control()
         {
-            crate::logger::log(
-                "remote_ipc: rejected detached presentation open outside Local phase",
-            );
+            crate::log!("remote_ipc: rejected detached presentation open outside Local phase");
             return None;
         }
         let close_owner = self.projected_detached_close_owner(ViewerCloseCause::DetachedToggle);
@@ -106428,7 +106058,7 @@ impl App {
                 self.finish_detached_close_owner(owner, reason);
             }
         }
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "apply_egui_viewer_presentation idx={idx:?} target={target_presentation:?} \
              reason={reason} fs_idx={:?} presentation={:?} session={:?} \
              window_id={:?} independent={} passive_windows={}",
@@ -106479,13 +106109,11 @@ impl App {
             return;
         }
         if self.remote_session_blocks_local_control() {
-            crate::logger::log(
-                "remote_ipc: rejected detached presentation open outside Local phase",
-            );
+            crate::log!("remote_ipc: rejected detached presentation open outside Local phase");
             return;
         }
         #[cfg(windows)]
-        self.log_detached_image_window_debug(format!(
+        self.log_detached_image_window_debug(crate::safe_format!(
             "toggle_detached_viewer_mode_begin enabled={} fs_idx={:?} presentation={:?} \
              active_context={} session={:?} window_id={:?} independent={} \
              passive_windows={} open_next_detached_once={} grid_intent={}",
@@ -106519,10 +106147,7 @@ impl App {
             // 設定だけ反転させる divergence を避け、swap 完了後の再操作に委ねる。
             // 通常 F12 / §1.7 メディア別窓の両入口はここへ合流する。
             // (review-v2.3.0 追補3: 角度B-1、案a)
-            crate::logger::log(
-                "[detached-viewer] ignore F12 toggle while owned source-swap is pending"
-                    .to_string(),
-            );
+            crate::log!("[detached-viewer] ignore F12 toggle while owned source-swap is pending");
             return;
         }
         #[cfg(windows)]
@@ -106594,7 +106219,7 @@ impl App {
         let mut depth_feedback = None;
         #[cfg(windows)]
         {
-            self.log_detached_image_window_debug(format!(
+            self.log_detached_image_window_debug(crate::safe_format!(
                 "toggle_detached_viewer_mode_flipped enabled={} fs_idx={:?} presentation={:?} \
                  active_context={} session={:?} window_id={:?} independent={} \
                  passive_windows={}",
@@ -107468,19 +107093,15 @@ impl App {
             .as_mut()
             .map(|db| db.apply_page_param_writes(&writes, true));
         if let Some(started) = db_started {
-            crate::perf::event(
+            crate::perf_event!(
                 "adjust",
                 "align_all_db",
-                None,
-                0,
-                &[
-                    ("operation", serde_json::json!(operation)),
-                    ("n", serde_json::json!(writes.len())),
-                    (
-                        "db_ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "operation": operation,
+                    "n": writes.len(),
+                    "db_ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
         let persisted = match attempt {
@@ -107509,9 +107130,7 @@ impl App {
                 EditStoreOutcome::Committed
             }
             Some(Err(error @ crate::adjustment_db::PageParamWriteError::Unreadable { .. })) => {
-                crate::logger::log(format!(
-                    "[adjust align-all] unreadable stored adjustment: {error}"
-                ));
+                crate::log!("[adjust align-all] unreadable stored adjustment: {error}");
                 self.show_feedback_warning(
                     "保存されている補正の一部を読めないため、実行しませんでした".to_string(),
                 );
@@ -107676,10 +107295,10 @@ impl App {
         }
         let effective_before = self.snapshot_standard_resource_params();
         let default_params_before = self.snapshot_inherited_default_params();
-        crate::logger::log(format!(
+        crate::log!(
             "[adjust scope] global <- {}",
             crate::adjustment::color_log_summary(&params),
-        ));
+        );
         self.settings.global_preset = params;
         self.settings.save();
         let ai_changed_indices = self.inherited_default_ai_changed_indices(&default_params_before);
@@ -107735,13 +107354,13 @@ impl App {
         let effective_before = self.snapshot_standard_resource_params();
         let default_params_before = self.snapshot_inherited_default_params();
         for (favorite_id, new_value) in changes {
-            crate::logger::log(match &new_value {
-                Some(p) => format!(
+            crate::logger::write(crate::__log_format!(match &new_value {
+                Some(p) => crate::safe_format!(
                     "[adjust scope] favorite {favorite_id} <- {}",
                     crate::adjustment::color_log_summary(p)
                 ),
-                None => format!("[adjust scope] favorite {favorite_id} cleared"),
-            });
+                None => crate::safe_format!("[adjust scope] favorite {favorite_id} cleared"),
+            }));
             // `favorite_params` 行の存在自体が「独自標準 ON」を表す。内容が無補正や
             // global と同一でも行を間引かず、明示的な OFF 操作 (`None`) だけで削除する。
             match &new_value {
@@ -107793,13 +107412,16 @@ impl App {
     }
 
     /// 起動時に `adjustment_db` からお気に入り標準を全件ロードし、
-    /// `settings.favorites` に存在しない orphan 行を掃除する。
-    /// main.rs の `App::default()` 直後で 1 回呼ばれる。
+    /// 設定を読み込めた起動時だけ `settings.favorites` に存在しない orphan 行を掃除する。
     pub(crate) fn hydrate_adjustment_favorite_params(&mut self) {
         let Some(db) = &self.adjustment_db else {
             return;
         };
         self.adjustment_favorite_params = db.load_all_favorite_params();
+        if self.settings_boot_problem_source.is_some() {
+            // 既定設定のお気に入り一覧からは、保存済み UUID の存否を判断できない。
+            return;
+        }
         let keep: std::collections::HashSet<uuid::Uuid> =
             self.settings.favorites.iter().map(|f| f.id).collect();
         if let Ok(removed) = db.prune_favorite_params(&keep) {
@@ -107810,12 +107432,15 @@ impl App {
         }
     }
 
-    /// 起動時にお気に入り表示状態を全件ロードし、削除済み UUID の行を掃除する。
+    /// 起動時にお気に入り表示状態を全件ロードし、設定を読み込めた時だけ削除済み UUID の行を掃除する。
     pub(crate) fn hydrate_favorite_view_states(&mut self) {
         let Some(db) = &self.adjustment_db else {
             return;
         };
         self.favorite_view_states = db.load_all_favorite_view_states();
+        if self.settings_boot_problem_source.is_some() {
+            return;
+        }
         let keep: std::collections::HashSet<uuid::Uuid> = self
             .settings
             .favorites
@@ -108165,9 +107790,7 @@ impl App {
                 state: state.clone(),
             };
             if let Err(error) = self.submit_favorite_view_store(command) {
-                crate::logger::log(format!(
-                    "favorite view state submit failed id={id}: {error}"
-                ));
+                crate::log!("favorite view state submit failed id={id}: {error}");
                 if retry {
                     self.favorite_view_writes
                         .note_at(id, state, std::time::Instant::now());
@@ -108201,9 +107824,7 @@ impl App {
                         .submit(command.clone())
                 })();
                 if let Err(error) = submit {
-                    crate::logger::log(format!(
-                        "favorite view sidecar-restore retry submit failed: {error}"
-                    ));
+                    crate::log!("favorite view sidecar-restore retry submit failed: {error}");
                     unsent.push(command);
                     unsent.extend(commands);
                     break;
@@ -108237,7 +107858,7 @@ impl App {
             let Err(error) = result else {
                 continue;
             };
-            crate::logger::log(format!("favorite view state store failed: {error}"));
+            crate::log!("favorite view state store failed: {error}");
             match command {
                 crate::favorite_view_state::FavoriteViewStoreCommand::Set { id, state } => {
                     // この Set より後に reset / clear / 新しい変更が入っていれば、古い
@@ -108279,9 +107900,9 @@ impl App {
         self.reconcile_favorite_view_for_current_context_at(std::time::Instant::now());
         for command in self.favorite_view_writes.take_all_deferred() {
             if let Err(error) = self.submit_favorite_view_store(command) {
-                crate::logger::log(format!(
+                crate::log!(
                     "favorite view sidecar-restore retry submit failed during exit: {error}"
-                ));
+                );
             }
         }
         let writes = self.favorite_view_writes.take_all();
@@ -108316,9 +107937,7 @@ impl App {
             if let Err(error) = self.submit_favorite_view_store(
                 crate::favorite_view_state::FavoriteViewStoreCommand::Remove { id: favorite_id },
             ) {
-                crate::logger::log(format!(
-                    "favorite view state remove submit failed id={favorite_id}: {error}"
-                ));
+                crate::log!("favorite view state remove submit failed id={favorite_id}: {error}");
                 self.show_feedback_warning(
                     "お気に入りの表示状態を保存データから削除できませんでした".to_owned(),
                 );
@@ -108355,7 +107974,7 @@ impl App {
         if let Err(error) = self
             .submit_favorite_view_store(crate::favorite_view_state::FavoriteViewStoreCommand::Clear)
         {
-            crate::logger::log(format!("favorite view state clear submit failed: {error}"));
+            crate::log!("favorite view state clear submit failed: {error}");
             self.show_feedback_warning(
                 "お気に入りの表示状態を保存データからクリアできませんでした".to_owned(),
             );
@@ -108379,12 +107998,12 @@ impl App {
         };
         let old_params = self.effective_params(idx).clone();
         let key_label = crate::adjustment::slot_key_label(slot_idx);
-        crate::logger::log(format!(
+        crate::log!(
             "[adjust slot] load slot={} idx={} {}",
             key_label,
             idx,
             crate::adjustment::color_log_summary(&slot.params),
-        ));
+        );
         self.set_page_params(idx, slot.params.clone());
         self.clear_caches_for_param_change(idx, &old_params, &slot.params);
         self.show_feedback_toast(format!("[スロット{}:{}]", key_label, slot.name));
@@ -108595,7 +108214,7 @@ impl App {
         }
         self.compare_view_mode = CompareViewMode::Off;
         if let Some(pair) = self.compare_preparation.prepared_pair() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[compare-memory] stage=pinned-hidden-retained target={}x{} current_input={}x{} pinned_input={}x{} output=pinned-texture cpu_total_bytes={} gpu_textures={} reuse=next-c",
                 pair.target_size[0],
                 pair.target_size[1],
@@ -108605,7 +108224,7 @@ impl App {
                 pair.pinned_input_size[1],
                 pair.allocated_cpu_bytes(),
                 pair.managed_gpu_texture_count(),
-            ));
+            );
         }
     }
 
@@ -108619,10 +108238,10 @@ impl App {
         self.compare_preparation.invalidate();
         self.clear_compare_gpu_pair();
         if released_cpu_bytes > 0 {
-            crate::logger::log(format!(
+            crate::log!(
                 "[compare-memory] stage=deactivate cpu_total_bytes=0 released_cpu_bytes={} gpu_total_bytes=0 release_order=before_next_prepare",
                 released_cpu_bytes,
-            ));
+            );
         }
     }
 
@@ -109028,28 +108647,21 @@ impl App {
         if let (Some(started), Some(texture_started), Some(apply_ms)) =
             (build_started, texture_started, apply_ms)
         {
-            crate::perf::event(
+            crate::perf_event!(
                 "thumb",
                 "adjustment_build",
-                None,
-                self.items_generation,
-                &[
-                    ("idx", serde_json::Value::from(idx)),
-                    ("origin", serde_json::Value::from(origin)),
-                    ("n", serde_json::Value::from(self.frame_counter)),
-                    ("width", serde_json::Value::from(image_size[0])),
-                    ("height", serde_json::Value::from(image_size[1])),
-                    ("edit_preview", serde_json::Value::from(from_edit_preview)),
-                    ("apply_ms", serde_json::Value::from(apply_ms)),
-                    (
-                        "texture_ms",
-                        serde_json::Value::from(texture_started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "total_ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = self.items_generation,
+                {
+                    "idx": idx,
+                    "origin": origin,
+                    "n": self.frame_counter,
+                    "width": image_size[0],
+                    "height": image_size[1],
+                    "edit_preview": from_edit_preview,
+                    "apply_ms": apply_ms,
+                    "texture_ms": texture_started.elapsed().as_secs_f64() * 1000.0,
+                    "total_ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
     }
@@ -109435,9 +109047,7 @@ impl App {
             ) {
                 Ok(i) => i,
                 Err(e) => {
-                    crate::logger::log(format!(
-                        "[Pano] high-res load FAIL {source_key_worker}: {e}"
-                    ));
+                    crate::log!("[Pano] high-res load FAIL {source_key_worker}: {e}");
                     return; // Drop guard が None を送る
                 }
             };
@@ -109490,14 +109100,13 @@ impl App {
             };
             if pending_entry.request_id != ready.request_id {
                 if ready.high_res.is_none() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[Pano] dropping stale high-res message for {} (msg req_id={}, \
-                         pending req_id={}, cache_key={:#018x})",
+                         pending req_id={})",
                         ready.source_key,
                         ready.request_id,
-                        pending_entry.request_id,
-                        ready.cache_key
-                    ));
+                        pending_entry.request_id
+                    );
                 }
                 continue;
             }
@@ -109520,11 +109129,11 @@ impl App {
                     ready.source_key.clone(),
                     crate::panorama::PanoramaQualityState::BaseOnly,
                 );
-                crate::logger::log(format!(
-                    "[Pano] high-res worker reported failure for {} (cache_key={:#018x}) — \
+                crate::log!(
+                    "[Pano] high-res worker reported failure for {} — \
                      state forced to BaseOnly",
-                    ready.source_key, ready.cache_key
-                ));
+                    ready.source_key
+                );
                 continue;
             };
             // stale check 2: cancel が立っているなら skip
@@ -109976,17 +109585,16 @@ impl App {
             // overlay が出来た瞬間は「完了状態」なので settle_since を落として平衡へ。
             refinement.settle_since = None;
         }
-        crate::logger::log(format!(
-            "[Pano] settle overlay uploaded {}x{} for key={} pose=({:.3},{:.3},{:.3},{}) viewport={:?}",
+        crate::log!(
+            "[Pano] settle overlay uploaded {}x{} for key={} pose=({:.3},{:.3},{:.3}) viewport={:?}",
             result.width,
             result.height,
             result.source_key,
             result.pose.yaw,
             result.pose.pitch,
             result.pose.fov_y,
-            result.pose.projection.label(),
             result.viewport_size,
-        ));
+        );
     }
 
     #[cfg(not(windows))]
@@ -110792,28 +110400,30 @@ impl App {
         let upload_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "pano",
                 "upload",
-                Some(&resolution.source_key),
-                self.input_seq,
-                &[
-                    ("w", serde_json::Value::from(w)),
-                    ("h", serde_json::Value::from(h)),
-                    (
-                        "source_kind",
-                        serde_json::Value::from(resolution.source_kind),
-                    ),
-                    ("convert_ms", serde_json::Value::from(convert_ms)),
-                    ("upload_ms", serde_json::Value::from(upload_ms)),
-                    ("total_ms", serde_json::Value::from(convert_ms + upload_ms)),
-                ],
+                optional_key = Some(&resolution.source_key),
+                seq = self.input_seq,
+                {
+                    "w": w,
+                    "h": h,
+                    "source_kind": resolution.source_kind,
+                    "convert_ms": convert_ms,
+                    "upload_ms": upload_ms,
+                    "total_ms": convert_ms + upload_ms,
+                },
             );
         }
-        crate::logger::log(format!(
-            "[Pano] uploaded {}x{} source_kind={} cache_key={:#018x} convert={:.1}ms upload={:.1}ms",
-            w, h, resolution.source_kind, resolution.cache_key, convert_ms, upload_ms
-        ));
+        crate::log!(
+            "[Pano] uploaded {}x{} source_kind={} source={} convert={:.1}ms upload={:.1}ms",
+            w,
+            h,
+            resolution.source_kind,
+            resolution.source_key,
+            convert_ms,
+            upload_ms
+        );
 
         self.pano_uploaded = Some(std::sync::Arc::new(uploaded));
     }
@@ -111006,18 +110616,18 @@ impl App {
         // `load_seq` を使うのは、decode 中に別操作が入っても
         // ready が load_begin と同じシーケンスに紐づくようにするため。
         if let Some(upload_ms) = upload_ms {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "ready",
-                perf_key_str.as_deref(),
-                load_seq,
-                &[
-                    ("idx", serde_json::Value::from(key)),
-                    ("upload_ms", serde_json::Value::from(upload_ms)),
-                    ("w", serde_json::Value::from(w)),
-                    ("h", serde_json::Value::from(h)),
-                    ("result_kind", serde_json::Value::from(result_kind)),
-                ],
+                optional_key = perf_key_str.as_deref(),
+                seq = load_seq,
+                {
+                    "idx": key,
+                    "upload_ms": upload_ms,
+                    "w": w,
+                    "h": h,
+                    "result_kind": result_kind,
+                },
             );
         }
         mark_poll_prefetch_perf(
@@ -111252,23 +110862,23 @@ impl App {
         if !count.is_power_of_two() {
             return;
         }
-        let detail = format!(
+        let detail = crate::__log_format!(crate::safe_format!(
             "[passthrough] no stand-in for the page: idx={idx} reason={} frames={count} items_generation={} key={:?}",
             reason.as_str(),
             self.items_generation,
             self.perf_item_key(idx),
-        );
-        crate::logger::log(detail);
-        crate::perf::event(
+        ));
+        crate::logger::write(detail);
+        crate::perf_event!(
             "fs",
             "passthrough_unavailable",
-            self.perf_item_key(idx).as_deref(),
-            self.input_seq,
-            &[
-                ("idx", serde_json::Value::from(idx)),
-                ("reason", serde_json::Value::from(reason.as_str())),
-                ("frames", serde_json::Value::from(count)),
-            ],
+            optional_key = self.perf_item_key(idx).as_deref(),
+            seq = self.input_seq,
+            {
+                "idx": idx,
+                "reason": reason.as_str(),
+                "frames": count,
+            },
         );
     }
 
@@ -111421,26 +111031,19 @@ impl App {
         if crate::perf::is_enabled()
             && let Some(t) = crate::colorize::take_mono_tone_axis_timing()
         {
-            crate::perf::event(
+            crate::perf_event!(
                 "fs",
                 "mono_tone_axis_split",
-                None,
-                self.input_seq,
-                &[
-                    ("sample_ms", serde_json::Value::from(t.sample_ms)),
-                    ("sample_cycles", serde_json::Value::from(t.sample_cycles)),
-                    ("compute_ms", serde_json::Value::from(t.compute_ms)),
-                    ("compute_cycles", serde_json::Value::from(t.compute_cycles)),
-                    ("residual_ms", serde_json::Value::from(t.residual_ms)),
-                    (
-                        "residual_cycles",
-                        serde_json::Value::from(t.residual_cycles),
-                    ),
-                    (
-                        "source_pixels",
-                        serde_json::Value::from(source_pixels.pixels().len()),
-                    ),
-                ],
+                seq = self.input_seq,
+                {
+                    "sample_ms": t.sample_ms,
+                    "sample_cycles": t.sample_cycles,
+                    "compute_ms": t.compute_ms,
+                    "compute_cycles": t.compute_cycles,
+                    "residual_ms": t.residual_ms,
+                    "residual_cycles": t.residual_cycles,
+                    "source_pixels": source_pixels.pixels().len(),
+                },
             );
         }
         let colorize_applicability = rendition.colorize_applicability;
@@ -111725,9 +111328,7 @@ impl App {
                 if matches!(purpose, FsLoadPurpose::Original { .. })
                     && !pending.ticket.cancel_token().load(Ordering::Relaxed)
                 {
-                    crate::logger::log(format!(
-                        "[fs] original material worker disconnected idx={key}"
-                    ));
+                    crate::log!("[fs] original material worker disconnected idx={key}");
                     self.fs_cache.insert(key, FsCacheEntry::Failed);
                     self.show_feedback_warning("元画像を読み込めませんでした".to_owned());
                 }
@@ -112088,43 +111689,39 @@ impl App {
                     );
                     if let Some(upload_ms) = upload_ms {
                         let mut fields = vec![
-                            ("idx", serde_json::Value::from(key)),
-                            ("upload_ms", serde_json::Value::from(upload_ms)),
+                            ("idx", crate::perf_value!(key)),
+                            ("upload_ms", crate::perf_value!(upload_ms)),
                             (
                                 "clone_ms",
-                                serde_json::Value::from(stats.clone.as_secs_f64() * 1000.0),
+                                crate::perf_value!(stats.clone.as_secs_f64() * 1000.0),
                             ),
                             (
                                 "load_texture_ms",
-                                serde_json::Value::from(stats.load_texture.as_secs_f64() * 1000.0),
+                                crate::perf_value!(stats.load_texture.as_secs_f64() * 1000.0),
                             ),
-                            ("frames", serde_json::Value::from(stats.frames)),
-                            ("w", serde_json::Value::from(stats.w)),
-                            ("h", serde_json::Value::from(stats.h)),
-                            ("bytes", serde_json::Value::from(stats.bytes)),
-                            ("result_kind", serde_json::Value::from("animated")),
+                            ("frames", crate::perf_value!(stats.frames)),
+                            ("w", crate::perf_value!(stats.w)),
+                            ("h", crate::perf_value!(stats.h)),
+                            ("bytes", crate::perf_value!(stats.bytes)),
+                            ("result_kind", crate::perf_value!("animated")),
                             (
                                 "promotion",
-                                serde_json::Value::from(
-                                    purpose.promotion_started_at_for(key).is_some(),
-                                ),
+                                crate::perf_value!(purpose.promotion_started_at_for(key).is_some()),
                             ),
                         ];
                         if let Some(started_at) = animation_expansion_started_at {
                             fields.push((
                                 "since_expansion_ms",
-                                serde_json::Value::from(
-                                    started_at.elapsed().as_secs_f64() * 1000.0,
-                                ),
+                                crate::perf_value!(started_at.elapsed().as_secs_f64() * 1000.0),
                             ));
                         }
                         // load_texture only registers with egui; egui-wgpu update_texture writes to the GPU in the next paint.
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "ready",
-                            perf_key_str.as_deref(),
-                            load_seq,
-                            &fields,
+                            optional_key = perf_key_str.as_deref(),
+                            seq = load_seq,
+                            mimageviewer_safe_log::SafeFields::from_pairs(fields)
                         );
                     }
                     let now = ctx.input(|i| i.time);
@@ -112187,21 +111784,21 @@ impl App {
                     let (full_w, full_h) = high_res.dims();
                     let source_pixels = (full_w as u64) * (full_h as u64);
                     if let Some(upload_ms) = upload_ms {
-                        crate::perf::event(
+                        crate::perf_event!(
                             "fs",
                             "ready",
-                            perf_key_str.as_deref(),
-                            load_seq,
-                            &[
-                                ("idx", serde_json::Value::from(key)),
-                                ("upload_ms", serde_json::Value::from(upload_ms)),
-                                ("w", serde_json::Value::from(w)),
-                                ("h", serde_json::Value::from(h)),
-                                ("result_kind", serde_json::Value::from("static_panorama")),
-                                ("full_w", serde_json::Value::from(full_w)),
-                                ("full_h", serde_json::Value::from(full_h)),
-                                ("source_pixels", serde_json::Value::from(source_pixels)),
-                            ],
+                            optional_key = perf_key_str.as_deref(),
+                            seq = load_seq,
+                            {
+                                "idx": key,
+                                "upload_ms": upload_ms,
+                                "w": w,
+                                "h": h,
+                                "result_kind": "static_panorama",
+                                "full_w": full_w,
+                                "full_h": full_h,
+                                "source_pixels": source_pixels,
+                            },
                         );
                     }
                     // pano_high_res_source / pano_quality_state を更新
@@ -112334,25 +111931,22 @@ impl App {
                         finished.push((idx, entry.load_seq(), frames, elapsed));
                     }
                     crate::fs_animation::AnimationStreamPoll::Failed => {
-                        crate::logger::log(format!("[fs] animation stream failed idx={idx}"));
+                        crate::log!("[fs] animation stream failed idx={idx}");
                     }
                     _ => {}
                 }
             }
             for (idx, load_seq, frames, elapsed) in finished {
-                crate::perf::event(
+                crate::perf_event!(
                     "fs",
                     "anim_complete",
-                    self.perf_item_key(idx).as_deref(),
-                    load_seq,
-                    &[
-                        ("idx", serde_json::Value::from(idx)),
-                        ("frames", serde_json::Value::from(frames)),
-                        (
-                            "since_head_ms",
-                            serde_json::Value::from(elapsed.as_secs_f64() * 1000.0),
-                        ),
-                    ],
+                    optional_key = self.perf_item_key(idx).as_deref(),
+                    seq = load_seq,
+                    {
+                        "idx": idx,
+                        "frames": frames,
+                        "since_head_ms": elapsed.as_secs_f64() * 1000.0,
+                    },
                 );
             }
         }
@@ -112557,15 +112151,14 @@ impl App {
             cache,
         );
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "video",
                 "resume_thumb_request",
-                None,
-                self.input_seq,
-                &[
-                    ("timestamp_ms", serde_json::Value::from(timestamp_ms)),
-                    ("path", serde_json::Value::from(path.display().to_string())),
-                ],
+                seq = self.input_seq,
+                {
+                    "timestamp_ms": timestamp_ms,
+                    "path": path.display().to_string(),
+                },
             );
         }
     }
@@ -112881,9 +112474,7 @@ impl App {
         };
         if self.video_continuous_last_eof == Some(eof_key) {
             self.video_continuous_last_eof = None;
-            crate::logger::log(format!(
-                "[media-nav] EOF dedup rolled back: reason={reason}"
-            ));
+            crate::log!("[media-nav] EOF dedup rolled back: reason={reason}");
         }
     }
 
@@ -112939,9 +112530,7 @@ impl App {
             return;
         };
         if self.media_navigation_pending_is_current(&pending) {
-            crate::logger::log(format!(
-                "[media-nav] terminal candidate resolution failed: reason={reason}"
-            ));
+            crate::log!("[media-nav] terminal candidate resolution failed: reason={reason}");
             self.finish_media_navigation_eof_failure(&pending.action);
         } else {
             self.rollback_media_navigation_eof_dedup(&pending.action, reason);
@@ -113005,9 +112594,7 @@ impl App {
             self.media_navigation_resolver = MediaNavigationResolver::spawn();
         }
         let Some(resolver) = self.media_navigation_resolver.as_mut() else {
-            crate::logger::log(format!(
-                "[media-nav] resolver thread spawn failed: source={source}"
-            ));
+            crate::log!("[media-nav] resolver thread spawn failed: source={source}");
             self.finish_media_navigation_eof_failure(&action);
             return;
         };
@@ -113026,27 +112613,23 @@ impl App {
             })
             .is_err()
         {
-            crate::logger::log(format!(
+            crate::log!(
                 "[media-nav] resolver request channel disconnected: request_id={request_id} source={source}"
-            ));
+            );
             self.media_navigation_resolver = None;
             self.finish_media_navigation_eof_failure(&action);
             return;
         }
         if crate::perf::is_enabled() {
-            crate::perf::event(
+            crate::perf_event!(
                 "media_nav",
                 "candidate_worker_start",
-                None,
-                input_seq,
-                &[
-                    ("source", serde_json::Value::from(source)),
-                    ("request_id", serde_json::Value::from(request_id as i64)),
-                    (
-                        "candidate_count",
-                        serde_json::Value::from(candidate_count as i64),
-                    ),
-                ],
+                seq = input_seq,
+                {
+                    "source": source,
+                    "request_id": request_id as i64,
+                    "candidate_count": candidate_count as i64,
+                },
             );
         }
         self.media_navigation_pending = Some(MediaNavigationPending {
@@ -113138,10 +112721,10 @@ impl App {
                 }
             };
             if !Self::media_navigation_response_is_latest(response.request_id, latest_request_id) {
-                crate::logger::log(format!(
+                crate::log!(
                     "[media-nav] stale resolver response discarded: response_id={} latest_id={latest_request_id}",
                     response.request_id
-                ));
+                );
                 continue;
             }
 
@@ -113157,20 +112740,21 @@ impl App {
                 self.fullscreen_idx,
             );
             if !is_current {
-                crate::logger::log(format!(
+                crate::log!(
                     "[media-nav] stale candidate result discarded: request_id={} source={}",
-                    pending.request_id, pending.source
-                ));
+                    pending.request_id,
+                    pending.source
+                );
                 self.rollback_media_navigation_eof_dedup(&pending.action, "stale_result");
                 return;
             }
             let result = response.result;
             for (idx, path) in &result.missing {
-                crate::logger::log(format!(
+                crate::log!(
                     "[media-nav] skipped missing real-file candidate: source={} idx={idx} path={}",
                     pending.source,
                     path.display()
-                ));
+                );
             }
             #[cfg(windows)]
             if matches!(pending.action, MediaNavigationAction::Manual { .. })
@@ -113184,32 +112768,19 @@ impl App {
                 return;
             }
             if crate::perf::is_enabled() {
-                crate::perf::event(
-                    "media_nav",
-                    "candidate_apply",
-                    None,
-                    pending.input_seq,
-                    &[
-                        ("source", serde_json::Value::from(pending.source)),
-                        (
-                            "request_id",
-                            serde_json::Value::from(pending.request_id as i64),
-                        ),
-                        (
-                            "target_idx",
-                            result
-                                .target_idx
-                                .map(|idx| serde_json::Value::from(idx as i64))
-                                .unwrap_or(serde_json::Value::Null),
-                        ),
-                        (
-                            "elapsed_ms",
-                            serde_json::Value::from(
-                                pending.started_at.elapsed().as_secs_f64() * 1000.0,
-                            ),
-                        ),
-                    ],
-                );
+                {
+                    let fields = crate::perf_fields!(    "source": pending.source,
+    "request_id": pending.request_id as i64,
+    "target_idx": result
+                                .target_idx.map(|idx| idx as i64),
+    "elapsed_ms": pending.started_at.elapsed().as_secs_f64() * 1000.0);
+                    crate::perf_event!(
+                        "media_nav",
+                        "candidate_apply",
+                        seq = pending.input_seq,
+                        fields
+                    )
+                };
             }
             if !self.media_navigation_action_can_apply(&pending.action) {
                 self.rollback_media_navigation_eof_dedup(&pending.action, "apply_rejected");
@@ -113669,10 +113240,10 @@ impl App {
         if !swap_started {
             // source-swap を開始できない稀ケース (native 出力が取れない等)。可視動画で開くと
             // フラッシュ / 前フレーム固着になるので、現在の音声モード動画を先頭へ戻して継続する。
-            crate::logger::log(format!(
+            crate::log!(
                 "[video-audio] continuous EOF fs_idx={fs_idx}: source-swap unavailable; \
                  restarting current in audio mode"
-            ));
+            );
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                 player.seek(
                     0.0,
@@ -114085,9 +113656,9 @@ impl App {
         }
         let cached = self.fs_cache.contains_key(&next_idx);
         if !cached && self.media_startup_load_pending() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[VST3 startup] defer parked media open idx={next_idx} until background load completes"
-            ));
+            );
             self.vst3_deferred_media_open =
                 Some(DeferredMediaOpen::new(next_idx, FsGridOpenIntent::None));
             return;
@@ -114128,11 +113699,11 @@ impl App {
         self.register_media_playback_origin(next_idx, origin);
         self.refresh_fullscreen_video_marker_cache(next_idx);
 
-        crate::logger::log(format!(
+        crate::log!(
             "[native-video] parked media advanced without open_fullscreen: target_idx={next_idx} origin={origin:?} \
              window_id={:?}",
             self.native_video_parked_live_input_window_id
-        ));
+        );
         ctx.request_repaint();
     }
 
@@ -114346,9 +113917,9 @@ impl App {
                 player.set_native_display_color_transform(native_display_color_transform.clone());
                 #[cfg(windows)]
                 if let Some(error) = player.take_native_display_color_failure() {
-                    crate::logger::log(format!(
+                    crate::log!(
                         "[native-video] display color transform failed: idx={idx} error={error}"
-                    ));
+                    );
                     native_display_color_failed = true;
                 }
                 #[cfg(windows)]
@@ -114860,10 +114431,10 @@ impl App {
             ));
         }
         self.open_collection_grid(id, None);
-        crate::logger::log(format!(
+        crate::log!(
             "[test-script] opened seeded Collection {}",
             crate::test_script::SEEDED_COLLECTION_SMOKE_ID
-        ));
+        );
         Ok(())
     }
 
@@ -114901,18 +114472,18 @@ impl App {
         if let Some(previous) = self.last_ui_frame_started.replace(now) {
             let gap_ms = now.saturating_duration_since(previous).as_secs_f64() * 1000.0;
             if gap_ms > 50.0 {
-                crate::logger::log(format!(
+                crate::log!(
                     "[ui-frame-gap] {gap_ms:.1}ms without a frame: fullscreen={:?} presentation={:?} detached={}",
                     self.fullscreen_idx,
                     self.viewer_presentation,
                     self.current_viewer_session_is_detached_or_switching(),
-                ));
+                );
             }
         }
         if now.saturating_duration_since(self.last_ui_heartbeat_log)
             >= std::time::Duration::from_secs(1)
         {
-            let heartbeat = format!(
+            let heartbeat = crate::safe_format!(
                 "[heartbeat] app_update fullscreen={:?} native_main_backdrop={} \
                  native_main_cloaked={} main_hwnd={:?}",
                 self.fullscreen_idx,
@@ -114939,7 +114510,7 @@ impl App {
                 self.main_hwnd
             );
             crate::record_ui_heartbeat_detail(heartbeat.clone());
-            crate::logger::log(heartbeat);
+            crate::logger::write(heartbeat);
             self.last_ui_heartbeat_log = now;
         }
         self.service_edit_completions(ctx, now);
@@ -115344,9 +114915,7 @@ impl App {
                             main_hwnd as u64,
                         ) {
                             self.in_window_resize_subclass_installed = true;
-                            crate::logger::log(
-                                "[native-video] in-window resize subclass installed".to_string(),
-                            );
+                            crate::log!("[native-video] in-window resize subclass installed");
                         }
                     }
                 }
@@ -115839,62 +115408,29 @@ impl App {
             } else {
                 "none"
             };
-            let reasons_json = serde_json::Value::from(
-                reasons
-                    .iter()
-                    .map(|s| serde_json::Value::from(*s))
-                    .collect::<Vec<_>>(),
+            let reasons_json = mimageviewer_safe_log::SafeValue::array(
+                reasons.iter().map(|reason| crate::perf_value!(reason)),
             );
-            // 「このフレームが何故走ったか」を egui の repaint_causes() から取得する。
-            // file:line:reason で出るので、tail_repaint=none で連続 60fps が続く真因
-            // (egui 内部 animation か、外部の request_repaint 呼び出しか) を特定できる。
             let causes = ctx.repaint_causes();
-            let causes_json = serde_json::Value::Array(
-                causes
-                    .iter()
-                    .map(|c| {
-                        serde_json::Value::String(format!("{}:{} {}", c.file, c.line, c.reason))
-                    })
-                    .collect(),
-            );
-            crate::perf::event(
-                "ui",
-                "tail_repaint",
-                None,
-                self.input_seq,
-                &[
-                    ("action", serde_json::Value::from(action)),
-                    ("reasons", reasons_json),
-                    (
-                        "idle_upgrade_delay_ms",
-                        serde_json::Value::from(
-                            idle_upgrade_delay
-                                .map(|d| d.as_secs_f64() * 1000.0)
-                                .unwrap_or(0.0),
-                        ),
-                    ),
-                    (
-                        "is_minimized",
-                        serde_json::Value::from(
-                            ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
-                        ),
-                    ),
-                    (
-                        "window_visible",
-                        serde_json::Value::from(self.window_visible),
-                    ),
-                    (
-                        "fullscreen",
-                        serde_json::Value::from(self.fullscreen_idx.is_some()),
-                    ),
-                    (
-                        "fs_viewport_shown",
-                        serde_json::Value::from(self.fs_viewport_output.is_some()),
-                    ),
-                    ("n", serde_json::Value::from(self.frame_counter as i64)),
-                    ("prev_frame_causes", causes_json),
-                ],
-            );
+            let causes_json = mimageviewer_safe_log::SafeValue::array(causes.iter().map(|cause| {
+                let file = cause.file.rsplit(['/', '\\']).next().unwrap_or("");
+                crate::perf_value!(crate::safe_format!(
+                    "{file}:{} {}",
+                    cause.line,
+                    cause.reason
+                ))
+            }));
+            crate::perf_event!("ui", "tail_repaint", seq = self.input_seq, {
+                "action": action,
+                "reasons": reasons_json,
+                "idle_upgrade_delay_ms": idle_upgrade_delay.map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0),
+                "is_minimized": ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
+                "window_visible": self.window_visible,
+                "fullscreen": self.fullscreen_idx.is_some(),
+                "fs_viewport_shown": self.fs_viewport_output.is_some(),
+                "n": self.frame_counter as i64,
+                "prev_frame_causes": causes_json,
+            });
         }
 
         // フレーム計測: 8 ms (≈120 fps) 超えた場合のみログに出力
@@ -115904,7 +115440,7 @@ impl App {
                 .as_ref()
                 .map(|breakdown| format!("  pg_top={}", breakdown.dominant_summary()))
                 .unwrap_or_default();
-            crate::logger::log(format!(
+            crate::log!(
                 "  [SLOW FRAME] {:.1}ms  poll={:.1}ms keep={:.1}ms pre_grid={:.1}ms grid={:.1}ms  backlog={} requested={}{}",
                 frame_total.as_secs_f64() * 1000.0,
                 t_poll.as_secs_f64() * 1000.0,
@@ -115914,7 +115450,7 @@ impl App {
                 self.requested.images_len(),
                 self.requested.legacy_len(),
                 pre_grid_dominant,
-            ));
+            );
         }
         if let Some(pre_grid_perf) = pre_grid_perf.as_ref() {
             pre_grid_perf.emit(self.frame_counter);
@@ -115927,171 +115463,44 @@ impl App {
                     _ => None,
                 })
                 .unwrap_or(false);
-            crate::perf::event(
-                "ui",
-                "slow_frame_breakdown",
-                None,
-                0,
-                &[
-                    (
-                        "total_ms",
-                        serde_json::Value::from(frame_total.as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "poll_ms",
-                        serde_json::Value::from(t_poll.as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "keep_ms",
-                        serde_json::Value::from((t_keep - t_poll).as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "background_polls_ms",
-                        serde_json::Value::from(
-                            (t_background_polls - t_keep).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "fullscreen_work_ms",
-                        serde_json::Value::from(
-                            (t_fullscreen_work - t_background_polls).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "title_mods_ms",
-                        serde_json::Value::from(
-                            (t_title_mods - t_fullscreen_work).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "root_input_ms",
-                        serde_json::Value::from(
-                            (t_root_input - t_title_mods).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "fullscreen_viewport_ms",
-                        serde_json::Value::from(
-                            (t_fullscreen_viewport - t_root_input).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "keep_fullscreen_viewport_ms",
-                        serde_json::Value::from(
-                            (t_keep_fullscreen_viewport - t_root_input).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "render_fullscreen_viewport_ms",
-                        serde_json::Value::from(
-                            (t_render_fullscreen_viewport - t_keep_fullscreen_viewport)
+            {
+                let fields = crate::perf_fields!(    "total_ms": frame_total.as_secs_f64() * 1000.0,
+    "poll_ms": t_poll.as_secs_f64() * 1000.0,
+    "keep_ms": (t_keep - t_poll).as_secs_f64() * 1000.0,
+    "background_polls_ms": (t_background_polls - t_keep).as_secs_f64() * 1000.0,
+    "fullscreen_work_ms": (t_fullscreen_work - t_background_polls).as_secs_f64() * 1000.0,
+    "title_mods_ms": (t_title_mods - t_fullscreen_work).as_secs_f64() * 1000.0,
+    "root_input_ms": (t_root_input - t_title_mods).as_secs_f64() * 1000.0,
+    "fullscreen_viewport_ms": (t_fullscreen_viewport - t_root_input).as_secs_f64() * 1000.0,
+    "keep_fullscreen_viewport_ms": (t_keep_fullscreen_viewport - t_root_input).as_secs_f64() * 1000.0,
+    "render_fullscreen_viewport_ms": (t_render_fullscreen_viewport - t_keep_fullscreen_viewport)
                                 .as_secs_f64()
                                 * 1000.0,
-                        ),
-                    ),
-                    (
-                        "main_fs_viewport_ms",
-                        serde_json::Value::from(
-                            (t_main_fs_viewport - t_keep_fullscreen_viewport).as_secs_f64()
+    "main_fs_viewport_ms": (t_main_fs_viewport - t_keep_fullscreen_viewport).as_secs_f64()
                                 * 1000.0,
-                        ),
-                    ),
-                    (
-                        "detached_image_windows_ms",
-                        serde_json::Value::from(
-                            (t_detached_image_windows - t_main_fs_viewport).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "detached_backstop_ms",
-                        serde_json::Value::from(
-                            (t_detached_backstop - t_detached_image_windows).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "ensure_native_video_front_ms",
-                        serde_json::Value::from(
-                            (t_fullscreen_viewport - t_render_fullscreen_viewport).as_secs_f64()
+    "detached_image_windows_ms": (t_detached_image_windows - t_main_fs_viewport).as_secs_f64() * 1000.0,
+    "detached_backstop_ms": (t_detached_backstop - t_detached_image_windows).as_secs_f64() * 1000.0,
+    "ensure_native_video_front_ms": (t_fullscreen_viewport - t_render_fullscreen_viewport).as_secs_f64()
                                 * 1000.0,
-                        ),
-                    ),
-                    (
-                        "menus_dialogs_ms",
-                        serde_json::Value::from(
-                            (t_menus_dialogs - t_fullscreen_viewport).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "toolbar_input_ms",
-                        serde_json::Value::from(
-                            (t_toolbar_input - t_menus_dialogs).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "bars_ms",
-                        serde_json::Value::from(
-                            (t_pre_grid - t_toolbar_input).as_secs_f64() * 1000.0,
-                        ),
-                    ),
-                    (
-                        "grid_ms",
-                        serde_json::Value::from((t_grid - t_pre_grid).as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "post_grid_ms",
-                        serde_json::Value::from((frame_total - t_grid).as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "pre_grid_ms",
-                        serde_json::Value::from((t_pre_grid - t_keep).as_secs_f64() * 1000.0),
-                    ),
-                    (
-                        "texture_backlog",
-                        serde_json::Value::from(self.requested.images_len() as i64),
-                    ),
-                    (
-                        "requested",
-                        serde_json::Value::from(self.requested.legacy_len() as i64),
-                    ),
-                    (
-                        "fullscreen",
-                        serde_json::Value::from(self.fullscreen_idx.is_some()),
-                    ),
-                    ("video_playing", serde_json::Value::from(video_playing)),
-                    // 最小化中・ペンディング状態のスナップショット (2026-05-10、
-                    // 最小化中に App::update が止まらない問題の調査用)。
-                    (
-                        "is_minimized",
-                        serde_json::Value::from(
-                            ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
-                        ),
-                    ),
-                    (
-                        "window_visible",
-                        serde_json::Value::from(self.window_visible),
-                    ),
-                    (
-                        "folder_nav_pending",
-                        serde_json::Value::from(self.folder_nav_pending.is_some()),
-                    ),
-                    (
-                        "pdf_enumerate_pending",
-                        serde_json::Value::from(self.pdf_enumerate_pending.is_some()),
-                    ),
-                    (
-                        "zip_enumerate_pending",
-                        serde_json::Value::from(self.zip_enumerate_pending.is_some()),
-                    ),
-                    (
-                        "video_upscale_running",
-                        serde_json::Value::from(self.video_upscale_running.is_some()),
-                    ),
-                    (
-                        "fs_viewport_shown",
-                        serde_json::Value::from(self.fs_viewport_output.is_some()),
-                    ),
-                ],
-            );
+    "menus_dialogs_ms": (t_menus_dialogs - t_fullscreen_viewport).as_secs_f64() * 1000.0,
+    "toolbar_input_ms": (t_toolbar_input - t_menus_dialogs).as_secs_f64() * 1000.0,
+    "bars_ms": (t_pre_grid - t_toolbar_input).as_secs_f64() * 1000.0,
+    "grid_ms": (t_grid - t_pre_grid).as_secs_f64() * 1000.0,
+    "post_grid_ms": (frame_total - t_grid).as_secs_f64() * 1000.0,
+    "pre_grid_ms": (t_pre_grid - t_keep).as_secs_f64() * 1000.0,
+    "texture_backlog": self.requested.images_len() as i64,
+    "requested": self.requested.legacy_len() as i64,
+    "fullscreen": self.fullscreen_idx.is_some(),
+    "video_playing": video_playing,
+    "is_minimized": ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
+    "window_visible": self.window_visible,
+    "folder_nav_pending": self.folder_nav_pending.is_some(),
+    "pdf_enumerate_pending": self.pdf_enumerate_pending.is_some(),
+    "zip_enumerate_pending": self.zip_enumerate_pending.is_some(),
+    "video_upscale_running": self.video_upscale_running.is_some(),
+    "fs_viewport_shown": self.fs_viewport_output.is_some());
+                crate::perf_event!("ui", "slow_frame_breakdown", seq = 0, fields)
+            };
         }
 
         self.post_render_native_drag(ctx);
@@ -117555,11 +116964,11 @@ fn make_drive_list_pin_load_request_with_visibility(
         return None;
     }
     if !pin_source_compatible_with_container(ContainerKindForPin::Folder, source) {
-        crate::logger::log(format!(
+        crate::log!(
             "drive-list pin: incompatible source for {} (source={:?})",
             container_path.display(),
             source,
-        ));
+        );
         return None;
     }
     let base_key = crate::thumb_loader::folder_thumb_cache_key_for_path(
@@ -118949,7 +118358,7 @@ fn pinned_cache_key_with_auto_crop(
 /// `apply_folder_thumb_pin` 用の container kind discriminator。
 /// 互換性検査 (container と source の組合せが妥当か) に使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ContainerKindForPin {
+pub(crate) enum ContainerKindForPin {
     Folder,
     ZipFile,
     PdfFile,
@@ -119124,12 +118533,12 @@ fn apply_folder_thumb_pin(
     // container / source の不整合を弾く (Codex Phase B P2 指摘)。
     // UI 経由では発生しないが、DB 行汚染 / 将来のスキーマ変更で起き得る。
     if !pin_source_compatible_with_container(container_kind, source) {
-        crate::logger::log(format!(
+        crate::log!(
             "folder_thumb_pin: incompatible source for container {} (kind={:?}, source={:?}) — falling back",
             container.display(),
             container_kind,
             source,
-        ));
+        );
         return base_req;
     }
     // cascade 解決: Folder / ZipFile / PdfFile / ZipDir の pin 連鎖を leaf まで辿る。
@@ -119152,11 +118561,11 @@ fn apply_folder_thumb_pin(
         )
     };
     let Some(resolved) = resolved else {
-        crate::logger::log(format!(
+        crate::log!(
             "folder_thumb_pin: target unresolved for {} (source={:?}) — falling back to auto-select",
             container.display(),
             source,
-        ));
+        );
         return base_req;
     };
 
@@ -119196,7 +118605,7 @@ fn apply_folder_thumb_pin(
     // ネスト時の解決経路を確認するための診断ログ。Folder/ZipFile/PdfFile pin の挙動を
     // 切り分けやすくする。`mimageviewer.log` の grep `folder_thumb_pin: apply` で
     // すべての pin 適用箇所を一覧できる。
-    crate::logger::log(format!(
+    crate::log!(
         "folder_thumb_pin: apply container={} kind={:?} -> resolved={} \
          (kind={:?} mtime={} size={}) pinned_key=`{}`",
         container.display(),
@@ -119204,9 +118613,12 @@ fn apply_folder_thumb_pin(
         resolved.abs_path.display(),
         resolved.kind,
         resolved.mtime,
-        resolved.file_size,
+        u64::try_from(resolved.file_size).map_or(
+            mimageviewer_safe_log::RoundedBytes::unknown(),
+            mimageviewer_safe_log::RoundedBytes::new
+        ),
         pinned_key,
-    ));
+    );
 
     // Video pin は seed_folder_video_pin_thumbs が `pinned_key` で video_pins WebP を
     // catalog + cache_map に書き込んでいる前提。worker はそのまま cache_hit で
@@ -119226,10 +118638,10 @@ fn apply_folder_thumb_pin(
             .map(|pin| !pin.thumb_webp.is_empty())
             .unwrap_or(false);
         if !has_webp {
-            crate::logger::log(format!(
+            crate::log!(
                 "folder_thumb_pin: video pin has no WebP ({}) — falling back to base_req",
                 resolved.abs_path.display()
-            ));
+            );
             return base_req;
         }
         // ZipFile / PdfFile 親コンテナの場合は Video pin は組合せ不可
@@ -119309,10 +118721,10 @@ fn apply_folder_thumb_pin(
             let Some(path) =
                 folder_pin_load_path(&resolved.abs_path, converted_archive_cache_paths)
             else {
-                crate::logger::log(format!(
+                crate::log!(
                     "folder_thumb_pin: archive cache unavailable for {} — falling back to base_req",
                     resolved.abs_path.display()
-                ));
+                );
                 return base_req;
             };
             path
@@ -119600,10 +119012,10 @@ pub(crate) fn clamp_for_gpu(ci: &egui::ColorImage) -> std::borrow::Cow<'_, egui:
         new_h as u32,
         image::imageops::FilterType::Triangle,
     );
-    crate::logger::log(format!(
+    crate::log!(
         "  clamp_for_gpu (UI-thread fallback): {w}x{h} → {new_w}x{new_h} (limit {MAX_TEXTURE_DIM}) in {:.0}ms",
         t0.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
     std::borrow::Cow::Owned(dynamic_image_to_color_image(&resized))
 }
 
@@ -119635,10 +119047,10 @@ pub(crate) fn clamp_color_image_for_gpu(ci: egui::ColorImage) -> egui::ColorImag
         new_h,
         crate::fast_resize::Quality::Bilinear,
     );
-    crate::logger::log(format!(
+    crate::log!(
         "  clamp_color_image_for_gpu: {w}x{h} → {new_w}x{new_h} (limit {MAX_TEXTURE_DIM}) in {:.0}ms",
         t0.elapsed().as_secs_f64() * 1000.0
-    ));
+    );
     egui::ColorImage::from_rgba_premultiplied([new_w as usize, new_h as usize], resized.as_raw())
 }
 
@@ -119821,7 +119233,11 @@ fn prepare_legacy_ai_model<T>(
     match prepare(kind) {
         Some(Ok(model)) => Ok(Some(model)),
         Some(Err(error)) => {
-            crate::logger::log(format!("[AI] Model preparation failed {kind:?}: {error}"));
+            crate::log!(
+                "[AI] Model preparation failed {}: {}",
+                kind.as_str(),
+                error.log_detail()
+            );
             if crate::ai::failed_due_to_device_loss(&error) {
                 Err(error)
             } else {
@@ -119834,7 +119250,7 @@ fn prepare_legacy_ai_model<T>(
 
 /// Keep the original failure in the legacy worker's log before ending its channel.
 fn abort_after_denoise_failure(idx: usize, error: &crate::ai::AiError, has_upscale: bool) -> bool {
-    crate::logger::log(format!("[AI] Denoise failed for idx={idx}: {error}"));
+    crate::log!("[AI] Denoise failed for idx={idx}: {}", error.log_detail());
     !has_upscale || crate::ai::failed_due_to_device_loss(error)
 }
 
@@ -119868,7 +119284,14 @@ mod ai_1126_denoise_tests {
                 assert_eq!(returned.to_string(), detail);
                 assert_eq!(
                     logs,
-                    vec![format!("[AI] Model preparation failed {kind:?}: {detail}")]
+                    vec![
+                        crate::safe_format!(
+                            "[AI] Model preparation failed {}: {}",
+                            kind.as_str(),
+                            returned.log_detail()
+                        )
+                        .into_string()
+                    ]
                 );
             }
         }
@@ -120011,14 +119434,16 @@ mod ai_1126_denoise_tests {
             (AiError::SessionDiscardedAfterDeviceLoss, true, true),
             (AiError::Ort("ordinary denoise failure".into()), false, true),
         ] {
-            let detail = error.to_string();
             let (abort, logs) = crate::logger::capture_for_test(|| {
                 abort_after_denoise_failure(7, &error, has_upscale)
             });
             assert_eq!(abort, expected_abort);
             assert_eq!(
                 logs,
-                vec![format!("[AI] Denoise failed for idx=7: {detail}")]
+                vec![
+                    crate::safe_format!("[AI] Denoise failed for idx=7: {}", error.log_detail())
+                        .into_string()
+                ]
             );
         }
     }
@@ -120086,7 +119511,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
                 Err(crate::ai::final_pipeline::FinalAiExecutionError::Cancelled)
             }
             crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
-                crate::logger::log(format!("[AI] Final runtime initialization failed: {error}"));
+                crate::log!("[AI] Final runtime initialization failed: {error}");
                 Err(crate::ai::final_pipeline::FinalAiExecutionError::Failed(
                     crate::ai::failure::FinalAiFailure::model_unavailable(
                         "AI runtime initialization failed",

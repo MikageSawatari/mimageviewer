@@ -374,9 +374,8 @@ impl SessionStateMachine {
             RemoteControlPhase::Local => {}
         }
         if self.active.is_some() {
-            crate::logger::log(
+            crate::log!(
                 "remote_ipc: lifecycle invariant violation: local phase has active session payload"
-                    .to_owned(),
             );
             return session_closing_response();
         }
@@ -860,10 +859,11 @@ impl SessionStateMachine {
         match self.release(reason) {
             Ok(()) => true,
             Err(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: lifecycle invariant violation: transition={:?} phase={:?}",
-                    error.transition, error.phase
-                ));
+                    error.transition,
+                    error.phase
+                );
                 false
             }
         }
@@ -878,9 +878,8 @@ impl SessionStateMachine {
             active.cancel_streaming();
             self.last_owner = Some(active.client_id);
         } else {
-            crate::logger::log(
+            crate::log!(
                 "remote_ipc: lifecycle invariant violation: final drain has no active session payload"
-                    .to_owned(),
             );
         }
         self.last_release_reason = Some(reason);
@@ -1357,9 +1356,9 @@ impl RemoteAiExecutionBridge {
                 _activity: activity,
             }),
             crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
-                crate::logger::log(format!(
+                crate::log!(
                     "remote_ipc: shared AI runtime init failed; using diffusion fallback: {error}"
-                ));
+                );
                 None
             }
             crate::ai::runtime::AiRuntimeInitWait::Cancelled => None,
@@ -1815,14 +1814,14 @@ impl SessionHandle {
             self.notify_long_job_drain(reason);
         }
         if response.status == SessionStatus::Active {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: session_acquired connection_kind={peer_kind:?} peer={peer_name}"
-            ));
+            );
         } else if phase_changed {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: session_acquire_deferred status={:?} connection_kind={peer_kind:?} peer={peer_name}",
                 response.status
-            ));
+            );
         }
         self.notify_ui();
         response
@@ -1861,7 +1860,7 @@ impl SessionHandle {
             self.notify_long_job_drain(ReleaseReason::Logout);
             self.clear_video_stream(None);
             self.notify_phase_changed();
-            crate::logger::log("remote_ipc: session_drain_started reason=logout".to_owned());
+            crate::log!("remote_ipc: session_drain_started reason=logout");
             self.notify_ui();
         }
         response
@@ -1925,9 +1924,7 @@ impl SessionHandle {
             self.notify_long_job_drain(ReleaseReason::AcquireBarrierTimeout);
             self.clear_video_stream(None);
             self.notify_phase_changed();
-            crate::logger::log(
-                "remote_ipc: session_drain_started reason=acquire_barrier_timeout".to_owned(),
-            );
+            crate::log!("remote_ipc: session_drain_started reason=acquire_barrier_timeout");
             self.notify_ui();
         }
         changed
@@ -2095,7 +2092,7 @@ impl SessionHandle {
             self.notify_long_job_drain(ReleaseReason::Local);
             self.clear_video_stream(None); // drain starts before release
             self.notify_phase_changed();
-            crate::logger::log("remote_ipc: session_drain_started reason=local".to_owned());
+            crate::log!("remote_ipc: session_drain_started reason=local");
             self.notify_ui();
         }
     }
@@ -2571,10 +2568,10 @@ impl SessionHandle {
         let Some((reason, elapsed, app_done, operations, started, streaming)) = diagnostic else {
             return;
         };
-        crate::logger::log(format!(
+        crate::log!(
             "remote_ipc: session_drain_wait reason={reason:?} elapsed_ms={} app_drain_complete={app_done} operations={operations} started_operations={started} streaming_workers={streaming}",
             elapsed.as_millis(),
-        ));
+        );
     }
 
     fn expire(&self) -> Option<ReleaseReason> {
@@ -3029,7 +3026,7 @@ fn session_watchdog(handle: SessionHandle, stop: Arc<AtomicBool>) {
     let mut sleep_prevented = false;
     while !stop.load(Ordering::Acquire) {
         if let Some(reason) = handle.expire() {
-            crate::logger::log(format!(
+            crate::log!(
                 "remote_ipc: session_drain_started reason={}",
                 match reason {
                     ReleaseReason::LivenessTimeout => "liveness_timeout",
@@ -3040,7 +3037,7 @@ fn session_watchdog(handle: SessionHandle, stop: Arc<AtomicBool>) {
                     ReleaseReason::AcquireBarrierTimeout => "acquire_barrier_timeout",
                     ReleaseReason::Superseded => "superseded",
                 }
-            ));
+            );
             handle.notify_ui();
         }
         handle.log_observable_drain_wait();
@@ -3067,10 +3064,14 @@ fn set_sleep_prevention(active: bool) {
         ES_CONTINUOUS
     };
     let ok = unsafe { SetThreadExecutionState(flags) }.0 != 0;
-    crate::logger::log(format!(
+    crate::log!(
         "remote_ipc: sleep_prevention active={active} result={}",
-        if ok { "ok" } else { "error" }
-    ));
+        if ok {
+            crate::safe_format!("ok")
+        } else {
+            crate::safe_format!("error")
+        }
+    );
 }
 
 #[cfg(not(windows))]

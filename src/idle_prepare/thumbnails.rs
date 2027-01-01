@@ -207,9 +207,7 @@ impl Thumbnails {
     /// product never rebuilds a catalog, so stopping here would stop every run.
     fn bad_catalog(&mut self, folder: &Path, error: &rusqlite::Error) {
         if self.bad_catalogs.insert(root_key(folder)) && self.bad_catalogs.len() == 1 {
-            crate::logger::log(format!(
-                "idle_prepare: skipping unreadable catalog {folder:?}: {error}"
-            ));
+            crate::log!("idle_prepare: skipping unreadable catalog {folder:?}: {error}");
         }
     }
 
@@ -219,10 +217,10 @@ impl Thumbnails {
 
     fn log_bad_catalogs(&mut self) {
         if !self.bad_catalogs_reported && !self.bad_catalogs.is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "idle_prepare: skipped catalogs: {}",
                 self.bad_catalogs.len()
-            ));
+            );
             self.bad_catalogs_reported = true;
         }
     }

@@ -374,23 +374,19 @@ fn resolve_with_budget(
         result
     })();
     if let Err(reason) = &result {
-        crate::logger::log(format!("frame_jump: unresolved: {reason}"));
+        crate::log!("frame_jump: unresolved: {reason}");
     }
-    crate::perf::event(
+    crate::perf_event!(
         "video",
         "frame_jump",
-        None,
-        0,
-        &[
-            ("open_ms", open_ms.into()),
-            (
-                "count_ms",
-                (started.elapsed().as_secs_f64() * 1000.0).into(),
-            ),
-            ("bytes_read", bytes.into()),
-            ("packets", packets.into()),
-            ("resolved", result.is_ok().into()),
-        ],
+        seq = 0,
+        {
+            "open_ms": open_ms,
+            "count_ms": (started.elapsed().as_secs_f64() * 1000.0),
+            "bytes_read": bytes,
+            "packets": packets,
+            "resolved": result.is_ok(),
+        },
     );
     result.ok()
 }

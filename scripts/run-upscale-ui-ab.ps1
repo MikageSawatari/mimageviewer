@@ -349,7 +349,7 @@ function Invoke-UiRun {
     $shots = Join-Path $evidence 'screenshots'
     if (Test-Path -LiteralPath $shots) { Copy-RealTree $shots (Join-Path $runPath 'screenshots') }
     $changed = Test-Linked $linked
-    $perf = Join-Path $runPath 'logs\perf_events.jsonl'
+    $perf = Join-Path $runPath 'logs\v2\perf_events.jsonl'
     Write-Json (Join-Path $runPath 'run.json') ([ordered]@{
         name = $Name; label = $Label; backend = $Backend; model = $models[$Backend]
         exe = $exe; exe_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()

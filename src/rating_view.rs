@@ -371,16 +371,17 @@ fn prepare_rating_view(
     )
     .ok_or_else(|| "cancelled".to_string())?;
     if sidecars.skipped_parents > 0 {
-        crate::logger::log(format!(
+        crate::log!(
             "rating sidecar discovery capped: scanned={} skipped={}",
-            sidecars.scanned_parents, sidecars.skipped_parents
-        ));
+            sidecars.scanned_parents,
+            sidecars.skipped_parents
+        );
     }
     for (parent, error) in &sidecars.scan_errors {
-        crate::logger::log(format!(
+        crate::log!(
             "rating sidecar discovery failed {}: {error}",
             parent.display()
-        ));
+        );
     }
     let video_thumb_overrides = sidecars.by_video_path;
     let pin_map = if let Some(db) = options.pin_db.as_ref() {

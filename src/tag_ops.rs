@@ -216,13 +216,13 @@ impl App {
         if name_owned.is_empty() {
             return;
         }
-        crate::logger::log(format!(
+        crate::log!(
             "[TAG] toggle requested: tag=#{name} mode={mode} \
              selected={:?} fullscreen_idx={:?} checked_count={}",
             self.selected,
             self.fullscreen_idx,
             self.checked.len(),
-        ));
+        );
         if targets.is_empty() {
             return;
         }
@@ -588,15 +588,11 @@ impl App {
         let targets = self.tag_targets(surface);
         let count = targets.len();
         if count == 0 {
-            crate::logger::log(
-                "[TAG] clear requested but tag_target_paths is empty — ignoring".to_string(),
-            );
+            crate::log!("[TAG] clear requested but tag_target_paths is empty — ignoring");
             return;
         }
         let paths: Vec<PathBuf> = targets.iter().map(|target| target.path.clone()).collect();
-        crate::logger::log(format!(
-            "[TAG] clear requested for {count} file(s) (mIV tags only)"
-        ));
+        crate::log!("[TAG] clear requested for {count} file(s) (mIV tags only)");
         if !self.precheck_tag_write_available("clear") {
             return;
         }
@@ -656,9 +652,7 @@ impl App {
         }
         self.ensure_tag_write_handle();
         if self.tag_write_handle.is_none() {
-            crate::logger::log(format!(
-                "[TAG] '{op_label}' aborted: tag_write_handle unavailable"
-            ));
+            crate::log!("[TAG] '{op_label}' aborted: tag_write_handle unavailable");
             self.show_feedback_warning(TAG_WRITE_UNAVAILABLE_MSG.to_string());
             return false;
         }
@@ -683,30 +677,28 @@ impl App {
         kind_for: impl Fn(usize, &PathBuf) -> TagJobKind,
     ) {
         if targets.is_empty() {
-            crate::logger::log(format!(
+            crate::log!(
                 "[TAG] submit '{op_label}' aborted: tag_target_paths is empty \
                  (selected={:?} fullscreen_idx={:?} checked_count={})",
                 self.selected,
                 self.fullscreen_idx,
                 self.checked.len(),
-            ));
+            );
             return;
         }
         self.ensure_tag_write_handle();
         let Some(h) = self.tag_write_handle.as_ref() else {
-            crate::logger::log(format!(
-                "[TAG] submit '{op_label}' aborted: tag_write_handle unavailable"
-            ));
+            crate::log!("[TAG] submit '{op_label}' aborted: tag_write_handle unavailable");
             self.show_feedback_warning(TAG_WRITE_UNAVAILABLE_MSG.to_string());
             return;
         };
-        crate::logger::log(format!(
+        crate::log!(
             "[TAG] submitting '{op_label}' (tx={tx_id}) for {} item(s):",
             targets.len()
-        ));
+        );
         for (index, target) in targets.iter().enumerate() {
             let p = &target.path;
-            crate::logger::log(format!("[TAG]   → {}", p.display()));
+            crate::log!("[TAG]   → {}", p.display());
             h.submit(TagWriteJob {
                 path: p.clone(),
                 tag_sidecar: target.tag_sidecar.clone(),
@@ -865,7 +857,7 @@ impl App {
             if result.removal {
                 self.finish_auto_tag_removal(result.result);
             } else if let Err(error) = result.result {
-                crate::logger::log(format!("[AUTO_TAG] visibility write failed: {error}"));
+                crate::log!("[AUTO_TAG] visibility write failed: {error}");
                 self.show_feedback_warning("AI のタグを変更できませんでした".into());
             }
         }
@@ -895,29 +887,25 @@ impl App {
                         match action {
                             TagAction::Added => {
                                 self.tag_write_completion.added += usize::from(!agent);
-                                crate::logger::log(format!("[TAG]   ✓ added → {path_disp}"));
+                                crate::log!("[TAG]   ✓ added → {path_disp}");
                             }
                             TagAction::Removed => {
                                 self.tag_write_completion.removed += usize::from(!agent);
-                                crate::logger::log(format!("[TAG]   ✓ removed → {path_disp}"));
+                                crate::log!("[TAG]   ✓ removed → {path_disp}");
                             }
                             TagAction::Cleared => {
                                 self.tag_write_completion.cleared += usize::from(!agent);
-                                crate::logger::log(format!(
-                                    "[TAG]   ✓ cleared mIV tags → {path_disp}"
-                                ));
+                                crate::log!("[TAG]   ✓ cleared mIV tags → {path_disp}");
                             }
                             TagAction::Restored => {
                                 self.tag_write_completion.restored += usize::from(!agent);
-                                crate::logger::log(format!(
-                                    "[TAG]   ✓ restored tags (undo/redo) → {path_disp}"
-                                ));
+                                crate::log!("[TAG]   ✓ restored tags (undo/redo) → {path_disp}");
                             }
                             TagAction::NoOp => {
                                 self.tag_write_completion.noop += usize::from(!agent);
-                                crate::logger::log(format!(
+                                crate::log!(
                                     "[TAG]   = no-op (already in target state) → {path_disp}"
-                                ));
+                                );
                             }
                         }
                         if !agent && res.tx_id != 0 {
@@ -943,7 +931,7 @@ impl App {
                         cache_updates.push((res.path, res.tags_after));
                     }
                     Err(e) => {
-                        crate::logger::log(format!("[TAG]   ✗ FAILED: {e} → {path_disp}"));
+                        crate::log!("[TAG]   ✗ FAILED: {e} → {path_disp}");
                         if !agent && res.tx_id != 0 {
                             pending_updates.push(PendingUpdate::Failure { tx_id: res.tx_id });
                         }
@@ -1012,11 +1000,11 @@ impl App {
                 errors,
                 rejected_auto_names,
             } = std::mem::take(self.tag_write_completion.as_mut());
-            crate::logger::log(format!(
+            crate::log!(
                 "[TAG] batch complete: added={added} removed={removed} cleared={cleared} \
                  restored={restored} noop={noop} errors={}",
                 errors.len()
-            ));
+            );
             let surface = self.tag_toast_surface.take();
             if !errors.is_empty() {
                 let preview = errors
@@ -1119,9 +1107,9 @@ impl App {
                     } else {
                         // pending が消えている = clear_meta_undo 等で boundary を跨いだ
                         // 操作の結果が今頃届いた。Undo entry として復活させない。
-                        crate::logger::log(format!(
+                        crate::log!(
                             "[TAG] poll: dropped result for tx_id={tx_id} (no pending entry)"
-                        ));
+                        );
                     }
                 }
                 PendingUpdate::Failure { tx_id } => {

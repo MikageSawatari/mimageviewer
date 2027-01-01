@@ -319,10 +319,10 @@ impl App {
             ));
         } else {
             for (path, error) in &result.failed {
-                crate::logger::log(format!("[book-append-undo] {}: {error}", path.display()));
+                crate::log!("[book-append-undo] {}: {error}", path.display());
             }
             for error in &result.purge_errors {
-                crate::logger::log(format!("[book-append-undo] metadata purge: {error}"));
+                crate::log!("[book-append-undo] metadata purge: {error}");
             }
             self.show_feedback_warning(format!(
                 "{} ページを取り消しました。{} 件を取り消せませんでした",

@@ -89,34 +89,18 @@ unsafe extern "C" fn d3d11va_lock(lock_ctx: *mut c_void) {
     // 5ms 超の競合のみ perf event に上げる (= 短い競合は集計値で十分)。
     let wait_ms = (wait_ns as f64) / 1_000_000.0;
     if wait_ms > 5.0 && crate::perf::is_enabled() {
-        crate::perf::event(
+        crate::perf_event!(
             "video_decode",
             "d3d11va_lock_contended",
-            None,
-            0,
-            &[
-                ("wait_ms", serde_json::Value::from(wait_ms)),
-                (
-                    "lock_calls_total",
-                    serde_json::Value::from(
-                        D3D11VA_LOCK_CALLS.load(std::sync::atomic::Ordering::Relaxed) as i64,
-                    ),
-                ),
-                (
-                    "lock_contended_total",
-                    serde_json::Value::from(
-                        D3D11VA_LOCK_CONTENDED.load(std::sync::atomic::Ordering::Relaxed) as i64,
-                    ),
-                ),
-                (
-                    "live_decoders",
-                    serde_json::Value::from(
-                        crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
+            seq = 0,
+            {
+                "wait_ms": wait_ms,
+                "lock_calls_total": D3D11VA_LOCK_CALLS.load(std::sync::atomic::Ordering::Relaxed) as i64,
+                "lock_contended_total": D3D11VA_LOCK_CONTENDED.load(std::sync::atomic::Ordering::Relaxed) as i64,
+                "live_decoders": crate::video::decoder::LIVE_VIDEO_DECODE_THREADS
                             .load(std::sync::atomic::Ordering::Acquire)
                             as i64,
-                    ),
-                ),
-            ],
+            },
         );
     }
 }
@@ -313,34 +297,28 @@ impl HwFramesKey {
             / den
     }
 
-    fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+    fn fields(&self) -> Vec<(&'static str, mimageviewer_safe_log::SafeValue)> {
         vec![
             (
                 "format",
-                serde_json::Value::from(format!("{:?}", self.format)),
+                crate::video::decoder::pixel_format_perf_value(self.format),
             ),
             (
                 "sw_format",
-                serde_json::Value::from(format!("{:?}", self.sw_format)),
+                crate::video::decoder::pixel_format_perf_value(self.sw_format),
             ),
-            ("coded_w", serde_json::Value::from(self.width as i64)),
-            ("coded_h", serde_json::Value::from(self.height as i64)),
+            ("coded_w", crate::perf_value!(self.width as i64)),
+            ("coded_h", crate::perf_value!(self.height as i64)),
             (
                 "initial_pool_size",
-                serde_json::Value::from(self.initial_pool_size as i64),
+                crate::perf_value!(self.initial_pool_size as i64),
             ),
             (
                 "estimated_pool_mib",
-                serde_json::Value::from(self.estimated_pool_bytes() / (1024 * 1024)),
+                crate::perf_value!(self.estimated_pool_bytes() / (1024 * 1024)),
             ),
-            (
-                "bind_flags",
-                serde_json::Value::from(self.bind_flags as u64),
-            ),
-            (
-                "misc_flags",
-                serde_json::Value::from(self.misc_flags as u64),
-            ),
+            ("bind_flags", crate::perf_value!(self.bind_flags as u64)),
+            ("misc_flags", crate::perf_value!(self.misc_flags as u64)),
         ]
     }
 }
@@ -410,15 +388,14 @@ impl HwFramesPool {
         };
         if ret < 0 || params_ref.is_null() {
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "hwframes_pool",
                     "acquire",
-                    None,
-                    0,
-                    &[
-                        ("result", serde_json::Value::from("parameters_failed")),
-                        ("ret", serde_json::Value::from(ret as i64)),
-                    ],
+                    seq = 0,
+                    {
+                        "result": "parameters_failed",
+                        "ret": ret as i64,
+                    },
                 );
             }
             return Err(format!("avcodec_get_hw_frames_parameters failed: {ret}"));
@@ -426,19 +403,16 @@ impl HwFramesPool {
 
         let pool_size_adjustment = unsafe { expand_pool_for_shared_hw_frames(params_ref) };
         if let Some((before, after)) = pool_size_adjustment {
-            crate::logger::log(format!(
-                "HW: expanded shared D3D11VA frames pool: {before}->{after}"
-            ));
+            crate::log!("HW: expanded shared D3D11VA frames pool: {before}->{after}");
             if crate::perf::is_enabled() {
-                crate::perf::event(
+                crate::perf_event!(
                     "hwframes_pool",
                     "pool_size_adjusted",
-                    None,
-                    0,
-                    &[
-                        ("before", serde_json::Value::from(before as i64)),
-                        ("after", serde_json::Value::from(after as i64)),
-                    ],
+                    seq = 0,
+                    {
+                        "before": before as i64,
+                        "after": after as i64,
+                    },
                 );
             }
         }
@@ -581,31 +555,36 @@ impl HwFramesPool {
             return;
         }
         let mut fields = key.fields();
-        fields.push(("result", serde_json::Value::from(result)));
+        fields.push(("result", crate::perf_value!(result)));
         fields.push((
             "pool_entries_before",
-            serde_json::Value::from(pool_entries_before as i64),
+            crate::perf_value!(pool_entries_before as i64),
         ));
         fields.push((
             "pool_total_mib_before",
-            serde_json::Value::from(pool_total_before / (1024 * 1024)),
+            crate::perf_value!(pool_total_before / (1024 * 1024)),
         ));
         fields.push((
             "pool_entries_after",
-            serde_json::Value::from(self.entries.len() as i64),
+            crate::perf_value!(self.entries.len() as i64),
         ));
         fields.push((
             "pool_total_mib_after",
-            serde_json::Value::from(self.total_estimated_bytes() / (1024 * 1024)),
+            crate::perf_value!(self.total_estimated_bytes() / (1024 * 1024)),
         ));
         fields.push((
             "cache_ref_count",
-            serde_json::Value::from(cache_ref_count as i64),
+            crate::perf_value!(cache_ref_count as i64),
         ));
         if let Some(ret) = ret {
-            fields.push(("ret", serde_json::Value::from(ret as i64)));
+            fields.push(("ret", crate::perf_value!(ret as i64)));
         }
-        crate::perf::event("hwframes_pool", "acquire", None, 0, &fields);
+        crate::perf_event!(
+            "hwframes_pool",
+            "acquire",
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(fields)
+        );
     }
 
     fn emit_evict_event(&self, reason: &'static str, entry: &HwFramesPoolEntry) {
@@ -613,16 +592,21 @@ impl HwFramesPool {
             return;
         }
         let mut fields = entry.key.fields();
-        fields.push(("reason", serde_json::Value::from(reason)));
+        fields.push(("reason", crate::perf_value!(reason)));
         fields.push((
             "pool_entries_before",
-            serde_json::Value::from(self.entries.len() as i64),
+            crate::perf_value!(self.entries.len() as i64),
         ));
         fields.push((
             "pool_total_mib_before",
-            serde_json::Value::from(self.total_estimated_bytes() / (1024 * 1024)),
+            crate::perf_value!(self.total_estimated_bytes() / (1024 * 1024)),
         ));
-        crate::perf::event("hwframes_pool", "evict", None, 0, &fields);
+        crate::perf_event!(
+            "hwframes_pool",
+            "evict",
+            seq = 0,
+            mimageviewer_safe_log::SafeFields::from_pairs(fields)
+        );
     }
 }
 

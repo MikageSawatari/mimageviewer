@@ -691,7 +691,7 @@ impl NativeWindowHealth {
 }
 
 impl NativeWindowHealth {
-    fn take_owner_mismatch_message(&self, epoch: u64) -> Option<String> {
+    fn take_owner_mismatch_message(&self, epoch: u64) -> Option<mimageviewer_safe_log::SafeText> {
         if self.owner_mismatch.load(Ordering::Acquire) == false {
             return None;
         }
@@ -702,7 +702,7 @@ impl NativeWindowHealth {
         {
             return None;
         }
-        Some(format!(
+        Some(crate::safe_format!(
             "NATIVE VIDEO WINDOW OWNER MISMATCH: expected_pump_thread={} actual_window_thread={} hwnd={} epoch={epoch}",
             self.owner_mismatch_expected_thread.load(Ordering::Acquire),
             self.owner_mismatch_actual_thread.load(Ordering::Acquire),
@@ -712,7 +712,7 @@ impl NativeWindowHealth {
 }
 
 impl NativeWindowHealth {
-    fn watchdog_messages(&self) -> Vec<String> {
+    fn watchdog_messages(&self) -> Vec<mimageviewer_safe_log::SafeText> {
         self.post_ping_if_needed();
         let snapshot = self.snapshot();
         let mut messages = Vec::new();
@@ -730,18 +730,25 @@ impl NativeWindowHealth {
         );
         if self.update_log_gate(classification, snapshot.now_stamp) {
             let prefix = match classification {
-                NativeWindowHealthClassification::PumpStall => "NATIVE VIDEO WINDOW PUMP STALL",
-                NativeWindowHealthClassification::RenderStall => "NATIVE VIDEO RENDER STALL",
+                NativeWindowHealthClassification::PumpStall => {
+                    crate::safe_format!("NATIVE VIDEO WINDOW PUMP STALL")
+                }
+                NativeWindowHealthClassification::RenderStall => {
+                    crate::safe_format!("NATIVE VIDEO RENDER STALL")
+                }
                 NativeWindowHealthClassification::Healthy => return messages,
             };
-            messages.push(format_snapshot(prefix, &snapshot));
+            messages.push(format_snapshot(&prefix, &snapshot));
         }
         messages
     }
 }
 
-fn format_snapshot(prefix: &str, snapshot: &HealthSnapshot) -> String {
-    format!(
+fn format_snapshot(
+    prefix: &mimageviewer_safe_log::SafeText,
+    snapshot: &HealthSnapshot,
+) -> mimageviewer_safe_log::SafeText {
+    crate::safe_format!(
         "{prefix}: pump_thread={} hwnd={} hud_hwnd={} hwnd_alive={} epoch={} \
          ping_seq={} ack_seq={} ack_age_ms={} dispatch_seq={} dispatch_age_ms={} \
          command_received={} command_received_age_ms={} command_completed={} \
@@ -793,8 +800,11 @@ fn format_snapshot(prefix: &str, snapshot: &HealthSnapshot) -> String {
     )
 }
 
-fn optional_age(age: Option<u64>) -> String {
-    age.map_or_else(|| "unknown".to_string(), |value| value.to_string())
+fn optional_age(age: Option<u64>) -> mimageviewer_safe_log::SafeText {
+    age.map_or_else(
+        || crate::safe_format!("unknown"),
+        |value| crate::safe_format!("{value}"),
+    )
 }
 
 fn optional_operation(operation: Option<NativeRenderOperation>) -> &'static str {
@@ -898,33 +908,33 @@ fn live_health_entries() -> Vec<Arc<NativeWindowHealth>> {
     live
 }
 
-pub(crate) fn poll_native_window_watchdogs() -> Vec<String> {
+pub(crate) fn poll_native_window_watchdogs() -> Vec<mimageviewer_safe_log::SafeText> {
     live_health_entries()
         .into_iter()
         .flat_map(|health| health.watchdog_messages())
         .collect()
 }
 
-pub(crate) fn ui_hang_native_window_context() -> String {
+pub(crate) fn ui_hang_native_window_context() -> mimageviewer_safe_log::SafeText {
     let entries = live_health_entries();
     if entries.is_empty() {
-        return "native_window_health=inactive".to_string();
+        return crate::safe_format!("native_window_health=inactive");
     }
-    entries
-        .iter()
-        .enumerate()
-        .map(|(index, health)| {
-            let snapshot = health.snapshot();
-            format!(
+    let mut context = crate::safe_format!("");
+    for (index, health) in entries.iter().enumerate() {
+        if index != 0 {
+            context.push(&crate::safe_format!(";"));
+        }
+        let snapshot = health.snapshot();
+        context.push(&crate::safe_format!(
                 "native_window[{index}]:pump_ack_age_ms={},render_operation={},render_operation_age_ms={},epoch={}",
                 optional_age(snapshot.pump_ack_age_ms),
                 optional_operation(snapshot.active_operation),
                 optional_age(snapshot.operation_age_ms),
                 snapshot.window_epoch,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(";")
+            ));
+    }
+    context
 }
 
 #[cfg(test)]

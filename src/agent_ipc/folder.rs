@@ -619,10 +619,10 @@ fn physical_folder(
         crate::folder_order::FolderOrderListingInput::read_worker(folder_order, path);
     ctx.checkpoint()?;
     if let Some(cause) = folder_order.error() {
-        crate::logger::log(format!(
+        crate::log!(
             "agent_ipc: folder order unavailable for {}: {cause}",
             path.display()
-        ));
+        );
     }
     let known_metadata = scan
         .precise_stamps

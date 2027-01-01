@@ -1483,7 +1483,7 @@ core の private bytes に含まれない。WER の P1 が core だった利用�
 .\mimageviewer.exe --perf-log
 # launcher の展開完了後、core が起動してから別の PowerShell で記録する
 # PDF ワーカーも同じ core exe なので、プロセス名では選ばない。perf ログの session start の PID で確定する
-$Perf = "$env:APPDATA\mimageviewer\logs\perf_events.jsonl"
+$Perf = "$env:APPDATA\mimageviewer\logs\v2\perf_events.jsonl"
 $Session = Get-Content $Perf -Encoding utf8 | ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.cat -eq 'session' -and $_.kind -eq 'start' } | Select-Object -Last 1
 $Core = Get-Process -Id $Session.pid

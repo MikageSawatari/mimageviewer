@@ -45,12 +45,17 @@ impl MusicVideoLabApp {
         }
         if let RuntimeAdmission::Blocked(error) = &*self.host.runtime {
             self.status = error.clone();
-            self.log_status();
+            self.log_status_with(|status| {
+                mimageviewer_safe_log::safe_format!("runtime admission blocked: {status}")
+            });
             return;
         }
         if let Some(error) = args.error {
             self.status = error.clone();
             self.host.notices.push(error);
+            self.log_status_with(|status| {
+                mimageviewer_safe_log::safe_format!("startup arguments invalid: {status}")
+            });
         } else {
             match args.open {
                 // No user input exists yet. Start the existing H1 reader directly;
@@ -106,9 +111,17 @@ impl MusicVideoLabApp {
     }
 
     pub(super) fn log_status(&mut self) {
+        self.log_status_with(|status| mimageviewer_safe_log::safe_format!("status={status}"));
+    }
+
+    pub(super) fn log_status_with(
+        &mut self,
+        detail: impl FnOnce(&str) -> mimageviewer_safe_log::SafeText,
+    ) {
         if self.status != self.host.last_logged_status {
+            let detail = detail(&self.status);
             self.host.last_logged_status = self.status.clone();
-            self.send_host(Command::Log(self.status.clone()));
+            self.send_host(Command::Log(detail));
         }
     }
 

@@ -746,7 +746,7 @@ impl App {
             return;
         };
         for error in service.drain_errors() {
-            crate::logger::log(format!("book_composition: {error}"));
+            crate::log!("book_composition: {error}");
             self.show_feedback_warning(format!(
                 "本の構成の保存データを処理できませんでした: {error}"
             ));
@@ -798,10 +798,10 @@ impl App {
         notice: &str,
         kind: crate::feedback::FeedbackKind,
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "book_composition: unsupported archive level {}: {reason}",
             logical_root.display()
-        ));
+        );
         if let Ok(scope) = BookScopeKey::archive(logical_root, &[]) {
             if self.retained_composed_projection().is_some() {
                 super::spread_shift_owner::retire_spread_step(&mut self.spread_step);
@@ -1024,9 +1024,7 @@ impl App {
                             // Store-wide errors are notified once by the service drain above.
                             // A scope/domain rejection is local to this read and still needs notice.
                             if service.snapshot().status.is_ok() {
-                                crate::logger::log(format!(
-                                    "book_composition: read failed: {error}"
-                                ));
+                                crate::log!("book_composition: read failed: {error}");
                                 self.show_feedback_warning(format!(
                                     "本の構成を読み込めませんでした: {error}"
                                 ));
@@ -1044,7 +1042,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 let error = "構成読込workerが終了しました".to_owned();
-                crate::logger::log(format!("book_composition: {error}"));
+                crate::log!("book_composition: {error}");
                 self.show_feedback_error(error.clone());
                 self.book_composition = ViewerBookComposition::Blocked {
                     scope,
@@ -1077,10 +1075,10 @@ impl App {
         token: CompositionToken,
         error: String,
     ) {
-        crate::logger::log(format!(
+        crate::log!(
             "book_composition: projection failed {}: {error}",
             scope.storage_key()
-        ));
+        );
         self.show_feedback_warning(format!("本の構成を準備できませんでした: {error}"));
         self.book_composition = ViewerBookComposition::Blocked {
             scope,
@@ -1257,10 +1255,10 @@ impl App {
         } = reply.rows;
         match &composition {
             CompositionProjectionOutcome::Unsupported { reason } => {
-                crate::logger::log(format!(
+                crate::log!(
                     "book_composition: unsupported source {}: {reason}",
                     scope.storage_key()
-                ));
+                );
                 self.show_feedback_warning(
                     crate::book_composition::UNSUPPORTED_COMPOSITION_NOTICE.into(),
                 );

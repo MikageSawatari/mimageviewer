@@ -295,22 +295,15 @@ impl App {
         self.mark_color_filter_scope_dirty_for_metadata_publication();
         self.rebuild_visible_indices_for_metadata_publication(false);
         if let Some(started) = started {
-            crate::perf::event(
+            crate::perf_event!(
                 "auto_tag_listing",
                 "publish",
-                None,
-                0,
-                &[
-                    ("rows", serde_json::Value::from(self.items.len())),
-                    (
-                        "visible",
-                        serde_json::Value::from(self.visible_indices.len()),
-                    ),
-                    (
-                        "elapsed_ms",
-                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
-                    ),
-                ],
+                seq = 0,
+                {
+                    "rows": self.items.len(),
+                    "visible": self.visible_indices.len(),
+                    "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
+                },
             );
         }
     }

@@ -468,7 +468,7 @@ fn run_worker(
     let mut db = match crate::tags_db::TagsDb::open() {
         Ok(db) => Some(db),
         Err(e) => {
-            crate::logger::log(format!("tag_write_worker: tags.db open failed: {e}"));
+            crate::log!("tag_write_worker: tags.db open failed: {e}");
             None
         }
     };
@@ -481,7 +481,7 @@ fn run_worker(
         // dropしてACKし、到着したjobをローカルqueueへ退避するだけで処理も破棄もしない。
         if !shutting_down && release_db_requested.load(Ordering::Acquire) {
             if db.take().is_some() {
-                crate::logger::log("tag_write_worker: released tags.db for metadata import");
+                crate::log!("tag_write_worker: released tags.db for metadata import");
             }
             db_released.store(true, Ordering::Release);
             match job_rx.recv_timeout(Duration::from_millis(200)) {
@@ -517,11 +517,11 @@ fn run_worker(
         if db.is_none() {
             match crate::tags_db::TagsDb::open() {
                 Ok(reopened) => {
-                    crate::logger::log("tag_write_worker: tags.db reopened after earlier failure");
+                    crate::log!("tag_write_worker: tags.db reopened after earlier failure");
                     db = Some(reopened);
                 }
                 Err(e) => {
-                    crate::logger::log(format!("tag_write_worker: tags.db reopen failed: {e}"));
+                    crate::log!("tag_write_worker: tags.db reopen failed: {e}");
                 }
             }
         }
@@ -597,7 +597,7 @@ fn process_job(
     let result = match &job.kind {
         TagJobKind::Toggle(name) => {
             let with_hash = crate::tags_db::format_display_tag(name);
-            crate::logger::log(format!("[TAG] worker: toggle {with_hash:?} | {path_disp}"));
+            crate::log!("[TAG] worker: toggle {with_hash:?} | {path_disp}");
             db.toggle_item_tag(&item_key, name)
                 .map(|(outcome, _before, after)| {
                     let action = match outcome {
@@ -665,7 +665,7 @@ fn process_job(
             unreachable!("automatic-only jobs use their own result type")
         }
         TagJobKind::ClearMiv => {
-            crate::logger::log(format!("[TAG] worker: clear mIV tags | {path_disp}"));
+            crate::log!("[TAG] worker: clear mIV tags | {path_disp}");
             db.clear_item_tags(&item_key)
                 .map(|(changed, _before, after)| {
                     (
@@ -682,9 +682,9 @@ fn process_job(
             // SetTags は Undo/Redo 経路でしか使わないので、DB が既に target に
             // 一致していても `Restored` を返す。`NoOp` を返すと
             // tag_ops の `format_completion_toast` で「mIV タグをクリア」誤表示になるため。
-            crate::logger::log(format!(
+            crate::log!(
                 "[TAG] worker: SetTags current={tags_before:?} target={target:?} | {path_disp}"
-            ));
+            );
             db.set_item_tags(
                 &item_key,
                 target
@@ -698,15 +698,11 @@ fn process_job(
 
     match result {
         Ok((action, tags_after)) => {
-            crate::logger::log(format!(
-                "[TAG] worker: tags.db update OK, tags_after={tags_after:?} | {path_disp}"
-            ));
+            crate::log!("[TAG] worker: tags.db update OK, tags_after={tags_after:?} | {path_disp}");
             (Ok(action), tags_before, tags_after)
         }
         Err(e) => {
-            crate::logger::log(format!(
-                "[TAG] worker: tags.db update FAILED ({e}) | {path_disp}"
-            ));
+            crate::log!("[TAG] worker: tags.db update FAILED ({e}) | {path_disp}");
             (Err(e.to_string()), tags_before, Vec::new())
         }
     }
@@ -744,7 +740,7 @@ fn process_auto_job(job: &TagWriteJob, db: &mut crate::tags_db::TagsDb) -> AutoT
             removal,
         },
         Err(error) => {
-            crate::logger::log(format!("[AUTO_TAG] interactive write failed: {error}"));
+            crate::log!("[AUTO_TAG] interactive write failed: {error}");
             AutoTagWriteResult {
                 changed_keys: Vec::new(),
                 removal,

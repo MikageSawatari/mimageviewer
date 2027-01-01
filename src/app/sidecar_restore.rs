@@ -137,10 +137,10 @@ impl SidecarModalObservation {
             "sli_sidecar_modal_shown",
             paint.seq,
             &[
-                ("source", paint.source.into()),
-                ("phase", paint.phase.into()),
-                ("request_id", paint.request_id.into()),
-                ("ms", paint.ms.into()),
+                ("source", crate::perf_value!(paint.source)),
+                ("phase", crate::perf_value!(paint.phase)),
+                ("request_id", crate::perf_value!(paint.request_id)),
+                ("ms", crate::perf_value!(paint.ms)),
             ],
         );
     }
@@ -153,10 +153,13 @@ impl SidecarModalObservation {
             "sli_sidecar_import",
             seq,
             &[
-                ("ms", (started_at.elapsed().as_secs_f64() * 1000.0).into()),
+                (
+                    "ms",
+                    crate::perf_value!((started_at.elapsed().as_secs_f64() * 1000.0)),
+                ),
                 (
                     "modal_shown",
-                    matches!(self.record.get(), ModalObservationState::Shown).into(),
+                    crate::perf_value!(matches!(self.record.get(), ModalObservationState::Shown)),
                 ),
             ],
         );
@@ -171,7 +174,7 @@ fn modal_perf_enabled() -> bool {
     crate::perf::is_enabled()
 }
 
-fn emit_modal_perf(kind: &str, seq: u64, fields: &[(&str, serde_json::Value)]) {
+fn emit_modal_perf(kind: &str, seq: u64, fields: &[(&str, mimageviewer_safe_log::SafeValue)]) {
     #[cfg(test)]
     if MODAL_PERF_CAPTURE.with(|capture| {
         let mut capture = capture.borrow_mut();
@@ -180,14 +183,19 @@ fn emit_modal_perf(kind: &str, seq: u64, fields: &[(&str, serde_json::Value)]) {
         };
         let mut event = serde_json::json!({"kind": kind, "seq": seq});
         for (key, value) in fields {
-            event[*key] = value.clone();
+            event[*key] = value.as_value().clone();
         }
         events.push(event);
         true
     }) {
         return;
     }
-    crate::perf::event("nav", kind, None, seq, fields);
+    crate::perf_event!(
+        "nav",
+        kind,
+        seq = seq,
+        mimageviewer_safe_log::SafeFields::from_pairs(fields.iter().cloned())
+    );
 }
 
 #[cfg(test)]
@@ -1664,21 +1672,12 @@ impl App {
     }
 
     fn log_started_sidecar_input_gate(action: &'static str, pass: RootInputGatePass) {
-        crate::logger::log(format!(
+        crate::log!(
             "sidecar restore viewport input {action}: root_pass={}",
             pass.0
-        ));
+        );
         if crate::perf::is_enabled() {
-            crate::perf::event(
-                "sidecar_restore",
-                "root_input_gate",
-                None,
-                0,
-                &[
-                    ("action", serde_json::json!(action)),
-                    ("pass", serde_json::json!(pass.0)),
-                ],
-            );
+            crate::perf_event!("sidecar_restore", "root_input_gate", seq = 0, {"action": action, "pass": pass.0});
         }
     }
 
@@ -1756,18 +1755,16 @@ impl App {
             if let Err(error) =
                 reservations.resolve_in_place(&mut self.sidecars, flush_result, false)
             {
-                crate::logger::log(format!(
-                    "sidecar restore exit flush reconciliation failed: {error}"
-                ));
+                crate::log!("sidecar restore exit flush reconciliation failed: {error}");
             }
         }
         for command in std::mem::take(&mut state.common.favorite_failures) {
             self.restore_failed_favorite_command(command);
         }
-        crate::logger::log(format!(
+        crate::log!(
             "sidecar restore cancelled for process exit request={}",
             state.common.request_id
-        ));
+        );
     }
 
     #[cfg(test)]
@@ -2018,9 +2015,7 @@ impl App {
         continuation: SidecarLoadContinuation,
     ) {
         continuation.cancel.store(true, Ordering::Relaxed);
-        crate::logger::log(
-            "reading position preparation unavailable; display continuation cancelled",
-        );
+        crate::log!("reading position preparation unavailable; display continuation cancelled");
         self.show_feedback_warning(
             "読書位置を準備できませんでした。一覧を再読み込みしてください".into(),
         );
@@ -2092,10 +2087,7 @@ impl App {
             IMPORT_STARTS.with(|calls| calls.set(calls.get() + 1));
         }
         if self.sidecar_restore.is_some() {
-            crate::logger::log(
-                "sidecar restore request rejected: another restore already owns the App"
-                    .to_string(),
-            );
+            crate::log!("sidecar restore request rejected: another restore already owns the App");
             return Err(continuation);
         }
 
@@ -2177,9 +2169,7 @@ impl App {
                 let _ = page_index_tx.send(prepared);
             })
         {
-            crate::logger::log(format!(
-                "reading position preparation worker failed: {error}"
-            ));
+            crate::log!("reading position preparation worker failed: {error}");
             return Err(continuation);
         }
         let target_context = self.sidecar_restore_projected_context();
@@ -2246,20 +2236,24 @@ impl App {
         {
             let discarded = self.activation_open_path_rx.try_iter().count();
             if discarded > 0 {
-                crate::logger::log(format!(
+                crate::log!(
                     "sidecar restore discarded {discarded} queued activation open request(s)"
-                ));
+                );
             }
         }
-        crate::logger::log(format!(
-            "sidecar restore started request={request_id} context={target_context:?} generation={items_generation} folder={}",
-            self.sidecar_restore
+        {
+            let __log_arg_0 = &(self
+                .sidecar_restore
                 .as_ref()
                 .unwrap()
                 .common
                 .folder
-                .display()
-        ));
+                .display());
+            crate::log!(
+                "sidecar restore started request={request_id} context={target_context:?} generation={items_generation} folder={}",
+                __log_arg_0
+            )
+        };
         // Before the root gate, only viewport input waits for tree recognition.
         // Context gestures end immediately; after the gate, sanitize this pass now.
         if let Some(ctx) = self.edit_preview_repaint_ctx.clone() {
@@ -2356,7 +2350,7 @@ impl App {
             // The worker drops an unreceived map on its own thread.
         }
         if self.sidecar_restore.is_some() {
-            crate::logger::log("snapshot page index preparation rejected: hydration owner is busy");
+            crate::log!("snapshot page index preparation rejected: hydration owner is busy");
             self.show_feedback_warning("一覧の準備が完了してから固定してください".into());
             return;
         }
@@ -2387,7 +2381,7 @@ impl App {
                 let _ = tx.send(index);
             })
         {
-            crate::logger::log(format!("snapshot reading position worker failed: {error}"));
+            crate::log!("snapshot reading position worker failed: {error}");
             // Its disconnected receiver remains owned by the preparation gate. The
             // ordinary poll cancels any deferred open through the same failure tail.
         }
@@ -2439,7 +2433,7 @@ impl App {
     }
 
     fn report_sidecar_restore_flush_failure(&mut self, error: String) {
-        crate::logger::log(format!("sidecar restore flush failed: {error}"));
+        crate::log!("sidecar restore flush failed: {error}");
         self.show_feedback_warning(format!("サイドカーの保存を完了できませんでした: {error}"));
     }
 
@@ -2828,9 +2822,9 @@ impl App {
                         if let Err(error) = self.with_viewer_context(target, |app| {
                             app.poll_sidecar_restore_projected(ctx)
                         }) {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "sidecar restore target mount failed context={target:?}: {error:?}"
-                            ));
+                            );
                         }
                     }
                     ContextResidence::Building | ContextResidence::Retiring => {
@@ -2839,10 +2833,10 @@ impl App {
                     }
                     ContextResidence::Retired | ContextResidence::Unknown => {
                         if state.common.discard_target() {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "sidecar restore target disappeared context={target:?} residence={:?}",
                                 self.viewer_context_residence(target)
-                            ));
+                            );
                         }
                         self.poll_discarded_sidecar_restore(ctx, state);
                     }
@@ -2907,12 +2901,12 @@ impl App {
                 "sidecar_restore_target_identity_changed",
             );
             if state.common.discard_target() {
-                crate::logger::log(format!(
+                crate::log!(
                     "sidecar restore target changed request={} context={:?} generation={}",
                     state.common.request_id,
                     state.common.target_context,
                     state.common.items_generation
-                ));
+                );
             }
             self.poll_discarded_sidecar_restore(ctx, state);
             return;
@@ -2924,7 +2918,7 @@ impl App {
                 Err(TryRecvError::Empty) => Phase::PreparingPageIndex(preparing),
                 Err(TryRecvError::Disconnected) => {
                     if matches!(preparing.next, PageIndexContinuation::PrepareOnly(_)) {
-                        crate::logger::log("snapshot reading position worker disconnected");
+                        crate::log!("snapshot reading position worker disconnected");
                         self.show_feedback_warning("読書位置の準備workerが停止しました".into());
                         #[cfg(windows)]
                         let had_deferred_fullscreen = state.common.deferred_fullscreen.is_some();
@@ -2942,8 +2936,8 @@ impl App {
                         ctx.request_repaint();
                         return;
                     }
-                    crate::logger::log(
-                        "reading position worker disconnected; display continuation cancelled",
+                    crate::log!(
+                        "reading position worker disconnected; display continuation cancelled"
                     );
                     self.show_feedback_error(
                         "読書位置の準備に失敗しました。一覧を再読み込みしてください".into(),
@@ -3046,36 +3040,23 @@ impl App {
                                 .probe
                                 .as_ref()
                                 .map(crate::sidecar_import::SidecarImportProbe::result);
-                            crate::perf::event(
+                            crate::perf_event!(
                                 "nav",
                                 "sli_sidecar_reuse_check",
-                                None,
-                                state.common.request_id,
-                                &[
-                                    (
-                                        "worker_reused",
-                                        serde_json::Value::from(worker.reuse.reused()),
-                                    ),
-                                    ("reason", serde_json::Value::from(worker.reuse.label())),
-                                    (
-                                        "probe_ms",
-                                        serde_json::Value::from(result.map_or(0.0, |result| {
+                                seq = state.common.request_id,
+                                {
+                                    "worker_reused": worker.reuse.reused(),
+                                    "reason": worker.reuse.label(),
+                                    "probe_ms": result.map_or(0.0, |result| {
                                             result.probe_elapsed.as_secs_f64() * 1000.0
-                                        })),
-                                    ),
-                                    (
-                                        "load_ms",
-                                        serde_json::Value::from(result.map_or(0.0, |result| {
+                                        }),
+                                    "load_ms": result.map_or(0.0, |result| {
                                             result.load_elapsed.as_secs_f64() * 1000.0
-                                        })),
-                                    ),
-                                    (
-                                        "prepare_ms",
-                                        serde_json::Value::from(result.map_or(0.0, |result| {
+                                        }),
+                                    "prepare_ms": result.map_or(0.0, |result| {
                                             result.prepare_elapsed.as_secs_f64() * 1000.0
-                                        })),
-                                    ),
-                                ],
+                                        }),
+                                },
                             );
                         }
                         let probe = worker.probe.expect("successful flush includes a probe");
@@ -3133,34 +3114,24 @@ impl App {
                                     }
                                 }
                                 if crate::perf::is_enabled() {
-                                    crate::perf::event(
+                                    crate::perf_event!(
                                         "nav",
                                         "sli_sidecar_reuse_apply",
-                                        None,
-                                        state.common.request_id,
-                                        &[
-                                            (
-                                                "worker_reused",
-                                                serde_json::Value::from(worker.reuse.reused()),
-                                            ),
-                                            (
-                                                "request_adopted",
-                                                serde_json::Value::from(request_adopted),
-                                            ),
-                                            (
-                                                "proof_published",
-                                                serde_json::Value::from(proof_published),
-                                            ),
-                                        ],
+                                        seq = state.common.request_id,
+                                        {
+                                            "worker_reused": worker.reuse.reused(),
+                                            "request_adopted": request_adopted,
+                                            "proof_published": proof_published,
+                                        },
                                     );
                                 }
                                 if worker.reuse.reused() && request_adopted {
-                                    crate::logger::log(format!(
+                                    crate::log!(
                                         "sidecar restore adopted reused parse request={} proof_published={} folder={}",
                                         state.common.request_id,
                                         proof_published,
                                         state.common.folder.display()
-                                    ));
+                                    );
                                 }
                                 RequiredAction::Resume
                             }
@@ -3281,9 +3252,9 @@ impl App {
                             state: favorite_state,
                         };
                         if let Err(error) = self.submit_favorite_view_store(command.clone()) {
-                            crate::logger::log(format!(
+                            crate::log!(
                                 "favorite view state submit failed during sidecar restore: {error}"
-                            ));
+                            );
                             state.common.favorite_failures.push(command);
                         }
                     }
@@ -3414,7 +3385,7 @@ impl App {
                 Ok(false) => keep = true,
                 Ok(true) => state.common.book_restore = None,
                 Err(error) => {
-                    crate::logger::log(format!("book shift restore failed: {error}"));
+                    crate::log!("book shift restore failed: {error}");
                     self.show_feedback_warning(format!(
                         "見開き調整を復元できませんでした: {error}"
                     ));
@@ -3446,7 +3417,7 @@ impl App {
                 self.capture_deferred_book_resume(deferred);
             }
             if let Some(warning) = state.common.warning.take() {
-                crate::logger::log(format!("snapshot page index preparation: {warning}"));
+                crate::log!("snapshot page index preparation: {warning}");
                 self.show_feedback_warning(warning);
             }
             if let Some(deferred) = state.common.deferred_fullscreen.take() {
@@ -3474,7 +3445,7 @@ impl App {
         let warning = self.install_sidecar_restore_result(None, effects);
         debug_assert!(warning.is_none());
         if let Some(warning) = state.common.warning.take() {
-            crate::logger::log(format!("sidecar restore terminal warning: {warning}"));
+            crate::log!("sidecar restore terminal warning: {warning}");
             self.show_feedback_warning(format!("サイドカー復元: {warning}"));
         }
         // Only this still-current owner can grant selection. Do this before taking its
@@ -3742,9 +3713,7 @@ impl App {
             self.restore_failed_favorite_command(command);
         }
         if let Some(warning) = state.common.warning.take() {
-            crate::logger::log(format!(
-                "sidecar restore discarded target terminal warning: {warning}"
-            ));
+            crate::log!("sidecar restore discarded target terminal warning: {warning}");
         }
         ctx.request_repaint();
     }
@@ -4172,9 +4141,7 @@ fn invalidate_imported_previews(
             })?
         });
     if let Err(error) = completion {
-        crate::logger::log(format!(
-            "sidecar import preview invalidation failed: {error}"
-        ));
+        crate::log!("sidecar import preview invalidation failed: {error}");
         RunningWorkerResult::Warning(Box::new(result), error)
     } else {
         result

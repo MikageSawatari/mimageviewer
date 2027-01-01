@@ -36,7 +36,7 @@ fn stale_context_edit_1321_composition_carries_documents_selection_and_unsaved_t
         };
         app.view_trim_page_overrides.insert(1, trim);
         app.view_trim_dirty_page_overrides.insert(1);
-        app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+        app.mark_current_view_trim_pending_for_test();
         app.adopt_book_projection(
             scope,
             CompositionToken {
@@ -103,7 +103,7 @@ fn trim1375_09_projection_reply_comparison_does_not_publish_again() {
     let page_key = app.page_path_key(1).unwrap();
     app.view_trim_page_overrides.insert(1, saved);
     app.view_trim_dirty_page_overrides.insert(1);
-    app.view_trim_save_pending = crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+    app.mark_current_view_trim_pending_for_test();
     let (entered, release) = service.hold_worker_for_test();
     entered
         .recv_timeout(Duration::from_secs(30))
@@ -139,8 +139,7 @@ fn trim1375_09_projection_reply_comparison_does_not_publish_again() {
         assert!(!owner.view_trim_page_overrides.contains_key(&1));
         owner.view_trim_page_overrides.insert(0, draft);
         owner.view_trim_dirty_page_overrides.insert(0);
-        owner.view_trim_save_pending =
-            crate::app::view_trim_books::PendingViewTrimSave::CurrentBook;
+        owner.mark_current_view_trim_pending_for_test();
     });
     release.send(()).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);

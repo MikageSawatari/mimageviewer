@@ -23,7 +23,7 @@ impl TagViewSearchOwner {
             if service.shutdown_requested() || service.is_finished())
         {
             self.current = Current::Failed("タグ検索 worker が異常終了しました".into());
-            crate::logger::log("tag view search worker exited unexpectedly");
+            crate::log!("tag view search worker exited unexpectedly");
         }
     }
 

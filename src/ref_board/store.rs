@@ -827,9 +827,7 @@ fn parse_display_state(value: Option<&str>) -> DisplayState {
             }
         }
     }
-    crate::logger::log(&format!(
-        "[RefBoard] unknown display state {value:?}; reading as Empty"
-    ));
+    crate::log!("[RefBoard] unknown display state {value:?}; reading as Empty");
     DisplayState::Empty
 }
 fn display_state_value(state: DisplayState) -> String {
@@ -847,9 +845,7 @@ fn read_mode(conn: &Connection) -> StoreResult<OperationMode> {
         None | Some("movable") => Ok(OperationMode::Movable),
         Some("view_only") => Ok(OperationMode::ViewOnly),
         Some(value) => {
-            crate::logger::log(&format!(
-                "[RefBoard] unknown operation mode {value:?}; reading as Movable"
-            ));
+            crate::log!("[RefBoard] unknown operation mode {value:?}; reading as Movable");
             Ok(OperationMode::Movable)
         }
     }

@@ -268,8 +268,8 @@ impl App {
             return true;
         }
         if self.main_list_request_blocks_grid_list_order() {
-            crate::logger::log(
-                "[grid-nav] refused list-order request while folder navigation awaits adoption",
+            crate::log!(
+                "[grid-nav] refused list-order request while folder navigation awaits adoption"
             );
             return true;
         }
