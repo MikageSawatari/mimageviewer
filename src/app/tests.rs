@@ -13550,7 +13550,19 @@ impl App {
         settings: crate::settings::Settings,
         ai_runtime: AiRuntimeFixture,
     ) -> Self {
-        let app = App::new_from_settings(settings);
+        Self::from_settings_with_load_meta_for_test(
+            settings,
+            crate::settings::SettingsLoadMeta::default(),
+            ai_runtime,
+        )
+    }
+
+    pub(crate) fn from_settings_with_load_meta_for_test(
+        settings: crate::settings::Settings,
+        load_meta: crate::settings::SettingsLoadMeta,
+        ai_runtime: AiRuntimeFixture,
+    ) -> Self {
+        let app = App::new_from_settings_with_load_meta(settings, load_meta);
         ai_runtime.configure(&app);
         app
     }

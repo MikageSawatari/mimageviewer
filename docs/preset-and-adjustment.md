@@ -180,6 +180,8 @@ content-identity restore 完了時は `is_physical_folder_listing()` が true �
 `adjustment_favorite_params: HashMap<Uuid, AdjustParams>` は **起動時に 1 回**
 (`App::hydrate_adjustment_favorite_params`) 全件ロードされ、
 `settings.favorites` に存在しない orphan 行は `prune_favorite_params` で掃除される。
+ただし設定を読めずに既定の設定で起動した時 (`settings_boot_problem_source` が `Some`) は、お気に入りの一覧が本物でないので
+掃除しない。同じ DB の「表示の状態」(`hydrate_favorite_view_states`) も同じ (§1.1462)。お気に入りが空かどうかでは判断しない。
 
 ### リングピッカーの表示エフェクトのプレビュー (§1.962)
 
