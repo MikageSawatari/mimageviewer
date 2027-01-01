@@ -1,7 +1,7 @@
 # サブ PC での確認手順: パート別の音量 (§1.1406)
 
 設計は [stem-separation-1406-plan.md](stem-separation-1406-plan.md)。共通の決まりは [subpc-test-brief.md](subpc-test-brief.md)。依頼は統括が出し、exe とデータフォルダの場所、行う部を指定する。
-第 1 部 = モデルの取得、第 2 部 = 「歌だけ」で実際に分けて鳴らす、第 3 部 = 「4 パート」と、分け方の切り替え、第 4 部 = 練習のページの写真。音は自作の物だけを使い、利用者の曲は渡さない。
+第 1 部 = モデルの取得、第 2 部 = 「歌だけ」で実際に分けて鳴らす、第 3 部 = 「4 パート」と、分け方の切り替え、第 4 部 = 練習のページの写真、第 5 部 = master を取り込んだ版の短い通し (音を出さない)。音は自作の物だけを使い、利用者の曲は渡さない。
 
 ## 決まり (この確認だけの物)
 
@@ -293,6 +293,103 @@
 1. mIV を閉じ、写真を `$w\results\photo` に置いて、`\\tsclient\C\home\mimageviewer-subpc\stem-1406h\results\photo` へ写す。加工はしない。作業フォルダは消さない。
 2. 仕上げはメイン PC で担当が行う: 画面操作の橙色の枠 (四辺 4 画素) を切り落とし、写真 2 は下側だけに切って、WebP にする。置き場所は `htdocs/mimageviewer/manual/images/`。
    写真 1 は「1. 歌や楽器を消す」の手順の後、写真 2 は「3. 速度を落とす」の後に、`tut-music.html` と同じ `figure.tut-shot` で入れる。
+
+## 第 5 部: master を取り込んだ版の短い通し (約 20 分、音を出さない)
+
+v6.11 に入れる版で、取り込みの後に変わった所だけを見る。**音は最初から最後まで出さない。** 聞こえ方と大きさは第 2 部・第 3 部で見たので、ここでは画面・時刻・記録で判断する。
+一式は `\\tsclient\C\home\mimageviewer-subpc\stem-1406i`。作業フォルダは `C:\miv-test-v5\stem-1406i`。分け方は「歌だけ」だけを使い、「4 パート」は押さない。
+
+### 5.0 準備 (Claude のデスクトップで。1 つでも失敗したら止めて報告)
+
+1. 写して、確かめて、第 2 部で取得した「歌だけ」のモデルを写す。
+   ```powershell
+   $s = '\\tsclient\C\home\mimageviewer-subpc\stem-1406i'; $w = 'C:\miv-test-v5\stem-1406i'
+   if (Get-Process mimageviewer,mimageviewer-core,mimageviewer-remote -ErrorAction SilentlyContinue) { throw 'mIV is running. Ask the user to close it.' }
+   if (Test-Path -LiteralPath $w) { throw 'stem-1406i already exists. Report.' }
+   New-Item -ItemType Directory -Force "$w\results","$w\data\addons" | Out-Null
+   foreach ($d in 'tools','app','media') { robocopy "$s\$d" "$w\$d" /E /R:1 /W:1 /NFL /NDL }
+   & "$w\tools\check-app.ps1" -App "$w\app"; Get-Content "$w\app\COMMIT.txt"
+   $v = 'C:\miv-test-v5\stem-1406g\data\addons\stem-vocal'
+   if (Test-Path -LiteralPath $v) { robocopy $v "$w\data\addons\stem-vocal" /E /R:1 /W:1 /NFL /NDL } else { 'No vocal model. Use the download in 5.0 step 3.' }
+   ```
+2. **曲を開く前に、音を止める。** 引数に曲のフォルダを付けずに起動する。
+   ```powershell
+   $p = Start-Process -PassThru "$w\app\mimageviewer-core.exe" -ArgumentList '--data-dir',"$w\data"; $p.Id
+   ```
+   環境設定の「動画」で「起動直後はミュートで開始」にチェックを入れて「OK」を押し、mIV を閉じる。**この時点では、曲も動画も開かない。**
+3. 曲のフォルダを付けて起動し直す。環境設定の「パート別の音量の追加モデル」で「歌だけ」が「導入済みです」になっていることを見る。「未導入です」なら、ここで取得する (約 460 MB、mIV の画面から)。
+   ```powershell
+   $p = Start-Process -PassThru "$w\app\mimageviewer-core.exe" -ArgumentList '--data-dir',"$w\data","$w\media"; $p.Id
+   ```
+4. 音の無い `06-video-no-audio.mp4` を開き、下のバーのミュートのボタンが「消している」見た目なのを写真で確かめる。違えば、曲を開かずに止めて報告する。**この後、ミュートのボタンと音量には触らない。**
+
+### 5.1 分ける・つまみ・シーク
+
+1. `01-song-a.flac` を開き、30 秒の所から再生する。`Part` を押した時刻と、板が消えた時刻を記録する。板の写真を撮る。
+   - 期待: 板が出て再生が止まり、終わると 30 秒の付近の続きから動く。小窓に「この曲: 準備済み」、つまみは黄色。
+2. 「歌」を 0%、「歌以外」を 50% にする。「歌」の M と S を 1 回ずつ入れて外す。
+   - 期待: 曲が止まらず、位置も飛ばない。
+3. 曲の中の 5 か所へ続けてシークする。
+   - 期待: どこからでもすぐ動き出し、スペクトラムと時刻が進む。
+4. `tools\peak.ps1 -Seconds 5` を 1 回だけ動かす。
+   - 期待: 無音 (`silent` が 100%)。違えば、すぐ一時停止にして止めて報告する。
+
+### 5.2 速さ・繰り返し
+
+1. 速度を 0.75 倍、0.85 倍 (つまみで)、1.5 倍にし、6 秒あけて位置を 2 回ずつ写す。
+   - 期待: 位置が速さのとおりに進む。つまみは 0.05 刻みで止まる。
+2. 0.75 倍で A-B を約 4 秒の幅で決め、5 回くり返すのを見る。1 倍に戻し、A-B を外す。
+
+### 5.3 Norm と同時に使う
+
+1. `Part` をオンにしたまま `Norm` を押し、小窓の写真を撮る。
+   - 期待: 測る板が出て、終わると止まった所の続きから動く。`Part` はオンのまま。
+2. 「静かな所を持ち上げる」のつまみを真ん中の付近にする。`Part` の「歌」を 0% ⇄ 100% に 2 回動かす。
+   - 期待: どちらも効いた見た目のまま、止まらない。
+3. まだ測っても分けてもいない `02-song-b.flac` へ移る。
+   - 期待: **音量を測る → パートに分ける、の順に**続けて板が出て、両方終わってから曲の頭で動き出す。写真を 2 枚 (それぞれの板) 撮る。
+4. 前の曲へ戻り、すぐまた次の曲へ移る、を 3 回くり返す。
+   - 期待: 止まったままにならない。最後の曲が自分で動き出す。
+5. 曲の画面で `Norm` を右クリックする。`05-video.mp4` を開き、板が消えたら `Norm` と `Part` も 1 回ずつ右クリックする。
+   - 期待: オン・オフが変わらない。画面の右クリックメニューが 1 つ開くだけ (メニューの外を押して閉じる)。
+6. 動画のまま 3 か所へシークし、一時停止と再生を 1 回ずつ行う。
+   - 期待: 絵が固まらず、時刻と一緒に進む。
+
+### 5.4 分けている途中・鳴っている途中で終わる
+
+上のバーのボタンで**ウィンドウ内表示**に切り替えてから行う (題名の帯の × が mIV を終わらせる ×。再生画面の中の × は一覧へ戻るだけ)。
+
+1. `03-song-c.flac` を開き、板が出ている間に、題名の帯の × で mIV を終わらせる。process が無くなるまでの秒を測る。
+   ```powershell
+   $t = Get-Date; Wait-Process -Id $p.Id -Timeout 60; ((Get-Date) - $t).TotalSeconds
+   ```
+   (この行を先に動かしてから、× を押す。)
+   - 期待: 10 秒以内に終わる。「問題が発生しました」などの窓が出ない。
+2. 記録を写してから、起動し直す (`Start-Process` は 5.0 の 3 と同じ)。`03-song-c.flac` を開く。
+   ```powershell
+   Copy-Item "$w\data\logs" "$w\results\logs-1" -Recurse
+   ```
+   - 期待: 前回の正常終了を疑う案内が出ない。板が出て、もう一度初めから分ける。`Part` と `Norm` はオンのまま。つまみは前の値。
+3. `05-video.mp4` を開き、40 秒の付近で動いている間に、題名の帯の × で終わらせる。秒を 1 と同じように測る。起動し直して、同じ動画を開く。
+   - 期待: 40 秒の付近の続きから始まる (動画は、既定で続きから始まる)。板はほとんど出ない。違えば、どこから始まったかを書く。
+
+### 5.5 記録に名前が出ないこと
+
+mIV を閉じ、記録を写して調べる。**この版から、記録の場所は `logs\v2` で、曲名やパスは番号で書かれる。**
+```powershell
+$s = '\\tsclient\C\home\mimageviewer-subpc\stem-1406i'; $w = 'C:\miv-test-v5\stem-1406i'
+Copy-Item "$w\data\logs" "$w\results\logs-last" -Recurse
+$f = Get-ChildItem -Recurse -File "$w\results\logs-1","$w\results\logs-last"
+$f | Select-String -Pattern 'song-a','song-b','song-c','05-video','06-video','stem-1406i','vocals','drums','歌','ドラム' -SimpleMatch | ForEach-Object { '{0}:{1}: {2}' -f $_.Filename, $_.LineNumber, $_.Line } | Out-File "$w\results\names-in-log.txt" -Encoding utf8
+$f | Select-String -Pattern '\[stem|stem |preparation|panic|DirectML|device lost' | ForEach-Object { '{0}:{1}: {2}' -f $_.Filename, $_.LineNumber, $_.Line } | Out-File "$w\results\stem-lines.txt" -Encoding utf8
+(Get-Content "$w\results\names-in-log.txt" | Measure-Object -Line).Lines
+robocopy "$w\results" "$s\results" /E /R:1 /W:1 /NFL /NDL
+```
+- 期待: `names-in-log.txt` が 0 行。行があれば、消さずにそのまま報告する。
+
+### 第 5 部で報告すること
+
+期待と違った所を先に。分けるのにかかった秒、終わるまでの秒 2 つ、写真の場所。落ちた・固まった・音が出た時は、その場で止めて報告する。作業フォルダは消さない。
 
 ## 結果に書くこと
 
