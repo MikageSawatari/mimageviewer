@@ -166,6 +166,11 @@ pub fn logs_dir() -> PathBuf {
     logs_dir_for(&get())
 }
 
+/// 利用者のスクリプト出力 (名前を含み得るので診断ログの外に置く)。
+pub(crate) fn stack_script_output_path() -> PathBuf {
+    get().join("logs/script-output/stack-script.txt")
+}
+
 /// Returns the data directory when it is on a network location and has not been dismissed.
 ///
 /// UNC detection is textual so it does not require contacting the share again. A mapped drive

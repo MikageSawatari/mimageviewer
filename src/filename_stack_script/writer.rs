@@ -147,7 +147,8 @@ fn validate_source(source: &str) -> Result<(), String> {
     }
     // 実際に使うコンパイラを通す。エラーは agent の応答だけに返し、ログや変更通知へ
     // 渡さないこと (コンパイルエラーにはソースの token/識別子が含まれることがある)。
-    CompiledStackScript::compile(source, Arc::new(AtomicBool::new(false))).map(|_| ())
+    CompiledStackScript::compile_with_output(source, Arc::new(AtomicBool::new(false)), |_, _, _| {})
+        .map(|_| ())
 }
 
 fn sha256(source: &str) -> String {

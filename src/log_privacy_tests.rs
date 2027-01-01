@@ -1108,9 +1108,13 @@ fn direct_log_file_names_are_fixed() {
         r#"(?:logs_dir\(\)|log_dir|logs)\s*\.join\(\s*"([^"]+\.(?:log(?:\.\d+|\.bak\d*)?|jsonl))""#,
     )
     .unwrap();
+    let unversioned = regex::Regex::new(r#"get\(\)\s*\.join\(\s*"(logs/[^"]+)""#).unwrap();
+    let script_output =
+        regex::Regex::new(r"crate::data_dir::stack_script_output_path\(\)").unwrap();
     let workers = regex::Regex::new(r#"init_for_worker\(\s*"([^"]+)""#).unwrap();
     let mut paths = BTreeSet::new();
     let mut kinds = BTreeSet::new();
+    let mut script_output_sites = Vec::new();
     for path in source_files() {
         let relative = path
             .strip_prefix(root)
@@ -1131,7 +1135,11 @@ fn direct_log_file_names_are_fixed() {
             continue;
         }
         let source = std::fs::read_to_string(path).unwrap();
-        if !join.is_match(&source) && !workers.is_match(&source) {
+        if !join.is_match(&source)
+            && !workers.is_match(&source)
+            && !unversioned.is_match(&source)
+            && !script_output.is_match(&source)
+        {
             continue;
         }
         let tests = test_module_ranges(&source);
@@ -1143,10 +1151,23 @@ fn direct_log_file_names_are_fixed() {
                 }
             }
         }
+        for capture in unversioned.captures_iter(&source) {
+            let name = capture.get(1).unwrap();
+            if !tests.iter().any(|range| range.contains(&name.start())) {
+                paths.insert(name.as_str().to_owned());
+            }
+        }
+        for site in script_output.find_iter(&source) {
+            if !tests.iter().any(|range| range.contains(&site.start())) {
+                script_output_sites.push(relative.clone());
+            }
+        }
     }
     assert_eq!(
         paths,
         [
+            // 利用者の print/debug 専用。名前を含めてよいが診断 ZIP には入れない。
+            "logs/script-output/stack-script.txt",
             "musicvideo-panic.log",
             "musicvideo.log",
             "musicvideo.log.1",
@@ -1160,6 +1181,7 @@ fn direct_log_file_names_are_fixed() {
         .into_iter()
         .collect::<BTreeSet<_>>()
     );
+    assert_eq!(script_output_sites, ["src/filename_stack_script/output.rs"]);
     assert_eq!(
         kinds,
         ["browser-view", "miv-sound-migration-probe", "trt-worker"]
@@ -1420,6 +1442,26 @@ fn versioned_log_routes_child() {
         crate::ai::transcript_job_worker::privacy_fixture(&fixture, &audio, text);
         crate::tag_view::privacy_search_fixture(&fixture, &png_path, text);
     }
+    let stack_member = crate::filename_stack::StackMember {
+        path: "stack-output-print-private.jpg".into(),
+        mtime: 0,
+        size: None,
+        sort_meta: crate::settings::ListingSortMetadata::new(0, None),
+        is_video: false,
+    };
+    let stack_source = r#"fn group(files) {
+        print(files[0].name);
+        debug("stack-output-debug-private.jpg");
+        for i in 0..30 { print(i); }
+        ["same"]
+    }"#;
+    let grouping = crate::filename_stack_script::group_keys(&[stack_member], stack_source).unwrap();
+    assert_eq!(grouping.keys, ["same"]);
+    let output = std::fs::read_to_string(data.join("logs/script-output/stack-script.txt")).unwrap();
+    assert!(output.contains("print: stack-output-print-private.jpg\n"));
+    assert!(output.contains("stack-output-debug-private.jpg"));
+    assert!(output.ends_with("21 行目以降は省略しました\n"));
+    assert_eq!(output.lines().count(), 22);
     // Verify the typed writer produces a real path token too.
     crate::log!("privacy fixture path={png_path}");
     crate::settings_db::log_diag(&crate::safe_format!("privacy fixture path={png_path}"));
@@ -1443,6 +1485,18 @@ fn versioned_log_routes_child() {
     );
 
     let normal = std::fs::read_to_string(logs.join("mimageviewer.log")).unwrap();
+    for fragment in [
+        "stack-output-print-private.jpg",
+        "stack-output-debug-private.jpg",
+        "stack script print",
+        "stack script debug",
+        "21 行目以降は省略しました",
+    ] {
+        assert!(
+            !normal.contains(fragment),
+            "script output leaked: {fragment}"
+        );
+    }
     let perf = std::fs::read_to_string(logs.join("perf_events.jsonl")).unwrap();
     let settings = std::fs::read_to_string(logs.join("settings.log")).unwrap();
     let panic = std::fs::read_to_string(logs.join("panic.log")).unwrap();

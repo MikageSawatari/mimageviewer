@@ -353,7 +353,7 @@ fn system_info_text() -> String {
 }
 
 #[cfg(windows)]
-fn local_timestamp() -> String {
+pub(crate) fn local_timestamp() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let st = unsafe { GetLocalTime() };
     format!(
@@ -363,7 +363,7 @@ fn local_timestamp() -> String {
 }
 
 #[cfg(not(windows))]
-fn local_timestamp() -> String {
+pub(crate) fn local_timestamp() -> String {
     // 非 Windows は開発用ビルドのみ。epoch 秒でファイル名がユニークになれば十分。
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -501,6 +501,13 @@ mod tests {
         std::fs::write(tmp.path().join("logs/panic.log"), "private cafe 2024.jpg").unwrap();
         std::fs::write(logs.join("arbitrary.txt"), "private cafe 2024.jpg").unwrap();
         std::fs::write(logs.join("previous.zip"), "private cafe 2024.jpg").unwrap();
+        let script_output = tmp.path().join("logs/script-output");
+        std::fs::create_dir_all(&script_output).unwrap();
+        std::fs::write(
+            script_output.join("stack-script.txt"),
+            "stack-script-output-private-name.jpg",
+        )
+        .unwrap();
         for name in [
             "mimageviewer.log.bak4",
             "mimageviewer.log.bak5",
@@ -584,8 +591,11 @@ mod tests {
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index).unwrap();
             assert!(!absolute.is_match(entry.name()));
+            assert!(!entry.name().contains("script-output"));
+            assert!(!entry.name().contains("stack-script.txt"));
             let mut text = String::new();
             entry.read_to_string(&mut text).unwrap();
+            assert!(!text.contains("stack-script-output-private-name.jpg"));
             let text = identifiers.replace_all(&text, "");
             let text = crate::log_privacy_tests::without_text_numbers(&text);
             assert!(!absolute.is_match(&text), "{}", entry.name());

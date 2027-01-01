@@ -262,3 +262,16 @@ fn script_write_acceptance_only_compiles_sleep_pad_and_top_level_code() {
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
     }
 }
+
+#[test]
+fn validation_does_not_create_or_reset_script_output() {
+    let _data = crate::data_dir::TestDataDirGuard::new();
+    let output = crate::data_dir::stack_script_output_path();
+    let source = r#"print("private"); debug("private"); fn group(files) { [] }"#;
+    validate_source(source).unwrap();
+    assert!(!output.exists());
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    fs::write(&output, "previous output\n").unwrap();
+    validate_source(source).unwrap();
+    assert_eq!(fs::read_to_string(output).unwrap(), "previous output\n");
+}
