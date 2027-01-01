@@ -1,13 +1,17 @@
 # サブ PC での確認手順: パート別の音量 (§1.1406)
 
 設計は [stem-separation-1406-plan.md](stem-separation-1406-plan.md)。共通の決まりは [subpc-test-brief.md](subpc-test-brief.md)。依頼は統括が出し、exe とデータフォルダの場所、行う部を指定する。
-第 1 部 = モデルの取得、第 2 部 = 「歌だけ」で実際に分けて鳴らす、第 3 部 = 「4 パート」と、分け方の切り替え。音は自作の物だけを使い、利用者の曲は渡さない。
+第 1 部 = モデルの取得、第 2 部 = 「歌だけ」で実際に分けて鳴らす、第 3 部 = 「4 パート」と、分け方の切り替え、第 4 部 = 練習のページの写真。音は自作の物だけを使い、利用者の曲は渡さない。
 
 ## 決まり (この確認だけの物)
 
 - **「4 パートの追加モデル」のダウンロードは押さない。** まだ公開していないので失敗する。
 - 取得は mIV の画面から行う。ブラウザやコマンドで取りに行かない。mIV の取得の画面から決まった取得先で取るのは、利用者の許可が済んでいる。
 - データフォルダは空の使い捨ての物を使い、`--data-dir` で渡す。
+- **mIV を閉じるたびに、起動し直す前に記録を写す。** 起動すると前の記録は `mimageviewer.log.prev` へ移り、その前の回の分は消える。回ごとに `logs-1`・`logs-2` と分ける。
+  ```powershell
+  Copy-Item "$w\data\logs" "$w\results\logs-1" -Recurse
+  ```
 - 取得は約 0.46 GB。途中のデータと合わせて、データフォルダのドライブに 2 GB 以上空けておく。
 
 ## 第 1 部: 「歌だけ」のモデルを、公開した場所から取る
@@ -125,8 +129,8 @@
 3. mIV を閉じ、記録を写す。
    ```powershell
    $s = '\\tsclient\C\home\mimageviewer-subpc\stem-1406g'; $w = 'C:\miv-test-v5\stem-1406g'
-   Copy-Item "$w\data\logs" "$w\results\logs" -Recurse
-   Select-String -Path "$w\data\logs\*.log" -Pattern '\[stem|stem worker|panic|DirectML|device lost' | ForEach-Object Line | Out-File "$w\results\stem-lines.txt" -Encoding utf8
+   Copy-Item "$w\data\logs" "$w\results\logs-last" -Recurse
+   Get-ChildItem -Recurse -File "$w\results" -Filter 'mimageviewer.log*' | Select-String -Pattern '\[stem|stem worker|panic|DirectML|device lost' | ForEach-Object { '{0}: {1}' -f $_.Path, $_.Line } | Out-File "$w\results\stem-lines.txt" -Encoding utf8
    Get-ChildItem -Recurse -File "$w\data\stem_cache" | ForEach-Object { '{0} {1}' -f $_.Name, $_.Length } | Out-File "$w\results\cache-files.txt" -Encoding utf8
    robocopy "$w\results" "$s\results" /E /R:1 /W:1 /NFL /NDL
    ```
@@ -189,6 +193,7 @@
    - 期待: 押した付近の続きから鳴る。つまみが「歌」「ドラム」「ベース」「その他」の 4 行。「この曲: 準備済み」。大きさは「もとの大きさ」とほぼ同じ (±1 dB)。
 3. 4 行の S を 1 つずつオンにして測り、オフに戻す。
    - 期待: 1 つだけの音になり、ほかの 3 行に「消音中」と出る。4 つの値を表にする。曲は止まらず、位置も飛ばない。
+   - シークの後は小窓が閉じていることがある。閉じたまま S の場所を押すと、画面のクリックになって再生が止まる。**押す前に小窓が見えていることを写真で確かめる。**
 4. 4 行の M を 1 つずつオンにして測り、オフに戻す。その後、4 つ全部を M にして測る。
    - 期待: 全部 M で無音 (`silent` が 100% に近い)。
 5. 「ドラム」を 0%、「その他」を 50% にし、曲の中の 5 か所へ続けてシークし、そのつど測る。
@@ -199,18 +204,19 @@
 1. 「歌」0% のように、4 パート側で分かりやすい形にしておき、小窓の「歌だけ」を押す。
    - 期待: 板がほとんど出ずに (分けた物が残っているため) 続きから鳴る。つまみは 2 行で、**「歌だけ」で最後に使っていた値**になっている。
 2. 「歌だけ」の「歌以外」を 35% にしてから、「4 パート」⇄「歌だけ」を 5 往復する。1 回ごとに、つまみの値が入れ替わらずに戻ることを見る。最後に測る。
-   - 期待: 値は分け方ごとに別々に残る。続きから鳴り、曲の位置が 1 秒以上ずれない。もとの音が漏れない。
+   - 期待: 値は分け方ごとに別々に残る。止まった所の続きから鳴る。1 回の切り替えで約 0.1〜0.15 秒、音と時計が一緒に止まるので、10 回で 1〜1.5 秒遅れるのは正しい。もとの音が漏れない。
 3. 一時停止のまま「4 パート」⇄「歌だけ」を 1 往復し、再生する。
    - 期待: 一時停止のまま替わり、再生を押すとその場所から鳴る。
 4. まだ分けていない `03-song-c.flac` を「歌だけ」で開き、板が出ている間に × を押す。「4 パート」を押す。
-   - 期待: 4 パートの板が出て、終わると鳴る。「歌だけ」へ戻すと、板が出るか「準備する」が出る (どちらだったかを書く)。
+   - 期待: 4 パートの板が出て、終わると鳴る。「歌だけ」へ戻すと、**もう一度板が出て分け始める** (分け方を変えるのは始め直す操作なので、× の結果は残らない。「準備する」は出ない)。
 
 ### 3.4 遅い速さと繰り返し (4 パート)
 
 `01-song-a.flac`、4 パート、オン、「ドラム」「ベース」「その他」を 0% にして行う (大きく下がる形)。
 
-1. 0.5 倍・0.75 倍・0.8 倍・4 倍で、それぞれ測る。
-   - 期待: 小さいまま。止まったり、とぎれたりしない。
+1. 0.5 倍・0.75 倍・0.8 倍・3 倍 (画面の上限) で、それぞれ測り、6 秒あけて位置を 2 回写す。
+   - 期待: 小さいまま。位置が速さのとおりに進む。
+   - この形では試験の曲がほぼ無音になり、とぎれは測れない。とぎれを見る時は「ドラム」だけを 0% にして、もう一度測る (`silent` がほぼ 0%)。
 2. 0.5 倍のまま A-B リピートを約 4 秒の幅で決め、10 回くり返す間に `peak.ps1 -Seconds 40` で測る。
    - 期待: B から A へ戻る所で、もとの大きさの音が漏れない (`max`)。
 3. 1 倍に戻し、A-B を外し、曲のループをオンにして、終わりの 5 秒前から頭へ戻るまでを測る。
@@ -236,13 +242,57 @@
 4. mIV を閉じ、記録を写す。
    ```powershell
    $s = '\\tsclient\C\home\mimageviewer-subpc\stem-1406h'; $w = 'C:\miv-test-v5\stem-1406h'
-   Copy-Item "$w\data\logs" "$w\results\logs" -Recurse
-   Select-String -Path "$w\data\logs\*.log" -Pattern '\[stem|stem worker|panic|DirectML|device lost' | ForEach-Object Line | Out-File "$w\results\stem-lines.txt" -Encoding utf8
+   Copy-Item "$w\data\logs" "$w\results\logs-last" -Recurse
+   Get-ChildItem -Recurse -File "$w\results" -Filter 'mimageviewer.log*' | Select-String -Pattern '\[stem|stem worker|panic|DirectML|device lost' | ForEach-Object { '{0}: {1}' -f $_.Path, $_.Line } | Out-File "$w\results\stem-lines.txt" -Encoding utf8
    Get-ChildItem -Recurse -File "$w\data\stem_cache" | ForEach-Object { '{0} {1}' -f $_.Name, $_.Length } | Out-File "$w\results\cache-files.txt" -Encoding utf8
    robocopy "$w\results" "$s\results" /E /R:1 /W:1 /NFL /NDL
    ```
 
 報告することは第 2 部と同じ。時間の表は、分け方を並べて書く。
+
+## 第 4 部: 練習のページの写真 (約 15 分)
+
+マニュアルの `tut-practice.html` に入れる写真 2 枚。第 3 部で使った `C:\miv-test-v5\stem-1406h` をそのまま使う (モデルも分けた音も残っている)。**版を上げる時に撮る。** 画面がその後に変わっていたら、新しい app で撮り直す。
+曲は自作の合成した物だけを使う。音が短い間鳴るので、先に利用者へ知らせて返事を待つ。
+
+### 4.0 準備
+
+1. 曲の名前が写真に出るので、読みやすい名前の写しを作って開く。もとの 6 つの曲は触らない。
+   ```powershell
+   $w = 'C:\miv-test-v5\stem-1406h'
+   if (Get-Process mimageviewer,mimageviewer-core,mimageviewer-remote -ErrorAction SilentlyContinue) { throw 'mIV is running. Ask the user to close it.' }
+   New-Item -ItemType Directory -Force "$w\photo","$w\results\photo" | Out-Null
+   Copy-Item "$w\media\01-song-a.flac" "$w\photo\練習曲.flac"
+   $p = Start-Process -PassThru "$w\app\mimageviewer-core.exe" -ArgumentList '--data-dir',"$w\data","$w\photo"; $p.Id
+   ```
+2. 環境設定の「パート別の音量の追加モデル」で「歌だけ」を取得し直す (3.6 で消したため。約 0.46 GB)。無いままだと、小窓の「歌だけ」が未取得の見た目で写る。
+3. 曲を全画面で開き、`Part` をオン、分け方を「4 パート」にする。板が消えるまで待つ (約 36 秒)。「100% に戻す」を押し、Norm はオフ、mIV の音量は 0 dB。
+
+### 4.1 写真 1: パートを消す (`tut-practice-1`)
+
+1. 1:10 の付近へシークし、再生したまま `Part` の小窓を開く。「ベース」の **M** を押す。
+2. 画面全体を撮る。
+   - 写っている物: 小窓の 4 行、「ベース」だけが灰色で「消音中」、「この曲: 準備済み」、動いているスペクトラムと鍵盤。
+   - 写さない物: マウスの矢印、説明の吹き出し、通知、ほかの窓。
+
+### 4.2 写真 2: 区間を繰り返し、速度を落とす (`tut-practice-2`)
+
+1. 小窓を閉じる。1:00 の付近で `A-B` を押し、約 10 秒後にもう一度押す。
+2. 下のバーの速度のボタンを押して小窓を出し、x0.7 にする。再生したまま、画面全体を撮る。
+   - 写っている物: シークバーの区間の帯と 2 本の線、光っている `A-B`、速度の小窓と x0.7、オンの色の `Part`。
+
+### 4.3 ついでに見ること: 動画で分け方を切り替える (約 2 分)
+
+第 3 部では、分け方の往復を曲でだけ行った。`$w\media\05-video.mp4` を開き (この動画は左上に時刻が写っている)、「4 パート」⇄「歌だけ」を 3 往復する。初めの「歌だけ」だけは板が出る。
+
+- 期待: 切り替えのたびに絵と音が一緒に一瞬止まり、続きから一緒に動く。絵が固まらない。
+- 終わりに一時停止し、左上の時刻と下のバーの時刻を 1 枚に撮る。秒が合っていればよい。
+
+### 4.4 片付けと、写真の仕上げ
+
+1. mIV を閉じ、写真を `$w\results\photo` に置いて、`\\tsclient\C\home\mimageviewer-subpc\stem-1406h\results\photo` へ写す。加工はしない。作業フォルダは消さない。
+2. 仕上げはメイン PC で担当が行う: 画面操作の橙色の枠 (四辺 4 画素) を切り落とし、写真 2 は下側だけに切って、WebP にする。置き場所は `htdocs/mimageviewer/manual/images/`。
+   写真 1 は「1. 歌や楽器を消す」の手順の後、写真 2 は「3. 速度を落とす」の後に、`tut-music.html` と同じ `figure.tut-shot` で入れる。
 
 ## 結果に書くこと
 
