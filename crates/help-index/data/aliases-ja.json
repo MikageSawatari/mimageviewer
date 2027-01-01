@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -1705,13 +1705,13 @@
    ]
   },
   "formats.html#editor-files": {
-   "hash": "018fd7886ab1778a",
+   "hash": "9ceebd5932bbfd44",
    "aliases": [
-    "PSD ファイルを開きたいけど、追加ソフト入れなくていいの？",
-    "CLIP STUDIO PAINT の作品、縮小版しか出ないよ",
-    "同じ名前の画像、優先表示したいけどどうすればいい？",
-    "ZIP の中にある画像、直接開く方法知りたい",
-    "色味が変わるけど、元のファイルは変えないの？"
+    "PSD ファイルを開きたいけど、追加ソフト入れなくていい？",
+    "CLIP STUDIO PAINT の作品、mIV で見たいんだけど",
+    "縮小版しか出ない、元の大きさで見たい",
+    "同じ名前の画像が混在して、どれが先か分からない",
+    "ZIP に入ってる画像は、mIV で直接開ける？"
    ]
   },
   "formats.html#export-formats": {
