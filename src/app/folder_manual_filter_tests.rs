@@ -9,7 +9,7 @@ const NAMES: [&str; 4] = [
     "d-keep-red.png",
 ];
 
-fn fixture(manual: bool) -> (AppTestEnvForTest, PathBuf) {
+pub(super) fn fixture(manual: bool) -> (AppTestEnvForTest, PathBuf) {
     let mut app = setup_app_for_test();
     app.settings.sidecar_backup_enabled = false;
     app.settings.tag_sidecar_backup_enabled = false;
@@ -85,6 +85,11 @@ fn finish_refresh(app: &mut App) {
 }
 
 fn finish_refresh_adoption(app: &mut App, before_adopt: impl FnOnce(&mut App)) {
+    adopt_refresh(app, before_adopt);
+    app.finish_page_identity_preparation_for_test();
+}
+
+pub(super) fn adopt_refresh(app: &mut App, before_adopt: impl FnOnce(&mut App)) {
     let ctx = egui::Context::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -106,7 +111,6 @@ fn finish_refresh_adoption(app: &mut App, before_adopt: impl FnOnce(&mut App)) {
                 *reload_owner,
                 color_policy,
             ));
-            app.finish_page_identity_preparation_for_test();
             return;
         }
         assert!(
@@ -115,6 +119,110 @@ fn finish_refresh_adoption(app: &mut App, before_adopt: impl FnOnce(&mut App)) {
         );
         std::thread::yield_now();
     }
+}
+
+#[test]
+fn section1182_order_refresh_restores_only_visible_selection() {
+    for cursor in [Some(0), Some(1), None] {
+        let (mut app, folder) = fixture(false);
+        let [a, b, c, d] = NAMES.map(|name| folder_key(&folder.join(name)));
+        let old = std::time::SystemTime::now() - Duration::from_secs(10 * 86_400);
+        for name in &NAMES[2..] {
+            std::fs::File::options()
+                .write(true)
+                .open(folder.join(name))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.settings.facet_filter.date_preset = Some(crate::settings::FacetDatePreset::Last3Days);
+        app.rebuild_visible_indices();
+        assert_eq!(visible_keys(&app), vec![a.clone(), b.clone()]);
+        app.checked = [0, 1].into_iter().collect();
+        app.move_grid_cursor(cursor, GridCursorIntent::Automatic);
+
+        // The old projection still shows both checked rows; the next scan sees an
+        // older timestamp for b, simulating a row falling out of the date filter.
+        std::fs::File::options()
+            .write(true)
+            .open(folder.join(NAMES[1]))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+        app.apply_sort_change_reload();
+        adopt_refresh(&mut app, |app| {
+            assert_eq!(visible_keys(app), vec![a.clone(), b.clone()]);
+            assert_eq!(app.checked, HashSet::from([0, 1]));
+            assert_eq!(app.selected, cursor);
+        });
+
+        // Check the adoption boundary before any subsequent worker can rebuild visibility.
+        assert_eq!(keys(&app), vec![d, c, b, a.clone()]);
+        assert_eq!(visible_keys(&app), vec![a]);
+        let kept = app.visible_indices[0];
+        assert_eq!(app.checked, HashSet::from([kept]));
+        assert_eq!(app.grid_selection_indices(), vec![kept]);
+        let targets = app.collect_checked_delete_targets();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].path(), folder.join(NAMES[0]).as_path());
+        assert_eq!(app.selected, cursor.map(|_| kept));
+        app.finish_page_identity_preparation_for_test();
+    }
+}
+
+/// Leave the app at sort adoption, before a later metadata rebuild can prune checks.
+pub(crate) fn section1182_adjustment_refresh_fixture() -> (AppTestEnvForTest, PathBuf) {
+    let (mut app, folder) = fixture(false);
+    let [a, b, c, d] = NAMES.map(|name| folder_key(&folder.join(name)));
+    assert_eq!(keys(&app), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
+    let params = crate::adjustment::AdjustParams {
+        brightness: 31.0,
+        ..Default::default()
+    };
+    for idx in 0..3 {
+        app.set_page_params(idx, params.clone());
+    }
+    app.settings
+        .facet_filter
+        .edits
+        .insert(crate::settings::FacetEditFlag::Adjustment);
+    app.rebuild_visible_indices();
+    assert_eq!(visible_keys(&app), vec![a.clone(), b.clone(), c.clone()]);
+    app.checked = [0, 1, 2].into_iter().collect();
+    app.move_grid_cursor(Some(1), GridCursorIntent::Automatic);
+
+    app.clear_page_params(1);
+    assert!(!app.grid_edit_badges(1).page_override);
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    assert_eq!(app.checked.len(), 3);
+    app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+    app.apply_sort_change_reload();
+    adopt_refresh(&mut app, |app| {
+        assert_eq!(visible_keys(app), vec![a.clone(), b.clone(), c.clone()]);
+        assert_eq!(app.checked, HashSet::from([0, 1, 2]));
+    });
+    assert_eq!(keys(&app), vec![d, c.clone(), b, a.clone()]);
+    assert_eq!(visible_keys(&app), vec![c, a]);
+    (app, folder)
+}
+
+#[test]
+fn section1182_order_refresh_operations_only_target_visible_adjustments() {
+    let (mut app, folder) = section1182_adjustment_refresh_fixture();
+    assert_eq!(app.checked, HashSet::from([1, 3]));
+    assert_eq!(app.checked.len(), 2);
+    assert!(app.selected.is_some_and(|index| app.idx_visible(index)));
+    let expected = vec![folder.join(NAMES[0]), folder.join(NAMES[2])];
+    let targets: Vec<_> = app
+        .collect_checked_delete_targets()
+        .into_iter()
+        .map(|target| target.into_path())
+        .collect();
+    assert_eq!(targets, expected);
+    assert_eq!(app.collect_shell_clipboard_paths().unwrap(), expected);
+    app.finish_page_identity_preparation_for_test();
 }
 
 fn apply_filters(app: &mut App, color: bool, search: bool) {

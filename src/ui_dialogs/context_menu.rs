@@ -6279,6 +6279,69 @@ mod delete_confirm_tests {
         assert!(app.delete_confirm_stage.is_none());
     }
 
+    #[test]
+    fn section1182_delete_confirmation_only_targets_visible_adjustments() {
+        use crate::app::folder_manual_filter_tests::section1182_adjustment_refresh_fixture;
+
+        for skip in [false, true] {
+            let (mut app, folder) = section1182_adjustment_refresh_fixture();
+            let expected = vec![
+                folder.join("a-keep-red.png"),
+                folder.join("c-other-red.png"),
+            ];
+            app.settings.skip_recycle_bin_delete_confirmation = skip;
+            app.execute_grid_delete_action();
+            assert!(app.show_delete_confirm);
+            let ctx = egui::Context::default();
+            let mut started = Vec::new();
+            let show = |app: &mut crate::app::App, started: &mut Vec<Vec<DeleteTarget>>| {
+                app.show_delete_confirm_dialog_with(
+                    &ctx,
+                    |_, _, targets, batching| {
+                        assert_eq!(batching, DeleteBatching::ByCount);
+                        started.push(targets);
+                    },
+                    |_| panic!("two files do not need size measurement"),
+                    |targets| {
+                        let content =
+                            delete_confirm_content_for_kind(targets, DeleteConfirmKind::RecycleBin);
+                        assert_eq!(targets.len(), 2);
+                        assert!(content.label.starts_with("2 件の項目"));
+                        assert!(content.label.contains("a-keep-red.png"));
+                        assert!(content.label.contains("c-other-red.png"));
+                        assert!(!content.label.contains("b-keep-blue.png"));
+                        content
+                    },
+                );
+            };
+            ctx.run_pass(Default::default(), |_| show(&mut app, &mut started))
+                .drop_without_applying_deltas();
+            if !skip {
+                assert!(matches!(
+                    &app.delete_confirm_stage,
+                    Some(DeleteConfirmStage::Ask(_))
+                ));
+                assert!(started.is_empty());
+                begin_key_pass(&ctx, egui::Key::Y);
+                show(&mut app, &mut started);
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+            assert_eq!(started.len(), 1);
+            let paths: Vec<_> = started
+                .pop()
+                .unwrap()
+                .into_iter()
+                .map(DeleteTarget::into_path)
+                .collect();
+            assert_eq!(paths, expected);
+            assert!(!app.show_delete_confirm);
+            assert!(app.delete_pending.is_none());
+            assert!(expected.iter().all(|path| path.exists()));
+            assert!(folder.join("b-keep-blue.png").exists());
+            app.finish_page_identity_preparation_for_test();
+        }
+    }
+
     fn replace_list_and_assert_folder_confirmation(
         app: &mut crate::app::App,
         ctx: &egui::Context,
