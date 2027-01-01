@@ -3,6 +3,13 @@
 機能追加中の反復では変更範囲に合う最小の確認から始め、配布物を作る段階で全体テストを
 必ず通す。通常のリリース設定や配布物の内容は変えず、開発時だけ軽い経路を選べるようにする。
 
+mIV は Windows 専用。非 Windows でのコンパイル検査は行わず、2026-09-29 に廃止した ubuntu の
+`cargo check` CI job を復活させない。
+
+通常の編集ループで毎回 `cargo test --workspace` を実行しない。本体 lib の全件は `.\scripts\test-lib-full.ps1` 経由で実行し、
+filter なしの `cargo test -p mimageviewer --lib` を直接打たない (2026-10-16)。`test-full.ps1` は、共有基盤を横断する変更の
+最終確認、リリース前、または明示的に全体確認を求められた場合に実行し、機能追加中の試行錯誤ごとには実行しない。
+
 ## 開発中の基本サイクル
 
 | 目的 | コマンド | 対象 |
@@ -197,7 +204,7 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
 
 ## 検証の担当と結果の再利用
 
-モデル分担・委任・レビューの粒度は [AGENTS.md](../AGENTS.md#model-roles-and-coordination) を正本とする。
+モデル分担・委任・レビューの粒度は [model-roles.md](model-roles.md) を正本とする。
 節約するのは重複した調整・実行であり、品質条件や必要な検証範囲は維持する。
 
 - 一まとまりの変更ごとに検証担当を決め、他担当は同じCargo targetへの重複実行を避ける。
@@ -230,7 +237,7 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
 
 - ①の範囲は、統括が指示書に書く (機能の入口・状態の producer / consumer・同じ型の入口のテストの filter)。
   `test-focused.ps1` の自動の選択は補助として使い、`src/app.rs` などで exit 2 (広域) になっても、
-  それだけを理由に lib 全件へ広げない。指示書の filter と、ほかに変えたモジュールのテストを流す。
+  それだけを理由に lib 全件へ広げない。全件に回すのは、Cargo.lock・build 設定・vendor・テストの共通基盤など共有の土台の変更だけ。指示書の filter と、ほかに変えたモジュールのテストを流す。
 - ①でも lib 全件を流す例外: App の状態の持ち方・非同期の完了や取り消し・複数ウィンドウ / viewport・
   vendor の egui / eframe / wgpu・テストの共通基盤 (`tests/support`、App の test fixture) など、
   共有の土台を変えるブランチ。迷ったら統括が決める。
@@ -735,7 +742,24 @@ launcher・release設定・exact release performance・埋め込みasset・変�
 Start-Process -FilePath .\target\release\mimageviewer.exe
 ```
 
-ドキュメント、テスト、build scriptだけの変更には実機確認用バイナリは不要。
+ドキュメント、テスト、build scriptだけの変更には実機確認用バイナリは不要。利用者がbuild不要と明示した場合、
+必要な依存物が無い場合も省略できる。通常なら必要なbuildを作れなかった場合は、その理由を最終回答に明記する。
+
+### 利用者へ渡すコマンドは PowerShell で書く ⚠️
+
+**利用者は常に PowerShell を使う。`bash ...` を渡さない。** PATH に bash が無いので
+`用語 'bash' は ... 認識されません` で止まり、毎回シェルの話に往復が発生する
+(2026-08-30 のリリース作業で実際に発生)。
+
+- 実行を頼む手順・チェックリスト・最終回答のコード塊は `.\scripts\foo.ps1` 形式にする
+- エージェント自身が Bash tool で `.sh` を回すのは構わない (setup スクリプト等)。
+  **渡すときだけ** PowerShell 版に置き換える
+- PowerShell 版が無い手順を渡す必要が出たら、その場で `.ps1` を追加する。
+  「bash.exe をフルパスで叩いてください」で回避しない
+- 新しい `.ps1` は **ASCII オンリー**で書く。PowerShell 5.1 は BOM 無し UTF-8 を
+  ANSI コードページとして読むので、日本語を入れると文字化けする
+  (既存の `check-idle-health.ps1` / `build-dev.ps1` も ASCII のみ)。
+  日本語の説明は Markdown 側に置く
 
 ### エージェントによる自動操作
 

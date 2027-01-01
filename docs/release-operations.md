@@ -27,7 +27,7 @@
 2026-12-23のモデル更新後は **ClaudeCode Opus 5.6 / high** が管理・設計・検収と公開を担当する。
 開発の実装・テストは **GPT-6.2 Sol / high** (2026-12-29 から)、独立レビューは別担当の **GPT-6.3 Astra / high** とし (2026-12-16 から。小さな変更は GPT-6.1 Sol / xhigh)、
 難しい設計・原因調査の追加確認に限り **GPT-6 Astra / medium** を使う。
-モデル分担の正本は [AGENTS.md](../AGENTS.md#model-roles-and-coordination)。
+モデル分担の正本は [model-roles.md](model-roles.md)。
 
 - 公開担当の範囲はCLAUDE.mdのPhase 0〜5。更新履歴・版番号・告知用データの更新、
   リリースゲート、配布ビルド・署名、GitHub Release、サイト反映、配布チャネル申請を担当する。
@@ -126,15 +126,15 @@ releaseビルドの最後に、止めなかったAPPDATAのプロセスのPID・
   portable core は専用 `target-portable` dir に分離済みで、非 portable core を上書きしない。
 - **診断用の手動復旧** (`build-release.ps1` が stale に見える原因を切り分ける場合のみ):
   - 「Compiling 行なしの数秒完了」を見たら疑う。**正常な full recompile は core で 3〜4 分**。
-  - `cargo clean --release -p mimageviewer -p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp -p musicvideo-editor -p mimageviewer-launcher`
-    してから 6 段ビルドし、
+  - `cargo clean --release -p mimageviewer -p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp -p musicvideo-editor -p mimageviewer-browser-host -p mimageviewer-launcher`
+    してから 7 段ビルドし、
     現行ソースから再コンパイルできることを確認する。
   - **文字列 grep で stale 判定しない** (消えたはずの UI 文字列が別箇所に正規に残っていて
     誤判定する。過去に実際に踏んだ)。
-  - launcher の mtime > core / remote / EPUB worker / MCP / editor の mtime はビルド順の参考にしかならず、内包物が現行ソース由来で
+  - launcher の mtime > core / remote / EPUB worker / MCP / editor / browser-host の mtime はビルド順の参考にしかならず、内包物が現行ソース由来で
     あることの証明には使わない。
   - **この診断ビルドは出荷しない**。原因解消後、最終成果物は必ず `build-dist.ps1` を先頭から
-    実行して clean → core → remote → EPUB worker → MCP → editor → launcher → installer → portable を作り直す。
+    実行して clean → core → remote → EPUB worker → MCP → editor → browser-host → launcher → installer → portable を作り直す。
 
 ### 2.2 stderr trap — ビルドスクリプトに `*>&1` を付けない
 
@@ -143,11 +143,11 @@ releaseビルドの最後に、止めなかったAPPDATAのプロセスのPID・
   stderr に書く最初の行が NativeCommandError として terminating 化し、**ビルドが即 exit 1
   で死ぬ**。
 - **回避**: (A) スクリプトを素で `& scripts\build-release.ps1` (パイプ/マージなし) で呼ぶ、
-  または (B) cargo 6 段を直接実行する。どちらも stderr をリダイレクトしない。
+  または (B) cargo 7 段を直接実行する。どちらも stderr をリダイレクトしない。
 
-### 2.3 6 段ビルドの正しいコマンド (順序不変: core → remote → EPUB worker → MCP → editor → launcher)
+### 2.3 7 段ビルドの正しいコマンド (順序不変: core → remote → EPUB worker → MCP → editor → browser-host → launcher)
 
-先頭の core／remote／EPUB worker／MCP／editor の release exe 5 本が launcher の build.rs の前提となる。
+先頭の core／remote／EPUB worker／MCP／editor／browser-host の release exe 6 本が launcher の build.rs の前提となる。
 
 署名時の補足: SimplySignログイン済みでも、制限された実行環境のsigntoolが
 `No certificates were found that met all the given criteria`で失敗する場合がある。
@@ -166,6 +166,8 @@ cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf
 cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp
 # 音楽ビデオエディタ (launcher が内包)
 cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo
+# ブラウザ連携の host (launcher が内包)
+cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host
 # ランチャー (bin "mimageviewer" は package "mimageviewer-launcher" 側にある)
 cargo build --release -p mimageviewer-launcher --bin mimageviewer
 ```

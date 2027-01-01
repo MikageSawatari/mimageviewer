@@ -1,6 +1,6 @@
 # タグ / レーティングの保存先と ExifTool 検証
 
-> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は CLAUDE.md の「移した節の行き先」表を参照。
+> この文書は 2026-10-15 に CLAUDE.md から移した節をそのまま収めたもの。本文中に残る「本書」は移動前の CLAUDE.md を指す。移した節の行き先一覧は [claude-code-notes.md](claude-code-notes.md) の「移した節の行き先」表を参照。
 
 ## タグ / レーティングの保存先と ExifTool 検証
 
@@ -55,9 +55,9 @@ AI タグをファイルへ書かない方針と、メタ情報の移行で使�
 
 詳細: [本を優先するレーティング操作](book-preferred-rating-plan.md)。
 
-### いま実際にファイルへ XMP を書く 2 経路
+### いま実際にファイルへ XMP を書く経路 (レーティングだけ)
 
-`src/xmp_writer.rs` はタグ用途では縮退したが、消えてはいない。以下の 2 つは **今もユーザーの
+`src/xmp_writer.rs` はタグ用途では縮退したが、消えてはいない。次の 1 つは **今もユーザーの
 ファイルを書き換える**ので、変更したら ExifTool で検証する。
 
 | 経路 | 呼び出し元 | 書き込む物 | 条件 |
@@ -73,7 +73,7 @@ AI タグをファイルへ書かない方針と、メタ情報の移行で使�
 
 ### ExifTool でのラウンドトリップ検証
 
-上記 2 経路を変更したときの検証手順。ExifTool (exiftool.org) は業界標準の XMP 解釈
+上記の経路を変更したときの検証手順。ExifTool (exiftool.org) は業界標準の XMP 解釈
 リファレンス実装なので、ここで期待どおり出れば Lightroom / Bridge / digiKam / XnView MP でも
 同じに見える。
 
@@ -87,16 +87,15 @@ chcp 65001
 exiftool -XMP:Rating "path\to\rated.jpg"
 #   Rating: 4                    ← mIV で付けた★の数。0 / 未評価なら要素ごと消える
 
-# (2) 「旧XMPタグを取り込んでファイルから削除」の前後比較
-exiftool -XMP-dc:Subject -IPTC:Keywords "path\to\legacy.jpg"
-#   削除前: Subject: #原神, #風景, landscape
-#   削除後: Subject: landscape    ← "#" 始まりだけ消え、他ソフト由来のタグは残る
-#   Keywords:                     ← mIV は IPTC を読み書きしないので前後とも不変
+# (2) 他ソフト由来のタグが残ることの確認 (★の書き込みの前後で比べる)
+exiftool -XMP-dc:Subject -IPTC:Keywords "path\to\rated.jpg"
+#   Subject  : 前後で不変
+#   Keywords : 前後で不変          ← mIV は IPTC を読み書きしない
 ```
 
-**旧タグ削除の検証で一番大事なのは「他ソフト由来のタグが残ること」**。`#` 始まりだけが消え、
-`#` の付かない既存キーワードと `xtw:*` 等の Extended XMP が保持されているかを、削除の前後で
-必ず比較する (`apply_tag_op` は最小差分編集なので、パケット再構築の退行はここでしか出ない)。
+**検証で一番大事なのは「他ソフト由来のタグが残ること」**。既存のキーワードと `xtw:*` 等の Extended XMP が
+保持されているかを、書き込みの前後で必ず比較する (パケット再構築の退行はここでしか出ない)。
+(旧 XMP タグをファイルから削除する機能の検証手順は、機能ごと撤去したので外した。)
 
 ### 文字化け対処
 
