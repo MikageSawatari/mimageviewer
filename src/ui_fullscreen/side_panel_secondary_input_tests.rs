@@ -68,10 +68,36 @@ pub(crate) fn frame(
     events: Vec<egui::Event>,
     mut draw_panel: impl FnMut(&mut egui::Ui),
 ) -> (FrameFacts, egui::FullOutput) {
+    frame_with_seek_panel(
+        app,
+        ctx,
+        time,
+        events,
+        viewport(),
+        StillSeekGeometry::bar_only().panel_rect(viewport()),
+        true,
+        false,
+        |_, ui| draw_panel(ui),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_with_seek_panel(
+    app: &mut App,
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+    full_rect: egui::Rect,
+    seek_panel_rect: egui::Rect,
+    seek_panel_interactive: bool,
+    // The music view still draws the frame that requested the close.
+    draw_on_close: bool,
+    mut draw_panel: impl FnMut(&mut App, &mut egui::Ui),
+) -> (FrameFacts, egui::FullOutput) {
     let mut facts = FrameFacts::default();
     let output = ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(viewport()),
+            screen_rect: Some(full_rect),
             time: Some(time),
             focused: true,
             events,
@@ -83,14 +109,14 @@ pub(crate) fn frame(
                 i.pointer
                     .button_click_position(egui::PointerButton::Secondary)
             });
-            let (front, _) = app.capture_fs_front_pointer_input(&ctx, viewport());
+            let (front, _) = app.capture_fs_front_pointer_input(&ctx, full_rect);
             let action = app.recognize_fs_secondary_input(
                 &ctx,
-                viewport(),
+                full_rect,
                 false,
                 true,
-                StillSeekGeometry::bar_only().panel_rect(viewport()),
-                true,
+                seek_panel_rect,
+                seek_panel_interactive,
                 0,
                 front,
             );
@@ -111,7 +137,7 @@ pub(crate) fn frame(
             }
             let chrome = app.fs_side_panel_click_chrome(
                 &ctx,
-                viewport(),
+                full_rect,
                 StillSeekGeometry::bar_only(),
                 false,
                 true,
@@ -120,8 +146,8 @@ pub(crate) fn frame(
             let outcome = app.apply_fs_secondary_input(&ctx, action, chrome);
             facts.close_requested = matches!(outcome, FsSecondaryInputOutcome::CloseRequested);
             facts.continued = matches!(outcome, FsSecondaryInputOutcome::Continue);
-            if facts.continued {
-                draw_panel(ui);
+            if facts.continued || draw_on_close {
+                draw_panel(app, ui);
             }
         },
     );
