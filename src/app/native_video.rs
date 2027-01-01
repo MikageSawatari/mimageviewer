@@ -7623,7 +7623,7 @@ impl App {
                 self.handle_native_playback_speed_change(
                     ctx,
                     fs_idx,
-                    crate::video::clock::PlaybackSpeedChange::Slider(speed),
+                    crate::video::clock::PlaybackSpeedChange::Continuous(speed),
                 );
             }
             crate::video::NativeVideoOutputEvent::StepPlaybackSpeed { delta } => {
@@ -9300,7 +9300,7 @@ impl App {
             .fs_video_player(fs_idx)
             .map(|player| player.playback_speed());
         let speed = match change {
-            PlaybackSpeedChange::Set(speed) | PlaybackSpeedChange::Slider(speed) => {
+            PlaybackSpeedChange::Set(speed) | PlaybackSpeedChange::Continuous(speed) => {
                 clamp_playback_speed(speed)
             }
             PlaybackSpeedChange::StepFine(delta) => {
@@ -9312,7 +9312,7 @@ impl App {
                 speed
             }
         };
-        let slider = matches!(change, PlaybackSpeedChange::Slider(_));
+        let slider = matches!(change, PlaybackSpeedChange::Continuous(_));
         if slider && current.is_some_and(|current| (current - speed).abs() <= 1.0e-9) {
             return false;
         }
@@ -21306,9 +21306,19 @@ mod configurable_video_seek_dispatch_tests {
         assert_eq!(crate::settings::save_attempts_for_test(), saves);
         let first_deadline = app.settings_save_due_at.unwrap();
         let now = first_deadline - Duration::from_millis(800);
-        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(1.75), now);
+        app.handle_video_playback_speed_change(
+            &ctx,
+            idx,
+            PlaybackSpeedChange::Continuous(1.75),
+            now,
+        );
         assert_eq!(app.settings_save_due_at, Some(first_deadline));
-        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(1.8), now);
+        app.handle_video_playback_speed_change(
+            &ctx,
+            idx,
+            PlaybackSpeedChange::Continuous(1.8),
+            now,
+        );
         let last_deadline = now + Duration::from_secs(1);
         assert_eq!(app.settings_save_due_at, Some(last_deadline));
         app.poll_scheduled_settings_save(&ctx, first_deadline);
@@ -21323,7 +21333,7 @@ mod configurable_video_seek_dispatch_tests {
         app.handle_video_playback_speed_change(
             &ctx,
             idx,
-            PlaybackSpeedChange::Slider(0.85),
+            PlaybackSpeedChange::Continuous(0.85),
             Instant::now(),
         );
         assert!(app.settings_save_due_at.is_some());
@@ -21365,7 +21375,7 @@ mod configurable_video_seek_dispatch_tests {
                     assert!(!app.handle_video_playback_speed_change(
                         &ctx,
                         idx,
-                        PlaybackSpeedChange::Slider(1.0),
+                        PlaybackSpeedChange::Continuous(1.0),
                         now,
                     ));
                 } else {
@@ -21438,7 +21448,12 @@ mod configurable_video_seek_dispatch_tests {
         app.fs_video_player(idx).unwrap().set_playing(false);
         let now = Instant::now();
         let saves = crate::settings::save_attempts_for_test();
-        app.handle_video_playback_speed_change(&ctx, idx, PlaybackSpeedChange::Slider(0.85), now);
+        app.handle_video_playback_speed_change(
+            &ctx,
+            idx,
+            PlaybackSpeedChange::Continuous(0.85),
+            now,
+        );
         assert!(!app.fs_video_player(idx).unwrap().is_playing());
         assert_eq!(app.fs_video_player(idx).unwrap().playback_speed(), 0.85);
         assert_eq!(
@@ -21450,7 +21465,7 @@ mod configurable_video_seek_dispatch_tests {
         assert!(!app.handle_video_playback_speed_change(
             &ctx,
             idx,
-            PlaybackSpeedChange::Slider(2.0),
+            PlaybackSpeedChange::Continuous(2.0),
             now + Duration::from_millis(100),
         ));
         assert_eq!(app.settings_save_due_at, Some(now + Duration::from_secs(1)));

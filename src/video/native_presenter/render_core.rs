@@ -21068,7 +21068,7 @@ fn draw_native_falling_control(
                     PlaybackSpeedChange::StepFine(delta) => {
                         NativeOverlayCommand::StepPlaybackSpeedFine { delta }
                     }
-                    PlaybackSpeedChange::Slider(speed) => {
+                    PlaybackSpeedChange::Continuous(speed) => {
                         NativeOverlayCommand::SetPlaybackSpeedSlider { speed }
                     }
                 });

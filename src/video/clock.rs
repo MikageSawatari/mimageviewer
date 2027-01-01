@@ -63,7 +63,8 @@ pub(crate) const PLAYBACK_SPEED_FINE_STEPS: usize =
 pub(crate) enum PlaybackSpeedChange {
     Set(f64),
     StepFine(i32),
-    Slider(f64),
+    /// A slider drag value, with a save scheduled one second after the last change.
+    Continuous(f64),
 }
 
 pub(crate) fn playback_speed_fine_value(index: usize) -> f64 {

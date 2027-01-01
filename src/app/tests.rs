@@ -100238,6 +100238,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             target,
             PathBuf::from(r"C:\owner-main\target.mp4"),
         ));
+        // The preparation belongs to the promoted window, not to the main list.
+        app.playback_preparation.as_mut().unwrap().owner_context_id = active_id;
         let source_output_identity = native_source_output_identity(&app);
         app.visible_indices = vec![target, from, other, open];
 
@@ -120055,6 +120057,20 @@ fn install_native_deadline_player(
     idx
 }
 
+/// Every request, also one that egui drops because an earlier one is sooner
+/// (the first look for the part-volume model asks for a repaint in 100 ms).
+#[cfg(windows)]
+fn all_repaint_requests_probe() -> (
+    egui::Context,
+    std::sync::Arc<std::sync::Mutex<Vec<egui::RequestRepaintInfo>>>,
+) {
+    let ctx = egui::Context::default();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = std::sync::Arc::clone(&requests);
+    ctx.set_repaint_observer(move |info| observed.lock().unwrap().push(info));
+    (ctx, requests)
+}
+
 #[cfg(windows)]
 fn repaint_request_probe() -> (
     egui::Context,
@@ -120857,6 +120873,43 @@ fn paused_idle_native_video_poll_schedules_no_periodic_wake() {
     assert!(requests.lock().unwrap().is_empty());
 }
 
+/// The 100 ms wakes belong to the first look for the part-volume models only.
+/// If they went on, a playing screen would be redrawn for nothing all the time.
+#[test]
+#[cfg(windows)]
+fn stem_1406_playback_poll_stops_fast_wakes_after_the_model_check() {
+    let fast = std::time::Duration::from_millis(100);
+    for installed in [false, true] {
+        let mut app = phase_c_support::setup_app();
+        let idx = install_native_deadline_player(
+            &mut app,
+            PathBuf::from(r"C:\clips\model-check.mp4"),
+            10.0,
+            30.0,
+            true,
+        );
+        app.fullscreen_idx = Some(idx);
+        let finish = app.stem_setup.pending_part_scans_for_test(installed);
+        let (ctx, requests) = all_repaint_requests_probe();
+        let mut delays = || {
+            requests.lock().unwrap().clear();
+            app.poll_video(&ctx);
+            let requests = requests.lock().unwrap();
+            requests.iter().map(|r| r.delay).collect::<Vec<_>>()
+        };
+        let checking = delays();
+        assert!(checking.contains(&fast), "{installed}: {checking:?}");
+        finish();
+        for pass in 0..4 {
+            let settled = delays();
+            assert!(
+                settled.iter().all(|delay| *delay > fast),
+                "installed={installed} pass={pass}: {settled:?}"
+            );
+        }
+    }
+}
+
 #[test]
 #[cfg(windows)]
 fn poll_video_schedules_resume_save_deadline() {
@@ -120946,7 +120999,7 @@ fn poll_video_schedules_and_detects_chapter_and_bookmark_boundaries() {
     chapter_app
         .last_loop_pos
         .insert(chapter_idx, (9.0, chapter_serial));
-    let (chapter_ctx, chapter_requests) = repaint_request_probe();
+    let (chapter_ctx, chapter_requests) = all_repaint_requests_probe();
     chapter_app.poll_video(&chapter_ctx);
     assert!(chapter_requests.lock().unwrap().iter().any(|request| {
         request.viewport_id == egui::ViewportId::ROOT
@@ -120996,7 +121049,7 @@ fn poll_video_schedules_and_detects_chapter_and_bookmark_boundaries() {
     bookmark_app
         .last_loop_pos
         .insert(bookmark_idx, (4.0, bookmark_serial));
-    let (bookmark_ctx, bookmark_requests) = repaint_request_probe();
+    let (bookmark_ctx, bookmark_requests) = all_repaint_requests_probe();
     bookmark_app.poll_video(&bookmark_ctx);
     assert!(bookmark_requests.lock().unwrap().iter().any(|request| {
         request.viewport_id == egui::ViewportId::ROOT

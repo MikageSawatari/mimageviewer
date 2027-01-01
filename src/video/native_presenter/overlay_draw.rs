@@ -10743,7 +10743,7 @@ fn draw_speed_fine_controls(
         }
         Some(QuantizedSliderInput::Step(index)) => {
             let value = playback_speed_fine_value(index);
-            change = Some(PlaybackSpeedChange::Slider(value));
+            change = Some(PlaybackSpeedChange::Continuous(value));
             value
         }
         None => shown_step.map(playback_speed_fine_value).unwrap_or(speed),
@@ -14125,7 +14125,7 @@ mod playback_speed_popup_tests {
 
     #[test]
     fn speed_fine_1438_slider_sends_final_position_on_drag_release() {
-        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use crate::video::clock::PlaybackSpeedChange::Continuous;
         use egui::{Event::PointerMoved, PointerButton::Primary};
         let mut fixture = SpeedFine1438SliderFixture::new();
         let start = fixture.point(1.0);
@@ -14139,11 +14139,11 @@ mod playback_speed_popup_tests {
                     speed_fine_1438_slider_button(start, Primary, true)
                 ]
             ),
-            Some(Slider(1.0))
+            Some(Continuous(1.0))
         );
         assert_eq!(
             fixture.frame(1.0, vec![PointerMoved(middle)]),
-            Some(Slider(1.25))
+            Some(Continuous(1.25))
         );
         assert_eq!(
             fixture.frame(
@@ -14153,7 +14153,7 @@ mod playback_speed_popup_tests {
                     speed_fine_1438_slider_button(end, Primary, false)
                 ]
             ),
-            Some(Slider(1.5))
+            Some(Continuous(1.5))
         );
         assert_eq!(fixture.frame(1.25, vec![]), None);
         assert!(fixture.opened);
@@ -14161,7 +14161,7 @@ mod playback_speed_popup_tests {
 
     #[test]
     fn speed_fine_1438_slider_sends_each_step_once_with_delayed_player_value() {
-        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use crate::video::clock::PlaybackSpeedChange::Continuous;
         use egui::{Event::PointerMoved, PointerButton::Primary};
         let mut fixture = SpeedFine1438SliderFixture::new();
         let start = fixture.point(1.0);
@@ -14172,12 +14172,12 @@ mod playback_speed_popup_tests {
                     PointerMoved(start),
                     speed_fine_1438_slider_button(start, Primary, true),
                 ],
-                Some(Slider(1.0)),
+                Some(Continuous(1.0)),
             ),
-            (vec![PointerMoved(away)], Some(Slider(1.25))),
+            (vec![PointerMoved(away)], Some(Continuous(1.25))),
             (vec![], None),
             (vec![PointerMoved(away)], None),
-            (vec![PointerMoved(start)], Some(Slider(1.0))),
+            (vec![PointerMoved(start)], Some(Continuous(1.0))),
             (vec![], None),
             (
                 vec![speed_fine_1438_slider_button(start, Primary, false)],
@@ -14192,7 +14192,7 @@ mod playback_speed_popup_tests {
 
     #[test]
     fn speed_fine_1438_slider_stationary_click_and_next_press_clear_sent_step() {
-        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use crate::video::clock::PlaybackSpeedChange::Continuous;
         use egui::{Event::PointerMoved, PointerButton::Primary};
         let mut fixture = SpeedFine1438SliderFixture::new();
         let away = fixture.point(1.25);
@@ -14205,7 +14205,7 @@ mod playback_speed_popup_tests {
                     speed_fine_1438_slider_button(away, Primary, true)
                 ]
             ),
-            Some(Slider(1.25))
+            Some(Continuous(1.25))
         );
         assert_eq!(fixture.frame(1.0, vec![]), None);
         assert_eq!(
@@ -14226,7 +14226,7 @@ mod playback_speed_popup_tests {
                     speed_fine_1438_slider_button(current, Primary, true)
                 ]
             ),
-            Some(Slider(1.0))
+            Some(Continuous(1.0))
         );
         assert_eq!(
             fixture.frame(
@@ -14239,7 +14239,7 @@ mod playback_speed_popup_tests {
 
     #[test]
     fn speed_fine_1438_slider_reopen_after_interrupted_drag_forgets_previous_sent_step() {
-        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use crate::video::clock::PlaybackSpeedChange::Continuous;
         use egui::{Event::PointerMoved, PointerButton::Primary};
         for release_while_closed in [false, true] {
             let mut fixture = SpeedFine1438SliderFixture::new();
@@ -14253,11 +14253,11 @@ mod playback_speed_popup_tests {
                         speed_fine_1438_slider_button(start, Primary, true)
                     ]
                 ),
-                Some(Slider(1.0))
+                Some(Continuous(1.0))
             );
             assert_eq!(
                 fixture.frame(1.0, vec![PointerMoved(away)]),
-                Some(Slider(1.25))
+                Some(Continuous(1.25))
             );
             fixture.opened = false;
             assert_eq!(fixture.frame(1.0, vec![]), None);
@@ -14280,7 +14280,7 @@ mod playback_speed_popup_tests {
                 if release_while_closed {
                     None
                 } else {
-                    Some(Slider(1.0))
+                    Some(Continuous(1.0))
                 }
             );
             let id = SpeedFine1438SliderFixture::popup_id().with("fine_slider");
@@ -14307,7 +14307,7 @@ mod playback_speed_popup_tests {
                         speed_fine_1438_slider_button(current, Primary, true)
                     ]
                 ),
-                Some(Slider(1.0))
+                Some(Continuous(1.0))
             );
             assert_eq!(
                 fixture.frame(
@@ -14321,7 +14321,7 @@ mod playback_speed_popup_tests {
 
     #[test]
     fn speed_fine_1438_slider_one_frame_clicks_send_return_to_stale_current_step() {
-        use crate::video::clock::PlaybackSpeedChange::Slider;
+        use crate::video::clock::PlaybackSpeedChange::Continuous;
         use egui::{Event::PointerMoved, PointerButton::Primary};
         let mut fixture = SpeedFine1438SliderFixture::new();
         for speed in [1.25, 1.0] {
@@ -14335,7 +14335,7 @@ mod playback_speed_popup_tests {
                         speed_fine_1438_slider_button(pos, Primary, false),
                     ]
                 ),
-                Some(Slider(speed))
+                Some(Continuous(speed))
             );
             assert_eq!(fixture.frame(1.0, vec![]), None);
         }
@@ -14344,7 +14344,7 @@ mod playback_speed_popup_tests {
 
     #[test]
     fn speed_fine_1438_slider_one_frame_click_and_double_click_reset() {
-        use crate::video::clock::PlaybackSpeedChange::{Set, Slider};
+        use crate::video::clock::PlaybackSpeedChange::{Continuous, Set};
         use egui::{Event::PointerMoved, PointerButton::Primary};
         let mut fixture = SpeedFine1438SliderFixture::new();
         let pos = fixture.point(1.25);
@@ -14355,7 +14355,7 @@ mod playback_speed_popup_tests {
                 speed_fine_1438_slider_button(pos, Primary, false),
             ]
         };
-        assert_eq!(fixture.frame(1.0, click()), Some(Slider(1.25)));
+        assert_eq!(fixture.frame(1.0, click()), Some(Continuous(1.25)));
         assert_eq!(fixture.frame(1.25, click()), Some(Set(1.0)));
         assert_eq!(fixture.frame(1.25, vec![]), None);
         assert!(fixture.opened);
@@ -14363,7 +14363,7 @@ mod playback_speed_popup_tests {
 
     #[test]
     fn speed_fine_1438_slider_rapid_clicks_keep_resetting_after_the_second() {
-        use crate::video::clock::PlaybackSpeedChange::{Set, Slider};
+        use crate::video::clock::PlaybackSpeedChange::{Continuous, Set};
         use egui::{Event::PointerMoved, PointerButton::Primary};
         for split_press_and_release in [false, true] {
             let mut fixture = SpeedFine1438SliderFixture::new();
@@ -14376,7 +14376,7 @@ mod playback_speed_popup_tests {
                 ];
                 let release = speed_fine_1438_slider_button(pos, Primary, false);
                 let result = if split_press_and_release {
-                    if let Some(Slider(value)) = fixture.frame(speed, press) {
+                    if let Some(Continuous(value)) = fixture.frame(speed, press) {
                         speed = value;
                     }
                     fixture.frame(speed, vec![release])
@@ -14391,7 +14391,7 @@ mod playback_speed_popup_tests {
                         if split_press_and_release {
                             None
                         } else {
-                            Some(Slider(1.75))
+                            Some(Continuous(1.75))
                         }
                     );
                     speed = 1.75;

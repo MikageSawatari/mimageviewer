@@ -261,6 +261,26 @@ impl StemSetup {
             })
     }
 
+    /// The first look for both models is still running; the returned call ends it.
+    #[cfg(test)]
+    pub(crate) fn pending_part_scans_for_test(&mut self, installed: bool) -> Box<dyn FnOnce()> {
+        let finish = StemModelKind::ALL.map(|kind| {
+            self.model_mut(kind)
+                .owner
+                .pending_scan_for_test(if installed {
+                    AddonStatus::Valid {
+                        model_id: kind.model_id().into(),
+                        bytes: kind.model_bytes(),
+                        model_path: PathBuf::from("fixture.onnx"),
+                        mmproj_path: None,
+                    }
+                } else {
+                    AddonStatus::Missing
+                })
+        });
+        Box::new(move || finish.into_iter().for_each(|finish| finish()))
+    }
+
     #[cfg(test)]
     pub(crate) fn part_scan_started_for_test(&self) -> bool {
         self.models

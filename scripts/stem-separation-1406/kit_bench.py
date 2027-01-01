@@ -126,6 +126,7 @@ save()
 try:
     import numpy as np
     import onnxruntime as ort
+    ort.disable_telemetry_events()
 
     WINDOW = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(2048) / 2048)
 

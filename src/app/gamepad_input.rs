@@ -16529,7 +16529,7 @@ mod tests {
             },
         );
         let now = Instant::now();
-        app.handle_video_playback_speed_change(&ctx, 0, PlaybackSpeedChange::Slider(0.9), now);
+        app.handle_video_playback_speed_change(&ctx, 0, PlaybackSpeedChange::Continuous(0.9), now);
         assert!(app.scheduled_settings_save_deadline_for_test().is_some());
         let mut picker = app.build_ring_picker_state(RingShortcutContext::VideoFullscreen);
         let row = RingPickerRowId::VideoPlaybackSpeed;

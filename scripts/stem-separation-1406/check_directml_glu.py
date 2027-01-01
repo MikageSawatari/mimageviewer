@@ -7,6 +7,7 @@ Prints the difference from the right answer in dB: about -140 is right, about 0 
 import numpy as np
 import onnx
 import onnxruntime as ort
+ort.disable_telemetry_events()
 from onnx import TensorProto, helper
 
 x = np.random.default_rng(0).standard_normal((4, 8)).astype(np.float32)

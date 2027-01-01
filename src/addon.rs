@@ -1095,6 +1095,21 @@ impl ModelAddon {
         })
     }
 
+    /// A scan that is still running; the returned call completes it.
+    #[cfg(test)]
+    pub(crate) fn pending_scan_for_test(&mut self, status: AddonStatus) -> Box<dyn FnOnce()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.scanned = false;
+        self.state = WorkerState::Scanning(Running {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        Box::new(move || {
+            let event = AddonEvent::StatusChanged;
+            tx.send(WorkerMessage::Complete { status, event }).unwrap();
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn set_status_for_test(&mut self, status: AddonStatus) {
         self.status = status;

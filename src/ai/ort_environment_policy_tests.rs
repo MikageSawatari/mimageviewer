@@ -323,6 +323,16 @@ fn python_contract(sources: &Sources) -> Result<(), &'static str> {
         ("tools/depth_spike/check_static.py", 1, 1),
         ("tools/depth_spike/check_fp16.py", 1, 0),
         ("tools/depth_model/generate_fixtures.py", 1, 1),
+        ("scripts/stem-separation-1406/check_directml_glu.py", 1, 1),
+        ("scripts/stem-separation-1406/compare_onnx.py", 1, 1),
+        ("scripts/stem-separation-1406/kit_bench.py", 1, 1),
+        (
+            "scripts/stem-separation-1406/compare-tool/separate.py",
+            1,
+            1,
+        ),
+        // 自分では import せず、separate.py の Model を使う (説明文に名前があるだけ)。
+        ("scripts/stem-separation-1406/check_rust.py", 0, 0),
     ];
     if sources.len() != inventory.len() {
         return Err("Python ORT entry inventory changed; review telemetry policy");

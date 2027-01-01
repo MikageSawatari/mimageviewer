@@ -762,3 +762,28 @@ v6.10.0 を取り込んだ `203dfc8dc` を、統括がサブ PC2 で流した (2
 - 設計は変えない。声の残りを消す後処理は足さない。歌の弱い所や息まで消すことになり、区切りが聞こえるおそれがある
 - セリフをきれいに消したい時は「4 パート」を選べる。説明書にそう書くかは、原因が分かってから決める
 - 利用者が聞いたのは別の曲。音の提供があるまで、調べはここで止める (統括 12-30)
+
+## 14. master の取り込み (2027-01-01、v6.11 へ入れる準備)
+
+master `76b505cc7` を取り込んだ (`c37ff290d`)。§1.1377・§1.1438 の枝も全部入っている。手で合わせた所は Astra / high が `04b187670` まで読み、指摘なしだった。
+
+- **ログ (§1.1372)**: この枝のログも `crate::log!` などの安全な書き方へ替えた。曲名・パスは番号で出る。この枝で作った、曲名を伏せるための別の書き出し口 (`DirectMlSessionLogs`) は要らなくなり、消した。分ける処理の失敗は `StemError::log_detail()` が決まった言葉で書く
+- **終わる時 (§1.1448・§1.1449)**: 準備と強弱の測り直しを先にやめ、その後に音の処理の終了を待ち、編集中のページを保存する
+- **番号の付け替え**: master は「別の窓がメディアを持っているか」で決めていた。この枝は、準備が持つ `owner_context_id` が今の窓と同じ時だけ付け替える。付け替えるのは、削除 (`remove_items_batch`) と一覧の入れ替え (`finish_viewer_index_swap`) の 2 か所だけ
+- **再生中の予約**: 再生画面があると、モデルの有無を最初に 1 回だけ調べる。その間だけ 100 ms ごとの再描画を頼み、調べ終わると止まる (`stem_1406_playback_poll_stops_fast_wakes_after_the_model_check`)。区切りの予約の時刻と行き先は変えていない
+- **広いテスト** (サブ PC、`1bf05ea3a`、32,274 件): 失敗 5 件。どれも製品の動きの不具合ではなく、検査の一覧・テストの組み立て・名前の拾いすぎだった。速度の変更の値の名前を `Slider` から `Continuous` に替えた (動きは同じ)
+
+名前が変わったテスト (master の 16 件。守っている中身は残っている):
+
+| master の名前 | 今の名前 |
+| --- | --- |
+| `live_media_fork_transfers_the_active_scan_owner`・`normalize_1431_yielded_playback_does_not_steal_scan_back_during_poll`・`teardown_of_same_source_in_other_viewer_keeps_scan_owner` | 同じ名前 + `_prep_1406_ownership` |
+| `remove_items_batch_preserves_parked_media_normalize_and_eof_indices`・`remove_items_batch_preserves_promoted_active_media_global_indices` | 同じ名前 + `_prep_1406_ownership` (準備の持ち主を、別の窓として作る) |
+| `snapshot_media_session_indices_follow_exact_item_together` | 同じ名前 + `_prep_1406_reorder` |
+| `normalize_worker_message_wakes_root_viewport` | 同じ名前 + `_prep_1406_tray_wake` |
+| `pre_target_trim_drops_chunk_fully_before_target`・`…_keeps_chunk_fully_after_target` | `pre_target_trim_drops_before_target_and_keeps_after` |
+| `pre_target_trim_splits_chunk_crossing_target`・`…_handles_double_speed` | `pre_target_trim_splits_the_crossing_block_at_each_speed` |
+| `pre_target_trim_pdc_one_second_seek_to_ten` | `pre_target_trim_drops_exactly_one_second_of_latency` (捨てる量の合計まで見る) |
+| `remote_generation_stream_and_norm_use_the_same_index` | `norm_boost_1377_` + 同じ名前 (持ち上げの値も見る) |
+| `playback_overflow_music_legacy_boundary_885_886_and_fx_reservation` | `playback_overflow_music_legacy_boundary_921_922_and_fx_reservation` (ボタンが 1 つ増えた分の幅) |
+| `playback_overflow_music_fx_first_drop_and_panel_click`・`playback_overflow_native_fx_first_drop_and_panel_click` | `stem_1406_part_music_first_drop_and_fx_panel_click`・`stem_1406_part_native_first_drop_and_fx_panel_click` (先に「…」へ入るのは Part) |

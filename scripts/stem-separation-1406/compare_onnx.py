@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 import onnxruntime as ort
+ort.disable_telemetry_events()
 import torch
 from common import AUDIO, RESULTS, ROOT, STEMS, error_db, gpu_state
 from export_onnx import kim, tiny
