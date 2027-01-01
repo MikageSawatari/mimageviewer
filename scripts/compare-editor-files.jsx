@@ -3,11 +3,12 @@ function runComparison(argv) {
     if (app.documents.length !== 0) {
         throw new Error("Photoshop already has open documents");
     }
-    if (argv.length !== 2 || (argv[1] !== "small" && argv[1] !== "large")) {
+    if (argv.length !== 3 || (argv[1] !== "small" && argv[1] !== "large")) {
         throw new Error("Expected output folder and small or large");
     }
     var folder = new Folder(argv[0]);
     var setName = argv[1];
+    var only = argv[2];
     var srgb = "sRGB IEC61966-2.1";
     var owned = [];
     var oldDialogs = app.displayDialogs;
@@ -23,15 +24,22 @@ function runComparison(argv) {
         if (file.exists && !file.remove()) { throw new Error("Cannot remove " + name); }
         return file;
     }
-    function track(doc) { owned.push(doc); return doc; }
+    // Document references do not compare reliably, so ownership goes by document id.
+    function track(doc) { owned.push({ doc: doc, id: doc.id }); return doc; }
     function close(doc) {
+        var id = doc.id;
         doc.close(SaveOptions.DONOTSAVECHANGES);
         for (var i = 0; i < owned.length; i++) {
-            if (owned[i] === doc) { owned.splice(i, 1); return; }
+            if (owned[i].id === id) { owned.splice(i, 1); return; }
         }
     }
     function cleanup() {
-        while (owned.length) { close(owned[owned.length - 1]); }
+        // Drop each entry first, so one invalid document cannot block the rest.
+        var failure = null;
+        while (owned.length) {
+            try { owned.pop().doc.close(SaveOptions.DONOTSAVECHANGES); } catch (e) { failure = e; }
+        }
+        if (failure) { throw failure; }
     }
     function assignProfile(doc, profile) {
         app.activeDocument = doc;
@@ -45,8 +53,11 @@ function runComparison(argv) {
         }
         if (doc.colorProfileName !== profile) { throw new Error("Profile assignment failed: " + profile); }
     }
-    function openSource(alpha) {
-        var doc = track(app.open(output(alpha ? "alpha.png" : "base.png")));
+    // Opening a file that is already open returns the same document, so layer
+    // material comes from separate copies of the source images.
+    function openSource(alpha, forLayer) {
+        var file = (forLayer ? "layer-" : "") + (alpha ? "alpha.png" : "base.png");
+        var doc = track(app.open(output(file)));
         assignProfile(doc, srgb);
         if (alpha) {
             if (doc.activeLayer.isBackgroundLayer) { doc.activeLayer.isBackgroundLayer = false; }
@@ -63,6 +74,7 @@ function runComparison(argv) {
         desc.putObject(s("as"), s(psb ? "largeDocumentFormat" : "photoshop35Format"), format);
         desc.putPath(s("in"), removeOutput(name + (psb ? ".psb" : ".psd")));
         desc.putBoolean(c("EmbP"), embed);
+        desc.putBoolean(s("maximizeCompatibility"), compatibility);
         desc.putBoolean(s("copy"), false);
         executeAction(s("save"), desc, DialogModes.NO);
     }
@@ -107,11 +119,13 @@ function runComparison(argv) {
         try { action(); } catch (e) { missing.push("missing: " + name + " (" + e + ")"); }
     }
     function sourceLayer(doc, alpha, name) {
-        var source = openSource(alpha);
+        var source = openSource(alpha, true);
         try {
             if (source.activeLayer.isBackgroundLayer) { source.activeLayer.isBackgroundLayer = false; }
-            var layer = source.activeLayer.duplicate(doc, ElementPlacement.PLACEATBEGINNING);
+            source.activeLayer.duplicate(doc, ElementPlacement.PLACEATBEGINNING);
             app.activeDocument = doc;
+            // Duplicating into another document returns nothing; the copy is the top layer.
+            var layer = doc.layers[0];
             doc.activeLayer = layer;
             layer.name = name;
             return layer;
@@ -203,6 +217,7 @@ function runComparison(argv) {
 
     // Each call owns only its documents and its named output files.
     function sample(name, psb, action) {
+        if (only && ("," + only + ",").indexOf("," + name + ",") < 0) { return; }
         var start = new Date().getTime();
         var status = "ok";
         var message = "";
@@ -329,6 +344,8 @@ function runComparison(argv) {
                 var doc = openSource(false);
                 sourceLayer(doc, true, "Above background");
                 saveEditor(doc, "no_compat", false, false, true);
+                // Read only: explains a sample that still contains merged data.
+                missing.push("maximizeCompatibility preference: " + app.preferences.maximizeCompatibility);
             });
             ordinary("psb_rgb16_alpha", true, function (doc) { doc.bitsPerChannel = BitsPerChannelType.SIXTEEN; }, true, true);
         } else {
@@ -342,4 +359,4 @@ function runComparison(argv) {
     return "ok";
 }
 
-runComparison(arguments);
+runComparison(compareArguments);

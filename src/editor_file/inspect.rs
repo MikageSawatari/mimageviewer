@@ -57,7 +57,8 @@ pub fn structure(path: &Path) -> Result<Structure> {
         mode: h.mode,
         dimensions: h.dims,
         has_real_merged_data: h.real,
-        alpha: h.alpha || (h.mode == 2 && h.transparent.is_some()),
+        // Photoshop writes 0xFFFF when an indexed image has no transparent entry.
+        alpha: h.alpha || (h.mode == 2 && h.transparent.is_some_and(|index| index < 256)),
         icc: h.icc.is_some(),
         compression,
         file_len: h.len,

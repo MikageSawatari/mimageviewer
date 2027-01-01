@@ -4,6 +4,8 @@ param(
     [ValidateSet('Small', 'Large')]
     [string]$Set = 'Small',
     [string]$OutDir = 'G:\home\miv-check-1460\compare',
+    # Comma-separated sample names; empty makes the whole set.
+    [string]$Only = '',
     [switch]$AllowPhotoshop
 )
 
@@ -68,6 +70,9 @@ public static class EditorComparisonSources {
 '@
     [EditorComparisonSources]::Write((Join-Path $Destination 'base.png'), $false)
     [EditorComparisonSources]::Write((Join-Path $Destination 'alpha.png'), $true)
+    foreach ($name in 'base.png', 'alpha.png') {
+        Copy-Item -LiteralPath (Join-Path $Destination $name) -Destination (Join-Path $Destination "layer-$name") -Force
+    }
 }
 
 function Get-PhotoshopProcesses {
@@ -150,8 +155,12 @@ function Invoke-Make {
         "startup`t$seconds`tPID=$($owned.Id) $($owned.Path)" | Add-Content -LiteralPath $log -Encoding ASCII
         Write-Host "Started Photoshop PID $($owned.Id): $($owned.Path)"
         $jsx = Join-Path $PSScriptRoot 'compare-editor-files.jsx'
-        # PsJavaScriptExecutionMode.psNeverShowDebugger = 1.
-        $reply = $app.DoJavaScriptFile($jsx, [object[]]@($destination, $setName), 1)
+        # Photoshop rejects the argument array PowerShell passes over COM, so the
+        # arguments travel inside the script text. The default mode never shows the debugger.
+        $quote = { param($value) "'" + $value.Replace('\', '/').Replace("'", "\'") + "'" }
+        $code_text = 'var compareArguments = [' + (& $quote $destination) + ', ' + (& $quote $setName) + ', ' + (& $quote $Only) +
+            ']; $.evalFile(new File(' + (& $quote $jsx) + '));'
+        $reply = $app.DoJavaScript($code_text)
         Write-Host $reply
         if ($reply -ne 'ok') { $code = 1 }
     } catch {
