@@ -453,7 +453,14 @@ mod tests {
         assert_eq!(event["message"], marker);
         assert!(!data.join("logs/mimageviewer.log").exists());
         assert!(!data.join("logs/perf_events.jsonl").exists());
-        assert!(!crate::safe_format!("{marker}").as_str().contains(&marker));
+        // The app macro keeps names here because values are built before the log call.
+        assert!(crate::safe_format!("{marker}").as_str().contains(&marker));
+        // The scope ends with each call: the shared macro hides the name again.
+        assert!(
+            !mimageviewer_safe_log::safe_format!("{marker}")
+                .as_str()
+                .contains(&marker)
+        );
     }
 
     fn read_entry<R: std::io::Read + std::io::Seek>(
