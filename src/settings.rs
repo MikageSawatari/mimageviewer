@@ -23550,6 +23550,204 @@ mod tests {
         }
     }
 
+    // Seed the two adjustment.db tables independently of the currently saved
+    // favorite list, so the same fixture also models already-deleted favorites.
+    fn section1462_seed_favorite_rows(
+        dir: &Path,
+        favorites: &[FavoriteEntry],
+        saved_favorites: &[FavoriteEntry],
+    ) -> (crate::adjustment::AdjustParams, FavoriteViewState) {
+        let settings = Settings {
+            favorites: saved_favorites.to_vec(),
+            remember_favorite_view_state: true,
+            last_seen_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            book_root: Some(dir.join("books")),
+            ..Settings::default()
+        };
+        let db = crate::settings_db::SettingsDb::create_new(dir).unwrap();
+        db.save_full(&settings).unwrap();
+        let params = crate::adjustment::AdjustParams {
+            brightness: 37.0,
+            ..Default::default()
+        };
+        let mut state = FavoriteViewState::from_settings(&settings);
+        state.grid_cols = 17;
+        let adjustment_db = crate::adjustment_db::AdjustmentDb::open().unwrap();
+        for favorite in favorites {
+            std::fs::create_dir_all(&favorite.path).unwrap();
+            adjustment_db
+                .set_favorite_params(favorite.id, &params)
+                .unwrap();
+            adjustment_db
+                .set_favorite_view_state(favorite.id, &state)
+                .unwrap();
+        }
+        (params, state)
+    }
+
+    fn section1462_boot_app(expected: crate::settings_db::BootSource) -> crate::app::App {
+        let mut loaded = Settings::load_with_meta();
+        assert_eq!(loaded.meta.boot_source, expected);
+        // Keep even the default-profile fallback's book root inside the test directory.
+        loaded.settings.book_root = Some(crate::data_dir::get().join("books"));
+        let mut app = crate::app::App::from_settings_with_load_meta_for_test(
+            loaded.settings,
+            loaded.meta,
+            crate::app::tests::AiRuntimeFixture::NotStarted,
+        );
+        app.hydrate_adjustment_favorite_params();
+        app.hydrate_favorite_view_states();
+        app
+    }
+
+    fn section1462_assert_rows(
+        app: &crate::app::App,
+        ids: &[uuid::Uuid],
+        params: &crate::adjustment::AdjustParams,
+        state: &FavoriteViewState,
+    ) {
+        let db = app.adjustment_db.as_ref().unwrap();
+        let expected_params: std::collections::HashMap<_, _> =
+            ids.iter().map(|&id| (id, params.clone())).collect();
+        let expected_states: std::collections::HashMap<_, _> =
+            ids.iter().map(|&id| (id, state.clone())).collect();
+        assert_eq!(db.load_all_favorite_params(), expected_params);
+        assert_eq!(db.load_all_favorite_view_states(), expected_states);
+        assert_eq!(app.adjustment_favorite_params, expected_params);
+        assert_eq!(app.favorite_view_states, expected_states);
+    }
+
+    fn section1462_assert_fallback_does_not_apply_rows(
+        app: &mut crate::app::App,
+        favorite: &FavoriteEntry,
+    ) {
+        assert!(app.settings.favorites.is_empty());
+        app.items = vec![crate::grid_item::GridItem::Image(
+            favorite.path.join("page.jpg"),
+        )];
+        assert_eq!(app.active_favorite_default_id_for_idx(0), None);
+        assert_eq!(app.effective_params(0), &app.settings.global_preset);
+        let common_cols = app.settings.grid_cols;
+        app.transition_favorite_view_for_path(Some(&favorite.path));
+        assert_eq!(app.settings.active_favorite_view_id(), None);
+        assert_eq!(app.settings.grid_cols, common_cols);
+        // Even enabling view-state memory cannot select an unknown favorite ID.
+        app.settings.remember_favorite_view_state = true;
+        app.transition_favorite_view_for_path(Some(&favorite.path));
+        assert_eq!(app.settings.active_favorite_view_id(), None);
+        assert_eq!(app.settings.grid_cols, common_cols);
+        app.transition_favorite_view_for_path(None);
+        app.flush_favorite_view_writes_for_exit();
+        assert!(app.favorite_view_store_writer.is_none());
+    }
+
+    #[test]
+    fn section1462_failed_settings_boot_preserves_favorite_rows_across_recovery() {
+        use crate::settings_db::BootSource;
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let _env = setup_backup_env();
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = crate::data_dir::get();
+        let favorite = FavoriteEntry::new("favorite".into(), dir.join("favorite"));
+        let favorites = std::slice::from_ref(&favorite);
+        let (params, state) = section1462_seed_favorite_rows(&dir, favorites, favorites);
+        let settings_path = dir.join("settings.db");
+        let saved_path = dir.join("saved-settings.db");
+        std::fs::rename(&settings_path, &saved_path).unwrap();
+        std::fs::write(&settings_path, b"NOT A SQLITE DB").unwrap();
+
+        {
+            let mut app = section1462_boot_app(BootSource::FailedFallbackDefault);
+            assert_eq!(
+                app.settings_boot_problem_source,
+                Some(BootSource::FailedFallbackDefault)
+            );
+            section1462_assert_rows(&app, &[favorite.id], &params, &state);
+            section1462_assert_fallback_does_not_apply_rows(&mut app, &favorite);
+            section1462_assert_rows(&app, &[favorite.id], &params, &state);
+        }
+
+        reset_backup_state_for_test();
+        // The failed boot quarantines the invalid main file. Restore the original DB.
+        std::fs::rename(&saved_path, &settings_path).unwrap();
+        let mut app = section1462_boot_app(BootSource::LoadedExistingDb);
+        assert_eq!(app.settings_boot_problem_source, None);
+        assert_eq!(app.settings.favorites[0].id, favorite.id);
+        section1462_assert_rows(&app, &[favorite.id], &params, &state);
+        app.items = vec![crate::grid_item::GridItem::Image(
+            favorite.path.join("page.jpg"),
+        )];
+        assert_eq!(app.active_favorite_default_id_for_idx(0), Some(favorite.id));
+        assert_eq!(app.effective_params(0), &params);
+        app.transition_favorite_view_for_path(Some(&favorite.path));
+        assert_eq!(app.settings.active_favorite_view_id(), Some(favorite.id));
+        assert_eq!(app.settings.grid_cols, state.grid_cols);
+    }
+
+    #[test]
+    fn section1462_incompatible_settings_boot_preserves_favorite_rows() {
+        use crate::settings_db::BootSource;
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        let _env = setup_backup_env();
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = crate::data_dir::get();
+        let favorite = FavoriteEntry::new("favorite".into(), dir.join("favorite"));
+        let favorites = std::slice::from_ref(&favorite);
+        let (params, state) = section1462_seed_favorite_rows(&dir, favorites, favorites);
+        let conn = rusqlite::Connection::open(dir.join("settings.db")).unwrap();
+        conn.execute(
+            "UPDATE settings_kv SET value = '\"FutureEncoder\"' WHERE key = 'remote_video_encoder'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut app = section1462_boot_app(BootSource::IncompatibleSettings);
+        assert_eq!(
+            app.settings_boot_problem_source,
+            Some(BootSource::IncompatibleSettings)
+        );
+        section1462_assert_rows(&app, &[favorite.id], &params, &state);
+        section1462_assert_fallback_does_not_apply_rows(&mut app, &favorite);
+        section1462_assert_rows(&app, &[favorite.id], &params, &state);
+    }
+
+    #[test]
+    fn section1462_loaded_settings_prune_only_deleted_favorite_rows() {
+        use crate::settings_db::BootSource;
+        for keep_one in [true, false] {
+            #[cfg(windows)]
+            let _input = crate::key_input::lock_test_input();
+            let _env = setup_backup_env();
+            let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+            let dir = crate::data_dir::get();
+            let favorites = [
+                FavoriteEntry::new("retained".into(), dir.join("retained")),
+                FavoriteEntry::new("deleted".into(), dir.join("deleted")),
+            ];
+            let saved_favorites = if keep_one {
+                &favorites[..1]
+            } else {
+                &favorites[..0]
+            };
+            let (params, state) = section1462_seed_favorite_rows(&dir, &favorites, saved_favorites);
+            let app = section1462_boot_app(BootSource::LoadedExistingDb);
+            assert_eq!(app.settings_boot_problem_source, None);
+            let ids: Vec<_> = saved_favorites.iter().map(|favorite| favorite.id).collect();
+            assert_eq!(
+                app.settings
+                    .favorites
+                    .iter()
+                    .map(|favorite| favorite.id)
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            section1462_assert_rows(&app, &ids, &params, &state);
+        }
+    }
+
     #[test]
     fn settings_diagnostic_files_do_not_contain_names() {
         let _env = setup_backup_env();

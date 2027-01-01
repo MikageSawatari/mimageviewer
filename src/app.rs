@@ -107368,13 +107368,16 @@ impl App {
     }
 
     /// 起動時に `adjustment_db` からお気に入り標準を全件ロードし、
-    /// `settings.favorites` に存在しない orphan 行を掃除する。
-    /// main.rs の `App::default()` 直後で 1 回呼ばれる。
+    /// 設定を読み込めた起動時だけ `settings.favorites` に存在しない orphan 行を掃除する。
     pub(crate) fn hydrate_adjustment_favorite_params(&mut self) {
         let Some(db) = &self.adjustment_db else {
             return;
         };
         self.adjustment_favorite_params = db.load_all_favorite_params();
+        if self.settings_boot_problem_source.is_some() {
+            // 既定設定のお気に入り一覧からは、保存済み UUID の存否を判断できない。
+            return;
+        }
         let keep: std::collections::HashSet<uuid::Uuid> =
             self.settings.favorites.iter().map(|f| f.id).collect();
         if let Ok(removed) = db.prune_favorite_params(&keep) {
@@ -107385,12 +107388,15 @@ impl App {
         }
     }
 
-    /// 起動時にお気に入り表示状態を全件ロードし、削除済み UUID の行を掃除する。
+    /// 起動時にお気に入り表示状態を全件ロードし、設定を読み込めた時だけ削除済み UUID の行を掃除する。
     pub(crate) fn hydrate_favorite_view_states(&mut self) {
         let Some(db) = &self.adjustment_db else {
             return;
         };
         self.favorite_view_states = db.load_all_favorite_view_states();
+        if self.settings_boot_problem_source.is_some() {
+            return;
+        }
         let keep: std::collections::HashSet<uuid::Uuid> = self
             .settings
             .favorites
