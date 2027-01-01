@@ -499,6 +499,7 @@ impl RawPageStore {
                         ci,
                         source_dims,
                         high_res: source,
+                        ..
                     } => {
                         high_res = Some(source);
                         (ci, source_dims)
@@ -522,6 +523,7 @@ impl RawPageStore {
                     started_at: page.develop_started_at,
                 };
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -758,6 +760,7 @@ pub(crate) mod tests {
             self.preparing(RawBrightness::MatchPreview);
             assert!(matches!(
                 self.apply(RawPageResult::Develop(Box::new(FsLoadResult::Static {
+                    preview: None,
                     ci: egui::ColorImage::filled([6, 4], egui::Color32::WHITE),
                     source_dims: [12000, 8000],
                     animation: StaticAnimationState::Still,
@@ -1151,6 +1154,7 @@ pub(crate) mod tests {
                 &ctx,
                 tag,
                 RawPageResult::Develop(Box::new(FsLoadResult::Static {
+                    preview: None,
                     ci: egui::ColorImage::filled([6, 4], egui::Color32::GRAY),
                     source_dims: [12000, 8000],
                     animation: StaticAnimationState::Still,
@@ -1196,6 +1200,7 @@ pub(crate) mod tests {
             &ctx,
             tag,
             RawPageResult::Develop(Box::new(FsLoadResult::Static {
+                preview: None,
                 ci: egui::ColorImage::filled([6, 4], egui::Color32::GRAY),
                 source_dims: [12000, 8000],
                 animation: StaticAnimationState::Still,
@@ -1304,6 +1309,7 @@ pub(crate) mod tests {
                 ..full.clone()
             };
             let develop = RawPageResult::Develop(Box::new(FsLoadResult::Static {
+                preview: None,
                 ci: egui::ColorImage::filled([6, 4], egui::Color32::WHITE),
                 source_dims: [12000, 8000],
                 animation: StaticAnimationState::Still,
@@ -2102,6 +2108,7 @@ pub(crate) mod tests {
             &ctx,
             developed,
             RawPageResult::Develop(Box::new(FsLoadResult::Static {
+                preview: None,
                 ci: egui::ColorImage::filled([6, 4], egui::Color32::WHITE),
                 source_dims: [12000, 8000],
                 animation: StaticAnimationState::Still,
@@ -2181,6 +2188,7 @@ pub(crate) mod tests {
         app.fs_cache.insert(
             1,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -2243,6 +2251,7 @@ pub(crate) mod tests {
                     app.fs_cache.insert(
                         idx,
                         FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: None,
                             tex: source.clone(),
@@ -2347,6 +2356,7 @@ fn raw_developed_raster(
             small.as_raw(),
         );
         FsLoadResult::StaticPanorama {
+            preview: None,
             ci,
             source_dims: dims,
             high_res: crate::panorama::HighResSource::Decoded {
@@ -2357,12 +2367,14 @@ fn raw_developed_raster(
         }
     } else {
         let raster = CanonicalStaticImage {
+            preview: None,
             image,
             source_dims: dims,
             animation: CanonicalStaticAnimation::Still,
         }
         .into_gpu_raster();
         FsLoadResult::Static {
+            preview: None,
             ci: raster.pixels,
             source_dims: dims,
             animation: StaticAnimationState::Still,
@@ -2858,6 +2870,7 @@ impl App {
                     Ok(CanonicalImageDecode::RawPreview { preview, .. }) => {
                         let pixels = preview.map(|preview| {
                             CanonicalStaticImage {
+                                preview: None,
                                 source_dims: [
                                     preview.image.width() as usize,
                                     preview.image.height() as usize,

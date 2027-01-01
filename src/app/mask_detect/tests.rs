@@ -59,6 +59,7 @@ pub(super) fn mask_detect_install_source(
     app.fs_cache.insert(
         0,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: ctx.load_texture(
@@ -285,6 +286,7 @@ fn mask_detect_page_edit_920_continuing_local_adoption_discards_old_result() {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(

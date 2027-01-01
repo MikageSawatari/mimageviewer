@@ -369,7 +369,9 @@ fn read_thumbnail(
         {
             crate::book_scope::validate_relative_reference(member)
                 .map_err(|_| error(ErrorCode::BadRequest, "項目の指定が正しくありません"))?;
-            if !supported(Path::new(member)) {
+            if !supported(Path::new(member))
+                || !crate::folder_tree::is_member_image_path(Path::new(member))
+            {
                 return Ok(unavailable(item, ThumbnailStatus::Unsupported));
             }
             let paths = super::input_path::edit_spellings(path)?;
@@ -427,15 +429,29 @@ fn read_thumbnail(
             Ok(metadata) if !metadata.is_file() => {
                 return Ok(unavailable(item, ThumbnailStatus::Unsupported));
             }
-            Ok(metadata) if metadata.len() > MAX_FILE_BYTES => {
+            Ok(metadata)
+                if metadata.len() > MAX_FILE_BYTES
+                    && !crate::editor_format::is_editor_path(path) =>
+            {
                 return Ok(unavailable(item, ThumbnailStatus::TooLarge));
             }
             _ => {}
         }
-        pixels = match super::item_info::read_capped(&mut file, MAX_FILE_BYTES, &ctx.cancel) {
-            Ok(Some(bytes)) => decode_bytes(&bytes, &item.path, side, &ctx.cancel),
-            Ok(None) => Err(ThumbnailStatus::TooLarge),
-            Err(_) => Err(ThumbnailStatus::Unavailable),
+        pixels = if crate::editor_format::is_editor_path(path) {
+            let file = crate::image_decode::OpenedFile::new(file, MAX_FILE_BYTES);
+            decode_editor_source(
+                crate::image_decode::Source::Handle {
+                    file: &file,
+                    hint: &item.path,
+                },
+                &ctx.cancel,
+            )
+        } else {
+            match super::item_info::read_capped(&mut file, MAX_FILE_BYTES, &ctx.cancel) {
+                Ok(Some(bytes)) => decode_bytes(&bytes, &item.path, side, &ctx.cancel),
+                Ok(None) => Err(ThumbnailStatus::TooLarge),
+                Err(_) => Err(ThumbnailStatus::Unavailable),
+            }
         };
     }
     ctx.checkpoint()?;
@@ -465,6 +481,25 @@ fn read_thumbnail(
     ))
 }
 
+fn decode_editor_source(
+    source: crate::image_decode::Source<'_>,
+    cancel: &AtomicBool,
+) -> Result<image::DynamicImage, ThumbnailStatus> {
+    let workload = crate::avif_decoder::Workload::Background;
+    let budget = Some(MAX_DECODED_BYTES);
+    crate::image_decode::decode_with_native(source, workload, budget, Some(cancel), None, || {
+        unreachable!("editor dispatch")
+    })
+    .map(|decoded| decoded.oriented(source))
+    .map_err(|e| {
+        if matches!(e, image::ImageError::Limits(_)) {
+            ThumbnailStatus::TooLarge
+        } else {
+            ThumbnailStatus::Unavailable
+        }
+    })
+}
+
 fn decode_bytes(
     bytes: &[u8],
     hint: &str,
@@ -473,6 +508,9 @@ fn decode_bytes(
 ) -> Result<image::DynamicImage, ThumbnailStatus> {
     if cancel.load(Ordering::Acquire) {
         return Err(ThumbnailStatus::Unavailable);
+    }
+    if crate::editor_format::is_editor_path(Path::new(hint)) {
+        return decode_editor_source(crate::image_decode::Source::Bytes { bytes, hint }, cancel);
     }
     if crate::raw_format::is_raw_path(Path::new(hint)) {
         // preview_bounded probes the actual embedded preview header and checks
@@ -517,11 +555,12 @@ fn decode_bytes(
         return Err(ThumbnailStatus::Unavailable);
     }
     let source = crate::image_decode::Source::Bytes { bytes, hint };
-    crate::image_decode::primary(
+    crate::image_decode::decode_with_native(
         source,
         crate::avif_decoder::Workload::Background,
         Some(MAX_DECODED_BYTES),
         Some(cancel),
+        None,
         || {
             let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
             let mut limits = image::Limits::default();

@@ -891,3 +891,32 @@ fn large_count_budget_keeps_nonimage_rows_after_four_attachments() {
         7
     );
 }
+
+#[test]
+fn editor_archive_thumbnail_member_support() {
+    let fixture = super::super::tests::Fixture::new();
+    let root = fixture._dir.path();
+    let path = root.join("editor.zip");
+    let original = root.join("x.psd");
+    let bytes = crate::editor_file::tests::psd_fixture();
+    std::fs::write(&path, zip_bytes("x.psd", &bytes)).unwrap();
+    std::fs::write(&original, &bytes).unwrap();
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            let response = call(
+                &fixture,
+                vec![item(&path, Some("x.psd")), item(&original, None)],
+                None,
+            );
+            assert_eq!(
+                row(&response, 0).status,
+                if supported {
+                    ThumbnailStatus::Ok
+                } else {
+                    ThumbnailStatus::Unsupported
+                }
+            );
+            assert_eq!(row(&response, 1).status, ThumbnailStatus::Ok);
+        });
+    }
+}

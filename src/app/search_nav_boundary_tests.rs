@@ -556,6 +556,7 @@ fn search_nav_boundary_image_park_keeps_picture_reopen_identity_and_window() {
             app.fs_cache.insert(
                 0,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,

@@ -204,6 +204,40 @@ pub fn proxy_from_source_with_raw(
         ProxySource::File {
             path,
             verified_bytes,
+        } if verified_bytes.is_none() && crate::editor_format::is_editor_path(path) => {
+            let source = crate::image_decode::Source::Path(path);
+            let decoded = crate::image_decode::decode(
+                source,
+                crate::avif_decoder::Workload::Background,
+                false,
+                cancel,
+            )
+            .map_err(|e| {
+                if is_cancelled(cancel) {
+                    ProxyError::Cancelled
+                } else {
+                    ProxyError::Decode(e.to_string())
+                }
+            })?;
+            let method = match decoded.decoder {
+                crate::stats::DecodeSource::Wic => DecodeMethod::Wic,
+                crate::stats::DecodeSource::Susie => DecodeMethod::Susie,
+                _ => DecodeMethod::Image,
+            };
+            let image = decoded.oriented(source);
+            Ok(finish(
+                &image,
+                image.dimensions(),
+                SimilarImageFormat::from_filename(path.to_string_lossy().as_ref()),
+                method,
+                1,
+                1,
+                None,
+            ))
+        }
+        ProxySource::File {
+            path,
+            verified_bytes,
         } => {
             let owned;
             let bytes = match verified_bytes {
@@ -335,8 +369,24 @@ fn decode_full(
         bytes,
         hint: filename_hint,
     };
+    let file_path =
+        file_path.filter(|_| !crate::editor_format::is_editor_path(Path::new(filename_hint)));
     struct VerifiedFileBackend<'a>(Option<&'a Path>);
     impl crate::image_decode::Backend for VerifiedFileBackend<'_> {
+        fn editor(
+            &self,
+            source: crate::image_decode::Source<'_>,
+            budget: Option<u64>,
+            ticket: &mut crate::editor_file::Ticket<'_>,
+        ) -> Result<crate::editor_file::Raster, crate::editor_file::Error> {
+            crate::image_decode::Backend::editor(
+                &crate::image_decode::System,
+                source,
+                budget,
+                ticket,
+            )
+        }
+
         fn avif(
             &self,
             source: crate::image_decode::Source<'_>,
@@ -354,34 +404,49 @@ fn decode_full(
             &self,
             source: crate::image_decode::Source<'_>,
             budget: Option<u64>,
-        ) -> Option<DynamicImage> {
-            self.0
-                .and_then(|path| {
-                    crate::image_decode::Backend::wic(
-                        &crate::image_decode::System,
-                        crate::image_decode::Source::Path(path),
-                        budget,
-                    )
-                })
-                .or_else(|| {
-                    crate::image_decode::Backend::wic(&crate::image_decode::System, source, budget)
-                })
+            cancel: Option<&AtomicBool>,
+        ) -> std::io::Result<Option<DynamicImage>> {
+            if let Some(path) = self.0 {
+                if let Some(image) = crate::image_decode::Backend::wic(
+                    &crate::image_decode::System,
+                    crate::image_decode::Source::Path(path),
+                    budget,
+                    cancel,
+                )? {
+                    return Ok(Some(image));
+                }
+            }
+            crate::image_decode::Backend::wic(&crate::image_decode::System, source, budget, cancel)
+        }
+        fn susie(
+            &self,
+            source: crate::image_decode::Source<'_>,
+            step: &crate::image_decode::SusieStep,
+        ) -> std::io::Result<DynamicImage> {
+            crate::image_decode::Backend::susie(
+                &crate::image_decode::System,
+                self.0.map_or(source, crate::image_decode::Source::Path),
+                step,
+            )
         }
     }
-    let mut fallback_note = None;
-    let decoded = crate::image_decode::primary_with_backend(
-        source, crate::avif_decoder::Workload::Background, None, cancel.map(Arc::as_ref),
-        || image::load_from_memory(bytes), &VerifiedFileBackend(file_path),
-    ).or_else(|primary| {
-        if is_cancelled(cancel) { return Err(ProxyError::Cancelled); }
-        let susie_source = file_path.map_or(source, crate::image_decode::Source::Path);
-        fallback_note = Some(format!("image crate failed: {primary}; WIC failed"));
-        crate::image_decode::susie(susie_source, false, cancel.cloned())
-            .map_err(|susie| ProxyError::Decode(format!("{filename_hint}: image crate failed ({primary}); WIC failed; Susie failed ({susie})")))
-    })?;
-    if is_cancelled(cancel) {
-        return Err(ProxyError::Cancelled);
-    }
+    let outcome = crate::image_decode::chain(
+        source,
+        crate::avif_decoder::Workload::Background,
+        None,
+        cancel.map(Arc::as_ref),
+        Some(crate::image_decode::SusieStep {
+            priority: false,
+            cancel: cancel.cloned(),
+        }),
+        || image::load_from_memory(bytes),
+        &VerifiedFileBackend(file_path),
+    )
+    .map_err(|error| similar_chain_error(filename_hint, error))?;
+    let fallback_note = outcome
+        .primary_failure
+        .map(|primary| format!("image crate failed: {primary}; WIC failed"));
+    let decoded = outcome.decoded;
     let method = match decoded.decoder {
         crate::stats::DecodeSource::Libavif => DecodeMethod::Libavif,
         crate::stats::DecodeSource::Wic => DecodeMethod::Wic,
@@ -398,6 +463,23 @@ fn decode_full(
     Ok(finish(&image, source_dims, format, method, 1, 1, note))
 }
 
+fn similar_chain_error(filename_hint: &str, error: crate::image_decode::ChainError) -> ProxyError {
+    match error {
+        crate::image_decode::ChainError::Cancelled => ProxyError::Cancelled,
+        crate::image_decode::ChainError::Failed {
+            primary,
+            susie: Some(susie),
+        } => ProxyError::Decode(format!(
+            "{filename_hint}: image crate failed ({primary}); WIC failed; Susie failed ({susie})"
+        )),
+        crate::image_decode::ChainError::Failed {
+            primary,
+            susie: None,
+        } => ProxyError::Decode(format!(
+            "{filename_hint}: image crate failed ({primary}); WIC failed"
+        )),
+    }
+}
 fn finish(
     image: &DynamicImage,
     source_dims: (u32, u32),
@@ -509,4 +591,24 @@ mod tests {
         assert_eq!(normal.proxy, encoded.proxy);
         assert_eq!(normal.proxy, rendered.proxy);
     }
+}
+
+#[test]
+fn editor_similar_chain_cancel_mapping() {
+    let cancel = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        decode_full(
+            "page.psd",
+            None,
+            b"invalid",
+            SimilarImageFormat::Other,
+            None,
+            Some(&cancel)
+        ),
+        Err(ProxyError::Cancelled)
+    ));
+    assert!(matches!(
+        similar_chain_error("page.psd", crate::image_decode::ChainError::Cancelled),
+        ProxyError::Cancelled
+    ));
 }

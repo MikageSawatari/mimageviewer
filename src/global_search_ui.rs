@@ -1235,7 +1235,12 @@ fn image_representative_from_hit(
             pdf_page: Some(0),
         });
     }
-    if !crate::folder_tree::is_recognized_image_ext(&ext) {
+    let supported = if entry.is_some() {
+        crate::folder_tree::is_member_image_ext(&ext)
+    } else {
+        crate::folder_tree::is_recognized_image_ext(&ext)
+    };
+    if !supported {
         return None;
     }
     Some(ContainerRepresentative {
@@ -10306,5 +10311,20 @@ mod transcript_target_ui_tests {
             snapshots.extend(harness.take_snapshot_results());
         }
         snapshots.unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_archive_global_search_representative_support() {
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            let name = format!("C:/book.zip{}x.psd", crate::search_norm::ZIP_ENTRY_SEP);
+            assert_eq!(
+                image_representative_from_hit(&name, IndexKind::Image).is_some(),
+                supported
+            );
+            assert!(image_representative_from_hit("C:/x.psd", IndexKind::Image).is_some());
+        });
     }
 }

@@ -1024,6 +1024,7 @@ fn section1675_multiwindow_same_archive_sibling_unchanged() {
                 page,
                 FsCacheEntry::Static {
                     pdf_metadata: None,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     tex,
                     pixels,
@@ -1566,7 +1567,7 @@ fn section1675_multiwindow_scope_park_and_reopen() {
         let pixels = Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::WHITE));
         let tex = ctx.load_texture("s3-parked-page", (*pixels).clone(), egui::TextureOptions::LINEAR);
         viewer.fs_cache.insert(page, FsCacheEntry::Static {
-            pdf_metadata: None, pdf_rerender_failures: Vec::new(), tex, pixels,
+            pdf_metadata: None, preview: None, pdf_rerender_failures: Vec::new(), tex, pixels,
             source_dims: Some([8, 12]), load_seq: 0,
             animation: crate::fs_animation::StaticAnimationState::Still,
         });

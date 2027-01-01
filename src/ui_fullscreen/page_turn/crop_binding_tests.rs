@@ -157,6 +157,7 @@ fn publish_larger_crop_source(app: &mut App, ctx: &egui::Context, size: [usize; 
             pixels: Arc::new(pixels),
             source_dims: Some(size),
             load_seq: 2,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             animation: crate::fs_animation::StaticAnimationState::Still,

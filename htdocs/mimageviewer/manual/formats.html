@@ -137,6 +137,25 @@
     <p>製本では、編集していない RAW は元の RAW ファイルのまま本に入れます。編集した画像は編集結果を書き込みます。リモート閲覧では PC 側で現像した画像を表示します。</p>
     <p>同時に現像する数と明るさは、<a href="settings.html#raw-develop">環境設定 → ファイル処理 → RAW 現像</a>で変更できます。</p>
 
+    <h2 id="editor-files">画像編集ソフトのファイル（内蔵）</h2>
+    <p>画像編集ソフトで保存したファイルを、追加インストールなしで表示できます。ファイルの中に保存されている、完成した状態の絵を表示します。レイヤーごとの表示や切り替えはできません。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>拡張子</th><th>主なソフト</th></tr></thead>
+        <tbody>
+          <tr><td><code>.psd</code> / <code>.psb</code></td><td>Photoshop</td></tr>
+          <tr><td><code>.clip</code></td><td>CLIP STUDIO PAINT</td></tr>
+          <tr><td><code>.kra</code></td><td>Krita</td></tr>
+          <tr><td><code>.ora</code></td><td>OpenRaster（対応するお絵かきソフト）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>ファイルに小さい絵しか保存されていないときは、その絵を表示し、フルスクリーンの画面に「縮小版を表示中」と出します。CLIP STUDIO PAINT の大きな作品や、Photoshop で「互換性を優先」を外して保存したファイルが当たります。元の大きさで見たいときは、元のソフトで PNG などに書き出してください。</p>
+    <p>同じ名前の PNG や JPEG などがあるフォルダでは、最初の設定ではそちらだけを表示します。優先する順は、<a href="settings.html#same-name-files">環境設定 → ファイル処理 → 同名ファイル</a>で変更できます。名前が違うファイルは、画像だけのフォルダを続けて読むときのページにもなります。一覧に出したくないときは、<a href="settings.html#file-type-visibility">環境設定 → ファイル処理 → 表示するファイル種類</a>の拡張子の詳細で外してください。</p>
+    <p>PC の中にあるこれらのファイルをまとめて探すときは、<a href="search.html#ctrl-r">Everything ファイル名検索</a>（<kbd>Ctrl</kbd>+<kbd>R</kbd>）で <code>ext:psd;clip</code> のように入力します。この検索の結果には、同じ名前の PNG などがあるファイルも出ます。</p>
+    <p>ZIP や RAR などの中にあるものは、ページとして表示しません。対応する <a href="#susie">Susie 画像プラグイン</a>を入れているときは、ページとして表示します。</p>
+    <p>補正や書き出しをしても、元のファイルは変更しません。CMYK のファイルなどでは、元のソフトと色が少し違うことがあります。1 億 3,000 万画素ほどを超える大きな絵は、小さい絵の表示になるか、表示できないことがあります。</p>
+
     <h2>静止画（Windows の表示機能）</h2>
     <p>AVIF は追加インストール不要で表示できます。HEIC / HEIF・JPEG XL・TIFF は Windows の表示機能を使います。
     一部フォーマットは Microsoft Store からコーデックの追加が必要です。</p>

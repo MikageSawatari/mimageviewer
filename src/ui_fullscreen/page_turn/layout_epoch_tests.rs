@@ -65,6 +65,7 @@ fn start_with_offer_update(
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -769,6 +770,7 @@ fn portrait_boundary_book(ctx: &egui::Context, app: &mut App) {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,

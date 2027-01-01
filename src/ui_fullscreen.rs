@@ -32703,6 +32703,20 @@ impl App {
                         let pdf_rerendering = self.fs_pending.contains_key(&fs_idx);
                         let raw_status = self.raw_loading_status(fs_idx);
                         let raw_label = raw_status.map(|status| status.label());
+                        let embedded_preview=crate::ui_raw::visible_editor_preview(
+                            self.fullscreen_idx.unwrap_or(fs_idx),
+                            navigator_texture_sources.pages.iter().filter(|page|page.provenance==FsDisplayUnitPageProvenance::Live).map(|page|{
+                                let idx=page.idx();
+                                let preview=match self.fs_cache.get(&idx){
+                                    Some(FsCacheEntry::Static{preview,..})=>*preview,
+                                    _=>None,
+                                };
+                                (idx,preview)
+                            }),
+                        ).map(crate::ui_raw::editor_preview_label);
+                        let loading_fallback=pdf_rerendering.then(||if matches!(self.items.get(fs_idx),Some(GridItem::PdfPage{..})){
+                            "PDF 再レンダリング中..."
+                        }else{"読込中..."});
                         if self.raw_current_developing(fs_idx) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
                         let high_resolution_progress_visible = similar_preview_presentation.is_none()
                             && fullscreen_processing_status_visible(
@@ -32714,14 +32728,14 @@ impl App {
                         let loading_status_visible = similar_preview_presentation.is_none()
                             && fullscreen_processing_status_visible(
                                 self.settings.fullscreen_processing_status_visible,
-                                pdf_rerendering || raw_label.is_some(),
+                                pdf_rerendering || raw_label.is_some() || embedded_preview.is_some(),
                             );
                         if progress_presentation == FsProgressStyle::Standard {
                             paint_fs_high_resolution_status(ui, full_rect, image_rect, high_resolution_progress_visible, progress_presentation, &mut progress_line, None);
-                            if loading_status_visible {
-                                let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { "PDF 再レンダリング中..." } else { "読込中..." };
-                                let bg = crate::ui_raw::paint_processing_status_overlay(ui.painter(), image_rect, raw_label.as_deref().unwrap_or(label));
-                                self.fs_loading_label_top = Some(bg.top());
+                            if loading_status_visible && let Some(label)=crate::ui_raw::combined_processing_status(
+                                raw_label.as_deref().or(loading_fallback),embedded_preview.as_deref()){
+                                let bg=crate::ui_raw::paint_processing_status_overlay(ui.painter(),image_rect,&label);
+                                self.fs_loading_label_top=Some(bg.top());
                             }
                         }
                         // 連結読みではシークバーと同じ current page を左パネルの編集対象にする。
@@ -33395,11 +33409,10 @@ impl App {
                             paint_fs_high_resolution_status(ui, full_rect, image_rect, high_resolution_progress_visible, progress_presentation, &mut progress_line, progress_top_bar);
                         }
                         if progress_presentation != FsProgressStyle::Standard && loading_status_visible {
-                            let label = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) { "PDF 再レンダリング中..." } else { "読込中..." };
-                            self.fs_loading_label_top = crate::ui_raw::paint_progress_status_overlay(
-                                ui.painter(), image_rect, raw_status, label, progress_presentation, &mut progress_line,
-                                visible_seek_overlay.map(|(rect, geometry)| geometry.panel_rect(rect).top()),
-                            ).map(|rect| rect.top());
+                            self.fs_loading_label_top = crate::ui_raw::paint_progress_status_overlay_with_preview(
+                                ui.painter(),image_rect,raw_status,loading_fallback,embedded_preview.as_deref(),progress_presentation,&mut progress_line,
+                                visible_seek_overlay.map(|(rect,geometry)|geometry.panel_rect(rect).top()),
+                            ).map(|rect|rect.top());
                         }
                         self.draw_fs_ai_status_if_needed_progress(
                             ui, fs_idx, display_stage, visible_seek_overlay,
@@ -72992,6 +73005,7 @@ mod tests {
                             app.fs_cache.insert(
                                 0,
                                 FsCacheEntry::Static {
+                                    preview: None,
                                     pdf_rerender_failures: Vec::new(),
                                     pdf_metadata: None,
                                     tex: textures[1].clone(),
@@ -73473,6 +73487,7 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: tex.clone(),
@@ -76044,6 +76059,7 @@ mod tests {
                 app.fs_cache.insert(
                     idx,
                     crate::fs_animation::FsCacheEntry::Static {
+                        preview: None,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex,
@@ -76130,6 +76146,7 @@ mod tests {
                 app.fs_cache.insert(
                     idx,
                     crate::fs_animation::FsCacheEntry::Static {
+                        preview: None,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex,
@@ -76227,6 +76244,7 @@ mod tests {
                     app.fs_cache.insert(
                         idx,
                         crate::fs_animation::FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: None,
                             tex,
@@ -79167,6 +79185,7 @@ mod tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -81973,6 +81992,7 @@ mod tests {
         app.fs_cache.insert(
             1,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ready_texture,
@@ -82700,6 +82720,7 @@ mod tests {
                     app.fs_cache.insert(
                         idx,
                         FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: None,
                             tex: texture,
@@ -82818,6 +82839,7 @@ mod tests {
                 app.fs_cache.insert(
                     idx,
                     FsCacheEntry::Static {
+                        preview: None,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex: texture,
@@ -82888,6 +82910,7 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -82945,6 +82968,7 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -84963,6 +84987,7 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -85594,6 +85619,7 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw.clone(),
@@ -85743,6 +85769,7 @@ mod tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
                     selection_dims: None,
@@ -87994,6 +88021,7 @@ mod tests {
         app.fs_cache.insert(
             fs_idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -88937,6 +88965,7 @@ mod tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -95090,6 +95119,7 @@ mod tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -102398,6 +102428,7 @@ mod tests {
         app.fs_cache.insert(
             1,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -102583,6 +102614,7 @@ mod tests {
         app.fs_cache.insert(
             1,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -102623,6 +102655,7 @@ mod tests {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -106170,6 +106203,7 @@ mod tests {
                                 app.fs_cache.insert(
                                     idx,
                                     crate::fs_animation::FsCacheEntry::Static {
+                                        preview: None,
                                         pdf_rerender_failures: Vec::new(),
                                         pdf_metadata: None,
                                         tex,
@@ -107801,6 +107835,7 @@ mod tests {
         app.fs_cache.insert(
             fs_idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -111527,6 +111562,7 @@ mod tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: source_tex,
@@ -112614,6 +112650,7 @@ mod tests {
             app.fs_cache.insert(
                 0,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: ctx.load_texture(
@@ -112982,6 +113019,7 @@ mod specified_scale_consumer_tests {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
                         selection_dims: None,
@@ -113778,6 +113816,7 @@ mod specified_scale_consumer_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: tex.clone(),
@@ -114125,6 +114164,7 @@ mod specified_scale_consumer_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -114654,6 +114694,7 @@ mod specified_scale_consumer_tests {
             app.fs_cache.insert(
                 0,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -117056,6 +117097,7 @@ pub(crate) mod page_turn_submission_tests {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,

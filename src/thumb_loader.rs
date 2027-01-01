@@ -2620,8 +2620,9 @@ pub fn decode_image_for_thumb(
     path: &std::path::Path,
     display_px: u32,
     raw_executor: &crate::raw::RawDevelopExecutor,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Option<egui::ColorImage>, crate::raw::RawError> {
-    decode_image_for_thumb_with_dims(path, display_px, raw_executor)
+    decode_image_for_thumb_with_dims(path, display_px, raw_executor, cancel)
         .map(|result| result.map(|(image, _)| image))
 }
 
@@ -2630,13 +2631,21 @@ pub(crate) fn decode_image_for_thumb_with_dims(
     path: &Path,
     display_px: u32,
     raw_executor: &crate::raw::RawDevelopExecutor,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Option<(egui::ColorImage, (u32, u32))>, crate::raw::RawError> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(crate::raw::RawError::Cancelled);
+    }
     if crate::raw_format::is_raw_path(path) {
-        let raster = decode_raw_thumbnail_on_worker(
+        let raster = decode_raw_thumbnail_on_cancellable_worker(
             crate::raw::RawOwnedSource::Path(path.to_owned()),
             display_px,
             raw_executor,
+            cancel,
         )?;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(crate::raw::RawError::Cancelled);
+        }
         return Ok(Some((
             resize_to_display_color_image(&raster.image, display_px, Some(raster.developed_dims)),
             raster.developed_dims,
@@ -2652,6 +2661,9 @@ pub(crate) fn decode_image_for_thumb_with_dims(
                     // adversarial JPEG — fallback すると danger なので None で諦める。
                     // この関数は cosmetic helper (動画 sidecar) なので致命的ではない。
                     crate::log!("decode_image_for_thumb: DCT terminal rejection {path:?}: {msg}");
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return Err(crate::raw::RawError::Cancelled);
+                    }
                     return Ok(None);
                 }
                 Err(DctDecodeError::Fallback(_)) => (None, None),
@@ -2667,9 +2679,14 @@ pub(crate) fn decode_image_for_thumb_with_dims(
             source,
             crate::avif_decoder::Workload::Background,
             false,
-            None,
+            cancel,
         ) {
             Ok(decoded) => Some(decoded.image),
+            Err(image::ImageError::IoError(error))
+                if error.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                return Err(crate::raw::RawError::Cancelled);
+            }
             Err(image::ImageError::IoError(error))
                 if matches!(
                     error.kind(),
@@ -2688,6 +2705,9 @@ pub(crate) fn decode_image_for_thumb_with_dims(
             Err(_) => None,
         }
     };
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(crate::raw::RawError::Cancelled);
+    }
     Ok(img.map(|img| {
         let dims = source_dims.unwrap_or((img.width(), img.height()));
         (
@@ -4073,6 +4093,7 @@ fn process_load_request_with_provider(
             cache_dir: audio.cache_dir.clone(),
             cache_decision,
             raw_executor,
+            cancel: cancel.cloned(),
         };
         let payload = match crate::audio_thumbnail::generate_with_options(
             &req.path,
@@ -5069,7 +5090,13 @@ fn process_load_request_with_provider(
     };
 
     let verified_source_bytes = match req.relative_page_provenance.as_ref() {
-        Some(provenance) => match with_verified_relative_page_bytes(provenance, |bytes| bytes) {
+        Some(provenance) => match if crate::editor_format::is_editor_path(load_path) {
+            provenance
+                .open_verified()
+                .map(|file| VerifiedSource::Editor(file.into_opened()))
+        } else {
+            with_verified_relative_page_bytes(provenance, VerifiedSource::Bytes)
+        } {
             Ok(bytes) => Some(bytes),
             Err(error) => {
                 crate::log!(
@@ -7207,6 +7234,11 @@ fn cover_pdf_page_sizes(
     }
 }
 
+pub(crate) enum VerifiedSource {
+    Bytes(Vec<u8>),
+    Editor(crate::image_decode::OpenedFile),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_one_cached(
     virtual_folder_parent: Option<&VirtualFolderParent>,
@@ -7217,7 +7249,7 @@ pub(crate) fn load_one_cached(
     preloaded_zip_bytes: Option<Vec<u8>>,
     // manifest relative page の検証済み同一ハンドルから読み出した bytes。
     // Some のとき通常ファイル path を decoder へ渡してはならない。
-    verified_source_bytes: Option<Vec<u8>>,
+    verified_source_bytes: Option<VerifiedSource>,
     pdf_page: Option<u32>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
     pdf_credential: &crate::pdf_passwords::PdfCredential,
@@ -7336,6 +7368,11 @@ pub(crate) fn load_one_cached(
     let mut byte_orientation: u16 = 1;
     let mut render_ms: Option<f64> = None;
     let has_verified_source = verified_source_bytes.is_some();
+    let (verified_source_bytes, verified_editor) = match verified_source_bytes {
+        Some(VerifiedSource::Bytes(bytes)) => (Some(bytes), None),
+        Some(VerifiedSource::Editor(file)) => (None, Some(file)),
+        None => (None, None),
+    };
     let is_raw = zip_entry
         .map(|entry| crate::raw_format::is_raw_path(Path::new(entry)))
         .unwrap_or_else(|| crate::raw_format::is_raw_path(path));
@@ -7648,6 +7685,32 @@ pub(crate) fn load_one_cached(
                 res.image
             })
             .map_err(|e| image::ImageError::IoError(e))
+    } else if let Some(file) = verified_editor.as_ref() {
+        let source = crate::image_decode::Source::Handle {
+            file,
+            hint: path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(""),
+        };
+        let result = crate::image_decode::decode(
+            source,
+            crate::avif_decoder::Workload::Background,
+            priority,
+            cancel,
+        );
+        result.map(|decoded| {
+            decode_source = decoded.decoder;
+            decoded_orientation = decoded.orientation;
+            if decoded.orientation == crate::image_decode::Orientation::NeedsExif {
+                byte_orientation = file
+                    .metadata_bytes(cancel.map(Arc::as_ref))
+                    .ok()
+                    .map(|bytes| read_exif_orientation_from_bytes(&bytes))
+                    .unwrap_or(1);
+            }
+            decoded.image
+        })
     } else if let Some(bytes) = verified_source_bytes {
         if auto_cover_crop.is_some() {
             auto_jpeg_bytes = Some(bytes.clone());
@@ -7811,11 +7874,15 @@ pub(crate) fn load_one_cached(
             result
         } else {
             let source = crate::image_decode::Source::Path(path);
-            crate::image_decode::primary(
+            crate::image_decode::decode_with_native(
                 source,
                 crate::avif_decoder::Workload::Background,
                 None,
                 cancel.map(Arc::as_ref),
+                Some(crate::image_decode::SusieStep {
+                    priority,
+                    cancel: cancel.cloned(),
+                }),
                 || {
                     image::open(path).or_else(|_| {
                         use std::io::BufReader;
@@ -7827,12 +7894,6 @@ pub(crate) fn load_one_cached(
                     })
                 },
             )
-            .or_else(|error| {
-                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                    return Err(error);
-                }
-                crate::image_decode::susie(source, priority, cancel.cloned()).map_err(|_| error)
-            })
             .map(|decoded| {
                 decode_source = decoded.decoder;
                 decoded_orientation = decoded.orientation;
@@ -8109,6 +8170,8 @@ pub(crate) fn load_one_cached(
                     pdf_render_validity.clone(),
                     cancel_policy,
                 )
+            } else if let Some(file)=verified_editor.as_ref(){
+                decode_cover_auto_analysis_image(crate::image_decode::Source::Handle{file,hint:path.to_str().unwrap_or("")},Some(&img),cancel)
             } else if let Some(bytes) = auto_jpeg_bytes.as_deref() {
                 decode_cover_auto_analysis_image(
                     crate::image_decode::Source::Bytes {
@@ -10482,6 +10545,19 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn cache_thumbnail_decode_honors_the_idle_stop_flag() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("picture.png");
+        image::RgbImage::new(4, 3).save(&path).unwrap();
+        let executor = crate::raw::RawDevelopExecutor::new(1).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(decode_cache_thumbnail(&path, 64, &executor, Some(&stop)).is_some());
+        stop.store(true, Ordering::Release);
+        assert!(decode_cache_thumbnail(&path, 64, &executor, Some(&stop)).is_none());
+        assert!(decode_cache_thumbnail(&path, 64, &executor, None).is_some());
+    }
+
+    #[test]
     fn raw_sidecar_and_cache_creator_use_libraw_for_path_and_zip() {
         use std::io::Write;
 
@@ -10494,7 +10570,7 @@ mod tests {
         let executor = crate::raw::RawDevelopExecutor::new(1).unwrap();
         let cr2_info = crate::raw::raw_decoder::info(crate::raw::RawSource::Path(&cr2)).unwrap();
         let expected_dims = (cr2_info.developed_dims[0], cr2_info.developed_dims[1]);
-        let sidecar = decode_image_for_thumb(&cr2, 2048, &executor)
+        let sidecar = decode_image_for_thumb(&cr2, 2048, &executor, None)
             .unwrap()
             .unwrap();
         assert!(sidecar.resolution()[0].max(sidecar.resolution()[1]) <= 2048);
@@ -10508,7 +10584,7 @@ mod tests {
         image::DynamicImage::ImageRgba8(image::RgbaImage::new(2, 2))
             .save_with_format(&misleading, image::ImageFormat::Png)
             .unwrap();
-        assert!(decode_image_for_thumb(&misleading, 512, &executor).is_err());
+        assert!(decode_image_for_thumb(&misleading, 512, &executor, None).is_err());
         let catalog = crate::catalog::CatalogDb::open(temp.path(), temp.path()).unwrap();
         assert!(build_and_save_one(&cr2, &catalog, 11, 12, 2048, 75, &executor, None).is_some());
         assert_eq!(
@@ -15936,7 +16012,7 @@ pub fn build_and_save_one(
     raw_executor: &crate::raw::RawDevelopExecutor,
     books_root: Option<&Path>,
 ) -> Option<usize> {
-    let decoded = decode_cache_thumbnail(path, thumb_px, raw_executor)?;
+    let decoded = decode_cache_thumbnail(path, thumb_px, raw_executor, None)?;
     save_cache_thumbnail(
         path,
         decoded,
@@ -15963,11 +16039,13 @@ pub(crate) enum CacheThumbnailError {
 }
 
 /// The same raster/EXIF path used by manual cache creation. Idle preparation
-/// wraps just this decode in its panic/reading-marker boundary.
+/// wraps just this decode in its panic/reading-marker boundary, and passes its
+/// stop flag so that a stop does not wait behind other large pictures.
 pub(crate) fn decode_cache_thumbnail(
     path: &Path,
     thumb_px: u32,
     raw_executor: &crate::raw::RawDevelopExecutor,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Option<DecodedCacheThumbnail> {
     if crate::raw_format::is_raw_path(path) {
         let raster = decode_raw_thumbnail_on_worker(
@@ -16003,11 +16081,15 @@ pub(crate) fn decode_cache_thumbnail(
     let source = crate::image_decode::Source::Path(path);
     let decoded = match turbo_img {
         Some(img) => crate::image_decode::Decoded::legacy(img, crate::stats::DecodeSource::Native),
-        None => crate::image_decode::primary(
+        None => crate::image_decode::decode_with_native(
             source,
             crate::avif_decoder::Workload::Background,
             None,
-            None,
+            cancel.map(Arc::as_ref),
+            Some(crate::image_decode::SusieStep {
+                priority: false,
+                cancel: cancel.cloned(),
+            }),
             || {
                 image::open(path).or_else(|_| {
                     use std::io::BufReader;
@@ -16019,7 +16101,6 @@ pub(crate) fn decode_cache_thumbnail(
                 })
             },
         )
-        .or_else(|error| crate::image_decode::susie(source, false, None).map_err(|_| error))
         .ok()?,
     };
     let orientation = if decoded.orientation == crate::image_decode::Orientation::Applied {

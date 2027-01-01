@@ -27,6 +27,8 @@ pub fn render_diagnostic(ui: &mut egui::Ui, status: &PoolStatus, plugins: &[Plug
                     if crate::folder_tree::SUPPORTED_EXTENSIONS.contains(&lower.as_str()) {
                         let order = if crate::raw_format::is_raw_ext(&lower) {
                             "内蔵RAW専用"
+                        } else if crate::editor_format::is_editor_ext(&lower) {
+                            "内蔵 → Windows の表示機能 → Susie"
                         } else if matches!(lower.as_str(), "avif" | "tiff" | "tif") {
                             "内蔵→Windows の表示機能→Susie"
                         } else if crate::wic_decoder::is_wic_supported_extension(&lower) {

@@ -235,6 +235,7 @@ fn erase_prefetch_resized_empty_mask_never_reports_hud_completion_or_removes_edi
             FsUploadResult::new(
                 0,
                 FsLoadResult::Static {
+                    preview: None,
                     ci: egui::ColorImage::filled([2, 2], egui::Color32::BLUE),
                     source_dims: [4, 4],
                     animation: StaticAnimationState::Still,
@@ -634,6 +635,7 @@ fn inject_pending(app: &mut App, entry: OriginalMaterialEntry) -> mpsc::Sender<F
 
 fn original_result() -> FsLoadResult {
     FsLoadResult::Static {
+        preview: None,
         ci: egui::ColorImage::filled([4, 6], egui::Color32::BLUE),
         source_dims: [1200, 1800],
         animation: StaticAnimationState::Still,
@@ -793,6 +795,7 @@ fn original_material_joining_normal_pdf_load_preserves_reload_adoption_and_new_c
         let before = app.current_edit_result_key(0);
         let (tx, rx) = mpsc::channel();
         let changed_raster = FsLoadResult::Static {
+            preview: None,
             ci: egui::ColorImage::filled([4, 6], egui::Color32::BLUE),
             source_dims: [2000, 3000],
             animation: StaticAnimationState::Still,
@@ -1352,6 +1355,7 @@ fn switch_fixture(ctx: &egui::Context, tool: PageEditTargetSwitchTool) -> AppTes
     app.fs_cache.insert(
         21,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: ctx.load_texture("switch_old", image.clone(), egui::TextureOptions::LINEAR),

@@ -991,6 +991,7 @@ fn section1936_sibling_items_session_runtime_and_queues_are_unchanged() {
             page,
             FsCacheEntry::Static {
                 pdf_metadata: None,
+                preview: None,
                 pdf_rerender_failures: vec![],
                 tex,
                 pixels,

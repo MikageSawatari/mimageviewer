@@ -40,6 +40,11 @@ mod tests {
             assert!(SUPPORTED_EXTENSIONS.contains(&extension), "{extension}");
             assert!(!is_raw_ext(extension), "{extension}");
         }
+        for &extension in crate::editor_format::EDITOR_EXTENSIONS {
+            assert!(SUPPORTED_EXTENSIONS.contains(&extension));
+            assert!(!WIC_SUPPORTED_EXTENSIONS.contains(&extension));
+            assert!(!is_raw_ext(extension));
+        }
         for &extension in SUPPORTED_EXTENSIONS {
             assert_eq!(
                 is_raw_ext(extension),
@@ -52,7 +57,15 @@ mod tests {
             .iter()
             .map(|extension| (*extension).to_string())
             .collect::<Vec<_>>();
-        assert_eq!(&priority[priority.len() - expected.len()..], expected);
+        let editors = crate::editor_format::EDITOR_EXTENSIONS.len();
+        assert_eq!(
+            &priority[priority.len() - editors - expected.len()..priority.len() - editors],
+            expected
+        );
+        assert_eq!(
+            &priority[priority.len() - editors..],
+            crate::editor_format::EDITOR_EXTENSIONS
+        );
         assert!(!is_raw_ext("mef"));
     }
 }

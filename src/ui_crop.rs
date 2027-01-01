@@ -2181,6 +2181,7 @@ mod tests {
                 0,
                 crate::fs_animation::FsCacheEntry::Static {
                     pdf_metadata: None,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     tex: ctx.load_texture("crop-execute", image.clone(), Default::default()),
                     pixels: std::sync::Arc::new(image),

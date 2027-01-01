@@ -103,22 +103,92 @@ fn paint_processing_status_galley(
     bg
 }
 
+/// The currently displayed page wins when more than one visible page has a preview.
+pub(crate) fn visible_editor_preview(
+    current: usize,
+    pages: impl IntoIterator<Item = (usize, Option<crate::image_decode::EmbeddedPreview>)>,
+) -> Option<crate::image_decode::EmbeddedPreview> {
+    let mut first = None;
+    for (idx, preview) in pages {
+        if let Some(preview) = preview {
+            if idx == current {
+                return Some(preview);
+            }
+            first.get_or_insert(preview);
+        }
+    }
+    first
+}
+pub(crate) fn editor_preview_label(preview: crate::image_decode::EmbeddedPreview) -> String {
+    let label = "縮小版を表示中";
+    match preview.original {
+        Some([w, h]) => format!(
+            "{label} (元の大きさ {}×{})",
+            crate::ui_helpers::format_count(u64::from(w)),
+            crate::ui_helpers::format_count(u64::from(h))
+        ),
+        None => label.to_owned(),
+    }
+}
+pub(crate) fn combined_processing_status(
+    primary: Option<&str>,
+    preview: Option<&str>,
+) -> Option<String> {
+    match (primary, preview) {
+        (Some(primary), Some(preview)) => Some(format!("{primary} / {preview}")),
+        (Some(label), None) | (None, Some(label)) => Some(label.to_owned()),
+        (None, None) => None,
+    }
+}
+
 /// The caller has already admitted the existing processing-status setting and surface.
+#[cfg(test)]
 pub(crate) fn paint_progress_status_overlay(
     painter: &egui::Painter,
-    mut image_rect: egui::Rect,
+    image_rect: egui::Rect,
     raw: Option<RawLoadingStatus>,
     fallback: &str,
     presentation: crate::ui_fullscreen::progress_style::FsProgressStyle,
     line: &mut crate::ui_fullscreen::progress_style::FsProgressLine,
     seek_top: Option<f32>,
 ) -> Option<egui::Rect> {
+    paint_progress_status_overlay_with_preview(
+        painter,
+        image_rect,
+        raw,
+        Some(fallback),
+        None,
+        presentation,
+        line,
+        seek_top,
+    )
+}
+
+pub(crate) fn paint_progress_status_overlay_with_preview(
+    painter: &egui::Painter,
+    mut image_rect: egui::Rect,
+    raw: Option<RawLoadingStatus>,
+    fallback: Option<&str>,
+    preview: Option<&str>,
+    presentation: crate::ui_fullscreen::progress_style::FsProgressStyle,
+    line: &mut crate::ui_fullscreen::progress_style::FsProgressLine,
+    seek_top: Option<f32>,
+) -> Option<egui::Rect> {
     use crate::ui_fullscreen::progress_style::FsProgressStyle;
-    let progress = raw.map_or(Some(None), |status| status.progress());
-    if !progress.map_or(true, |fraction| presentation.register(line, fraction)) {
-        return None;
-    }
-    let label = raw.map_or_else(|| fallback.to_owned(), |status| status.label());
+    // Embedded previews are a completed status and do not register a loading line.
+    let progress = if raw.is_some() || fallback.is_some() {
+        raw.map_or(Some(None), |status| status.progress())
+    } else {
+        None
+    };
+    let show_primary = progress.map_or(true, |fraction| presentation.register(line, fraction));
+    let raw_label = raw.map(|status| status.label());
+    let primary = if show_primary {
+        raw_label.as_deref().or(fallback)
+    } else {
+        None
+    };
+    let label = combined_processing_status(primary, preview)?;
     let galley = painter.layout_no_wrap(
         label,
         egui::FontId::proportional(13.0),
@@ -322,4 +392,30 @@ pub fn draw_raw_progress_snapshot_fixture(ui: &mut egui::Ui) {
         let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 46.0));
         paint_loading_label(ui.painter(), rect, &status.label());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_visible_preview_notice_selection_and_combination() {
+    use crate::image_decode::EmbeddedPreview;
+    let current = EmbeddedPreview {
+        original: Some([4961, 7016]),
+    };
+    let neighbor = EmbeddedPreview { original: None };
+    assert_eq!(
+        visible_editor_preview(0, [(1, Some(neighbor)), (0, Some(current))]),
+        Some(current)
+    );
+    assert_eq!(
+        visible_editor_preview(0, [(0, None), (1, Some(neighbor))]),
+        Some(neighbor)
+    );
+    assert_eq!(visible_editor_preview(0, [(0, None)]), None);
+    let notice = editor_preview_label(current);
+    assert_eq!(notice, "縮小版を表示中 (元の大きさ 4,961×7,016)");
+    assert_eq!(editor_preview_label(neighbor), "縮小版を表示中");
+    assert_eq!(
+        combined_processing_status(Some("RAW"), Some(&notice)),
+        Some(format!("RAW / {notice}"))
+    );
 }

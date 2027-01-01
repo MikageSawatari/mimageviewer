@@ -645,6 +645,7 @@ fn require_image_file(path: &Path) -> Result<std::fs::Metadata, StoreError> {
         && extension.is_some_and(|extension| {
             REMOTE_RAW_EXTENSIONS
                 .iter()
+                .chain(REMOTE_EDITOR_EXTENSIONS)
                 .any(|candidate| extension.eq_ignore_ascii_case(candidate))
         })
     {
@@ -696,6 +697,7 @@ pub fn classify_entry(name: &str, is_dir: bool, is_file: bool) -> EntryKind {
 
     if image_support::SUPPORTED_IMAGE_EXTENSIONS.contains(&extension.as_str())
         || REMOTE_RAW_EXTENSIONS.contains(&extension.as_str())
+        || REMOTE_EDITOR_EXTENSIONS.contains(&extension.as_str())
     {
         EntryKind::Image
     } else if image_support::SUPPORTED_VIDEO_EXTENSIONS.contains(&extension.as_str()) {
@@ -717,6 +719,8 @@ pub(crate) const REMOTE_RAW_EXTENSIONS: &[&str] = &[
     "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "ptx",
     "rwl", "iiq", "crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos",
 ];
+
+pub(crate) const REMOTE_EDITOR_EXTENSIONS: &[&str] = &["psd", "psb", "clip", "kra", "ora"];
 
 #[cfg(test)]
 mod tests {
@@ -1268,5 +1272,22 @@ mod tests {
             .unwrap();
         let after_rotation = library.remote_state().unwrap().remote_state_generation;
         assert_ne!(after_rotation, after_favorite);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_remote_classification_has_no_legacy_decoder() {
+    assert_eq!(REMOTE_EDITOR_EXTENSIONS.len(), 5);
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    for ext in REMOTE_EDITOR_EXTENSIONS {
+        let path = temp.path().join(format!("x.{ext}"));
+        std::fs::write(&path, b"data").unwrap();
+        assert_eq!(
+            classify_entry(path.file_name().unwrap().to_str().unwrap(), false, true),
+            EntryKind::Image
+        );
+        assert!(matches!(require_image_file(&path), Err(StoreError::Decode)));
+        assert!(!image_support::SUPPORTED_IMAGE_EXTENSIONS.contains(ext));
     }
 }

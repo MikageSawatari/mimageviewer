@@ -3,7 +3,7 @@
  "generator": {
   "model_id": "qwen3.5-4b-miv-q4km-777d8abc7e8f",
   "prompt_version": 0,
-  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
+  "note": "research round-4 aliases (free output) with stray JSON brackets/quotes stripped; the grammar-constrained regeneration (A0, 2026-12-20) measured 26/31 vs 28/31 for stage B retrieval, so these are kept; 2026-12-22: 35 stale/missing sections (v6.5 manual) regenerated with the grammar-constrained gen_aliases.py and the imat pack model; settings.html#data-paths keeps the previous aliases by hand (same topic, the regenerated ones were about data loss and dropped q11); 2026-12-22: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-24: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-26: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-27: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-28: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-29: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2026-12-31: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model); 2027-01-01: stale/missing sections regenerated (gen_aliases.py json_schema, imat pack model)"
  },
  "sections": {
   "adjustment.html#0": {
@@ -1644,64 +1644,74 @@
     "メタデータも読み込みたい"
    ]
   },
-  "formats.html#3": {
-   "hash": "979b393d8459b594",
+  "formats.html#10": {
+   "hash": "45c5f91a29f9a8c5",
    "aliases": [
-    "HEIC",
-    "画像が映らない",
-    "AVIF",
-    "画像が見られない",
-    "JPEG"
+    "AI 生成の情報を PNG で見たい",
+    "JPEG の AI 設定が見えない",
+    "メタデータパネルで AI 情報表示したい",
+    "Negative Prompt を検索で除外したい",
+    "生成前のテンプレートも検索除外したい"
    ]
   },
   "formats.html#4": {
-   "hash": "9238126c7bbf062a",
+   "hash": "979b393d8459b594",
    "aliases": [
-    "動画倍速再生したいけどできない",
-    "フルスクリーンで動画見たい",
-    "音声ピッチ維持再生したい",
-    "動画ファイル拡張子確認したい",
-    "ハードウェアデコード設定したい"
+    "HEIC 画像が映らない",
+    "AVIF 画像が見られない",
+    "JPEG XL 画像が読めない",
+    "TIFF 画像が映らない",
+    "HEVC 機能がないと映らない"
    ]
   },
   "formats.html#5": {
-   "hash": "e1dc2f10d10c997d",
+   "hash": "9238126c7bbf062a",
    "aliases": [
-    "PDF を開くのにパスワードが必要だけど、どうすればいいの？",
-    "EPUB の表紙画像だけ見たいけど、全文読みたい",
-    "EPUB を開くと変換画面が出るけど、どうすればいいの？",
-    "EPUB の文字サイズを変えたり、音声読み上げはできないの？",
-    "EPUB を変換中にキャンセルしたいけど、どうすればいいの？"
+    "動画がフル画面で再生できない",
+    "倍速再生の設定方法が知りたい",
+    "サムネールが正しく表示されない",
+    "音声のピッチが変わらない",
+    "ハードウェアデコードが効かない"
    ]
   },
   "formats.html#6": {
-   "hash": "349b05a6c0fd2e09",
+   "hash": "e1dc2f10d10c997d",
    "aliases": [
-    "画像が中に入っているのに開けない",
-    "圧縮されたファイルを直接見たい",
-    "コミック本の中身が見られない",
-    "ファイルを変換して保存したい",
-    "中身が隠れているフォルダを開きたい"
+    "PDF のパスワード解除方法が知りたい",
+    "EPUB の表紙画像が見えない",
+    "EPUB を PDF に変換したい",
+    "変換中に他の本を開けない",
+    "EPUB の文字サイズ変更できない"
    ]
   },
-  "formats.html#8": {
-   "hash": "e06e8fad53d2dacd",
+  "formats.html#7": {
+   "hash": "349b05a6c0fd2e09",
    "aliases": [
-    "動画みたいに見たいけど GIF だけ映る",
-    "画像が動いてるのに再生されない",
-    "アニメーション PNG が見られない",
-    "動画 WebP 形式で画像が映らない",
-    "画像を動画のように見たい"
+    "ZIP ファイルの中身が見たい",
+    "CBZ ファイルを開く方法がわからない",
+    "RAR ファイルを変換して見たい",
+    "7z ファイルを直接開く方法",
+    "画像を ZIP に変換したい"
    ]
   },
   "formats.html#9": {
-   "hash": "45c5f91a29f9a8c5",
+   "hash": "e06e8fad53d2dacd",
    "aliases": [
-    "AI で作った画像の説明が見たい",
-    "画像に書き込まれた生成設定を表示したい",
-    "画像の裏側の情報が見えない",
-    "画像の生成設定を元に戻したい",
-    "画像の裏側の情報が見えない"
+    "GIF の動画が再生されない",
+    "APNG 形式のアニメーションが見られない",
+    "WebP 動画が動かない",
+    "画像を動画として見たい",
+    "アニメーション表示がうまくいかない"
+   ]
+  },
+  "formats.html#editor-files": {
+   "hash": "9ceebd5932bbfd44",
+   "aliases": [
+    "PSD ファイルを開きたいけど、追加ソフト入れなくていい？",
+    "CLIP STUDIO PAINT の作品、mIV で見たいんだけど",
+    "縮小版しか出ない、元の大きさで見たい",
+    "同じ名前の画像が混在して、どれが先か分からない",
+    "ZIP に入ってる画像は、mIV で直接開ける？"
    ]
   },
   "formats.html#export-formats": {

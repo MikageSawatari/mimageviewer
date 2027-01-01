@@ -9,6 +9,7 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [editor-files-1460-plan.md](editor-files-1460-plan.md) | §1.1460 段 1 の設計 (未実装)。PSD・PSB・.clip・.kra・.ora の完成の絵を普通の画像と同じように見せる。書庫と Susie の扱い、上限、色、縮小版の知らせ |
 | [editor-files-1460-research.md](editor-files-1460-research.md) | §1.1460 PSD・CLIP STUDIO の .clip など、画像エディタのファイルを見る機能の調査 (未実装)。形式ごとの難しさ、ライブラリとライセンス、段階と手間、競合 |
 | [model-files-1461-research.md](model-files-1461-research.md) | §1.1461 VRM・.blend・GLB など、3D のファイルを見る機能の調査 (未実装)。描き方の比較 (自前 wgpu / Rust の部品 / WebView2 + three-vrm)、段階と手間、競合 |
 | [addon-removal-1445-plan.md](addon-removal-1445-plan.md) | §1.1445 追加モデル・編集用パック・TensorRT 部品・動画の途中データ等の削除と再導入。把握しているファイルだけを削除する共通処理、退避、リンク、予約削除の順序 |

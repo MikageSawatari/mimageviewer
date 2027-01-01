@@ -1697,8 +1697,9 @@ pub(crate) fn load_similar_preview_pixels(
                     path,
                     verified_bytes: None,
                 },
-                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen(
+                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen_cancellable(
                     crate::canonical_image_loader::AnimationPolicy::FirstFrameOnly,
+                    &cancel,
                     crate::canonical_image_loader::RawStage::Preview,
                 ),
             )
@@ -1710,6 +1711,7 @@ pub(crate) fn load_similar_preview_pixels(
                     developed_dims,
                     ..
                 } => crate::canonical_image_loader::CanonicalStaticImage {
+                    preview: None,
                     image: preview.image,
                     source_dims: developed_dims,
                     animation: crate::canonical_image_loader::CanonicalStaticAnimation::Still,
@@ -1755,8 +1757,9 @@ pub(crate) fn load_similar_preview_pixels(
                     archive_path: zip_path,
                     entry_name: &entry_name,
                 },
-                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen(
+                crate::canonical_image_loader::CanonicalDecodeOptions::fullscreen_cancellable(
                     crate::canonical_image_loader::AnimationPolicy::FirstFrameOnly,
+                    &cancel,
                     crate::canonical_image_loader::RawStage::Preview,
                 ),
             )
@@ -1768,6 +1771,7 @@ pub(crate) fn load_similar_preview_pixels(
                     developed_dims,
                     ..
                 } => crate::canonical_image_loader::CanonicalStaticImage {
+                    preview: None,
                     image: preview.image,
                     source_dims: developed_dims,
                     animation: crate::canonical_image_loader::CanonicalStaticAnimation::Still,

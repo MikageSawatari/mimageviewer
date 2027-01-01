@@ -62,6 +62,7 @@ fn book(
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -633,6 +634,7 @@ fn page_turn_supplemented_landscape_and_forced_last_preserve_builder_roles() {
                     app.fs_cache.insert(
                         10,
                         FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: None,
                             tex,

@@ -419,6 +419,7 @@ fn edited_clipboard_legacy_crop_adopts_loaded_canonical_size_only_on_the_ui_side
         0,
         FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex,
             pixels,

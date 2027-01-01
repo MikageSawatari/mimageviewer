@@ -43,6 +43,7 @@ impl App {
             self.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -9392,6 +9393,7 @@ fn spread_page_dims_survive_fs_cache_and_thumbnail_eviction() {
     app.fs_cache.insert(
         0,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: landscape_tex,
@@ -9593,6 +9595,7 @@ fn spread_dimension_discovery_rebuilds_only_for_landscape() {
     app.fs_cache.insert(
         5,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: ctx.load_texture(
@@ -39386,6 +39389,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(label, pixels.clone(), egui::TextureOptions::LINEAR),
@@ -53376,6 +53380,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(
@@ -53392,6 +53397,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             1,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(
@@ -53823,6 +53829,7 @@ mod favorite_adjustment_defaults_tests {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: tex.clone(),
@@ -53935,6 +53942,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: new_tex,
@@ -54003,6 +54011,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -54184,6 +54193,7 @@ mod favorite_adjustment_defaults_tests {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: tex.clone(),
@@ -54244,6 +54254,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(
@@ -54260,6 +54271,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             1,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(
@@ -54353,6 +54365,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(
@@ -54708,6 +54721,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(
@@ -54791,6 +54805,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -57759,6 +57774,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw_tex,
@@ -57807,6 +57823,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw_tex,
@@ -57826,6 +57843,7 @@ mod favorite_adjustment_defaults_tests {
         app.ai_upscale_cache.insert(
             (idx, erase_bg),
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ai_tex,
@@ -59060,6 +59078,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -59481,6 +59500,7 @@ mod pipeline_cache_refactor_tests {
             app.adjustment_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: texture,
@@ -59774,6 +59794,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -60709,6 +60730,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw,
@@ -60751,6 +60773,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -61567,6 +61590,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw_texture,
@@ -61678,6 +61702,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw_texture,
@@ -61984,6 +62009,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             square,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -63848,6 +63874,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -63906,6 +63933,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -64790,6 +64818,7 @@ mod pipeline_cache_refactor_tests {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -65295,6 +65324,7 @@ mod pipeline_cache_refactor_tests {
         app.fs_cache.insert(
             resident_idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: resident_tex,
@@ -66078,6 +66108,7 @@ ar{n}.png"
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -66197,6 +66228,7 @@ ar{n}.png"
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: texture,
@@ -67125,6 +67157,7 @@ ar{n}.png"
             FsPendingValue::new(Arc::clone(&cancel), rx, 0, FsLoadPurpose::Prefetch),
         );
         let result = || FsLoadResult::Static {
+            preview: None,
             ci: egui::ColorImage::filled([4, 6], egui::Color32::WHITE),
             source_dims: [4, 6],
             animation: StaticAnimationState::Still,
@@ -67965,6 +67998,7 @@ ar{n}.png"
         app.ai_upscale_cache.insert(
             (0, 0),
             crate::fs_animation::FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -68207,6 +68241,7 @@ ar{n}.png"
         app.fs_cache.insert(
             target,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: target_texture,
@@ -69494,6 +69529,7 @@ mod pipeline_display_edit_split_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -69638,6 +69674,7 @@ mod pipeline_display_edit_split_tests {
         app.ai_upscale_cache.insert(
             (idx, ai_bg),
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ai_tex,
@@ -69829,6 +69866,7 @@ mod edit_materialize_worker_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw_texture,
@@ -69876,6 +69914,7 @@ mod edit_materialize_worker_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: raw_texture,
@@ -76354,6 +76393,7 @@ mod still_window_mode_key_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -92391,6 +92431,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -92452,6 +92493,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -92510,6 +92552,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -93125,6 +93168,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -93548,6 +93592,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -93620,6 +93665,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -93709,6 +93755,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     app.fs_cache.insert(
                         idx,
                         FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: None,
                             tex,
@@ -93798,6 +93845,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -100328,6 +100376,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
@@ -104940,6 +104989,7 @@ mod ai_upscale_livelock_tests {
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: dummy_tex.clone(),
@@ -105013,6 +105063,7 @@ mod ai_upscale_livelock_tests {
             egui::TextureOptions::LINEAR,
         );
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex,
@@ -119853,6 +119904,7 @@ mod sns_split_p2_transition_tests {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -125006,4 +125058,62 @@ fn pending_rating_rebuild_restarts_after_global_shuffle_seed_changes() {
         app.rating_view_pending.as_ref().unwrap().sort,
         app.rating_view_sort.order_request(23)
     );
+}
+
+#[test]
+fn editor_preview_reaches_fullscreen_cache_and_clears_on_replacement() {
+    let mut app = phase_c_support::setup_app();
+    let (_, bytes) = crate::editor_file::tests::fixture_cases()
+        .into_iter()
+        .find(|(ext, _)| *ext == "clip")
+        .unwrap();
+    let result = crate::canonical_image_loader::decode_canonical_image(
+        CanonicalImageSource::File {
+            path: Path::new("page.clip"),
+            verified_bytes: Some(&bytes),
+        },
+        CanonicalDecodeOptions::fullscreen(AnimationPolicy::FirstFrameOnly, RawStage::Full),
+    )
+    .unwrap();
+    let CanonicalImageDecode::Static(image) = result else {
+        panic!("static editor composite")
+    };
+    assert_eq!(image.source_dims, [1, 1]);
+    let preview = Some(crate::image_decode::EmbeddedPreview {
+        original: Some([100, 200]),
+    });
+    assert_eq!(image.preview, preview);
+    let raster = image.into_gpu_raster();
+    assert_eq!(raster.preview, preview);
+    app.install_new_items(
+        vec![GridItem::Image(PathBuf::from("page.clip"))],
+        vec![None],
+    );
+    let generation = app.items_generation;
+    let ctx = egui::Context::default();
+    assert!(app.enqueue_fs_upload_result_for_generation(
+        generation,
+        0,
+        FsLoadResult::Static {
+            preview: raster.preview,
+            ci: raster.pixels,
+            source_dims: raster.source_dims,
+            animation: StaticAnimationState::Still,
+        },
+        0,
+        FsLoadPurpose::Prefetch,
+        None
+    ));
+    app.poll_prefetch(&ctx, PollPrefetchOrigin::TopLevel);
+    assert!(
+        matches!(app.fs_cache.get(&0),Some(FsCacheEntry::Static{preview:actual,source_dims:Some([1,1]),..}) if *actual==preview)
+    );
+    app.install_new_items(vec![GridItem::Image(PathBuf::from("next.png"))], vec![None]);
+    assert!(!matches!(
+        app.fs_cache.get(&0),
+        Some(FsCacheEntry::Static {
+            preview: Some(_),
+            ..
+        })
+    ));
 }

@@ -622,6 +622,7 @@ fn retained_material_entry_original_completion_resumes_the_requested_erase_entry
     );
     sender
         .send(crate::fs_animation::FsLoadResult::Static {
+            preview: None,
             ci: egui::ColorImage::filled([4, 6], egui::Color32::GREEN),
             source_dims: CANONICAL,
             animation: crate::fs_animation::StaticAnimationState::Still,
@@ -653,6 +654,7 @@ fn retained_material_entry_original_completion_resumes_local_adjustment_and_auto
     assert!(!local.local_adjust_mode);
     sender
         .send(crate::fs_animation::FsLoadResult::Static {
+            preview: None,
             ci: egui::ColorImage::filled([4, 6], egui::Color32::GREEN),
             source_dims: CANONICAL,
             animation: crate::fs_animation::StaticAnimationState::Still,
@@ -674,6 +676,7 @@ fn retained_material_entry_original_completion_resumes_local_adjustment_and_auto
     }
     sender
         .send(crate::fs_animation::FsLoadResult::Static {
+            preview: None,
             ci: original,
             source_dims: [100, 80],
             animation: crate::fs_animation::StaticAnimationState::Still,
@@ -702,6 +705,7 @@ fn retained_material_entry_original_preview_selects_only_the_requested_original(
     );
     sender
         .send(crate::fs_animation::FsLoadResult::Static {
+            preview: None,
             ci: egui::ColorImage::filled([4, 6], egui::Color32::GREEN),
             source_dims: CANONICAL,
             animation: crate::fs_animation::StaticAnimationState::Still,
@@ -764,6 +768,7 @@ fn retained_material_entry_saved_manual_trim_uses_final_while_auto_trim_requests
     }
     sender
         .send(crate::fs_animation::FsLoadResult::Static {
+            preview: None,
             ci: original,
             source_dims: [100, 80],
             animation: crate::fs_animation::StaticAnimationState::Still,
@@ -800,6 +805,7 @@ fn retained_material_entry_viewing_erase_slots_resume_after_original_adoption() 
         // the real slot handler and its existing empty-slot result, without AI.
         sender
             .send(crate::fs_animation::FsLoadResult::Static {
+                preview: None,
                 ci: egui::ColorImage::filled([4, 6], egui::Color32::GREEN),
                 source_dims: CANONICAL,
                 animation: crate::fs_animation::StaticAnimationState::Still,
@@ -871,6 +877,7 @@ fn retained_material_entry_new_mode_or_export_dialog_prevents_deferred_erase_act
         // Closing a different mode must not be forced by late source adoption.
         sender
             .send(crate::fs_animation::FsLoadResult::Static {
+                preview: None,
                 ci: egui::ColorImage::filled([4, 6], egui::Color32::GREEN),
                 source_dims: CANONICAL,
                 animation: crate::fs_animation::StaticAnimationState::Still,
@@ -904,6 +911,7 @@ fn original_with_margins(margin: usize) -> crate::fs_animation::FsLoadResult {
         }
     }
     crate::fs_animation::FsLoadResult::Static {
+        preview: None,
         ci: image,
         source_dims: [100, 150],
         animation: crate::fs_animation::StaticAnimationState::Still,

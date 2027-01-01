@@ -1845,13 +1845,19 @@ fn scan_one(path: &Path) -> Result<ScanRecord> {
     let file_size = std::fs::metadata(path)
         .map_err(|error| format!("metadata {}: {error}", path.display()))?
         .len();
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("read image {}: {error}", path.display()))?;
+    let bytes = if mimageviewer::editor_format::is_editor_path(path) {
+        None
+    } else {
+        Some(
+            std::fs::read(path)
+                .map_err(|error| format!("read image {}: {error}", path.display()))?,
+        )
+    };
 
     let canonical = proxy_from_source(
         ProxySource::File {
             path,
-            verified_bytes: Some(&bytes),
+            verified_bytes: bytes.as_deref(),
         },
         None,
     )

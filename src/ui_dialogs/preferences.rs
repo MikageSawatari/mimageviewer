@@ -6896,6 +6896,7 @@ mod tests {
             app.fs_cache.insert(
                 0,
                 crate::fs_animation::FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -7303,7 +7304,7 @@ mod tests {
     }
 
     #[test]
-    fn image_ext_priority_preferences_exposes_new_raw_entries_after_sqlite_load() {
+    fn image_ext_priority_preferences_exposes_new_raw_and_editor_entries_after_sqlite_load() {
         use crate::settings::Settings;
         let app = crate::app::setup_app_for_test();
         let mut saved = (*app.settings).clone();
@@ -7317,7 +7318,10 @@ mod tests {
         );
         assert_eq!(
             &preferences.settings.image_ext_priority[27..],
-            ["crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos"]
+            [
+                "crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos", "psd", "psb", "clip",
+                "kra", "ora"
+            ]
         );
     }
 

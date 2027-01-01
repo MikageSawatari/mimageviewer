@@ -111,6 +111,7 @@ fn page_turn_merge_master_coverless_tail_builder_preserves_vacant_leaf_motion() 
                 app.fs_cache.insert(
                     idx,
                     FsCacheEntry::Static {
+                        preview: None,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex,
@@ -1046,6 +1047,7 @@ fn saved_pdf_viewer(ctx: &egui::Context, book: &BookComposition) -> crate::app::
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -1111,6 +1113,7 @@ fn assert_saved_pdf_singleton_paint(
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -1314,6 +1317,7 @@ fn page_turn_saved_coverless_boundary_remainder_actual_viewport_matrix() {
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,

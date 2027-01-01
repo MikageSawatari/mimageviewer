@@ -64474,21 +64474,34 @@ impl App {
                             img_path.display()
                         );
                     }
-                    (
-                        crate::thumb_loader::decode_image_for_thumb(
-                            img_path,
-                            display_px,
-                            &raw_executor,
-                        )
-                        .unwrap_or_else(|error| {
+                    let ci = match crate::thumb_loader::decode_image_for_thumb(
+                        img_path,
+                        display_px,
+                        &raw_executor,
+                        Some(&cancel),
+                    ) {
+                        Ok(image) => image,
+                        // Without the flag this is one failed picture, not a stop.
+                        Err(crate::raw::RawError::Cancelled) if cancel.load(Ordering::Relaxed) => {
+                            remaining.push(PendingVideo {
+                                idx,
+                                request_id,
+                                path,
+                                file_size,
+                                retries,
+                                next_attempt: now,
+                            });
+                            break;
+                        }
+                        Err(error) => {
                             crate::log!(
                                 "video thumb override RAW decode failed {}: {error}",
                                 img_path.display()
                             );
                             None
-                        }),
-                        "override",
-                    )
+                        }
+                    };
+                    (ci, "override")
                 } else {
                     let (img, diag) = crate::video_thumb::get_video_thumbnail(&path, thumb_size);
                     // 失敗ケースだけ Shell の生データをログする (毎回出すと動画多数の
@@ -92008,7 +92021,27 @@ impl App {
                 emit_exit("cancel_after_acquire");
                 return;
             }
-            let verified_source_bytes = match relative_page_provenance.as_ref() {
+            let editor_handle = if crate::editor_format::is_editor_path(&path) {
+                match relative_page_provenance
+                    .as_ref()
+                    .map(|p| p.open_verified())
+                    .transpose()
+                {
+                    Ok(file) => file.map(|file| file.into_opened()),
+                    Err(error) => {
+                        crate::log!("  fs relative bookmark page rejected: {error}");
+                        let _ = tx.send(FsLoadResult::Failed);
+                        emit_exit("relative_page_rejected");
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let verified_source_bytes = match relative_page_provenance
+                .as_ref()
+                .filter(|_| editor_handle.is_none())
+            {
                 Some(provenance) => {
                     match Self::with_verified_fullscreen_relative_page_bytes(provenance, |bytes| {
                         bytes
@@ -92046,12 +92079,34 @@ impl App {
             // ローカル画像ファイルはヘッダ数バイトで寸法が取れる (数 ms)。
             // 本デコード前にホバーバーへサイズ / ダウンスケール警告を出すため先行送信。
             if pdf_page.is_none() && zip_entry.is_none() && !crate::raw_format::is_raw_path(&path) {
-                let dims = match verified_source_bytes.as_deref() {
-                    Some(bytes) => crate::fast_resize::probe_dims_from_bytes(
-                        bytes,
-                        path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
-                    ),
-                    None => crate::fast_resize::probe_dims(&path),
+                let dims = if let Some(file) = editor_handle.as_ref() {
+                    crate::image_decode::builtin_dimensions(
+                        crate::image_decode::Source::Handle {
+                            file,
+                            hint: path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(""),
+                        },
+                        crate::avif_decoder::Workload::Display,
+                        Some(&cancel),
+                    )
+                    .and_then(|result| result.ok())
+                    .map(|(w, h)| [w as usize, h as usize])
+                } else {
+                    match verified_source_bytes.as_deref() {
+                        Some(bytes) => crate::fast_resize::probe_dims_from_bytes_with_context(
+                            bytes,
+                            path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
+                            crate::avif_decoder::Workload::FullscreenPrefetch,
+                            Some(&cancel),
+                        ),
+                        None => crate::fast_resize::probe_dims_with_context(
+                            &path,
+                            crate::avif_decoder::Workload::FullscreenPrefetch,
+                            Some(&cancel),
+                        ),
+                    }
                 };
                 if let Some(dims) = dims {
                     let _ = tx.send(FsLoadResult::DimsOnly { source_dims: dims });
@@ -92208,6 +92263,8 @@ impl App {
                     archive_path: &path,
                     entry_name,
                 }
+            } else if let Some(file) = editor_handle.as_ref() {
+                CanonicalImageSource::VerifiedEditor { path: &path, file }
             } else {
                 CanonicalImageSource::File {
                     path: &path,
@@ -92227,7 +92284,7 @@ impl App {
             .with_avif_workload(if matches!(purpose, FsLoadPurpose::Display) {
                 crate::avif_decoder::Workload::Display
             } else {
-                crate::avif_decoder::Workload::Background
+                crate::avif_decoder::Workload::FullscreenPrefetch
             });
             if matches!(purpose, FsLoadPurpose::Display) {
                 decode_options =
@@ -92362,6 +92419,7 @@ impl App {
                     return;
                 }
                 Ok(CanonicalImageDecode::Static(CanonicalStaticImage {
+                    preview,
                     image: img,
                     source_dims,
                     animation,
@@ -92451,6 +92509,7 @@ impl App {
                             );
                         }
                         let _ = tx.send(FsLoadResult::StaticPanorama {
+                            preview,
                             ci,
                             source_dims,
                             high_res,
@@ -92462,6 +92521,7 @@ impl App {
                     // GPU テクスチャ上限 (MAX_TEXTURE_DIM=8192) を超える巨大画像は
                     // worker で DynamicImage のまま Bilinear リサイズしておく。
                     let raster = CanonicalStaticImage {
+                        preview,
                         image: img,
                         source_dims,
                         animation,
@@ -92493,6 +92553,7 @@ impl App {
                         }
                     };
                     let _ = tx.send(FsLoadResult::Static {
+                        preview: raster.preview,
                         ci,
                         source_dims,
                         animation,
@@ -95023,6 +95084,7 @@ impl App {
             self.ai_upscale_cache.insert(
                 key,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: handle,
@@ -108105,6 +108167,7 @@ impl App {
         self.adjustment_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -110534,6 +110597,7 @@ impl App {
         store_retained_pdf_page_raster: bool,
         original_materialization: bool,
         animation: StaticAnimationState,
+        preview: Option<crate::image_decode::EmbeddedPreview>,
     ) -> FsCacheEntry {
         if store_retained_pdf_page_raster {
             self.insert_retained_pdf_page_raster(key, source_dims, Arc::clone(&pixels));
@@ -110584,6 +110648,7 @@ impl App {
             mark_poll_prefetch_perf(prefetch_perf, PollPrefetchPerfStage::ApplySyncAdjustment);
         }
         let entry = FsCacheEntry::Static {
+            preview,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: self.current_pdf_page_metadata_snapshot(key),
             tex: handle,
@@ -111322,6 +111387,7 @@ impl App {
         {
             if Some(key) != current_fs {
                 if let FsLoadResult::StaticPanorama {
+                    preview,
                     ci,
                     source_dims,
                     high_res: _,
@@ -111329,6 +111395,7 @@ impl App {
                 {
                     // high_res は scope 末で即 drop される
                     result = FsLoadResult::Static {
+                        preview,
                         ci,
                         source_dims,
                         animation: StaticAnimationState::Still,
@@ -111554,6 +111621,7 @@ impl App {
                         }
                     }
                     FsLoadResult::Static {
+                        preview: None,
                         ci,
                         source_dims,
                         animation: StaticAnimationState::Still,
@@ -111563,6 +111631,7 @@ impl App {
             };
             let entry = match result {
                 FsLoadResult::Static {
+                    preview,
                     ci,
                     source_dims,
                     animation,
@@ -111581,6 +111650,7 @@ impl App {
                         !preserve_completed,
                         preserve_completed,
                         animation,
+                        preview,
                     )
                 }
                 FsLoadResult::StaticCached {
@@ -111599,6 +111669,7 @@ impl App {
                     false,
                     preserve_completed,
                     StaticAnimationState::Still,
+                    None,
                 ),
                 FsLoadResult::AnimatedStream {
                     first_frame,
@@ -111688,6 +111759,7 @@ impl App {
                     }
                 }
                 FsLoadResult::StaticPanorama {
+                    preview,
                     ci,
                     source_dims,
                     high_res,
@@ -111765,6 +111837,7 @@ impl App {
                         );
                     }
                     FsCacheEntry::Static {
+                        preview,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex: handle,
@@ -116764,7 +116837,7 @@ fn entry_name_is_image(entry_name: &str) -> bool {
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default();
-    crate::folder_tree::is_recognized_image_ext(&ext)
+    crate::folder_tree::is_member_image_ext(&ext)
 }
 
 fn drive_list_catalog_path() -> PathBuf {
@@ -124193,4 +124266,14 @@ pub(crate) fn with_effective_params_count_for_test<T>(run: impl FnOnce() -> T) -
     let result = run();
     let calls = EFFECTIVE_PARAMS_CALLS_FOR_TEST.with(|count| count.get().unwrap());
     (result, calls)
+}
+
+#[cfg(test)]
+#[test]
+fn editor_archive_rating_item_support() {
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            assert_eq!(entry_name_is_image("x.psd"), supported)
+        });
+    }
 }

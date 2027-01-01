@@ -34,6 +34,7 @@ fn seed_owner(owner: &mut App, ctx: &egui::Context, generation: u64) {
         owner.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -973,6 +974,7 @@ fn back_pair_pressure_recovers_once_per_producer_and_keeps_second_page_admission
             app.fs_cache.insert(
                 2,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -1052,6 +1054,7 @@ fn back_real_next_bytes_pressure_reclaims_parked_result_but_oversize_does_not() 
             app.fs_cache.insert(
                 1,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,

@@ -219,6 +219,12 @@ pub(crate) fn prepare_manifest(
             auxiliary_files += 1;
             continue;
         }
+        if crate::editor_format::is_editor_ext(&extension)
+            && !crate::folder_tree::is_member_image_ext(&extension)
+        {
+            auxiliary_files += 1;
+            continue;
+        }
         match crate::file_type_visibility::category_for_extension(&extension) {
             Some(
                 crate::file_type_visibility::FileTypeCategory::Image
@@ -528,6 +534,22 @@ mod tests {
         std::fs::write(folder.join("001.PNG"), b"first bytes").unwrap();
         (temp, folder)
     }
+
+    #[test]
+    fn editor_folder_zip_member_support() {
+        for supported in [false, true] {
+            crate::susie_loader::with_editor_test_support(supported, || {
+                let (_tmp, folder) = fixture();
+                std::fs::write(folder.join("x.psd"), b"original").unwrap();
+                let manifest =
+                    prepare_manifest(&folder, None, &ConversionControl::default()).unwrap();
+                assert_eq!(manifest.members.len(), 2 + usize::from(supported));
+                assert_eq!(manifest.auxiliary_files, usize::from(!supported));
+                assert_eq!(std::fs::read(folder.join("x.psd")).unwrap(), b"original");
+            });
+        }
+    }
+
     #[test]
     fn stored_output_preserves_all_bytes_literal_names_and_source() {
         let (_temp, folder) = fixture();

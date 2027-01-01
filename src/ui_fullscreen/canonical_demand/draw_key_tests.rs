@@ -199,6 +199,7 @@ fn ready_pdf_app(ctx: &egui::Context, mode: SpreadMode) -> crate::app::AppTestEn
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: Some(crate::app::PdfPageMetadataSnapshot {
                     selection_dims: None,

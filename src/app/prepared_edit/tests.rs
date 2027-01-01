@@ -1056,6 +1056,7 @@ fn prepared_edit_original_source_acceptance_unblocks_all_stages_after_erase() {
         FsUploadResult::new(
             1,
             FsLoadResult::Static {
+                preview: None,
                 ci: pixels.as_ref().clone(),
                 source_dims: [w, h],
                 animation: StaticAnimationState::Still,
@@ -1263,6 +1264,7 @@ pub(super) fn seed_context(owner: &mut App, ctx: &egui::Context) {
         owner.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

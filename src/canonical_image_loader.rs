@@ -36,6 +36,10 @@ use crate::fs_animation::{
 pub const CANONICAL_RASTER_MAX_LONG_EDGE: u32 = 8192;
 
 pub enum CanonicalImageSource<'a> {
+    VerifiedEditor {
+        path: &'a Path,
+        file: &'a crate::image_decode::OpenedFile,
+    },
     File {
         path: &'a Path,
         verified_bytes: Option<&'a [u8]>,
@@ -172,6 +176,7 @@ impl CanonicalAnimatedFormat {
 }
 
 pub struct CanonicalStaticImage {
+    pub preview: Option<crate::image_decode::EmbeddedPreview>,
     /// EXIF orientation 適用済み、GPU clamp 前の native image。
     pub image: image::DynamicImage,
     /// EXIF orientation 適用後、GPU clamp 前の寸法。
@@ -180,6 +185,7 @@ pub struct CanonicalStaticImage {
 }
 
 pub struct CanonicalRaster {
+    pub preview: Option<crate::image_decode::EmbeddedPreview>,
     pub pixels: egui::ColorImage,
     pub source_dims: [usize; 2],
     pub animation: CanonicalStaticAnimation,
@@ -191,6 +197,7 @@ impl CanonicalStaticImage {
     pub fn into_gpu_raster(self) -> CanonicalRaster {
         let image = clamp_dynamic_for_gpu(self.image);
         CanonicalRaster {
+            preview: self.preview,
             pixels: dynamic_image_to_color_image(&image),
             source_dims: self.source_dims,
             animation: self.animation,
@@ -245,26 +252,42 @@ pub enum CanonicalCancelStage {
 /// `The file extension `."xxx"` was not recognized as an image format` になるため、
 /// **WIC も Susie も試したうえで失敗したのに「Susie に到達していない」と読めてしまう**。
 /// 実際にバックログ 2.21 はその誤読から立てられた。連鎖の各段が何をしたかを持たせる。
-/// この型が作られるのは連鎖の**最後**だけなので、WIC と Susie は必ず試されている。
-/// 「試したか」の bool は持たない (常に true にしかならない分岐を作らない)。
+/// この型は連鎖が失敗した場合に作られる。確認済みハンドルの入力上限等で Susie を試せない場合もある。
+/// Susie の失敗理由がある場合はその値を保持する。
 #[derive(Debug)]
 pub struct DecodeChainFailure {
     /// Primary decoder error: image crate, or a typed libavif error wrapped in IoError.
     pub primary: image::ImageError,
     /// Susie が返した失敗理由。プラグイン無効・未対応・ワーカー喪失を区別できる。
-    pub susie_error: std::io::Error,
+    pub susie_error: Option<std::io::Error>,
 }
 
 impl std::fmt::Display for DecodeChainFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{} (WIC could not read it either; Susie failed: {})",
-            self.primary, self.susie_error
-        )
+        match &self.susie_error {
+            Some(error) => write!(
+                formatter,
+                "{} (WIC could not read it either; Susie failed: {})",
+                self.primary, error
+            ),
+            None => write!(formatter, "{}", self.primary),
+        }
     }
 }
 
+fn canonical_chain_error(error: crate::image_decode::ChainError) -> CanonicalDecodeError {
+    match error {
+        crate::image_decode::ChainError::Cancelled => {
+            CanonicalDecodeError::Cancelled(CanonicalCancelStage::SourceReadComplete)
+        }
+        crate::image_decode::ChainError::Failed { primary, susie } => {
+            CanonicalDecodeError::Decode(DecodeChainFailure {
+                primary,
+                susie_error: susie,
+            })
+        }
+    }
+}
 impl std::fmt::Display for CanonicalDecodeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -302,17 +325,26 @@ trait FallbackDecoder {
     fn susie_path(
         &self,
         path: &Path,
-        options: CanonicalDecodeOptions<'_>,
+        step: &crate::image_decode::SusieStep,
     ) -> std::io::Result<image::DynamicImage>;
     fn susie_bytes(
         &self,
         filename_hint: &str,
         bytes: &[u8],
-        options: CanonicalDecodeOptions<'_>,
+        step: &crate::image_decode::SusieStep,
     ) -> std::io::Result<image::DynamicImage>;
 }
 
 impl<T: FallbackDecoder> crate::image_decode::Backend for T {
+    fn editor(
+        &self,
+        source: crate::image_decode::Source<'_>,
+        budget: Option<u64>,
+        ticket: &mut crate::editor_file::Ticket<'_>,
+    ) -> Result<crate::editor_file::Raster, crate::editor_file::Error> {
+        crate::image_decode::Backend::editor(&crate::image_decode::System, source, budget, ticket)
+    }
+
     fn avif(
         &self,
         source: crate::image_decode::Source<'_>,
@@ -322,18 +354,42 @@ impl<T: FallbackDecoder> crate::image_decode::Backend for T {
         match source {
             crate::image_decode::Source::Path(path) => self.avif_path(path, workload),
             crate::image_decode::Source::Bytes { bytes, .. } => self.avif_bytes(bytes, workload),
+            crate::image_decode::Source::Handle { file, .. } => self.avif_bytes(
+                &file.bytes(None).map_err(|e| {
+                    crate::avif_decoder::Error::local(
+                        crate::avif_decoder::Stage::Read,
+                        e.to_string(),
+                    )
+                })?,
+                workload,
+            ),
         }
     }
     fn wic(
         &self,
         source: crate::image_decode::Source<'_>,
         _budget: Option<u64>,
-    ) -> Option<image::DynamicImage> {
-        match source {
+        _cancel: Option<&AtomicBool>,
+    ) -> std::io::Result<Option<image::DynamicImage>> {
+        Ok(match source {
             crate::image_decode::Source::Path(path) => self.wic_path(path),
             crate::image_decode::Source::Bytes { bytes, .. } => {
                 self.wic_bytes(bytes, source.extension())
             }
+            crate::image_decode::Source::Handle { .. } => unreachable!("chain snapshot"),
+        })
+    }
+    fn susie(
+        &self,
+        source: crate::image_decode::Source<'_>,
+        step: &crate::image_decode::SusieStep,
+    ) -> std::io::Result<image::DynamicImage> {
+        match source {
+            crate::image_decode::Source::Path(path) => self.susie_path(path, step),
+            crate::image_decode::Source::Bytes { bytes, hint } => {
+                self.susie_bytes(hint, bytes, step)
+            }
+            crate::image_decode::Source::Handle { .. } => unreachable!("chain snapshot"),
         }
     }
 }
@@ -352,37 +408,24 @@ impl FallbackDecoder for SystemFallbackDecoder {
     fn susie_path(
         &self,
         path: &Path,
-        options: CanonicalDecodeOptions<'_>,
+        step: &crate::image_decode::SusieStep,
     ) -> std::io::Result<image::DynamicImage> {
-        crate::image_decode::susie(
-            crate::image_decode::Source::Path(path),
-            options.susie_priority,
-            options.susie_cancel.cloned(),
-        )
-        .map(|decoded| decoded.image)
+        crate::susie_loader::decode_file(path, step.priority, step.cancel.clone())
     }
-
     fn susie_bytes(
         &self,
         filename_hint: &str,
         bytes: &[u8],
-        options: CanonicalDecodeOptions<'_>,
+        step: &crate::image_decode::SusieStep,
     ) -> std::io::Result<image::DynamicImage> {
-        crate::image_decode::susie(
-            crate::image_decode::Source::Bytes {
-                bytes,
-                hint: filename_hint,
-            },
-            options.susie_priority,
-            options.susie_cancel.cloned(),
-        )
-        .map(|decoded| decoded.image)
+        crate::susie_loader::decode_bytes(filename_hint, bytes, step.priority, step.cancel.clone())
     }
 }
 
 pub struct CanonicalResolvedSource<'a> {
     path: &'a Path,
     bytes: Option<Cow<'a, [u8]>>,
+    opened: Option<&'a crate::image_decode::OpenedFile>,
     filename_hint: Cow<'a, str>,
     extension: String,
     raw_fingerprint: Option<crate::raw::RawSourceFingerprint>,
@@ -394,6 +437,22 @@ impl<'a> CanonicalResolvedSource<'a> {
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Self, CanonicalDecodeError> {
         match source {
+            CanonicalImageSource::VerifiedEditor { path, file } => Ok(Self {
+                raw_fingerprint: None,
+                path,
+                bytes: None,
+                opened: Some(file),
+                filename_hint: path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(Cow::Borrowed)
+                    .unwrap_or_else(|| Cow::Borrowed("")),
+                extension: path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
+            }),
             CanonicalImageSource::File {
                 path,
                 verified_bytes,
@@ -401,6 +460,7 @@ impl<'a> CanonicalResolvedSource<'a> {
                 raw_fingerprint: None,
                 path,
                 bytes: verified_bytes.map(Cow::Borrowed),
+                opened: None,
                 filename_hint: path
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -443,6 +503,7 @@ impl<'a> CanonicalResolvedSource<'a> {
                     raw_fingerprint: None,
                     path: archive_path,
                     bytes: Some(Cow::Owned(bytes)),
+                    opened: None,
                     filename_hint: Cow::Borrowed(entry_name),
                     extension,
                 })
@@ -616,6 +677,7 @@ fn decode_canonical_resolved_to(
                     .map_err(CanonicalDecodeError::Raw)?;
                 let image = output.image;
                 Ok(CanonicalImageDecode::Static(CanonicalStaticImage {
+                    preview: None,
                     source_dims: [image.width() as usize, image.height() as usize],
                     image,
                     animation: CanonicalStaticAnimation::Still,
@@ -754,52 +816,40 @@ fn decode_canonical_resolved_to(
     // 失敗したときは連鎖のどこで何が起きたかを持って返す。Susie のエラーを捨てると、
     // 「拡張子が認識されない」という image クレートの文面だけが残り、Susie を試した
     // ことすら伝わらない (バックログ 2.21 の誤読の原因)。
-    let raster_source = match bytes {
-        Some(bytes) => crate::image_decode::Source::Bytes {
+    let raster_source = match (bytes, source.opened) {
+        (Some(bytes), _) => crate::image_decode::Source::Bytes {
             bytes,
             hint: &source.filename_hint,
         },
-        None => crate::image_decode::Source::Path(source.path),
+        (_, Some(file)) => crate::image_decode::Source::Handle {
+            file,
+            hint: &source.filename_hint,
+        },
+        (None, None) => crate::image_decode::Source::Path(source.path),
     };
-    let decoded = crate::image_decode::primary_with_backend(
+    let decoded = crate::image_decode::chain(
         raster_source,
         options.avif_workload,
         None,
         cancel,
-        || match bytes {
-            Some(bytes) => image::load_from_memory(bytes),
-            None => image::open(source.path),
+        Some(crate::image_decode::SusieStep {
+            priority: options.susie_priority,
+            cancel: options.susie_cancel.cloned(),
+        }),
+        || match raster_source {
+            crate::image_decode::Source::Bytes { bytes, .. } => image::load_from_memory(bytes),
+            crate::image_decode::Source::Path(path) => image::open(path),
+            crate::image_decode::Source::Handle { file, .. } => {
+                image::load_from_memory(&file.bytes(cancel)?)
+            }
         },
         fallbacks,
     )
-    .or_else(|primary| {
-        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            return Err(CanonicalDecodeError::Cancelled(
-                CanonicalCancelStage::SourceReadComplete,
-            ));
-        }
-        let susie = match bytes {
-            Some(bytes) => fallbacks.susie_bytes(&source.filename_hint, bytes, options),
-            None => fallbacks.susie_path(source.path, options),
-        };
-        susie
-            .map(|image| {
-                crate::image_decode::Decoded::legacy(image, crate::stats::DecodeSource::Susie)
-            })
-            .map_err(|susie_error| {
-                CanonicalDecodeError::Decode(DecodeChainFailure {
-                    primary,
-                    susie_error,
-                })
-            })
-    })?;
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return Err(CanonicalDecodeError::Cancelled(
-            CanonicalCancelStage::SourceReadComplete,
-        ));
-    }
+    .map_err(canonical_chain_error)?
+    .decoded;
     // Animation's first frame retains its existing orientation rule. Built-in
     // AVIF carries Applied in the decoded type, independent of the extension.
+    let preview = decoded.preview;
     let image = match static_animation {
         CanonicalStaticAnimation::FirstFrameOnly(_) => decoded.image,
         CanonicalStaticAnimation::Still => decoded.oriented(raster_source),
@@ -807,6 +857,7 @@ fn decode_canonical_resolved_to(
     let source_dims = [image.width() as usize, image.height() as usize];
     Ok(CanonicalDecodeCompletion::Image(
         CanonicalImageDecode::Static(CanonicalStaticImage {
+            preview,
             image,
             source_dims,
             animation: static_animation,
@@ -831,6 +882,7 @@ pub(crate) fn materialization_is_animated(path: &Path, bytes: Option<&[u8]>) -> 
     let resolved = CanonicalResolvedSource {
         path,
         bytes: bytes.map(Cow::Borrowed),
+        opened: None,
         filename_hint: Cow::Borrowed(""),
         extension,
         raw_fingerprint: None,
@@ -839,6 +891,9 @@ pub(crate) fn materialization_is_animated(path: &Path, bytes: Option<&[u8]>) -> 
 }
 
 fn probe_static_animation(source: &CanonicalResolvedSource<'_>) -> CanonicalStaticAnimation {
+    if source.opened.is_some() {
+        return CanonicalStaticAnimation::Still;
+    }
     let probe = |reader: &mut dyn Read| match source.extension.as_str() {
         "gif" => gif_has_multiple_frames(reader).then_some(CanonicalAnimatedFormat::Gif),
         "png" => apng_has_multiple_frames(reader).then_some(CanonicalAnimatedFormat::Apng),
@@ -2060,6 +2115,7 @@ mod tests {
     enum BackendResult {
         Miss,
         Hit,
+        Interrupted,
     }
 
     struct RecordingFallbacks {
@@ -2073,11 +2129,13 @@ mod tests {
         fn avif_result(&self) -> Result<image::DynamicImage, crate::avif_decoder::Error> {
             match self.avif {
                 BackendResult::Hit => Ok(Self::image()),
-                BackendResult::Miss => Err(crate::avif_decoder::Error {
-                    stage: crate::avif_decoder::Stage::Parse,
-                    code: Some(2),
-                    message: "fake parse failure".into(),
-                }),
+                BackendResult::Miss | BackendResult::Interrupted => {
+                    Err(crate::avif_decoder::Error {
+                        stage: crate::avif_decoder::Stage::Parse,
+                        code: Some(2),
+                        message: "fake parse failure".into(),
+                    })
+                }
             }
         }
         fn image() -> image::DynamicImage {
@@ -2123,12 +2181,13 @@ mod tests {
         fn susie_path(
             &self,
             _path: &Path,
-            _options: CanonicalDecodeOptions<'_>,
+            _step: &crate::image_decode::SusieStep,
         ) -> std::io::Result<image::DynamicImage> {
             self.calls.lock().unwrap().push("susie_path");
             match self.susie {
                 BackendResult::Hit => Ok(Self::image()),
                 BackendResult::Miss => Err(std::io::Error::other("miss")),
+                BackendResult::Interrupted => Err(std::io::ErrorKind::Interrupted.into()),
             }
         }
 
@@ -2136,16 +2195,41 @@ mod tests {
             &self,
             _filename_hint: &str,
             _bytes: &[u8],
-            _options: CanonicalDecodeOptions<'_>,
+            _step: &crate::image_decode::SusieStep,
         ) -> std::io::Result<image::DynamicImage> {
             self.calls.lock().unwrap().push("susie_bytes");
             match self.susie {
                 BackendResult::Hit => Ok(Self::image()),
                 BackendResult::Miss => Err(std::io::Error::other("miss")),
+                BackendResult::Interrupted => Err(std::io::ErrorKind::Interrupted.into()),
             }
         }
     }
 
+    #[test]
+    fn editor_canonical_chain_interrupted_susie() {
+        let backend = RecordingFallbacks {
+            calls: Mutex::new(Vec::new()),
+            avif: BackendResult::Miss,
+            wic: BackendResult::Miss,
+            susie: BackendResult::Interrupted,
+        };
+        let result = decode_canonical_image_with_fallbacks(
+            CanonicalImageSource::File {
+                path: Path::new("page.psd"),
+                verified_bytes: Some(b"invalid"),
+            },
+            CanonicalDecodeOptions::fullscreen(AnimationPolicy::FirstFrameOnly, RawStage::Full),
+            &backend,
+        );
+        assert!(matches!(
+            result,
+            Err(CanonicalDecodeError::Cancelled(
+                CanonicalCancelStage::SourceReadComplete
+            ))
+        ));
+        assert_eq!(backend.calls(), ["wic_bytes", "susie_bytes"]);
+    }
     #[test]
     fn avif_fake_order_and_applied_orientation_are_explicit() {
         let bytes = jpeg_with_orientation(6); // AVIF backend succeeds; EXIF must not rotate its 2x1 raster.

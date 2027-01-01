@@ -20,6 +20,7 @@ pub(crate) struct AudioThumbnailOptions {
     pub cache_dir: PathBuf,
     pub cache_decision: CacheDecision,
     pub raw_executor: Option<Arc<crate::raw::RawDevelopExecutor>>,
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 pub(crate) struct AudioThumbnailPixels {
     pub image: egui::ColorImage,
@@ -57,6 +58,7 @@ pub(crate) fn generate(
     admission: CatalogAdmission,
     display_px: u32,
     should_cancel: &impl Fn() -> bool,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Option<AudioThumbnailPixels>, AudioThumbnailError> {
     generate_with_options(
         path,
@@ -67,6 +69,7 @@ pub(crate) fn generate(
             cache_dir: crate::catalog::default_cache_dir(),
             cache_decision: CacheDecision::from_settings(settings),
             raw_executor: None,
+            cancel,
         },
         policy,
         admission,
@@ -127,7 +130,10 @@ pub(crate) fn generate_with_options(
                 AudioThumbnailError::Failed("sidecar decoder is unavailable".into())
             })?;
             match crate::thumb_loader::decode_image_for_thumb_with_dims(
-                image_path, display_px, executor,
+                image_path,
+                display_px,
+                executor,
+                options.cancel.as_ref(),
             ) {
                 Ok(Some((image, source_dims))) => {
                     check().map_err(map_error)?;

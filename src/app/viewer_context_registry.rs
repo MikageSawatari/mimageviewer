@@ -50,6 +50,7 @@ mod ai_size_limit_context_tests {
         owner.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: texture,
