@@ -738,6 +738,7 @@ mod gpu_tests {
                                             source_dims: Some([64, 48]),
                                             load_seq: 0,
                                             pdf_metadata: None,
+                                            preview: None,
                                             pdf_rerender_failures: Vec::new(),
                                             animation:
                                                 crate::fs_animation::StaticAnimationState::Still,

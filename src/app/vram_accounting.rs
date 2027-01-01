@@ -624,6 +624,7 @@ mod tests {
     fn static_entry(texture: egui::TextureHandle) -> FsCacheEntry {
         let size = texture.resolution();
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: texture,

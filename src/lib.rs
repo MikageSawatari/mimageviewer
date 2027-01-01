@@ -194,6 +194,8 @@ pub(crate) mod transcript_panel;
 pub mod ui_sana_colorize;
 #[doc(hidden)]
 pub use feedback::draw_ai_failure_feedback_snapshot_fixture;
+pub mod editor_file;
+pub mod editor_format;
 #[cfg(windows)]
 pub(crate) mod job_process;
 #[cfg(feature = "dev-tools")]

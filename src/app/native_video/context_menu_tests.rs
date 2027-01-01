@@ -705,6 +705,7 @@ fn section1415_fullscreen_menu_closes_and_requests_folder_once() {
                         0,
                         FsCacheEntry::Static {
                             pdf_metadata: None,
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             tex,
                             pixels,
@@ -889,6 +890,7 @@ fn section1415_fullscreen_folder_jump_survives_discarded_child_pass() {
             0,
             FsCacheEntry::Static {
                 pdf_metadata: None,
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 tex,
                 pixels,

@@ -277,6 +277,7 @@ fn detached_overflow_real_mouse_touch_switch_retires_owner_and_preserves_sibling
                 mounted.fs_cache.insert(
                     0,
                     FsCacheEntry::Static {
+                        preview: None,
                         pdf_rerender_failures: Vec::new(),
                         pdf_metadata: None,
                         tex,
@@ -1240,6 +1241,7 @@ fn landscape_sources(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: ctx.load_texture(

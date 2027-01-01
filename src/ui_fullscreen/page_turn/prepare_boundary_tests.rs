@@ -111,6 +111,7 @@ fn start_native_turn_with_source_size(
             app.fs_cache.insert(
                 idx,
                 FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex,
@@ -988,6 +989,7 @@ fn initial_placement_one_rejected_native_side_recomputes_the_actual_mixed_unit()
         app.fs_cache.insert(
             complete_idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex: complete,
@@ -1080,6 +1082,7 @@ fn initial_placement_missing_native_fallback_keeps_committed_pan_and_request_for
     app.fs_cache.insert(
         complete_idx,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: complete,

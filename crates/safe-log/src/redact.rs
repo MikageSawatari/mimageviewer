@@ -13,7 +13,8 @@ pub const KNOWN_EXTENSIONS: &[&str] = &[
     "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "ptx",
     "rwl", "iiq", "crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos", "mpg", "mpeg", "mp4",
     "avi", "mov", "mkv", "wmv", "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "zip",
-    "cbz", "pdf", "epub", "rar", "cbr", "7z", "cb7", "lzh", "lha",
+    "cbz", "pdf", "epub", "rar", "cbr", "7z", "cb7", "lzh", "lha", "psd", "psb", "clip", "kra",
+    "ora",
 ];
 
 fn key() -> Option<&'static [u8; 32]> {

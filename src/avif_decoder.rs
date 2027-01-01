@@ -7,12 +7,13 @@ pub const MAX_DIMENSION: u32 = 32768;
 #[derive(Clone, Copy, Debug)]
 pub enum Workload {
     Background,
+    FullscreenPrefetch,
     Display,
 }
 impl Workload {
     pub const fn threads(self) -> i32 {
         match self {
-            Self::Background => 1,
+            Self::Background | Self::FullscreenPrefetch => 1,
             Self::Display => 4,
         }
     }

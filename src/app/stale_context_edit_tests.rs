@@ -419,6 +419,7 @@ fn seed_rendered(app: &mut App, ctx: &egui::Context) {
     app.fs_cache.insert(
         0,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex: ctx.load_texture("1321-source", pixels.clone(), egui::TextureOptions::LINEAR),

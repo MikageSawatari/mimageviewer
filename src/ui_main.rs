@@ -14247,6 +14247,7 @@ impl App {
                                             &path,
                                             BOOK_REORDER_THUMB_DECODE_PX,
                                             &raw_executor,
+                                            None,
                                         )
                                     }
                                 })) {

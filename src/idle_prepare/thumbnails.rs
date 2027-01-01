@@ -358,7 +358,7 @@ impl Thumbnails {
                 if let Some(hook) = &mut self.decode_hook {
                     hook(&path);
                 }
-                decode_cache_thumbnail(&path, current.thumb_px, &self.raw)
+                decode_cache_thumbnail(&path, current.thumb_px, &self.raw, Some(&self.stopping))
             }))
             .ok()
             .flatten()

@@ -6,7 +6,7 @@
 //! - 対応: RAR (unrar), 7z (sevenz-rust2), LZH (delharc), ZIP (zip クレート、
 //!   入れ子に非 ZIP アーカイブを含む場合のみ変換経路に乗る)。
 //! - 出力: 常に STORE モード (中身は既に JPEG/PNG で圧縮済み、再圧縮無意味)。
-//! - 対象: 画像エントリ (`folder_tree::is_recognized_image_ext`、Susie プラグイン対応拡張子も含む) のみ。非画像は破棄。
+//! - 対象: 画像エントリ (`folder_tree::is_member_image_ext`、Susie プラグイン対応拡張子も含む) のみ。非画像は破棄。
 //! - **入れ子アーカイブは再帰展開** (v1.3.0): アーカイブ内の ZIP/CBZ/RAR/CBR/7z/CB7/LZH/LHA は
 //!   一時ファイルへ取り出して中の画像を `"<アーカイブ名>/<内側パス>"` のフラットなエントリ名で
 //!   出力 ZIP に書く (例: `"books/inner.rar/p01.jpg"`)。ネスト ZIP ツリー表示
@@ -25,7 +25,7 @@ use std::io::{Read, Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::folder_tree::{is_recognized_image_ext, path_eq};
+use crate::folder_tree::{is_member_image_ext, path_eq};
 
 /// 入れ子アーカイブ展開の最大深さ。外側アーカイブ直下の入れ子が depth=1。
 /// 異常な多重ネスト (アーカイブ爆弾) で変換が暴走しないための上限で、
@@ -227,7 +227,7 @@ impl From<std::io::Error> for ConvertError {
 
 /// エントリ名 (アーカイブ内相対パス) が画像拡張子か判定する。
 ///
-/// `folder_tree::is_recognized_image_ext` を用いるので、ネイティブ対応拡張子に加え
+/// `folder_tree::is_member_image_ext` を用いるので、ネイティブ対応拡張子に加え
 /// ロード済み Susie プラグインの対応拡張子 (PI / MAG / Q0 等) も画像として扱う。
 /// これによりフォルダ列挙・本表示での認識と RAR/7z/LZH 変換対象が一致する。
 pub(crate) fn is_image_entry(name: &str) -> bool {
@@ -242,7 +242,7 @@ pub(crate) fn is_image_entry(name: &str) -> bool {
         return false;
     }
     let ext = name[dot + 1..].to_ascii_lowercase();
-    is_recognized_image_ext(&ext)
+    is_member_image_ext(&ext)
 }
 
 /// エントリ名 (アーカイブ内相対パス) が再帰展開対象の入れ子アーカイブか判定する。
@@ -2569,20 +2569,20 @@ mod tests {
         assert!(!is_image_entry("no_extension"));
     }
 
-    /// 判定が `folder_tree::is_recognized_image_ext` に委譲されていることを確認する。
+    /// 判定が `folder_tree::is_member_image_ext` に委譲されていることを確認する。
     /// これにより起動時にロードされた Susie プラグイン対応拡張子 (PI / MAG / Q0 等) も
     /// RAR/7z/LZH 変換の対象になる。ユニットテスト環境では Susie プール未初期化なので
     /// 具体的なレトロ拡張子のテストは実機シナリオで確認する。
     #[test]
     fn is_image_entry_matches_recognized_ext_predicate() {
-        use crate::folder_tree::is_recognized_image_ext;
+        use crate::folder_tree::is_member_image_ext;
         // 代表例で委譲関係を確認 (入力はパス末尾の拡張子小文字のみ)
         for ext in ["jpg", "png", "webp", "gif", "bmp", "txt", "mp4", "rar"] {
             let entry = format!("file.{}", ext);
             assert_eq!(
                 is_image_entry(&entry),
-                is_recognized_image_ext(ext),
-                "is_image_entry/is_recognized_image_ext mismatch for .{ext}",
+                is_member_image_ext(ext),
+                "is_image_entry/is_member_image_ext mismatch for .{ext}",
             );
         }
     }
@@ -2605,5 +2605,16 @@ mod tests {
         assert_eq!(normalize_entry_name("a/../b.jpg"), None);
         assert_eq!(normalize_entry_name(""), None);
         assert_eq!(normalize_entry_name("dir/"), None);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_archive_conversion_member_support() {
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            assert_eq!(is_image_entry("nested/x.PSD"), supported);
+            assert!(is_image_entry("nested/x.png"));
+        });
     }
 }

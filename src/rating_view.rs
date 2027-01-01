@@ -868,7 +868,7 @@ fn entry_is_image(entry: &str) -> bool {
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default();
-    crate::folder_tree::is_recognized_image_ext(&ext)
+    crate::folder_tree::is_member_image_ext(&ext)
 }
 
 fn ext_lower(path: &Path) -> String {
@@ -2035,5 +2035,15 @@ mod tests {
                 (enabled && !hide_audio).then_some(&cover)
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_archive_rating_view_support() {
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            assert_eq!(entry_is_image("x.psd"), supported)
+        });
     }
 }

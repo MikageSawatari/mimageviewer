@@ -71,6 +71,7 @@ fn cached_original_navigation_retires(
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -473,6 +474,7 @@ fn page_wait_indicator_appears_while_initial_spread_output_is_unaccepted_and_inc
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

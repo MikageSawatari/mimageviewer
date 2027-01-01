@@ -6716,6 +6716,7 @@ mod metadata_info_target_tests {
             app.fs_cache.insert(
                 idx,
                 crate::fs_animation::FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: ctx.load_texture(

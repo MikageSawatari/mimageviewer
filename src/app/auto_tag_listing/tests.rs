@@ -2,13 +2,24 @@ use super::*;
 use crate::auto_tags::{
     AutoTagDisplaySettings, AutoTagDisplayStartup, AutoTagRatings, AutoTagReadPolicy,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 fn install(app: &mut App, items: Vec<GridItem>) {
     let len = items.len();
     app.install_new_items(items, vec![Some((17, 23)); len]);
     app.visible_indices = (0..len).collect();
     app.rating_cache = (0..len).map(|idx| (idx, 0)).collect();
+    install_tag_dictionary(app);
+    for idx in 0..len {
+        if let Some(key) = app.auto_tag_listing_key(idx) {
+            app.tags_cache.insert(key, Vec::new());
+        }
+    }
+    app.main_auto_tag_listing.seen_writes =
+        crate::auto_tags::AUTO_TAG_WRITES.sample().completed_writes;
+}
+
+fn install_tag_dictionary(app: &mut App) {
     app.auto_tag_dictionary = Some(Box::new(AutoTagDisplayStartup::Ready {
         display: AutoTagDisplaySettings::new(
             AutoTagReadPolicy::from_settings(&app.settings),
@@ -24,13 +35,6 @@ fn install(app: &mut App, items: Vec<GridItem>) {
         ),
         warning: None,
     }));
-    for idx in 0..len {
-        if let Some(key) = app.auto_tag_listing_key(idx) {
-            app.tags_cache.insert(key, Vec::new());
-        }
-    }
-    app.main_auto_tag_listing.seen_writes =
-        crate::auto_tags::AUTO_TAG_WRITES.sample().completed_writes;
 }
 
 fn row(bucket: usize, tags: &[&str]) -> ListingRow {
@@ -1218,6 +1222,97 @@ fn automatic_facet_any_all_untagged_pending_and_own_counts_share_one_tag_branch(
         [0, 1],
         "manual All selection still applies while AI is pending"
     );
+
+    app.settings.facet_filter.tag_mode = FacetTagMode::Any;
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, [0, 1, 2, 3]);
+    assert_eq!(app.facet_candidate_indices(FacetField::Ext), [0, 1, 2, 3]);
+    assert_eq!(
+        app.content_category_color_candidates_for_test(),
+        [0, 1, 2, 3]
+    );
+    assert!(app.facet_auto_tag_counts().is_empty());
+
+    // Unavailable AI must not indefinitely admit manual non-matches.
+    let dictionary = app.auto_tag_dictionary.take();
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, [0, 1]);
+    app.auto_tag_dictionary = dictionary;
+    app.items_are_drive_list = true;
+    assert!(!app.passes_listing_tag_filter(2, &app.items[2]));
+    app.items_are_drive_list = false;
+
+    seed(app, vec![None, None, Some(row(1, &["sky"])), None]);
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    assert_eq!(app.auto_tag_listing_row(3), Some(&None));
+}
+
+#[test]
+fn section1182_any_tag_refresh_keeps_checks_until_ai_listing_is_adopted() {
+    use crate::app::folder_manual_filter_tests::{adopt_refresh, fixture};
+    use crate::settings::FacetTagMode;
+
+    let (mut app, _) = fixture(false);
+    install_tag_dictionary(&mut app);
+    let manual = app.auto_tag_listing_key(0).unwrap();
+    let automatic = app.auto_tag_listing_key(1).unwrap();
+    let loses_match = app.auto_tag_listing_key(2).unwrap();
+    app.tags_db
+        .as_mut()
+        .unwrap()
+        .set_item_tags(&manual, ["manual"], crate::tags_db::source::EDIT)
+        .unwrap();
+    app.prewarm_grid_tags();
+    seed(
+        &mut app,
+        vec![None, Some(row(1, &["sky"])), Some(row(1, &["sky"])), None],
+    );
+    app.settings.facet_filter.tags = BTreeSet::from(["manual".into()]);
+    app.settings.facet_filter.auto_tags = BTreeSet::from(["sky".into()]);
+    app.settings.facet_filter.tag_mode = FacetTagMode::Any;
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, [0, 1, 2]);
+    app.checked = [1, 2].into_iter().collect();
+    app.move_grid_cursor(Some(1), GridCursorIntent::Automatic);
+    let generation = app.items_generation;
+
+    app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+    app.apply_sort_change_reload();
+    adopt_refresh(&mut app, |_| {});
+    assert_ne!(app.items_generation, generation);
+    let index_for = |key: &String| {
+        (0..app.items.len())
+            .find(|&idx| app.auto_tag_listing_key(idx).as_ref() == Some(key))
+            .unwrap()
+    };
+    let index = index_for(&automatic);
+    let removed = index_for(&loses_match);
+    for idx in [index, removed] {
+        assert!(app.auto_tag_listing_row(idx).is_none());
+        assert!(app.cell_tags_loaded(idx));
+        assert!(app.cell_tag_list(idx).is_empty());
+        assert!(app.idx_visible(idx));
+    }
+    assert_eq!(app.checked, HashSet::from([index, removed]));
+    assert_eq!(app.selected, Some(index));
+
+    let mut values = vec![None; app.items.len()];
+    values[index] = Some(row(1, &["sky"]));
+    seed(&mut app, values);
+    app.publish_main_auto_tag_listing();
+    assert!(app.idx_visible(index));
+    assert!(!app.idx_visible(removed));
+    assert_eq!(app.checked, HashSet::from([index]));
+    assert_eq!(app.selected, Some(index));
+    assert_eq!(app.grid_selection_indices(), vec![index]);
+    let targets = app.collect_checked_delete_targets();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        targets[0].path(),
+        app.items[index].drag_source_path().unwrap()
+    );
+    app.finish_page_identity_preparation_for_test();
 }
 
 #[test]

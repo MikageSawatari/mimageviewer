@@ -241,6 +241,7 @@ fn complete_request_batch(
             }
         } else {
             FsLoadResult::Static {
+                preview: None,
                 ci,
                 source_dims: [600, 900],
                 animation: crate::fs_animation::StaticAnimationState::Still,

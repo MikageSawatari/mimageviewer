@@ -912,6 +912,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `crates/startup-diagnostics` | launcher/core共通の常時起動timeline。UIは固定容量のmemoryへ非blockingで公開し、独立writerがJSONLを保存する。UI heartbeatと独立した限定watchdog、同runの引継ぎ、保存先分類を所有する。詳細は [startup-diagnostics-plan.md](startup-diagnostics-plan.md) §3・§10 |
 | `ui_startup.rs` | 起動stage/経過時間と「検索の準備中」の純粋描画。Indexerの5秒overlay上限・worker継続・単一採用はAppの `IndexerInit` が所有する |
 | `raw_format.rs` | 23 種の RAW 拡張子の単一リスト。フォルダ列挙はこれを含み、WIC はこの集合を拒否する |
+| `editor_format.rs` / `editor_file/{mod,psd,clip,zip_based}.rs` | 画像編集ソフトのファイル (PSD/PSB/CLIP/KRA/ORA) の拡張子の単一リストと、上限付きの読み取り。完成の絵・寸法・埋め込みの小さい絵を返す。本の中と動画・音声の絵は `folder_tree::is_member_image_ext` で分ける。設計は [editor-files-1460-plan.md](editor-files-1460-plan.md) |
 | `details_name_colors.rs` | 詳細一覧の名前だけの六分類・設定・既定/カスタム色・コントラストを純粋に導出。I/Oや行状態cacheを持たず、選択/チェックは共通色、強めは固定色。設定UIと描画が背景・検査を共有する |
 | `raw/{raw_decoder,executor,brightness}.rs` | LibRaw の安全な info / preview / Full・half 現像、固定明るさ処理、優先度と取消を持つ App 共有の現像 executor。RAW は各入口で他の画像デコーダより先に分岐する |
 | `crates/libraw-sys` | vendored LibRaw との Windows FFI 境界と native build。非 Windows は safe API の Unsupported を返す |
@@ -1862,6 +1863,13 @@ App の発行境界で寿命とnative fadeを確定して、既存 toast state �
 libavif / dav1d / libyuv をリンクする。safe Rust APIが予算検査・RGBA8確保・表示変換と
 画素を確保しない寸法解析を所有し、core / Remote / EPUBで共用する。`avif_decoder` は本体のperf/ログ層。`image_decode` は形式選択と WIC 接続、使用デコーダと向き状態を共有する。
 worker・queue・context owner・永続 schema は追加しない。
+
+## 画像編集ソフトのファイル（§1.1460）
+
+PSD / PSB / CLIP / KRA / ORA は AVIF と同じ `image_decode` の境界で読む。順は内蔵 → WIC → Susie →
+埋め込みの小さい絵。4 段の順番・段の間の中止確認・読み取りの枠は `image_decode::chain` 1 か所が持ち、呼び出し元は段をつながない。
+小さい絵を使った印は `Decoded.preview` から `FsCacheEntry::Static.preview` まで絵と一緒に運び、別の表や設定は持たない。
+裏の処理が 3,200 万画素を超える絵を作る時と、64 MiB を超える入力をメモリーに写す時だけ、同時 2 枚までに絞る。全画面の表示は待たせない。
 
 ## App の低頻度状態の保持
 

@@ -3882,6 +3882,7 @@ mod tests {
             0,
             crate::fs_animation::FsCacheEntry::Static {
                 pdf_metadata: None,
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 tex: ctx.load_texture("thin-line", (*pixels).clone(), Default::default()),
                 pixels: pixels.clone(),
@@ -4120,6 +4121,7 @@ mod tests {
             0,
             crate::fs_animation::FsCacheEntry::Static {
                 pdf_metadata: None,
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 tex: ctx.load_texture("overlay", pixels.clone(), Default::default()),
                 pixels: Arc::new(pixels),
@@ -4289,6 +4291,7 @@ mod tests {
                     tex: ctx.load_texture("overlay-redraw", pixels.clone(), Default::default()),
                     pixels: Arc::new(pixels),
                     source_dims: Some(image_size),
+                    preview: None,
                     load_seq: 0,
                     animation: crate::fs_animation::StaticAnimationState::Still,
                 },

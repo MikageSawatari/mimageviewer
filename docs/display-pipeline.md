@@ -623,7 +623,8 @@ EPUB の世代と有効な署名を確定し、`resolve_read_after_cache_miss` �
    └─ ミス or `SourceOnly`:
         ├─ ソースデコード (RAW=LibRaw preview、必要なら executor で half 現像,
         │                   JPEG=turbojpeg, PNG/GIF/WebP/BMP=image crate,
-        │                   AVIF=libavif→WIC、HEIC/JXL=WIC, PDF=PDFium ワーカー)
+        │                   AVIF=libavif→WIC、HEIC/JXL=WIC, PDF=PDFium ワーカー,
+        │                   PSD/PSB/CLIP/KRA/ORA=editor_file→WIC→Susie→埋め込みの小さい絵)
         ├─ EXIF Orientation 適用 (通常画像=path / ZIP=bytes。RAW は LibRaw の
         │                   flip 適用済み、PDF は対象外)
         ├─ Lanczos3 で display_px までリサイズ

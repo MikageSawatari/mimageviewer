@@ -1768,6 +1768,12 @@ canonical・thumbnail・本への追加・clipboard・類似検索・Remote で�
 内蔵 AVIF の clap/irot/imir 適用済み情報は `Orientation::Applied` で運び、ZIP の
 EXIF bytes 補正を重ねない。native source_dims も表示変換後の寸法とする。
 
+### 本の中の PSD など（§1.1460）
+
+PSD / PSB / CLIP / KRA / ORA は、フォルダの一覧では画像だが、書庫のページと動画・音声の絵には数えない。
+Susie プラグインが対応している時だけ、今までどおり数える (`folder_tree::is_member_image_ext`)。
+列挙と、ページを直接指定する入口 (Remote・MCP) は同じ関数を使う。
+
 ## 画像の結合 (§1.904)
 
 一覧の画像の結合は ZIP 内画像・PDF ページも対象にする。batch export と同じ対象判定・編集snapshot・

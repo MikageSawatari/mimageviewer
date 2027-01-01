@@ -398,11 +398,12 @@ fn normalize(bytes: &[u8], extension: &str, cancel: &AtomicBool) -> Result<Encod
         bytes: input,
         hint: &hint,
     };
-    let decoded = crate::image_decode::primary(
+    let decoded = crate::image_decode::decode_with_native(
         source,
         crate::avif_decoder::Workload::Background,
         Some(metadata::DECODE_BUDGET),
         Some(cancel),
+        None,
         || {
             let Some(format) = format else {
                 return Err(image::ImageError::IoError(std::io::Error::other(

@@ -310,6 +310,10 @@ pub(super) fn run_metadata_load(
     let (metadata, exif, xmp, panorama) = match &item {
         GridItem::Image(p) => {
             let verified_bytes = match relative_page_provenance.as_ref() {
+                Some(provenance) if crate::editor_format::is_editor_path(p) => provenance
+                    .open_verified()
+                    .ok()
+                    .and_then(|file| file.into_opened().metadata_bytes(Some(cancel)).ok()),
                 Some(provenance) => provenance.read_verified().ok(),
                 None => None,
             };
@@ -908,13 +912,22 @@ fn run_details_meta_load_inner(
                     let extract_t0 = perf_on.then(std::time::Instant::now);
                     let metadata =
                         if let Some(provenance) = target.relative_page_provenance.as_ref() {
-                            if !relative_page_bytes_loaded {
-                                relative_page_bytes = provenance.read_verified().ok();
-                                relative_page_bytes_loaded = true;
+                            if crate::editor_format::is_editor_path(path) {
+                                provenance.open_verified().ok().and_then(|file| {
+                                    let file = file.into_opened();
+                                    crate::png_metadata::extract_metadata_from_bytes(
+                                        &file.metadata_bytes(Some(&cancel)).ok()?,
+                                    )
+                                })
+                            } else {
+                                if !relative_page_bytes_loaded {
+                                    relative_page_bytes = provenance.read_verified().ok();
+                                    relative_page_bytes_loaded = true;
+                                }
+                                relative_page_bytes.as_ref().and_then(|bytes| {
+                                    crate::png_metadata::extract_metadata_from_bytes(bytes)
+                                })
                             }
-                            relative_page_bytes.as_ref().and_then(|bytes| {
-                                crate::png_metadata::extract_metadata_from_bytes(bytes)
-                            })
                         } else {
                             crate::png_metadata::extract_metadata(path)
                         };
@@ -1045,17 +1058,42 @@ fn run_details_meta_load_inner(
                     ));
                 };
                 if let Some(provenance) = target.relative_page_provenance.as_ref() {
-                    if !relative_page_bytes_loaded {
-                        relative_page_bytes = provenance.read_verified().ok();
+                    if crate::editor_format::is_editor_path(path) {
+                        provenance.open_verified().ok().and_then(|file| {
+                            let file = file.into_opened();
+                            crate::image_decode::builtin_dimensions(
+                                crate::image_decode::Source::Handle {
+                                    file: &file,
+                                    hint: path
+                                        .file_name()
+                                        .and_then(|name| name.to_str())
+                                        .unwrap_or(""),
+                                },
+                                crate::avif_decoder::Workload::Background,
+                                Some(&cancel),
+                            )?
+                            .ok()
+                            .map(|(w, h)| [w as usize, h as usize])
+                        })
+                    } else {
+                        if !relative_page_bytes_loaded {
+                            relative_page_bytes = provenance.read_verified().ok();
+                        }
+                        relative_page_bytes.as_deref().and_then(|bytes| {
+                            crate::fast_resize::probe_dims_from_bytes_with_context(
+                                bytes,
+                                path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
+                                crate::avif_decoder::Workload::Background,
+                                Some(&cancel),
+                            )
+                        })
                     }
-                    relative_page_bytes.as_deref().and_then(|bytes| {
-                        crate::fast_resize::probe_dims_from_bytes(
-                            bytes,
-                            path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
-                        )
-                    })
                 } else {
-                    crate::fast_resize::probe_dims(path)
+                    crate::fast_resize::probe_dims_with_context(
+                        path,
+                        crate::avif_decoder::Workload::Background,
+                        Some(&cancel),
+                    )
                 }
             };
             dims = probed.map(|[w, h]| (w as u32, h as u32));
@@ -1081,9 +1119,9 @@ fn run_details_meta_load_inner(
                     DetailsMetaIoStage::ImageDimensionsArchive,
                 ));
             }
-            dims = zip_entry_bytes
-                .as_deref()
-                .and_then(|bytes| probe_image_dims_from_bytes(bytes, entry_name));
+            dims = zip_entry_bytes.as_deref().and_then(|bytes| {
+                probe_image_dims_from_bytes_cancellable(bytes, entry_name, Some(&cancel))
+            });
         }
 
         if target.load_image_dims
@@ -1945,15 +1983,23 @@ impl ContainerCatalogCache {
 }
 
 pub(crate) fn probe_image_dims_from_bytes(bytes: &[u8], hint: &str) -> Option<(u32, u32)> {
+    probe_image_dims_from_bytes_cancellable(bytes, hint, None)
+}
+fn probe_image_dims_from_bytes_cancellable(
+    bytes: &[u8],
+    hint: &str,
+    cancel: Option<&AtomicBool>,
+) -> Option<(u32, u32)> {
     if crate::raw_format::is_raw_path(std::path::Path::new(hint)) {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Bytes(bytes))
             .ok()?
             .developed_dims;
         return Some((dims[0], dims[1]));
     }
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Bytes { bytes, hint },
         crate::avif_decoder::Workload::Background,
+        cancel,
     ) {
         return result.ok();
     }

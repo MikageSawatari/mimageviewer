@@ -410,6 +410,7 @@ fn actual_detached_display_update_resolves_b_before_the_local_producer() {
                     owner.fs_cache.insert(
                         idx,
                         FsCacheEntry::Static {
+                            preview: None,
                             pdf_rerender_failures: Vec::new(),
                             pdf_metadata: None,
                             tex,

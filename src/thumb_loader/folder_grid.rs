@@ -139,11 +139,15 @@ fn decode_slot(
         decoded
     } else {
         let source = crate::image_decode::Source::Path(path);
-        crate::image_decode::primary(
+        crate::image_decode::decode_with_native(
             source,
             crate::avif_decoder::Workload::Background,
             None,
             cancel.map(Arc::as_ref),
+            Some(crate::image_decode::SusieStep {
+                priority,
+                cancel: cancel.cloned(),
+            }),
             || {
                 image::open(path).or_else(|_| {
                     let file = std::fs::File::open(path)?;
@@ -154,12 +158,6 @@ fn decode_slot(
                 })
             },
         )
-        .or_else(|error| {
-            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                return Err(error);
-            }
-            crate::image_decode::susie(source, priority, cancel.cloned()).map_err(|_| error)
-        })
         .map_err(|e| e.to_string())?
     };
     let orientation = if decoded.orientation == crate::image_decode::Orientation::Applied {

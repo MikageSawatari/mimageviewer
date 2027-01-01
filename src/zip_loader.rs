@@ -1051,7 +1051,7 @@ fn lowercase_ext(name: &str) -> Option<String> {
 
 /// ZIP 内エントリが画像として扱える拡張子か判定する。
 ///
-/// 通常フォルダ・RAR/7z/LZH 変換と同じ [`crate::folder_tree::is_recognized_image_ext`]
+/// 通常フォルダ・RAR/7z/LZH 変換と同じ [`crate::folder_tree::is_member_image_ext`]
 /// に委譲することで、ネイティブ (image クレート) ・WIC (HEIC / AVIF / JXL / TIFF /
 /// RAW) ・ロード済み Susie プラグイン (PI / MAG / Q0 等) の対応拡張子が
 /// すべて ZIP 内でも同じように認識される。
@@ -1060,7 +1060,7 @@ fn lowercase_ext(name: &str) -> Option<String> {
 /// ZIP 内の HEIC や MAG が本体では開けるのにサムネイル一覧に出てこないという
 /// 不整合があった (v0.7.0 で修正)。
 fn is_image_ext(ext_lower: &str) -> bool {
-    crate::folder_tree::is_recognized_image_ext(ext_lower)
+    crate::folder_tree::is_member_image_ext(ext_lower)
 }
 
 /// エントリ名に ".zip/" / ".cbz/" 境界があれば境界位置 (境界 '/' の絶対 byte 位置) を列挙。
@@ -5809,5 +5809,16 @@ mod tests {
                 "cover.jpg",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn editor_archive_zip_member_support() {
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            assert_eq!(is_image_ext("psd"), supported);
+            assert!(is_image_ext("png"));
+        });
     }
 }

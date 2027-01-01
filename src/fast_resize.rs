@@ -220,15 +220,23 @@ pub fn resize_dynamic_fit_with_source_aspect(
 /// デコードはせず、PNG/JPEG/GIF/WebP/BMP のヘッダから幅×高さだけ取る。
 /// 失敗したら None (呼び出し側はフルデコード完了まで dims を出さない)。
 pub fn probe_dims(path: &std::path::Path) -> Option<[usize; 2]> {
+    probe_dims_with_context(path, crate::avif_decoder::Workload::Background, None)
+}
+pub(crate) fn probe_dims_with_context(
+    path: &std::path::Path,
+    workload: crate::avif_decoder::Workload,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<[usize; 2]> {
     if crate::raw_format::is_raw_path(path) {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Path(path))
             .ok()?
             .developed_dims;
         return Some([dims[0] as usize, dims[1] as usize]);
     }
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Path(path),
-        crate::avif_decoder::Workload::Background,
+        workload,
+        cancel,
     ) {
         return result.ok().map(|(w, h)| [w as usize, h as usize]);
     }
@@ -242,6 +250,19 @@ pub fn probe_dims(path: &std::path::Path) -> Option<[usize; 2]> {
 
 /// path を再 open できない検証済み relative page / archive entry 用。
 pub fn probe_dims_from_bytes(bytes: &[u8], extension: &str) -> Option<[usize; 2]> {
+    probe_dims_from_bytes_with_context(
+        bytes,
+        extension,
+        crate::avif_decoder::Workload::Background,
+        None,
+    )
+}
+pub(crate) fn probe_dims_from_bytes_with_context(
+    bytes: &[u8],
+    extension: &str,
+    workload: crate::avif_decoder::Workload,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<[usize; 2]> {
     if crate::raw_format::is_raw_ext(extension) {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Bytes(bytes))
             .ok()?
@@ -249,9 +270,10 @@ pub fn probe_dims_from_bytes(bytes: &[u8], extension: &str) -> Option<[usize; 2]
         return Some([dims[0] as usize, dims[1] as usize]);
     }
     let hint = format!("page.{extension}");
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Bytes { bytes, hint: &hint },
-        crate::avif_decoder::Workload::Background,
+        workload,
+        cancel,
     ) {
         return result.ok().map(|(w, h)| [w as usize, h as usize]);
     }

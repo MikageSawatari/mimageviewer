@@ -265,6 +265,7 @@ fn section1947_pinned_live_presentation_drops_resources_and_focus_is_sent_once()
         app.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

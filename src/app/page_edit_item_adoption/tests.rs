@@ -77,6 +77,7 @@ fn switched_spread_fixture(
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,
@@ -181,6 +182,7 @@ fn unowned_mask_after_spread_switch(tool: LocalAdjustMaskTool) -> UnownedMaskFix
         app.fs_cache.insert(
             idx,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

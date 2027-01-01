@@ -935,6 +935,7 @@ fn ai_colorize_tone_change_across_monochrome_target_follows_the_new_tone() {
     app.fs_cache.insert(
         0,
         crate::fs_animation::FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex,

@@ -2722,16 +2722,18 @@ fn collect_zip_entry_dims(
         if Path::new(&entry_name)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("avif"))
+            || crate::editor_format::is_editor_path(Path::new(&entry_name))
         {
             match crate::zip_loader::read_entry_bytes(container_path, &entry_name)
                 .ok()
                 .and_then(|bytes| {
-                    crate::image_decode::avif_dimensions(
+                    crate::image_decode::builtin_dimensions(
                         crate::image_decode::Source::Bytes {
                             bytes: &bytes,
                             hint: &entry_name,
                         },
                         crate::avif_decoder::Workload::Background,
+                        None,
                     )?
                     .ok()
                 }) {
@@ -2776,15 +2778,22 @@ fn collect_zip_entry_dims(
 /// 参照でもある。実ファイル画像だけを扱う — ZIP / PDF は書庫展開と worker 往復が要るので
 /// [`collect_zip_entry_dims`] / [`catalog_free_dims`] が別に持つ。
 pub(crate) fn file_image_dims(path: &Path) -> Option<(u32, u32)> {
+    file_image_dims_cancellable(path, None)
+}
+pub(crate) fn file_image_dims_cancellable(
+    path: &Path,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<(u32, u32)> {
     if crate::raw_format::is_raw_path(path) {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Path(path))
             .ok()?
             .developed_dims;
         return Some((dims[0], dims[1]));
     }
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Path(path),
         crate::avif_decoder::Workload::Background,
+        cancel,
     ) {
         return result.ok();
     }
@@ -6641,7 +6650,10 @@ impl ContainerEngine {
                     raw_brightness,
                 )
             }
-            RemoteSubresource::ZipEntry { entry_name } if is_archive_container(resolved) => {
+            RemoteSubresource::ZipEntry { entry_name }
+                if is_archive_container(resolved)
+                    && crate::archive_converter::is_image_entry(entry_name) =>
+            {
                 decode_remote_ai_canonical(
                     crate::canonical_image_loader::CanonicalImageSource::ArchiveEntry {
                         archive_path: resolved.readable_canonical(),
@@ -8953,7 +8965,10 @@ impl ContainerEngine {
                     media_error(MediaErrorCode::PathRejected, "親フォルダを解決できません")
                 })?
             }
-            RemoteSubresource::ZipEntry { entry_name } if is_archive_container(resolved) => {
+            RemoteSubresource::ZipEntry { entry_name }
+                if is_archive_container(resolved)
+                    && crate::archive_converter::is_image_entry(entry_name) =>
+            {
                 request.zip_entry = Some(entry_name.clone());
                 &resolved.logical
             }
@@ -20109,6 +20124,76 @@ pub(super) mod tests {
             ]
         ));
         assert_eq!(runtime_acquisitions.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn editor_remote_direct_archive_page_and_ai_member_support() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        initialize_remote_page_edit_databases();
+        let root = data.path().join("editor-archive");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("book.cbz");
+        write_remote_ai_test_zip(
+            &path,
+            &[("x.psd", &crate::editor_file::tests::psd_fixture())],
+        );
+        let engine = ContainerEngine::new(crate::settings::Settings {
+            favorites: vec![FavoriteEntry::new("test".into(), root)],
+            ..Default::default()
+        });
+        let address = RemoteAddress {
+            path: path.to_string_lossy().into_owned(),
+            subresource: RemoteSubresource::ZipEntry {
+                entry_name: "x.psd".into(),
+            },
+        };
+        let resolved = engine.resolve(&address).unwrap();
+        let metadata = std::fs::metadata(&resolved.canonical).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        for supported in [false, true] {
+            crate::susie_loader::with_editor_test_support(supported, || {
+                let result = engine.decode_remote_ai_source(
+                    &address,
+                    &resolved,
+                    &metadata,
+                    0,
+                    &cancel,
+                    engine.settings.raw_brightness,
+                    current_catalog_admission(),
+                );
+                assert_eq!(result.is_ok(), supported);
+                if let Ok((_, dims)) = result {
+                    assert_eq!(dims, [1, 1]);
+                }
+                let response = engine.page_with_job_cancel_and_priority(
+                    PageRequest {
+                        job_id: format!("editor-{supported}"),
+                        display_request_id: None,
+                        address: address.clone(),
+                        target_px: 256,
+                        priority: PagePriority::Foreground,
+                        render_context: None,
+                        adjustment_preview: None,
+                    },
+                    &WorkerContext::open(),
+                    Arc::clone(&cancel),
+                    &|| PagePriority::Foreground,
+                );
+                assert_eq!(matches!(response, PageResponse::Success(_)), supported);
+                let thumbnail = engine.thumbnail(
+                    &mimageviewer_ipc::ThumbnailRequest {
+                        address: address.clone(),
+                        source_address: None,
+                        target_px: 256,
+                    },
+                    &WorkerContext::open(),
+                );
+                assert_eq!(
+                    matches!(thumbnail, ThumbnailResponse::Success { .. }),
+                    supported
+                );
+            });
+        }
     }
 
     #[test]

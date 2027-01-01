@@ -590,6 +590,7 @@ fn depth_main_window_root_paints_shared_zoom_rotation_resize_underlay() {
             FsUploadResult::new(
                 0,
                 FsLoadResult::Static {
+                    preview: None,
                     ci: egui::ColorImage::filled([4, 6], egui::Color32::BLUE),
                     source_dims: [1200, 1800],
                     animation: crate::fs_animation::StaticAnimationState::Still,

@@ -2060,6 +2060,10 @@ pub(crate) struct VerifiedRelativePageFile {
 }
 
 impl VerifiedRelativePageFile {
+    pub(crate) fn into_opened(self) -> crate::image_decode::OpenedFile {
+        crate::image_decode::OpenedFile::new(self.file, u64::from(u32::MAX))
+    }
+
     pub(crate) fn metadata(&self) -> std::io::Result<std::fs::Metadata> {
         self.file.metadata()
     }

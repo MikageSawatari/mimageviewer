@@ -873,3 +873,29 @@ fn metadata_write_cancel_and_deadline_stop_before_preparation() {
         ErrorCode::Timeout
     );
 }
+
+#[test]
+fn editor_archive_rating_preparation_member_support() {
+    let fixture = Fixture::new();
+    let ctx = context(&fixture);
+    let root = fixture._dir.path();
+    let path = root.join("editor.zip");
+    std::fs::write(
+        &path,
+        zip_bytes("x.psd", &crate::editor_file::tests::psd_fixture()),
+    )
+    .unwrap();
+    for supported in [false, true] {
+        crate::susie_loader::with_editor_test_support(supported, || {
+            let result = prepare_rating(&item(&path, Some("x.psd")), root, &ctx).unwrap();
+            if supported {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(
+                    result.err(),
+                    Some(MetadataSkipReason::UnsupportedSubresource)
+                );
+            }
+        });
+    }
+}

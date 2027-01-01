@@ -22,6 +22,7 @@ fn fixture_with_source_size(ctx: &egui::Context, source_size: [usize; 2]) -> App
     app.fs_cache.insert(
         0,
         FsCacheEntry::Static {
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             pdf_metadata: None,
             tex,
@@ -374,6 +375,7 @@ fn user_registry_handler_preserves_add_rename_and_invalidates_deleted_results_in
         owner.fs_cache.insert(
             0,
             FsCacheEntry::Static {
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 pdf_metadata: None,
                 tex,

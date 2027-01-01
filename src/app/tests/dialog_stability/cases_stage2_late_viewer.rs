@@ -26,6 +26,7 @@ pub(super) fn viewer(app: &mut App, ctx: &egui::Context) {
             source_dims: None,
             load_seq: 0,
             animation: crate::fs_animation::StaticAnimationState::Still,
+            preview: None,
             pdf_rerender_failures: vec![],
             pdf_metadata: None,
         },

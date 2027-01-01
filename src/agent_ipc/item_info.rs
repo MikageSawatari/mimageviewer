@@ -239,7 +239,7 @@ pub(super) fn read_with_media_context(
                         .and_then(|e| e.to_str())
                         .unwrap_or("")
                         .to_ascii_lowercase();
-                    if !crate::folder_tree::is_recognized_image_ext(&extension) {
+                    if !crate::folder_tree::is_member_image_ext(&extension) {
                         return Err(bad_item());
                     }
                     let zip = read_zip(path, &member, cancel);
@@ -251,8 +251,11 @@ pub(super) fn read_with_media_context(
                             output.size = available(zip.size);
                             output.modified = available(zip.modified);
                             if let Some(bytes) = zip.bytes {
-                                output.dimensions =
-                                    pixel_dimensions(bytes_dimensions(&bytes, &member));
+                                output.dimensions = pixel_dimensions(bytes_dimensions_cancellable(
+                                    &bytes,
+                                    &member,
+                                    Some(cancel),
+                                ));
                                 check_cancel(cancel)?;
                                 output.exif = project_exif(
                                     crate::exif_reader::read_exif_from_bytes(&bytes, &[]),
@@ -300,7 +303,10 @@ pub(super) fn read_with_media_context(
         }
     } else {
         if kind == ItemKind::Image {
-            output.dimensions = pixel_dimensions(crate::remote_ipc::file_image_dims(path));
+            output.dimensions = pixel_dimensions(crate::remote_ipc::file_image_dims_cancellable(
+                path,
+                Some(cancel),
+            ));
             check_cancel(cancel)?;
             output.exif = project_exif(crate::exif_reader::read_exif(path, &[]), permission.gps);
             check_cancel(cancel)?;
@@ -699,15 +705,23 @@ fn enrich(
 }
 
 pub(super) fn bytes_dimensions(bytes: &[u8], name: &str) -> Option<(u32, u32)> {
+    bytes_dimensions_cancellable(bytes, name, None)
+}
+fn bytes_dimensions_cancellable(
+    bytes: &[u8],
+    name: &str,
+    cancel: Option<&AtomicBool>,
+) -> Option<(u32, u32)> {
     if crate::raw_format::is_raw_path(Path::new(name)) {
         let dims = crate::raw::raw_decoder::info(crate::raw::RawSource::Bytes(bytes))
             .ok()?
             .developed_dims;
         return Some((dims[0], dims[1]));
     }
-    if let Some(result) = crate::image_decode::avif_dimensions(
+    if let Some(result) = crate::image_decode::builtin_dimensions(
         crate::image_decode::Source::Bytes { bytes, hint: name },
         crate::avif_decoder::Workload::Background,
+        cancel,
     ) {
         return result.ok();
     }

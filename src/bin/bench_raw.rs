@@ -226,9 +226,10 @@ fn benchmark(sample: &Value, executor: &RawDevelopExecutor, output: &Path) -> Va
         eprintln!("{}: comparison PNG: {}", id, error);
     }
     let wic_dims = if sample["format"] == "DNG" {
-        mimageviewer::image_decode::primary(
+        mimageviewer::image_decode::decode_with_native(
             mimageviewer::image_decode::Source::Path(&path),
             mimageviewer::avif_decoder::Workload::Background,
+            None,
             None,
             None,
             || {

@@ -29,6 +29,7 @@ fn section1673_conceal_source_control_handler_undo_and_database_roundtrip() {
         0,
         crate::fs_animation::FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex: ctx.load_texture("bucket-conceal", pixels.clone(), Default::default()),
             pixels: std::sync::Arc::new(pixels),
@@ -114,6 +115,7 @@ fn section1453_color_bucket_fills_from_painted_seed_and_erases_only_full_overlap
         0,
         crate::fs_animation::FsCacheEntry::Static {
             pdf_metadata: None,
+            preview: None,
             pdf_rerender_failures: Vec::new(),
             tex: ctx.load_texture("bucket", pixels.clone(), Default::default()),
             pixels: std::sync::Arc::new(pixels),

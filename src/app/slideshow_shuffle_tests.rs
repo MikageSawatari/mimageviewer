@@ -99,6 +99,7 @@ fn ready_pages(ctx: &egui::Context, count: usize) -> AppTestEnvForTest {
             idx,
             FsCacheEntry::Static {
                 pdf_metadata: None,
+                preview: None,
                 pdf_rerender_failures: Vec::new(),
                 tex,
                 pixels,

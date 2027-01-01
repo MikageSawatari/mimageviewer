@@ -1545,6 +1545,7 @@ mod tests {
                 0,
                 crate::fs_animation::FsCacheEntry::Static {
                     pdf_metadata: None,
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     tex: ctx.load_texture("sns-execute", image.clone(), Default::default()),
                     pixels: std::sync::Arc::new(image),
@@ -3045,6 +3046,7 @@ mod tests {
             app.fs_cache.insert(
                 idx,
                 crate::fs_animation::FsCacheEntry::Static {
+                    preview: None,
                     pdf_rerender_failures: Vec::new(),
                     pdf_metadata: None,
                     tex: texture,

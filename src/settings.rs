@@ -9214,6 +9214,11 @@ pub fn default_image_ext_priority() -> Vec<String> {
             .iter()
             .map(|extension| (*extension).to_string()),
     );
+    priority.extend(
+        crate::editor_format::EDITOR_EXTENSIONS
+            .iter()
+            .map(|ext| ext.to_string()),
+    );
     priority
 }
 
@@ -14707,7 +14712,7 @@ mod tests {
     }
 
     #[test]
-    fn image_ext_priority_released_default_appends_exactly_eight_raw_formats() {
+    fn image_ext_priority_released_default_appends_eight_raw_and_five_editor_formats() {
         let original = released_image_ext_priority();
         let mut settings = Settings {
             image_ext_priority: original.clone(),
@@ -14717,7 +14722,10 @@ mod tests {
         assert_eq!(&settings.image_ext_priority[..original.len()], original);
         assert_eq!(
             &settings.image_ext_priority[original.len()..],
-            ["crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos"]
+            [
+                "crw", "srw", "3fr", "erf", "kdc", "dcr", "mrw", "mos", "psd", "psb", "clip",
+                "kra", "ora"
+            ]
         );
         assert_eq!(settings.image_ext_priority, default_image_ext_priority());
     }
